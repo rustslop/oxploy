@@ -1,0 +1,3 @@
+{
+  "extends": "@oxploy/config/tsconfig.base.json"
+}

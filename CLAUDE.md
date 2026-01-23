@@ -6,15 +6,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Oxploy is a Docker deployment platform (Rust-based alternative to Coolify/Dokploy) with multi-platform components:
 - `core/` - Rust backend (deployment engine)
-- `marketing/` - TypeScript/Astro marketing website
-- `flutter/` - Flutter admin UI (cross-platform: web + desktop + mobile)
+- `website/` - TypeScript/Astro marketing website
+- `admin/` - Flutter admin UI (cross-platform: web + desktop + mobile)
 - `docs/` - Feature reference (`docs/complete-feature-reference.md`)
 
 ## Development Commands
 
-### Marketing (TypeScript/Astro)
+Use `just` commands from root (see README.md). Or use component-specific commands:
+
+### Website (TypeScript/Astro)
 ```bash
-cd marketing
+cd website
 bun install                    # Install dependencies
 bun run dev                    # Start all apps
 bun run dev:web                # Start web only
@@ -27,7 +29,7 @@ bun run destroy                # Destroy Cloudflare deployment
 
 ### Core (Rust)
 ```bash
-cd core/oxploy
+cd core
 cargo build                    # Build
 cargo test                     # Run tests
 cargo run                      # Run
@@ -35,9 +37,9 @@ cargo clippy                   # Lint
 cargo fmt                      # Format
 ```
 
-### Flutter
+### Admin (Flutter)
 ```bash
-cd flutter
+cd admin
 flutter pub get                # Install dependencies
 flutter run                    # Run app
 flutter build apk              # Build Android

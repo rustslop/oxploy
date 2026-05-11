@@ -1,46 +1,767 @@
-//! Deployment job logic.
+//! Deployment job logic -- application and compose deploys.
+//!
+//! Maps to: dokploy/packages/server/src/services/deployApplication.ts
+//!           dokploy/packages/server/src/services/deployCompose.ts
+//!
+//! This module contains the core deployment pipeline:
+//! 1. Load application/compose from DB
+//! 2. Resolve environment variables (three-level: project -> environment -> service)
+//! 3. For git source: clone repo -> dispatch build -> push image -> create/update Swarm service
+//! 4. For docker source: pull image -> create/update Swarm service
+//! 5. Generate Traefik config for domains
+//! 6. Update deployment status in DB
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use futures::StreamExt;
+use sea_orm::{DatabaseConnection, EntityTrait};
+use tracing::{debug, info, instrument, warn};
+
+use bollard::models::{
+    ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated, ServiceSpecUpdateConfig,
+    ServiceSpecUpdateConfigFailureActionEnum, ServiceSpecUpdateConfigOrderEnum,
+    TaskSpec, TaskSpecContainerSpec, TaskSpecResources, TaskSpecRestartPolicy,
+    TaskSpecRestartPolicyConditionEnum, Limit, ResourceObject,
+};
+use oxploy_domain::compose::{apply_suffix, parse_compose, randomize::generate_random_suffix, serialize_compose, ComposeSpecification};
+use oxploy_domain::env::EnvResolver;
+use oxploy_domain::traefik::{
+    TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikRouter, TraefikServer,
+    TraefikService, host_rule,
+};
+use oxploy_domain::types::BuildType;
+use oxploy_infra::db::entities::enums::DeploymentStatus;
+use oxploy_infra::db::entities::environment::Entity as EnvironmentEntity;
+use oxploy_infra::db::entities::project::Entity as ProjectEntity;
+use oxploy_infra::db::services::core::{
+    find_application_by_id, find_compose_by_id, update_deployment_status,
+};
+use oxploy_infra::docker::DockerClient;
+use oxploy_infra::error::InfraError;
+use oxploy_infra::git::{GitAuth, clone_repo};
+
+use crate::build::{self, generate_image_tag};
+use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
+use crate::layer;
 use crate::{JobError, JobResult};
 
-/// Deployment configuration.
-#[derive(Debug, Clone)]
-pub struct DeployConfig {
-    /// Application ID.
-    pub app_id: String,
-    /// Source type (git, docker, compose).
-    pub source_type: String,
-    /// Repository URL (for git source).
-    pub repo_url: Option<String>,
-    /// Branch (for git source).
-    pub branch: Option<String>,
-    /// Docker image (for docker source).
-    pub image: Option<String>,
-    /// Build path relative to repo root.
-    pub build_path: Option<String>,
-    /// Dockerfile path relative to build path.
+// ---------------------------------------------------------------------------
+// Build context -- shared by all build strategies
+// ---------------------------------------------------------------------------
+
+/// All the data needed to execute a build, collected after DB loads and
+/// env resolution.
+#[derive(Debug)]
+pub struct BuildContext {
+    /// The type of build to perform.
+    pub build_type: BuildType,
+    /// Application name (used for image tags and Swarm service names).
+    pub app_name: String,
+    /// The fully-qualified image tag to build (or pull).
+    pub image_tag: String,
+    /// Directory containing the build context (repo clone or build path).
+    pub build_dir: PathBuf,
+    /// Dockerfile path relative to build_dir.
     pub dockerfile: Option<String>,
-    /// Environment variables.
-    pub env_vars: Vec<(String, String)>,
+    /// Docker build stage target.
+    pub docker_build_stage: Option<String>,
+    /// Build arguments (JSON-encoded `Vec<(String, String)>`).
+    pub build_args: Option<String>,
+    /// Build secrets (JSON-encoded).
+    pub build_secrets: Option<String>,
+    /// Resolved environment variables.
+    pub env_vars: HashMap<String, String>,
+    /// Publish directory for static builds.
+    pub publish_directory: Option<String>,
 }
 
-/// Execute a deployment.
-pub async fn run_deploy(config: DeployConfig) -> JobResult<String> {
-    match config.source_type.as_str() {
-        "git" => deploy_git(config).await,
-        "docker" => deploy_docker(config).await,
-        _ => Err(JobError::Other(format!(
-            "unknown source type: {}",
-            config.source_type
-        ))),
+// ---------------------------------------------------------------------------
+// Application deploy
+// ---------------------------------------------------------------------------
+
+/// Run a full application deployment.
+///
+/// This is the main entry point for the `DeployJob` worker. It orchestrates:
+/// 1. Advisory lock acquisition
+/// 2. DB record loads
+/// 3. Three-level env resolution
+/// 4. Git clone (if needed)
+/// 5. Build dispatch (or image pull for docker source)
+/// 6. Swarm service create/update
+/// 7. Traefik config generation
+/// 8. Deployment status updates
+#[instrument(skip(db, docker), fields(
+    deployment_id = %job.deployment_id,
+    application_id = %job.application_id,
+    app_name = %job.app_name,
+))]
+pub async fn run_application_deploy(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    job: DeployJob,
+) -> JobResult<DeployResult> {
+    info!("starting application deployment");
+
+    // 1. Acquire advisory lock (one deploy per server)
+    let acquired = layer::acquire_deploy_job_lock(db, &job).await?;
+    if !acquired {
+        return Err(JobError::LockNotAvailable {
+            server_id: job.server_id.clone().unwrap_or_default(),
+            app_name: job.app_name.clone(),
+        });
+    }
+
+    // 2. Load application from DB
+    let app = find_application_by_id(db, &job.application_id)
+        .await
+        .map_err(JobError::Database)?
+        .ok_or_else(|| JobError::NotFound {
+            resource_type: "application".to_owned(),
+            id: job.application_id.clone(),
+        })?;
+
+    // 3. Resolve environment variables (three-level)
+    let env_vars = resolve_app_env_vars(db, &app).await?;
+
+    // 4. Determine source type and build strategy
+    let source_type = job.source_type.as_str();
+    let image_tag = generate_image_tag(
+        &job.app_name,
+        job.registry_url.as_deref().unwrap_or(""),
+        &job.deployment_id,
+    );
+
+    let build_output = match source_type {
+        "docker" => {
+            // For pre-built images, pull from registry
+            deploy_docker_image(docker, &job, &image_tag).await?
+        }
+        _ => {
+            // For git/github/gitlab/bitbucket/gitea sources: clone + build
+            let build_dir = clone_and_prepare(&job).await?;
+            let build_ctx = BuildContext {
+                build_type: job.build_type,
+                app_name: job.app_name.clone(),
+                image_tag: image_tag.clone(),
+                build_dir: build_dir.clone(),
+                dockerfile: job.dockerfile.clone(),
+                docker_build_stage: job.docker_build_stage.clone(),
+                build_args: job.build_args.clone(),
+                build_secrets: job.build_secrets.clone(),
+                env_vars: env_vars.clone(),
+                publish_directory: None,
+            };
+            build::dispatch_build(docker, &build_ctx).await?
+        }
+    };
+
+    // 5. Create or update Swarm service
+    let service_name = format!("oxploy-{}", job.app_name);
+    create_or_update_swarm_service(
+        docker,
+        &service_name,
+        &build_output.image_tag,
+        &env_vars,
+        &job.app_name,
+        job.replicas,
+        &job,
+    )
+    .await?;
+
+    // 6. Generate Traefik config for domains
+    generate_traefik_config(&job.app_name, job.internal_port, &build_output.image_tag);
+
+    info!(
+        deployment_id = %job.deployment_id,
+        image = %build_output.image_tag,
+        service = %service_name,
+        "application deployment completed"
+    );
+
+    // 7. Update deployment status to done
+    if let Err(e) = update_deployment_status(db, &job.deployment_id, DeploymentStatus::Done).await {
+        warn!(error = %e, "failed to update deployment status to done");
+    }
+
+    Ok(DeployResult {
+        deployment_id: job.deployment_id,
+        image: build_output.image_tag,
+        service_name: Some(service_name),
+        message: format!("deployed {} successfully", job.app_name),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Compose deploy
+// ---------------------------------------------------------------------------
+
+/// Run a Docker Compose deployment.
+///
+/// Loads the compose spec from DB, optionally applies 8-hex suffix
+/// randomization, and deploys via the Docker API.
+#[instrument(skip(db, docker), fields(
+    deployment_id = %job.deployment_id,
+    compose_id = %job.compose_id,
+    app_name = %job.app_name,
+))]
+pub async fn run_compose_deploy(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    job: ComposeDeployJob,
+) -> JobResult<ComposeDeployResult> {
+    info!("starting compose deployment");
+
+    // 1. Acquire advisory lock
+    let acquired = layer::acquire_compose_deploy_job_lock(db, &job).await?;
+    if !acquired {
+        return Err(JobError::LockNotAvailable {
+            server_id: job.server_id.clone().unwrap_or_default(),
+            app_name: job.app_name.clone(),
+        });
+    }
+
+    // 2. Load compose from DB
+    let compose = find_compose_by_id(db, &job.compose_id)
+        .await
+        .map_err(JobError::Database)?
+        .ok_or_else(|| JobError::NotFound {
+            resource_type: "compose".to_owned(),
+            id: job.compose_id.clone(),
+        })?;
+
+    // 3. Parse compose YAML
+    let mut spec: ComposeSpecification = parse_compose(&compose.compose_file)?;
+
+    // 4. Apply randomization suffix if enabled
+    let suffix = if job.randomize {
+        if job.suffix.is_empty() {
+            generate_random_suffix()
+        } else {
+            job.suffix.clone()
+        }
+    } else {
+        String::new()
+    };
+
+    if !suffix.is_empty() {
+        apply_suffix(&mut spec, &suffix);
+        info!(suffix = %suffix, "applied compose randomization suffix");
+    }
+
+    // 5. Serialize the modified compose YAML
+    let compose_yaml = serialize_compose(&spec)?;
+
+    // 6. Count services for the result
+    let service_count = spec
+        .services
+        .as_ref()
+        .map(|s| s.len())
+        .unwrap_or(0);
+
+    // 7. Deploy compose (write to a temp file, then docker stack deploy or
+    //    docker-compose equivalent)
+    deploy_compose_stack(docker, &job.app_name, &compose_yaml, &job.compose_type).await?;
+
+    info!(
+        deployment_id = %job.deployment_id,
+        service_count,
+        suffix = %suffix,
+        "compose deployment completed"
+    );
+
+    // 8. Update deployment status
+    if let Err(e) = update_deployment_status(db, &job.deployment_id, DeploymentStatus::Done).await {
+        warn!(error = %e, "failed to update deployment status to done");
+    }
+
+    Ok(ComposeDeployResult {
+        deployment_id: job.deployment_id,
+        suffix,
+        service_count,
+        message: format!("deployed compose {} successfully", job.app_name),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Environment variable resolution
+// ---------------------------------------------------------------------------
+
+/// Resolve environment variables for an application using three-level merging.
+///
+/// Resolution order (later overrides earlier):
+/// 1. Project-level env vars
+/// 2. Environment-level env vars
+/// 3. Application/service-level env vars
+///
+/// References are resolved using `${{project.VAR}}`, `${{environment.VAR}}`,
+/// and `${{VAR}}` syntax via [`EnvResolver`].
+#[instrument(skip(db))]
+async fn resolve_app_env_vars(
+    db: &DatabaseConnection,
+    app: &oxploy_infra::db::entities::application::Model,
+) -> JobResult<HashMap<String, String>> {
+    let mut merged = HashMap::new();
+
+    // 1. Project-level env vars
+    // Load project via the environment -> project chain
+    if let Ok(Some(environment)) = EnvironmentEntity::find_by_id(app.environment_id.clone())
+        .one(db)
+        .await
+    {
+        // Environment env vars
+        if let Ok(pairs) = parse_env_string(&environment.env) {
+            for (k, v) in pairs {
+                merged.insert(k, v);
+            }
+        }
+
+        // Project env vars (from project record)
+        if let Ok(Some(project)) = ProjectEntity::find_by_id(environment.project_id.clone())
+            .one(db)
+            .await
+        {
+            if let Ok(pairs) = parse_env_string(&project.env) {
+                for (k, v) in pairs {
+                    // Only insert if not already set (environment overrides project)
+                    merged.entry(k).or_insert(v);
+                }
+            }
+        }
+    }
+
+    // 2. Application-level env vars (highest priority)
+    if let Some(env_str) = &app.env {
+        if let Ok(pairs) = parse_env_string(env_str) {
+            for (k, v) in pairs {
+                merged.insert(k, v);
+            }
+        }
+    }
+
+    // 3. Resolve references in all values
+    let resolver = EnvResolver::new(&merged);
+    let mut resolved = HashMap::new();
+    for (key, value) in &merged {
+        match resolver.resolve(value) {
+            Ok(resolved_value) => {
+                resolved.insert(key.clone(), resolved_value);
+            }
+            Err(e) => {
+                // Log but don't fail -- unresolved vars keep raw value
+                warn!(key = %key, error = %e, "failed to resolve env var, using raw value");
+                resolved.insert(key.clone(), value.clone());
+            }
+        }
+    }
+
+    debug!(var_count = resolved.len(), "resolved environment variables");
+
+    Ok(resolved)
+}
+
+/// Parse a JSON or newline-delimited env string into key-value pairs.
+fn parse_env_string(env_str: &str) -> Result<Vec<(String, String)>, serde_json::Error> {
+    // Try JSON first (Dokploy stores env vars as JSON array of objects)
+    if env_str.trim().starts_with('[') {
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(env_str)?;
+        return Ok(parsed
+            .iter()
+            .filter_map(|item| {
+                let name = item.get("name")?.as_str()?;
+                let value = item.get("value")?.as_str()?;
+                Some((name.to_owned(), value.to_owned()))
+            })
+            .collect());
+    }
+
+    // Fallback: try as Vec<(String, String)>
+    if let Ok(pairs) = serde_json::from_str::<Vec<(String, String)>>(env_str) {
+        return Ok(pairs);
+    }
+
+    // Fallback: parse as KEY=VALUE lines
+    Ok(env_str
+        .lines()
+        .filter_map(|line| EnvResolver::parse_env_line(line))
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// Git clone
+// ---------------------------------------------------------------------------
+
+/// Clone the application's git repository and return the build directory path.
+#[instrument(skip(job), fields(app_name = %job.app_name, repo = ?job.repository))]
+async fn clone_and_prepare(job: &DeployJob) -> JobResult<PathBuf> {
+    let repo_url = build_git_url(job)?;
+
+    // Create a build directory under /tmp
+    let build_dir = std::env::temp_dir().join(format!("oxploy-build-{}", job.deployment_id));
+    if build_dir.exists() {
+        tokio::fs::remove_dir_all(&build_dir)
+            .await
+            .map_err(JobError::Io)?;
+    }
+    tokio::fs::create_dir_all(&build_dir)
+        .await
+        .map_err(JobError::Io)?;
+
+    let auth = GitAuth {
+        ssh_key_path: None,
+        ssh_key_content: None,
+        username: job.owner.clone(),
+        password: None,
+    };
+
+    let clone_dir = build_dir.clone();
+    let clone_result = tokio::task::spawn_blocking(move || {
+        clone_repo(&repo_url, &clone_dir, &auth)
+    })
+    .await
+    .map_err(|e| JobError::Other(format!("clone task join error: {e}")))?
+    .map_err(JobError::Infra)?;
+
+    info!(
+        path = %clone_result.path,
+        branch = %clone_result.default_branch,
+        "cloned repository"
+    );
+
+    // If a build path is specified, use that subdirectory
+    let effective_build_dir = if let Some(ref bp) = job.build_path {
+        let sub = build_dir.join(bp);
+        if sub.exists() {
+            sub
+        } else {
+            warn!(build_path = %bp, "specified build path does not exist, using repo root");
+            build_dir
+        }
+    } else {
+        build_dir
+    };
+
+    Ok(effective_build_dir)
+}
+
+/// Build a git URL from the job's repository, owner, and source type.
+fn build_git_url(job: &DeployJob) -> JobResult<String> {
+    // For custom git URLs
+    if let Some(ref url) = job.repository {
+        if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("git@") {
+            return Ok(url.clone());
+        }
+    }
+
+    // For GitHub/GitLab/Bitbucket/Gitea
+    let owner = job.owner.as_deref().unwrap_or("");
+    let repo = job.repository.as_deref().unwrap_or("");
+    let source = job.source_type.as_str();
+
+    let url = match source {
+        "github" => format!("https://github.com/{owner}/{repo}.git"),
+        "gitlab" => format!("https://gitlab.com/{owner}/{repo}.git"),
+        "bitbucket" => format!("https://bitbucket.org/{owner}/{repo}.git"),
+        "gitea" => {
+            format!("https://gitea.example.com/{owner}/{repo}.git")
+        }
+        _ => {
+            return Err(JobError::Other(format!(
+                "cannot construct git URL for source type: {source}"
+            )));
+        }
+    };
+
+    Ok(url)
+}
+
+// ---------------------------------------------------------------------------
+// Docker image pull
+// ---------------------------------------------------------------------------
+
+/// Pull a pre-built Docker image from a registry.
+#[instrument(skip(docker, job), fields(image = %image_tag))]
+async fn deploy_docker_image(
+    docker: &DockerClient,
+    job: &DeployJob,
+    image_tag: &str,
+) -> JobResult<crate::build::BuildOutput> {
+    let actual_image = job.docker_image.as_deref().unwrap_or(image_tag);
+
+    info!(image = %actual_image, "pulling Docker image");
+
+    let mut stream = docker.pull_image(actual_image);
+    while let Some(result) = stream.next().await {
+        match result {
+            Ok(info) => {
+                if let Some(error_detail) = &info.error_detail {
+                    let message = error_detail.message.as_deref().unwrap_or("unknown error");
+                    return Err(JobError::BuildFailed(message.to_owned()));
+                }
+            }
+            Err(e) => return Err(JobError::Docker(e)),
+        }
+    }
+
+    info!(image = %actual_image, "Docker image pulled");
+
+    Ok(crate::build::BuildOutput {
+        image_tag: actual_image.to_owned(),
+        size_bytes: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Swarm service management
+// ---------------------------------------------------------------------------
+
+/// Create or update a Docker Swarm service with zero-downtime rolling update.
+#[instrument(skip(docker, env_vars, job), fields(service_name = %service_name))]
+async fn create_or_update_swarm_service(
+    docker: &DockerClient,
+    service_name: &str,
+    image_tag: &str,
+    env_vars: &HashMap<String, String>,
+    app_name: &str,
+    replicas: i32,
+    job: &DeployJob,
+) -> JobResult<()> {
+    // Build env vec
+    let env_list: Vec<String> = env_vars
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+
+    // Build labels for Oxploy management
+    let mut labels = HashMap::new();
+    labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
+    labels.insert("com.oxploy.app-name".to_owned(), app_name.to_owned());
+    labels.insert("com.oxploy.deployment-id".to_owned(), job.deployment_id.clone());
+
+    // Build update config for zero-downtime
+    let update_config = ServiceSpecUpdateConfig {
+        parallelism: Some(1),
+        delay: Some(0),
+        failure_action: Some(ServiceSpecUpdateConfigFailureActionEnum::PAUSE),
+        monitor: Some(5_000_000_000), // 5 seconds in nanoseconds
+        max_failure_ratio: Some(0.0),
+        order: Some(ServiceSpecUpdateConfigOrderEnum::START_FIRST),
+    };
+
+    let container_spec = TaskSpecContainerSpec {
+        image: Some(image_tag.to_owned()),
+        env: Some(env_list),
+        labels: Some(labels),
+        command: job
+            .command
+            .clone()
+            .map(|c| vec![c]),
+        args: job.args.clone().and_then(|a| serde_json::from_str(&a).ok()),
+        ..Default::default()
+    };
+
+    let task_spec = TaskSpec {
+        container_spec: Some(container_spec),
+        restart_policy: Some(TaskSpecRestartPolicy {
+            condition: Some(TaskSpecRestartPolicyConditionEnum::ANY),
+            ..Default::default()
+        }),
+        resources: Some(TaskSpecResources {
+            limits: Some(Limit {
+                ..Default::default()
+            }),
+            reservations: Some(ResourceObject {
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let spec = ServiceSpec {
+        name: Some(service_name.to_owned()),
+        mode: Some(ServiceSpecMode {
+            replicated: Some(ServiceSpecModeReplicated {
+                replicas: Some(replicas as i64),
+            }),
+            ..Default::default()
+        }),
+        task_template: Some(task_spec),
+        update_config: Some(update_config),
+        ..Default::default()
+    };
+
+    // Check if the service already exists
+    match docker.inspect_service(service_name).await {
+        Ok(existing) => {
+            // Service exists: update it with the new spec
+            let version = existing
+                .version
+                .and_then(|v| v.index)
+                .unwrap_or(0) as u64;
+            info!(
+                service = %service_name,
+                version,
+                "updating existing Swarm service"
+            );
+            docker.update_service(service_name, spec, version).await?;
+        }
+        Err(InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404,
+            ..
+        })) => {
+            // Service does not exist: create it
+            info!(service = %service_name, "creating new Swarm service");
+            docker.create_service(spec).await?;
+        }
+        Err(e) => return Err(JobError::Infra(e)),
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Traefik config generation
+// ---------------------------------------------------------------------------
+
+/// Generate Traefik dynamic configuration for the deployed application.
+///
+/// Writes a YAML file to `/etc/oxploy/traefik/dynamic/{appName}.yml`.
+/// The config includes a router (Host rule) and a service (load balancer to
+/// the Swarm service on the internal port).
+fn generate_traefik_config(
+    app_name: &str,
+    internal_port: Option<i32>,
+    _image_tag: &str,
+) {
+    let port = internal_port.unwrap_or(80);
+
+    let router_name = format!("oxploy-{app_name}-router");
+    let service_name = format!("oxploy-{app_name}-service");
+
+    let mut routers = HashMap::new();
+    let mut services = HashMap::new();
+
+    let service_url = format!("http://{app_name}:{port}");
+
+    routers.insert(
+        router_name,
+        TraefikRouter::new(host_rule(app_name), service_name.clone()),
+    );
+
+    services.insert(
+        service_name,
+        TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(
+            service_url,
+        )])),
+    );
+
+    let config =
+        TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, HashMap::new()));
+
+    let config_path =
+        std::path::PathBuf::from("/etc/oxploy/traefik/dynamic").join(format!("{app_name}.yml"));
+
+    // Ensure parent directory exists
+    if let Some(parent) = config_path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            warn!(
+                path = %parent.display(),
+                error = %e,
+                "could not create Traefik config directory"
+            );
+            return;
+        }
+    }
+
+    // Write atomically via tempfile
+    match oxploy_traefik::writer::write_config(&config_path, &config) {
+        Ok(()) => info!(path = %config_path.display(), "wrote Traefik dynamic config"),
+        Err(e) => warn!(
+            path = %config_path.display(),
+            error = %e,
+            "failed to write Traefik config"
+        ),
     }
 }
 
-async fn deploy_git(config: DeployConfig) -> JobResult<String> {
-    // TODO: Clone repo, build Docker image, push to local registry, create container
-    Ok(format!("deployed git app {}", config.app_id))
-}
+// ---------------------------------------------------------------------------
+// Compose deployment via Docker API
+// ---------------------------------------------------------------------------
 
-async fn deploy_docker(config: DeployConfig) -> JobResult<String> {
-    // TODO: Pull image, create container with env vars
-    Ok(format!("deployed docker app {}", config.app_id))
+/// Deploy a Docker Compose stack using the Docker CLI.
+///
+/// Writes the compose YAML to a temp file and invokes `docker stack deploy`
+/// or `docker-compose up` depending on the compose type.
+#[instrument(skip(compose_yaml), fields(app_name = %app_name))]
+async fn deploy_compose_stack(
+    _docker: &DockerClient,
+    app_name: &str,
+    compose_yaml: &str,
+    compose_type: &str,
+) -> JobResult<()> {
+    let compose_dir = std::env::temp_dir().join(format!("oxploy-compose-{app_name}"));
+    tokio::fs::create_dir_all(&compose_dir)
+        .await
+        .map_err(JobError::Io)?;
+
+    let compose_path = compose_dir.join("docker-compose.yml");
+    tokio::fs::write(&compose_path, compose_yaml)
+        .await
+        .map_err(JobError::Io)?;
+
+    match compose_type {
+        "stack" => {
+            info!(app_name = %app_name, "deploying as Docker Swarm stack");
+            let output = tokio::process::Command::new("docker")
+                .arg("stack")
+                .arg("deploy")
+                .arg("-c")
+                .arg(&compose_path)
+                .arg(app_name)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .await
+                .map_err(|e| JobError::Other(format!("docker stack deploy failed: {e}")))?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(JobError::DeployFailed(format!(
+                    "docker stack deploy failed: {stderr}"
+                )));
+            }
+        }
+        _ => {
+            info!(app_name = %app_name, "deploying as docker-compose");
+            let output = tokio::process::Command::new("docker")
+                .arg("compose")
+                .arg("-f")
+                .arg(&compose_path)
+                .arg("-p")
+                .arg(app_name)
+                .arg("up")
+                .arg("-d")
+                .arg("--remove-orphans")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .await
+                .map_err(|e| {
+                    JobError::Other(format!("docker compose up failed: {e}"))
+                })?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(JobError::DeployFailed(format!(
+                    "docker compose up failed: {stderr}"
+                )));
+            }
+        }
+    }
+
+    // Cleanup temp directory
+    let _ = tokio::fs::remove_dir_all(&compose_dir).await;
+
+    Ok(())
 }

@@ -38,8 +38,8 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
 pub async fn list_destinations(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<DestinationResponse>>, ApiError> {
-    // Stub: return empty list until query parameter support is added.
-    Ok(Json(vec![]))
+    let destinations = oxploy_infra::db::services::infra::find_all_destinations(&state.db).await?;
+    Ok(Json(destinations.into_iter().map(DestinationResponse::from).collect()))
 }
 
 /// Request body for creating a destination.

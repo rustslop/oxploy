@@ -9,6 +9,7 @@ use axum::http::{Request, StatusCode};
 use oxploy_api::routers;
 use oxploy_api::state::{AppConfig, AppState};
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::db::create_test_db_infra;
 
 /// Helper: extract body text from a response.
 async fn body_text(body: Body) -> String {
@@ -591,9 +592,10 @@ async fn test_list_schedules_empty() {
 
 #[tokio::test]
 async fn test_list_registries_empty() {
-    let state = make_state().await;
+    let db = create_test_db_infra().await;
+    let state = AppState::new(db, AppConfig::default());
     let (status, body) = get(state, "/registry").await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "response body: {body}");
     let registries: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
     assert!(registries.is_empty());
 }

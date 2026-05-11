@@ -1,5 +1,6 @@
 //! Application state shared across all handlers.
 
+use oxploy_infra::docker::DockerClient;
 use sea_orm::DatabaseConnection;
 use std::sync::Arc;
 
@@ -31,11 +32,29 @@ pub struct AppState {
     pub db: DatabaseConnection,
     /// Application configuration.
     pub config: Arc<AppConfig>,
+    /// Docker client connected to the local daemon.
+    pub docker: DockerClient,
 }
 
 impl AppState {
     /// Create a new application state.
-    pub fn new(db: DatabaseConnection, config: AppConfig) -> Self {
-        Self { db, config: Arc::new(config) }
+    pub fn new(db: DatabaseConnection, config: AppConfig, docker: DockerClient) -> Self {
+        Self {
+            db,
+            config: Arc::new(config),
+            docker,
+        }
+    }
+
+    /// Create an application state for tests.
+    ///
+    /// Connects to the Docker daemon using platform defaults. Panics if Docker
+    /// is not available (tests that require Docker should run inside a CI
+    /// environment with Docker-in-Docker or testcontainers).
+    pub fn new_test(db: DatabaseConnection) -> Self {
+        let config = AppConfig::default();
+        let docker = DockerClient::connect_defaults()
+            .expect("Test requires a running Docker daemon");
+        Self::new(db, config, docker)
     }
 }

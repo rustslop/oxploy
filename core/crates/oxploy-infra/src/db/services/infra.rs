@@ -1224,6 +1224,51 @@ pub async fn delete_postgres(
     postgres::Entity::delete_by_id(id).exec(db).await
 }
 
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn update_postgres_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<postgres::Model, DbErr> {
+    let existing = postgres::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("postgres {id} not found")))?;
+    let mut active: postgres::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn update_postgres_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<postgres::Model, DbErr> {
+    let existing = postgres::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("postgres {id} not found")))?;
+    let mut active: postgres::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn update_postgres_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<postgres::Model, DbErr> {
+    let existing = postgres::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("postgres {id} not found")))?;
+    let mut active: postgres::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
+}
+
 // ===========================================================================
 // MySQL
 // ===========================================================================
@@ -1299,6 +1344,51 @@ pub async fn delete_mysql(
     id: &str,
 ) -> Result<DeleteResult, DbErr> {
     mysql::Entity::delete_by_id(id).exec(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn update_mysql_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<mysql::Model, DbErr> {
+    let existing = mysql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mysql {id} not found")))?;
+    let mut active: mysql::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn update_mysql_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<mysql::Model, DbErr> {
+    let existing = mysql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mysql {id} not found")))?;
+    let mut active: mysql::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn update_mysql_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<mysql::Model, DbErr> {
+    let existing = mysql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mysql {id} not found")))?;
+    let mut active: mysql::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
 }
 
 // ===========================================================================
@@ -1378,6 +1468,51 @@ pub async fn delete_mariadb(
     mariadb::Entity::delete_by_id(id).exec(db).await
 }
 
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn update_mariadb_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<mariadb::Model, DbErr> {
+    let existing = mariadb::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mariadb {id} not found")))?;
+    let mut active: mariadb::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn update_mariadb_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<mariadb::Model, DbErr> {
+    let existing = mariadb::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mariadb {id} not found")))?;
+    let mut active: mariadb::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn update_mariadb_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<mariadb::Model, DbErr> {
+    let existing = mariadb::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mariadb {id} not found")))?;
+    let mut active: mariadb::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
+}
+
 // ===========================================================================
 // MongoDB
 // ===========================================================================
@@ -1452,6 +1587,51 @@ pub async fn delete_mongo(
     mongo::Entity::delete_by_id(id).exec(db).await
 }
 
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn update_mongo_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<mongo::Model, DbErr> {
+    let existing = mongo::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mongo {id} not found")))?;
+    let mut active: mongo::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn update_mongo_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<mongo::Model, DbErr> {
+    let existing = mongo::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mongo {id} not found")))?;
+    let mut active: mongo::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn update_mongo_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<mongo::Model, DbErr> {
+    let existing = mongo::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mongo {id} not found")))?;
+    let mut active: mongo::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
+}
+
 // ===========================================================================
 // Redis
 // ===========================================================================
@@ -1521,6 +1701,51 @@ pub async fn delete_redis(
     id: &str,
 ) -> Result<DeleteResult, DbErr> {
     redis::Entity::delete_by_id(id).exec(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn update_redis_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<redis::Model, DbErr> {
+    let existing = redis::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("redis {id} not found")))?;
+    let mut active: redis::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn update_redis_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<redis::Model, DbErr> {
+    let existing = redis::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("redis {id} not found")))?;
+    let mut active: redis::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn update_redis_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<redis::Model, DbErr> {
+    let existing = redis::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("redis {id} not found")))?;
+    let mut active: redis::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
 }
 
 // ===========================================================================
@@ -1597,6 +1822,51 @@ pub async fn delete_libsql(
     id: &str,
 ) -> Result<DeleteResult, DbErr> {
     libsql::Entity::delete_by_id(id).exec(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn update_libsql_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<libsql::Model, DbErr> {
+    let existing = libsql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("libsql {id} not found")))?;
+    let mut active: libsql::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn update_libsql_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<libsql::Model, DbErr> {
+    let existing = libsql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("libsql {id} not found")))?;
+    let mut active: libsql::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn update_libsql_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<libsql::Model, DbErr> {
+    let existing = libsql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("libsql {id} not found")))?;
+    let mut active: libsql::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
 }
 
 // ===========================================================================

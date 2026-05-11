@@ -37,7 +37,10 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let db = Database::connect(&args.database_url).await?;
     tracing::info!("Database connected");
 
-    let state = AppState::new(db, config);
+    let docker = oxploy_infra::docker::DockerClient::connect_defaults()?;
+    tracing::info!("Docker connected");
+
+    let state = AppState::new(db, config, docker);
     let app = oxploy_api::app(state).into_make_service();
 
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;

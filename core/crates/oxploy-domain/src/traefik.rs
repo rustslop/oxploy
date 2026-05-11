@@ -217,6 +217,14 @@ pub struct TraefikRouter {
     pub middlewares: Vec<String>,
 }
 
+impl TraefikRouter {
+    /// Create a new router with the given rule and service.
+    #[must_use]
+    pub fn new(rule: String, service: String) -> Self {
+        Self { entrypoints: Vec::new(), rule, service, tls: None, middlewares: Vec::new() }
+    }
+}
+
 /// TLS configuration for a Traefik router.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -241,6 +249,14 @@ pub struct TraefikService {
     pub load_balancer: TraefikLoadBalancer,
 }
 
+impl TraefikService {
+    /// Create a new service with the given load balancer.
+    #[must_use]
+    pub fn new(load_balancer: TraefikLoadBalancer) -> Self {
+        Self { load_balancer }
+    }
+}
+
 /// Load balancer configuration for a Traefik service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -252,12 +268,28 @@ pub struct TraefikLoadBalancer {
     pub health_check: Option<TraefikHealthCheck>,
 }
 
+impl TraefikLoadBalancer {
+    /// Create a new load balancer with the given servers.
+    #[must_use]
+    pub fn new(servers: Vec<TraefikServer>) -> Self {
+        Self { servers, health_check: None }
+    }
+}
+
 /// A single backend server in a Traefik load balancer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TraefikServer {
     /// The URL of the backend server.
     pub url: String,
+}
+
+impl TraefikServer {
+    /// Create a new server with the given URL.
+    #[must_use]
+    pub fn new(url: String) -> Self {
+        Self { url }
+    }
 }
 
 /// Health check configuration for a Traefik service.
@@ -342,6 +374,14 @@ pub struct TraefikDynamicConfig {
     pub http: TraefikHttpConfig,
 }
 
+impl TraefikDynamicConfig {
+    /// Create a new dynamic config with the given HTTP configuration.
+    #[must_use]
+    pub fn new(http: TraefikHttpConfig) -> Self {
+        Self { http }
+    }
+}
+
 /// HTTP section of Traefik dynamic configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -362,6 +402,16 @@ impl TraefikHttpConfig {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.routers.is_empty() && self.services.is_empty() && self.middlewares.is_empty()
+    }
+
+    /// Create a new HTTP config with the given routers, services, and middlewares.
+    #[must_use]
+    pub fn new(
+        routers: HashMap<String, TraefikRouter>,
+        services: HashMap<String, TraefikService>,
+        middlewares: HashMap<String, TraefikMiddleware>,
+    ) -> Self {
+        Self { routers, services, middlewares }
     }
 }
 

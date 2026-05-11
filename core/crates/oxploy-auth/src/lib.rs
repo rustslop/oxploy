@@ -1,2 +1,25 @@
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
+
+pub mod api_key;
+pub mod error;
+pub mod password;
+pub mod rbac;
+pub mod session;
+pub mod totp;
+
+// Re-export commonly used types at crate root
+pub use api_key::{
+    ApiKeyInfo, StoredApiKey, create_api_key, extract_prefix, generate_api_key, hash_api_key,
+    verify_api_key,
+};
+pub use error::AuthError;
+pub use password::{hash_password, verify_password};
+pub use rbac::{
+    AuthContext, MemberRole, require_admin, require_all_permissions, require_any_permission,
+    require_owner, require_permission,
+};
+pub use session::{
+    InMemorySessionStore, Session, SessionStore, generate_session_token, validate_session,
+};
+pub use totp::{generate_otpauth_url, generate_qr_code, generate_secret, verify_totp};

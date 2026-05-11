@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 oxploy-domain = { path = "../oxploy-domain" }
 sea-orm = { workspace = true }
+sea-orm-migration = { workspace = true }
 bollard = { workspace = true }
 git2 = { workspace = true }
 russh = { workspace = true }
@@ -21,6 +22,7 @@ serde_json = { workspace = true }
 bytes = { workspace = true }
 time = { workspace = true }
 reqwest = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true }

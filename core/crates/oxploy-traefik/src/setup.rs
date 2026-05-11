@@ -1,0 +1,450 @@
+//! Traefik directory initialization and default configuration.
+//!
+//! Creates the required directory layout for Traefik's file provider and
+//! writes the default dynamic and static configuration files.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tracing::{info, instrument, warn};
+
+use crate::error::TraefikError;
+use crate::reader::config_exists;
+use crate::writer::write_raw_config;
+
+// ---------------------------------------------------------------------------
+// Directory structure
+// ---------------------------------------------------------------------------
+
+/// Known sub-directories created under the Traefik base path.
+const DIR_NAMES: &[&str] = &["dynamic", "acme"];
+
+/// Standard Traefik port constants.
+pub mod ports {
+    /// Default HTTP port.
+    pub const HTTP: u16 = 80;
+    /// Default HTTPS port.
+    pub const HTTPS: u16 = 443;
+    /// Default HTTP/3 port (UDP).
+    pub const HTTP3: u16 = 443;
+}
+
+// ---------------------------------------------------------------------------
+// Static (main) Traefik config
+// ---------------------------------------------------------------------------
+
+/// Representation of the main `traefik.yml` static configuration.
+///
+/// This is a subset of the full static config focused on the fields that
+/// OXploy manages.  Serialize as YAML and mount into the Traefik container.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainTraefikConfig {
+    /// Global settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<MainGlobal>,
+    /// Provider configuration.
+    pub providers: MainProviders,
+    /// Entrypoint definitions.
+    pub entry_points: HashMap<String, MainEntryPoint>,
+    /// API / dashboard settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<MainApi>,
+    /// Certificate resolver definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificates_resolvers: Option<HashMap<String, MainCertResolver>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainGlobal {
+    #[serde(default = "default_false")]
+    pub send_anonymous_usage: bool,
+}
+
+fn default_false() -> bool {
+    false
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainProviders {
+    /// Docker provider settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<DockerProvider>,
+    /// Swarm mode provider settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<SwarmProvider>,
+    /// File provider settings.
+    pub file: FileProvider,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DockerProvider {
+    #[serde(default = "default_false")]
+    pub exposed_by_default: bool,
+    #[serde(default = "default_true")]
+    pub watch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_rule: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SwarmProvider {
+    #[serde(default = "default_false")]
+    pub exposed_by_default: bool,
+    #[serde(default = "default_true")]
+    pub watch: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FileProvider {
+    pub directory: String,
+    #[serde(default = "default_true")]
+    pub watch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainEntryPoint {
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http3: Option<MainHttp3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<MainHttp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainHttp3 {
+    pub advertised_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainHttp {
+    pub tls: MainTls,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainTls {
+    pub cert_resolver: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainApi {
+    #[serde(default = "default_true")]
+    pub insecure: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainCertResolver {
+    pub acme: MainAcme,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainAcme {
+    pub email: String,
+    pub storage: String,
+    pub http_challenge: MainHttpChallenge,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MainHttpChallenge {
+    pub entry_point: String,
+}
+
+// ---------------------------------------------------------------------------
+// Default config builders
+// ---------------------------------------------------------------------------
+
+/// Build the default production main Traefik config.
+///
+/// Modelled after dokploy's `getDefaultServerTraefikConfig`.
+#[must_use]
+pub fn default_main_config() -> MainTraefikConfig {
+    MainTraefikConfig {
+        global: Some(MainGlobal { send_anonymous_usage: false }),
+        providers: MainProviders {
+            docker: Some(DockerProvider {
+                exposed_by_default: false,
+                watch: true,
+                network: Some("oxploy-network".to_owned()),
+                default_rule: None,
+            }),
+            swarm: Some(SwarmProvider { exposed_by_default: false, watch: true }),
+            file: FileProvider { directory: "/etc/oxploy/traefik/dynamic".to_owned(), watch: true },
+        },
+        entry_points: {
+            let mut m = HashMap::new();
+            m.insert(
+                "web".to_owned(),
+                MainEntryPoint { address: format!(":{}", ports::HTTP), http3: None, http: None },
+            );
+            m.insert(
+                "websecure".to_owned(),
+                MainEntryPoint {
+                    address: format!(":{}", ports::HTTPS),
+                    http3: Some(MainHttp3 { advertised_port: ports::HTTP3 }),
+                    http: Some(MainHttp {
+                        tls: MainTls { cert_resolver: "letsencrypt".to_owned() },
+                    }),
+                },
+            );
+            m
+        },
+        api: Some(MainApi { insecure: true }),
+        certificates_resolvers: Some({
+            let mut m = HashMap::new();
+            m.insert(
+                "letsencrypt".to_owned(),
+                MainCertResolver {
+                    acme: MainAcme {
+                        email: "admin@oxploy.local".to_owned(),
+                        storage: "/etc/oxploy/traefik/dynamic/acme.json".to_owned(),
+                        http_challenge: MainHttpChallenge { entry_point: "web".to_owned() },
+                    },
+                },
+            );
+            m
+        }),
+    }
+}
+
+/// Build the default middlewares dynamic config.
+///
+/// Creates a `redirect-to-https` middleware for HTTP -> HTTPS redirects.
+#[must_use]
+pub fn default_middlewares_yaml() -> String {
+    let mut config: serde_yaml::Value = serde_yaml::from_str("{}").unwrap_or_default();
+    let http = config.as_mapping_mut().and_then(|m| {
+        m.entry("http".into())
+            .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()))
+            .as_mapping_mut()
+    });
+
+    if let Some(http) = http {
+        let middlewares = http
+            .entry("middlewares".into())
+            .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()))
+            .as_mapping_mut()
+            .map_or_else(|| unreachable!("just created a mapping"), |m| m);
+
+        let redirect = serde_yaml::to_value(serde_json::json!({
+            "redirectScheme": {
+                "scheme": "https",
+                "permanent": true,
+            }
+        }))
+        .unwrap_or_default();
+
+        middlewares.insert("redirect-to-https".into(), redirect);
+    }
+
+    serde_yaml::to_string(&config).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------
+
+/// Ensure that the Traefik directory layout and default config files exist.
+///
+/// This function is idempotent: it will skip creating files that already
+/// exist, but will always ensure directories are present.
+///
+/// # Directory layout
+///
+/// ```text
+/// base_path/
+///   traefik.yml          # main (static) Traefik config
+///   dynamic/             # file-provider directory
+///     middlewares.yml     # default redirect-to-https middleware
+///     acme.json           # Let's Encrypt state (created empty if missing)
+///   acme/                # additional ACME data directory
+/// ```
+#[instrument(fields(base_path = %base_path.display()))]
+pub async fn setup_traefik(base_path: &Path) -> Result<(), TraefikError> {
+    info!("setting up Traefik directories under {}", base_path.display());
+
+    // 1. Create directory structure.
+    let dirs: Vec<PathBuf> = DIR_NAMES.iter().map(|name| base_path.join(name)).collect();
+
+    for dir in &dirs {
+        tokio::fs::create_dir_all(dir).await?;
+        info!("created directory: {}", dir.display());
+    }
+
+    // 2. Write main traefik.yml if it does not exist.
+    let main_config_path = base_path.join("traefik.yml");
+    if !config_exists(&main_config_path) {
+        // Guard against a directory occupying the config path.
+        if main_config_path.is_dir() {
+            warn!("removing directory at {} (expected file)", main_config_path.display());
+            tokio::fs::remove_dir_all(&main_config_path).await?;
+        }
+        let main_config = default_main_config();
+        let yaml = serde_yaml::to_string(&main_config)?;
+        write_raw_config(&main_config_path, yaml.as_bytes())?;
+        info!("wrote main config: {}", main_config_path.display());
+    } else {
+        info!("main config already exists: {}", main_config_path.display());
+    }
+
+    // 3. Write default middlewares if they don't exist.
+    let dynamic_dir = base_path.join("dynamic");
+    let middlewares_path = dynamic_dir.join("middlewares.yml");
+    if !config_exists(&middlewares_path) {
+        let yaml = default_middlewares_yaml();
+        write_raw_config(&middlewares_path, yaml.as_bytes())?;
+        info!("wrote default middlewares: {}", middlewares_path.display());
+    } else {
+        info!("middlewares already exist: {}", middlewares_path.display());
+    }
+
+    // 4. Ensure acme.json exists with restrictive permissions.
+    let acme_path = dynamic_dir.join("acme.json");
+    if !config_exists(&acme_path) {
+        tokio::fs::write(&acme_path, "{}").await?;
+        // chmod 600: owner read/write only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o600);
+            tokio::fs::set_permissions(&acme_path, perms).await?;
+        }
+        info!("created acme.json: {}", acme_path.display());
+    } else {
+        info!("acme.json already exists: {}", acme_path.display());
+        // Ensure permissions are correct even if file already existed.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o600);
+            if let Err(e) = tokio::fs::set_permissions(&acme_path, perms).await {
+                warn!("could not set permissions on acme.json: {e}");
+            }
+        }
+    }
+
+    info!("Traefik setup complete");
+    Ok(())
+}
+
+/// Synchronous version of [`setup_traefik`].
+///
+/// Performs the same directory initialization and config writing, but uses
+/// blocking I/O.
+#[instrument(fields(base_path = %base_path.display()))]
+pub fn setup_traefik_sync(base_path: &Path) -> Result<(), TraefikError> {
+    info!("setting up Traefik directories under {}", base_path.display());
+
+    for name in DIR_NAMES {
+        let dir = base_path.join(name);
+        std::fs::create_dir_all(&dir)?;
+        info!("created directory: {}", dir.display());
+    }
+
+    let main_config_path = base_path.join("traefik.yml");
+    if !config_exists(&main_config_path) {
+        if main_config_path.is_dir() {
+            warn!("removing directory at {} (expected file)", main_config_path.display());
+            std::fs::remove_dir_all(&main_config_path)?;
+        }
+        let main_config = default_main_config();
+        let yaml = serde_yaml::to_string(&main_config)?;
+        write_raw_config(&main_config_path, yaml.as_bytes())?;
+        info!("wrote main config: {}", main_config_path.display());
+    }
+
+    let dynamic_dir = base_path.join("dynamic");
+    let middlewares_path = dynamic_dir.join("middlewares.yml");
+    if !config_exists(&middlewares_path) {
+        let yaml = default_middlewares_yaml();
+        write_raw_config(&middlewares_path, yaml.as_bytes())?;
+        info!("wrote default middlewares: {}", middlewares_path.display());
+    }
+
+    let acme_path = dynamic_dir.join("acme.json");
+    if !config_exists(&acme_path) {
+        std::fs::write(&acme_path, "{}")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&acme_path, perms)?;
+        }
+        info!("created acme.json: {}", acme_path.display());
+    }
+
+    info!("Traefik setup complete");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_main_config_serializes() {
+        let config = default_main_config();
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        assert!(yaml.contains("web"));
+        assert!(yaml.contains("websecure"));
+        assert!(yaml.contains("letsencrypt"));
+    }
+
+    #[test]
+    fn default_middlewares_contains_redirect() {
+        let yaml = default_middlewares_yaml();
+        assert!(yaml.contains("redirect-to-https"));
+        assert!(yaml.contains("redirectScheme"));
+    }
+
+    #[tokio::test]
+    async fn setup_creates_all_dirs_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_traefik(dir.path()).await.unwrap();
+
+        assert!(dir.path().join("traefik.yml").exists());
+        assert!(dir.path().join("dynamic").is_dir());
+        assert!(dir.path().join("dynamic/middlewares.yml").exists());
+        assert!(dir.path().join("dynamic/acme.json").exists());
+        assert!(dir.path().join("acme").is_dir());
+    }
+
+    #[tokio::test]
+    async fn setup_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_traefik(dir.path()).await.unwrap();
+        setup_traefik(dir.path()).await.unwrap();
+
+        assert!(dir.path().join("traefik.yml").exists());
+    }
+
+    #[test]
+    fn setup_sync_works() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_traefik_sync(dir.path()).unwrap();
+
+        assert!(dir.path().join("traefik.yml").exists());
+        assert!(dir.path().join("dynamic").is_dir());
+        assert!(dir.path().join("dynamic/middlewares.yml").exists());
+        assert!(dir.path().join("dynamic/acme.json").exists());
+    }
+}

@@ -9,12 +9,13 @@ license.workspace = true
 oxploy-domain = { path = "../oxploy-domain" }
 argon2 = { workspace = true }
 rand = { workspace = true }
-totp-rs = { workspace = true }
+totp-rs = { workspace = true, features = ["gen_secret", "otpauth"] }
 aes-gcm = { workspace = true }
 cookie = { workspace = true }
 ring = { workspace = true }
 qrcode = { workspace = true }
 base64 = { workspace = true }
+hex = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }

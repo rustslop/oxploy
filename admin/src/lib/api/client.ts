@@ -346,3 +346,47 @@ export const monitoringApi = {
 			"/monitoring/containers",
 		),
 };
+
+// ── Docker ──────────────────────────────────────────────────────────────
+
+export interface DockerContainer {
+	containerId: string;
+	name: string;
+	image: string;
+	status: string;
+	cpuPercent: number;
+	memoryUsageMb: number;
+	ports: string;
+	createdAt: string;
+}
+
+export interface DockerImage {
+	imageId: string;
+	repository: string;
+	tag: string;
+	size: string;
+	createdAt: string;
+}
+
+export interface DockerNetwork {
+	networkId: string;
+	name: string;
+	driver: string;
+	scope: string;
+	attachable: boolean;
+}
+
+export interface DockerVolume {
+	volumeId: string;
+	name: string;
+	driver: string;
+	mountpoint: string;
+	size: string;
+}
+
+export const dockerApi = {
+	containers: () => apiFetch<DockerContainer[]>("/docker/containers"),
+	images: () => apiFetch<DockerImage[]>("/docker/images"),
+	networks: () => apiFetch<DockerNetwork[]>("/docker/networks"),
+	volumes: () => apiFetch<DockerVolume[]>("/docker/volumes"),
+};

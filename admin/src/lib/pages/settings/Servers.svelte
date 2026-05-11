@@ -41,7 +41,7 @@
 		},
 	}));
 
-	const deleteMut = createMut(() => ({
+	const deleteMut = useMutation(() => ({
 		mutationFn: (id: string) => serversApi.delete(id),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["servers"] });

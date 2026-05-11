@@ -1,16 +1,224 @@
-//! Cleanup job logic for pruning old resources.
+//! Cleanup job logic for pruning old Docker resources.
+//!
+//! Maps to: dokploy/packages/server/src/services/cleanup.ts
+//!           dokploy/packages/server/src/utils/docker/utils.ts
+//!
+//! Performs:
+//! 1. Removal of old application images (based on label filtering)
+//! 2. Removal of stopped containers for a specific app
+//! 3. Pruning dangling (untagged) images
 
-use crate::{JobError, JobResult};
+use tracing::{debug, info, instrument, warn};
 
-/// Cleanup old deployment artifacts.
-pub async fn cleanup_old_deployments(app_id: &str, keep: usize) -> JobResult<usize> {
-    // TODO: List old images/containers for app, remove all but last N
-    let _ = (app_id, keep);
-    Ok(0)
+use bollard::models::ContainerSummaryStateEnum;
+use oxploy_infra::docker::DockerClient;
+
+use crate::job::{CleanupJob, CleanupResult};
+use crate::JobResult;
+
+// ---------------------------------------------------------------------------
+// Main cleanup entry point
+// ---------------------------------------------------------------------------
+
+/// Execute Docker resource cleanup for a server.
+///
+/// Removes old containers and images to free disk space.
+#[instrument(skip(docker), fields(server_id = %job.server_id))]
+pub async fn run_cleanup(
+    docker: &DockerClient,
+    job: CleanupJob,
+) -> JobResult<CleanupResult> {
+    info!(
+        prune_dangling = job.prune_dangling,
+        min_age_hours = job.min_age_hours,
+        "starting Docker cleanup"
+    );
+
+    let mut containers_removed = 0usize;
+    let mut images_removed = 0usize;
+    let mut bytes_freed: u64 = 0;
+
+    // 1. Remove stopped containers managed by Oxploy
+    let containers = docker.list_containers().await?;
+    for container in &containers {
+        if let Some(labels) = &container.labels {
+            if labels.contains_key("com.oxploy.managed") {
+                // Check if the container is stopped (not running)
+                if container.state != Some(ContainerSummaryStateEnum::RUNNING) {
+                    if let Some(id) = &container.id {
+                        match docker.remove_container(id, true).await {
+                            Ok(()) => {
+                                containers_removed += 1;
+                                info!(container_id = %id, "removed stopped container");
+                            }
+                            Err(e) => {
+                                warn!(container_id = %id, error = %e, "failed to remove container");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Remove old images managed by Oxploy (not currently in use)
+    let images = docker.list_images().await?;
+    for image in &images {
+        let labels = &image.labels;
+        if labels.contains_key("com.oxploy.managed") {
+            // Check if any container is using this image
+            let repo_tags = &image.repo_tags;
+            let image_in_use = containers.iter().any(|c| {
+                c.image.as_deref() == repo_tags.first().map(String::as_str)
+            });
+
+            if !image_in_use && !repo_tags.is_empty() {
+                let tag = repo_tags.first().map(String::as_str).unwrap_or("unknown");
+                match docker.remove_image(tag).await {
+                    Ok(_deleted) => {
+                        // bollard ImageDeleteResponseItem doesn't expose size
+                        images_removed += 1;
+                        debug!(image = %tag, "removed old image");
+                    }
+                    Err(e) => {
+                        warn!(image = %tag, error = %e, "failed to remove image");
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Prune dangling images if requested
+    if job.prune_dangling {
+        let pruned = prune_dangling_images(docker).await?;
+        images_removed += pruned.images;
+        // bollard doesn't report freed bytes, so we don't track them
+        bytes_freed += pruned.bytes;
+    }
+
+    info!(
+        containers_removed,
+        images_removed,
+        bytes_freed,
+        "Docker cleanup completed"
+    );
+
+    Ok(CleanupResult {
+        server_id: job.server_id,
+        images_removed,
+        containers_removed,
+        bytes_freed,
+    })
 }
 
-/// Cleanup unused Docker images.
-pub async fn cleanup_dangling_images() -> JobResult<usize> {
-    // TODO: docker image prune -f
-    Ok(0)
+// ---------------------------------------------------------------------------
+// Individual cleanup operations
+// ---------------------------------------------------------------------------
+
+/// Result of a dangling image prune operation.
+struct PruneResult {
+    /// Number of images removed.
+    images: usize,
+    /// Approximate bytes freed.
+    bytes: u64,
+}
+
+/// Prune dangling (untagged) images from the Docker daemon.
+///
+/// Equivalent to `docker image prune -f`.
+#[instrument(skip(docker))]
+async fn prune_dangling_images(docker: &DockerClient) -> JobResult<PruneResult> {
+    let mut removed = 0usize;
+
+    let images = docker.list_images().await?;
+
+    for image in &images {
+        let repo_tags: &Vec<String> = &image.repo_tags;
+        let repo_digests: &Vec<String> = &image.repo_digests;
+        let is_dangling = repo_tags.is_empty() && repo_digests.is_empty();
+
+        if is_dangling {
+            let id = &image.id;
+            match docker.remove_image(id).await {
+                Ok(_deleted) => {
+                    removed += 1;
+                }
+                Err(e) => {
+                    debug!(image_id = %id, error = %e, "failed to prune dangling image");
+                }
+            }
+        }
+    }
+
+    if removed > 0 {
+        info!(removed, "pruned dangling images");
+    }
+
+    Ok(PruneResult { images: removed, bytes: 0 })
+}
+
+/// Remove old deployment artifacts for a specific application.
+///
+/// Keeps the most recent `keep` images and containers, removes the rest.
+#[instrument(skip(docker), fields(app_name = %app_name))]
+pub async fn cleanup_old_deployments(
+    docker: &DockerClient,
+    app_name: &str,
+    keep: usize,
+) -> JobResult<usize> {
+    let mut removed = 0usize;
+
+    let containers = docker.list_containers().await?;
+
+    // Find stopped containers for this app
+    let mut app_containers: Vec<_> = containers
+        .iter()
+        .filter(|c| {
+            c.labels
+                .as_ref()
+                .map(|l| l.get("com.oxploy.app-name").map(|v| v == app_name).unwrap_or(false))
+                .unwrap_or(false)
+        })
+        .filter(|c| c.state != Some(ContainerSummaryStateEnum::RUNNING))
+        .collect();
+
+    // Sort by creation timestamp (oldest first) and remove all but last `keep`
+    app_containers.sort_by_key(|c| c.created);
+
+    let to_remove = if app_containers.len() > keep {
+        &app_containers[..app_containers.len() - keep]
+    } else {
+        &[]
+    };
+
+    for container in to_remove {
+        if let Some(id) = &container.id {
+            match docker.remove_container(id, true).await {
+                Ok(()) => {
+                    removed += 1;
+                    info!(container_id = %id, app_name = %app_name, "removed old container");
+                }
+                Err(e) => {
+                    warn!(container_id = %id, error = %e, "failed to remove old container");
+                }
+            }
+        }
+    }
+
+    info!(
+        app_name = %app_name,
+        removed,
+        "cleaned up old deployments"
+    );
+
+    Ok(removed)
+}
+
+/// Prune all dangling images from the Docker daemon.
+///
+/// Public wrapper for use by the scheduler.
+#[instrument(skip(docker))]
+pub async fn cleanup_dangling_images(docker: &DockerClient) -> JobResult<usize> {
+    let result = prune_dangling_images(docker).await?;
+    Ok(result.images)
 }

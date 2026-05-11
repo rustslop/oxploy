@@ -127,3 +127,14 @@ impl From<oxploy_auth::AuthError> for ApiError {
         ApiError::Internal(err.to_string())
     }
 }
+
+impl From<oxploy_infra::error::InfraError> for ApiError {
+    fn from(err: oxploy_infra::error::InfraError) -> Self {
+        match err {
+            oxploy_infra::error::InfraError::Docker(e) => {
+                ApiError::Upstream(format!("Docker error: {e}"))
+            }
+            e => ApiError::Internal(format!("Infrastructure error: {e}")),
+        }
+    }
+}

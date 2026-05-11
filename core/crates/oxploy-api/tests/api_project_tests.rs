@@ -7,7 +7,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use oxploy_api::routers;
-use oxploy_api::state::{AppConfig, AppState};
+use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::db::create_test_db_infra;
 
@@ -90,14 +90,14 @@ const AUTH_TOKEN: &str = "test-session-token-for-integration-tests";
 async fn make_state() -> AppState {
     let db = create_test_db_core().await;
     setup_auth(&db).await;
-    AppState::new(db, AppConfig::default())
+    AppState::new_test(db)
 }
 
 /// Create a test AppState with infra schema, admin user, and authenticated session.
 async fn make_state_infra() -> AppState {
     let db = create_test_db_infra().await;
     setup_auth(&db).await;
-    AppState::new(db, AppConfig::default())
+    AppState::new_test(db)
 }
 
 /// Insert an admin user and a session (token hash) directly into the DB.

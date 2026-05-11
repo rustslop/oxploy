@@ -267,6 +267,28 @@ impl DockerClient {
         self.docker.create_image(Some(options), None, None)
     }
 
+    /// Pull an image from a registry, consuming the entire stream.
+    ///
+    /// Blocks until the pull completes or an error occurs.
+    #[instrument(skip(self))]
+    pub async fn pull_image_blocking(&self, image: &str) -> Result<(), InfraError> {
+        use futures_util::StreamExt;
+        let mut stream = self.pull_image(image);
+        while let Some(result) = stream.next().await {
+            result.map_err(InfraError::Docker)?;
+        }
+        Ok(())
+    }
+
+    /// Start an existing stopped container.
+    #[instrument(skip(self))]
+    pub async fn start_container_by_name(&self, name: &str) -> Result<(), InfraError> {
+        self.docker
+            .start_container(name, None)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
     /// Build a Docker image from a build context directory.
     ///
     /// Creates a tar archive of `dockerfile_path`, then sends it to the Docker

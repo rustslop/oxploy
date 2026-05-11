@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for port resources.
@@ -32,6 +33,7 @@ impl From<oxploy_infra::db::entities::port::Model> for PortResponse {
 
 /// List all ports.
 pub async fn list_ports(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<PortResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_ports_by_application(&state.db, "")
@@ -51,6 +53,7 @@ pub struct CreatePortRequest {
 
 /// Create a new port.
 pub async fn create_port(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreatePortRequest>,
 ) -> Result<Json<PortResponse>, ApiError> {
@@ -79,6 +82,7 @@ pub async fn create_port(
 
 /// Get a port by ID.
 pub async fn get_port(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<PortResponse>, ApiError> {
@@ -90,6 +94,7 @@ pub async fn get_port(
 
 /// Delete a port by ID.
 pub async fn delete_port(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

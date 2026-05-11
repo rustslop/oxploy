@@ -4,6 +4,7 @@
 use axum::{extract::State, Json};
 use serde::Serialize;
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Swarm services response.
@@ -22,6 +23,7 @@ pub struct SwarmNodesResponse {
 
 /// List Docker Swarm services.
 pub async fn list_swarm_services(
+    _auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<SwarmServicesResponse>, ApiError> {
     // Stub: full service listing requires bollard swarm integration.
@@ -33,6 +35,7 @@ pub async fn list_swarm_services(
 
 /// List Docker Swarm nodes.
 pub async fn list_swarm_nodes(
+    _auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<SwarmNodesResponse>, ApiError> {
     // Stub: full node listing requires bollard swarm integration.
@@ -51,6 +54,7 @@ pub struct DeploySwarmRequest {
 
 /// Deploy a Docker Swarm service.
 pub async fn deploy_swarm_service(
+    _auth: AuthUser,
     State(_state): State<AppState>,
     Json(_body): Json<DeploySwarmRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

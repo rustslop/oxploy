@@ -5,6 +5,7 @@ use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for patch resources.
@@ -37,6 +38,7 @@ impl From<oxploy_infra::db::entities::patch::Model> for PatchResponse {
 
 /// List patches by application ID.
 pub async fn list_patches(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<PatchResponse>>, ApiError> {
     // Stub: return empty list until query parameter support is added.
@@ -56,6 +58,7 @@ pub struct CreatePatchRequest {
 
 /// Create a new patch.
 pub async fn create_patch(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreatePatchRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
@@ -83,6 +86,7 @@ pub async fn create_patch(
 
 /// Get a patch by ID.
 pub async fn get_patch(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<PatchResponse>, ApiError> {
@@ -94,6 +98,7 @@ pub async fn get_patch(
 
 /// Delete a patch by ID.
 pub async fn delete_patch(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -111,6 +116,7 @@ pub struct UpdatePatchRequest {
 
 /// Update a patch by ID.
 pub async fn update_patch(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdatePatchRequest>,

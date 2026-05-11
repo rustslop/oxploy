@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_infra::db::services::infra as svc;
 
@@ -35,6 +36,7 @@ impl From<oxploy_infra::db::entities::ai::Model> for AiResponse {
 
 /// List all AI provider configurations.
 pub async fn list_ai(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AiResponse>>, ApiError> {
     let ais = svc::find_all_ais(&state.db).await?;
@@ -54,6 +56,7 @@ pub struct CreateAiRequest {
 
 /// Create a new AI configuration.
 pub async fn create_ai(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateAiRequest>,
 ) -> Result<Json<AiResponse>, ApiError> {
@@ -72,6 +75,7 @@ pub async fn create_ai(
 
 /// Get an AI configuration by ID.
 pub async fn get_ai(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<AiResponse>, ApiError> {
@@ -93,6 +97,7 @@ pub struct UpdateAiRequest {
 
 /// Update an AI configuration by ID.
 pub async fn update_ai(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateAiRequest>,
@@ -112,6 +117,7 @@ pub async fn update_ai(
 
 /// Delete an AI configuration by ID.
 pub async fn delete_ai(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

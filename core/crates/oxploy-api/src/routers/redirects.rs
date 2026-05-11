@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for redirect resources.
@@ -34,6 +35,7 @@ impl From<oxploy_infra::db::entities::redirect::Model> for RedirectResponse {
 
 /// List all redirects.
 pub async fn list_redirects(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<RedirectResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_redirects_by_application(&state.db, "")
@@ -52,6 +54,7 @@ pub struct CreateRedirectRequest {
 
 /// Create a new redirect.
 pub async fn create_redirect(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateRedirectRequest>,
 ) -> Result<Json<RedirectResponse>, ApiError> {
@@ -68,6 +71,7 @@ pub async fn create_redirect(
 
 /// Get a redirect by ID.
 pub async fn get_redirect(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RedirectResponse>, ApiError> {
@@ -79,6 +83,7 @@ pub async fn get_redirect(
 
 /// Delete a redirect by ID.
 pub async fn delete_redirect(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

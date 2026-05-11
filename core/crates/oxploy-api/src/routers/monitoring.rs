@@ -5,6 +5,7 @@
 use axum::{extract::State, Json};
 use serde::Serialize;
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -29,6 +30,7 @@ pub struct ContainerStatsResponse {
 
 /// Get host system metrics.
 pub async fn host_stats(
+    _auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<HostStatsResponse>, ApiError> {
     let metrics = oxploy_monitoring::metrics::collect_host()

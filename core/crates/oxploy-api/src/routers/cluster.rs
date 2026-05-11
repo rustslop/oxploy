@@ -4,6 +4,7 @@
 use axum::{extract::State, Json};
 use serde::Serialize;
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Cluster status response.
@@ -15,6 +16,7 @@ pub struct ClusterStatusResponse {
 
 /// Get cluster status.
 pub async fn cluster_status(
+    _auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<ClusterStatusResponse>, ApiError> {
     // Stub: full cluster status requires bollard swarm integration.
@@ -33,6 +35,7 @@ pub struct JoinClusterRequest {
 
 /// Join a Docker Swarm cluster.
 pub async fn join_cluster(
+    _auth: AuthUser,
     State(_state): State<AppState>,
     Json(_body): Json<JoinClusterRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -42,6 +45,7 @@ pub async fn join_cluster(
 
 /// Leave the Docker Swarm cluster.
 pub async fn leave_cluster(
+    _auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Stub: full leave logic requires bollard swarm integration.

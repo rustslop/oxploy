@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for git provider resources.
@@ -34,6 +35,7 @@ impl From<oxploy_infra::db::entities::git_provider::Model> for GitProviderRespon
 
 /// List git providers by organization ID.
 pub async fn list_git_providers(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<GitProviderResponse>>, ApiError> {
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
@@ -51,6 +53,7 @@ pub struct CreateGitProviderRequest {
 
 /// Create a new git provider.
 pub async fn create_git_provider(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateGitProviderRequest>,
 ) -> Result<Json<GitProviderResponse>, ApiError> {
@@ -77,6 +80,7 @@ pub async fn create_git_provider(
 
 /// Get a git provider by ID.
 pub async fn get_git_provider(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<GitProviderResponse>, ApiError> {
@@ -88,6 +92,7 @@ pub async fn get_git_provider(
 
 /// Delete a git provider by ID.
 pub async fn delete_git_provider(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

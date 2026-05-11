@@ -5,6 +5,7 @@
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -39,6 +40,7 @@ pub struct ListRegistryQuery {
 }
 
 pub async fn list_registries(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListRegistryQuery>,
 ) -> Result<Json<Vec<RegistryResponse>>, ApiError> {
@@ -51,6 +53,7 @@ pub async fn list_registries(
 }
 
 pub async fn get_registry(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RegistryResponse>, ApiError> {
@@ -72,6 +75,7 @@ pub struct CreateRegistryRequest {
 }
 
 pub async fn create_registry(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateRegistryRequest>,
 ) -> Result<Json<RegistryResponse>, ApiError> {
@@ -93,6 +97,7 @@ pub async fn create_registry(
 }
 
 pub async fn delete_registry(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

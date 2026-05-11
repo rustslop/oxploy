@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for MongoDB resources.
@@ -40,6 +41,7 @@ impl From<oxploy_infra::db::entities::mongo::Model> for MongoResponse {
 
 /// List all MongoDB services.
 pub async fn list_mongo(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<MongoResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_all_mongo(&state.db).await?;
@@ -60,6 +62,7 @@ pub struct CreateMongoRequest {
 
 /// Create a new MongoDB service.
 pub async fn create_mongo(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateMongoRequest>,
 ) -> Result<Json<MongoResponse>, ApiError> {
@@ -79,6 +82,7 @@ pub async fn create_mongo(
 
 /// Get a MongoDB service by ID.
 pub async fn get_mongo(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<MongoResponse>, ApiError> {
@@ -90,6 +94,7 @@ pub async fn get_mongo(
 
 /// Delete a MongoDB service by ID.
 pub async fn delete_mongo(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -99,6 +104,7 @@ pub async fn delete_mongo(
 
 /// Deploy a MongoDB service.
 pub async fn deploy_mongo(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -106,6 +112,7 @@ pub async fn deploy_mongo(
 
 /// Stop a MongoDB service.
 pub async fn stop_mongo(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -113,6 +120,7 @@ pub async fn stop_mongo(
 
 /// Start a MongoDB service.
 pub async fn start_mongo(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -120,6 +128,7 @@ pub async fn start_mongo(
 
 /// Save environment variables for a MongoDB service.
 pub async fn save_environment_mongo(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -127,6 +136,7 @@ pub async fn save_environment_mongo(
 
 /// Save connection details for a MongoDB service.
 pub async fn save_connection_mongo(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -134,6 +144,7 @@ pub async fn save_connection_mongo(
 
 /// Change status of a MongoDB service.
 pub async fn change_status_mongo(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -141,6 +152,7 @@ pub async fn change_status_mongo(
 
 /// Get stats for a MongoDB service.
 pub async fn stats_mongo(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))

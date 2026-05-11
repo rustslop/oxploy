@@ -5,6 +5,7 @@
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -36,6 +37,7 @@ pub struct ListCertificatesQuery {
 }
 
 pub async fn list_certificates(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListCertificatesQuery>,
 ) -> Result<Json<Vec<CertificateResponse>>, ApiError> {
@@ -48,6 +50,7 @@ pub async fn list_certificates(
 }
 
 pub async fn get_certificate(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<CertificateResponse>, ApiError> {
@@ -58,6 +61,7 @@ pub async fn get_certificate(
 }
 
 pub async fn delete_certificate(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

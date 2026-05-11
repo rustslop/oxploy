@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for rollback resources.
@@ -30,6 +31,7 @@ impl From<oxploy_infra::db::entities::rollback::Model> for RollbackResponse {
 
 /// List rollbacks by deployment ID.
 pub async fn list_rollbacks(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<RollbackResponse>>, ApiError> {
     let rollbacks = oxploy_infra::db::services::infra::find_all_rollbacks(&state.db).await?;
@@ -46,6 +48,7 @@ pub struct CreateRollbackRequest {
 
 /// Create a new rollback.
 pub async fn create_rollback(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateRollbackRequest>,
 ) -> Result<Json<RollbackResponse>, ApiError> {
@@ -63,6 +66,7 @@ pub async fn create_rollback(
 
 /// Get a rollback by ID.
 pub async fn get_rollback(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RollbackResponse>, ApiError> {
@@ -74,6 +78,7 @@ pub async fn get_rollback(
 
 /// Delete a rollback by ID.
 pub async fn delete_rollback(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -83,6 +88,7 @@ pub async fn delete_rollback(
 
 /// Restore a rollback by ID.
 pub async fn restore_rollback(
+    _auth: AuthUser,
     State(_state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

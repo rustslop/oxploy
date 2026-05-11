@@ -5,6 +5,7 @@
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -36,6 +37,7 @@ pub struct ListSshKeysQuery {
 }
 
 pub async fn list_ssh_keys(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListSshKeysQuery>,
 ) -> Result<Json<Vec<SshKeyResponse>>, ApiError> {
@@ -48,6 +50,7 @@ pub async fn list_ssh_keys(
 }
 
 pub async fn get_ssh_key(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<SshKeyResponse>, ApiError> {
@@ -58,6 +61,7 @@ pub async fn get_ssh_key(
 }
 
 pub async fn delete_ssh_key(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

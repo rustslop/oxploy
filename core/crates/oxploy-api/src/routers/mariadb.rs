@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for MariaDB resources.
@@ -42,6 +43,7 @@ impl From<oxploy_infra::db::entities::mariadb::Model> for MariadbResponse {
 
 /// List all MariaDB services.
 pub async fn list_mariadb(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<MariadbResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_all_mariadb(&state.db).await?;
@@ -64,6 +66,7 @@ pub struct CreateMariadbRequest {
 
 /// Create a new MariaDB service.
 pub async fn create_mariadb(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateMariadbRequest>,
 ) -> Result<Json<MariadbResponse>, ApiError> {
@@ -85,6 +88,7 @@ pub async fn create_mariadb(
 
 /// Get a MariaDB service by ID.
 pub async fn get_mariadb(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<MariadbResponse>, ApiError> {
@@ -96,6 +100,7 @@ pub async fn get_mariadb(
 
 /// Delete a MariaDB service by ID.
 pub async fn delete_mariadb(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -105,6 +110,7 @@ pub async fn delete_mariadb(
 
 /// Deploy a MariaDB service.
 pub async fn deploy_mariadb(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -112,6 +118,7 @@ pub async fn deploy_mariadb(
 
 /// Stop a MariaDB service.
 pub async fn stop_mariadb(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -119,6 +126,7 @@ pub async fn stop_mariadb(
 
 /// Start a MariaDB service.
 pub async fn start_mariadb(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -126,6 +134,7 @@ pub async fn start_mariadb(
 
 /// Save environment variables for a MariaDB service.
 pub async fn save_environment_mariadb(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -133,6 +142,7 @@ pub async fn save_environment_mariadb(
 
 /// Save connection details for a MariaDB service.
 pub async fn save_connection_mariadb(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -140,6 +150,7 @@ pub async fn save_connection_mariadb(
 
 /// Change status of a MariaDB service.
 pub async fn change_status_mariadb(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -147,6 +158,7 @@ pub async fn change_status_mariadb(
 
 /// Get stats for a MariaDB service.
 pub async fn stats_mariadb(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))

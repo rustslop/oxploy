@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for security resources.
@@ -28,6 +29,7 @@ impl From<oxploy_infra::db::entities::security::Model> for SecurityResponse {
 
 /// List all security entries.
 pub async fn list_security(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<SecurityResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_securities_by_application(&state.db, "")
@@ -45,6 +47,7 @@ pub struct CreateSecurityRequest {
 
 /// Create a new security entry.
 pub async fn create_security(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateSecurityRequest>,
 ) -> Result<Json<SecurityResponse>, ApiError> {
@@ -60,6 +63,7 @@ pub async fn create_security(
 
 /// Get a security entry by ID.
 pub async fn get_security(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<SecurityResponse>, ApiError> {
@@ -71,6 +75,7 @@ pub async fn get_security(
 
 /// Delete a security entry by ID.
 pub async fn delete_security(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

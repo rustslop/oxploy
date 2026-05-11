@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for LibSQL resources.
@@ -38,6 +39,7 @@ impl From<oxploy_infra::db::entities::libsql::Model> for LibsqlResponse {
 
 /// List all LibSQL services.
 pub async fn list_libsql(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<LibsqlResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_all_libsql(&state.db).await?;
@@ -57,6 +59,7 @@ pub struct CreateLibsqlRequest {
 
 /// Create a new LibSQL service.
 pub async fn create_libsql(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateLibsqlRequest>,
 ) -> Result<Json<LibsqlResponse>, ApiError> {
@@ -78,6 +81,7 @@ pub async fn create_libsql(
 
 /// Get a LibSQL service by ID.
 pub async fn get_libsql(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<LibsqlResponse>, ApiError> {
@@ -89,6 +93,7 @@ pub async fn get_libsql(
 
 /// Delete a LibSQL service by ID.
 pub async fn delete_libsql(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -98,6 +103,7 @@ pub async fn delete_libsql(
 
 /// Deploy a LibSQL service.
 pub async fn deploy_libsql(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -105,6 +111,7 @@ pub async fn deploy_libsql(
 
 /// Stop a LibSQL service.
 pub async fn stop_libsql(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -112,6 +119,7 @@ pub async fn stop_libsql(
 
 /// Start a LibSQL service.
 pub async fn start_libsql(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -119,6 +127,7 @@ pub async fn start_libsql(
 
 /// Save environment variables for a LibSQL service.
 pub async fn save_environment_libsql(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -126,6 +135,7 @@ pub async fn save_environment_libsql(
 
 /// Save connection details for a LibSQL service.
 pub async fn save_connection_libsql(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -133,6 +143,7 @@ pub async fn save_connection_libsql(
 
 /// Change status of a LibSQL service.
 pub async fn change_status_libsql(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -140,6 +151,7 @@ pub async fn change_status_libsql(
 
 /// Get stats for a LibSQL service.
 pub async fn stats_libsql(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))

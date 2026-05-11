@@ -5,6 +5,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -52,6 +53,7 @@ pub struct ListDeploymentsQuery {
 
 /// List deployments (returns all; client-side filtering).
 pub async fn list_deployments(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
     let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
@@ -60,6 +62,7 @@ pub async fn list_deployments(
 
 /// Get a deployment by ID.
 pub async fn get_deployment(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<DeploymentResponse>, ApiError> {

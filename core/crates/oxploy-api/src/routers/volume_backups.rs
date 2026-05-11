@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for volume backup resources.
@@ -44,6 +45,7 @@ impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResp
 
 /// List all volume backups.
 pub async fn list_volume_backups(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<VolumeBackupResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_volume_backups_by_application(&state.db, "")
@@ -67,6 +69,7 @@ pub struct CreateVolumeBackupRequest {
 
 /// Create a new volume backup.
 pub async fn create_volume_backup(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateVolumeBackupRequest>,
 ) -> Result<Json<VolumeBackupResponse>, ApiError> {
@@ -101,6 +104,7 @@ pub async fn create_volume_backup(
 
 /// Get a volume backup by ID.
 pub async fn get_volume_backup(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<VolumeBackupResponse>, ApiError> {
@@ -112,6 +116,7 @@ pub async fn get_volume_backup(
 
 /// Delete a volume backup by ID.
 pub async fn delete_volume_backup(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

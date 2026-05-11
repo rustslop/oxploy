@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { createQuery } from "@tanstack/svelte-query";
-	import { Cpu, MemoryStick, HardDrive, Clock } from "lucide-svelte";
+	import { Cpu, MemoryStick, HardDrive, Clock, Box, AlertCircle } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
+	import { Skeleton } from "$lib/components/ui/skeleton";
 	import { monitoringApi } from "$lib/api/client";
 
 	const REFRESH_INTERVAL = 10_000;
@@ -10,6 +11,12 @@
 	const stats = createQuery(() => ({
 		queryKey: ["monitoring", "host"],
 		queryFn: () => monitoringApi.hostStats(),
+		refetchInterval: REFRESH_INTERVAL,
+	}));
+
+	const containers = createQuery(() => ({
+		queryKey: ["monitoring", "containers"],
+		queryFn: () => monitoringApi.containerStats(),
 		refetchInterval: REFRESH_INTERVAL,
 	}));
 
@@ -133,6 +140,50 @@
 					<Button variant="outline" onclick={() => stats.refetch()}>
 						Retry
 					</Button>
+				</div>
+			{/if}
+
+			<!-- Container stats -->
+			{#if containers.isLoading}
+				<div class="rounded-xl border">
+					<div class="flex items-center gap-2 px-5 py-4 border-b">
+						<Box class="size-4 text-muted-foreground" />
+						<span class="text-sm font-semibold">Container Stats</span>
+					</div>
+					{#each Array(4) as _}
+						<div class="flex items-center gap-4 px-5 py-3 border-b last:border-b-0">
+							<Skeleton class="h-4 w-32 rounded" />
+							<Skeleton class="h-4 w-12 rounded" />
+							<Skeleton class="h-4 w-16 rounded" />
+						</div>
+					{/each}
+				</div>
+			{:else if containers.data && containers.data.length > 0}
+				<div class="rounded-xl border">
+					<div class="flex items-center gap-2 px-5 py-4 border-b">
+						<Box class="size-4 text-muted-foreground" />
+						<span class="text-sm font-semibold">Container Stats</span>
+					</div>
+					<div class="overflow-x-auto">
+						<table class="w-full text-sm">
+							<thead>
+								<tr class="border-b bg-muted/30">
+									<th class="text-left font-medium px-5 py-3 text-muted-foreground">Container</th>
+									<th class="text-right font-medium px-5 py-3 text-muted-foreground">CPU %</th>
+									<th class="text-right font-medium px-5 py-3 text-muted-foreground">Memory</th>
+								</tr>
+							</thead>
+							<tbody class="divide-y">
+								{#each containers.data as c (c.containerId)}
+									<tr class="hover:bg-muted/40 transition-colors">
+										<td class="px-5 py-3 font-medium">{c.name}</td>
+										<td class="px-5 py-3 text-right tabular-nums">{c.cpuPercent.toFixed(2)}%</td>
+										<td class="px-5 py-3 text-right tabular-nums">{formatMemory(c.memoryUsageMb)}</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
 				</div>
 			{/if}
 

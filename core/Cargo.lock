@@ -3486,11 +3486,13 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "futures",
  "garde",
  "oxploy-auth",
  "oxploy-domain",
  "oxploy-infra",
  "oxploy-jobs",
+ "sea-orm",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -3531,6 +3533,7 @@ name = "oxploy-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "figment",
  "oxploy-api",
@@ -3539,6 +3542,7 @@ dependencies = [
  "oxploy-infra",
  "oxploy-jobs",
  "oxploy-monitoring",
+ "sea-orm",
  "serde",
  "tokio",
  "tracing",
@@ -3595,6 +3599,7 @@ name = "oxploy-jobs"
 version = "0.1.0"
 dependencies = [
  "apalis",
+ "bollard",
  "bytes",
  "insta",
  "oxploy-domain",
@@ -3604,6 +3609,7 @@ dependencies = [
  "oxploy-templates",
  "oxploy-traefik",
  "rstest",
+ "sea-orm",
  "serde",
  "thiserror 2.0.18",
  "time",
@@ -3616,9 +3622,11 @@ name = "oxploy-monitoring"
 version = "0.1.0"
 dependencies = [
  "bollard",
+ "chrono",
  "oxploy-domain",
  "oxploy-infra",
  "oxploy-notifications",
+ "sea-orm",
  "serde",
  "serde_json",
  "sysinfo",
@@ -3687,14 +3695,18 @@ dependencies = [
 name = "oxploy-test-support"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "http",
  "oxploy-api",
  "oxploy-infra",
  "sea-orm",
  "serde",
+ "serde_json",
  "tempfile",
  "testcontainers",
  "testcontainers-modules",
  "tokio",
+ "tower",
  "wiremock",
 ]
 

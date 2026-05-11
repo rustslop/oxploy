@@ -10,7 +10,7 @@ oxploy-domain = { path = "../oxploy-domain" }
 oxploy-auth = { path = "../oxploy-auth" }
 oxploy-infra = { path = "../oxploy-infra" }
 oxploy-jobs = { path = "../oxploy-jobs" }
-axum = { workspace = true }
+axum = { workspace = true, features = ["ws"] }
 tower = { workspace = true }
 tower-http = { workspace = true }
 utoipa = { workspace = true }
@@ -25,6 +25,8 @@ time = { workspace = true }
 bytes = { workspace = true }
 tower_governor = { workspace = true }
 ulid = { workspace = true }
+sea-orm = { workspace = true }
+futures = { workspace = true }
 
 [dev-dependencies]
 

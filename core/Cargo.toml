@@ -40,12 +40,14 @@ print_stderr = "deny"
 [workspace.dependencies]
 # Async runtime
 tokio = { version = "1", features = ["full"] }
+futures = "0.3"
 
 # Web framework
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 tower = { version = "0.5.3", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "limit"] }
 hyper = { version = "1", features = ["full"] }
+http = "1"
 
 # ORM & Database
 sea-orm = { version = "1", features = ["runtime-tokio-rustls", "sqlx-postgres", "macros", "with-time", "with-uuid"] }
@@ -94,6 +96,7 @@ ulid = { version = "1", features = ["serde"] }
 
 # Time
 time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
+chrono = { version = "0.4", features = ["serde"] }
 
 # HTTP client
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

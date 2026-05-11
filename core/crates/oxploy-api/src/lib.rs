@@ -1,4 +1,17 @@
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
-//! HTTP API layer with Axum routers and WebSocket handlers.
+pub mod error;
+pub mod extractors;
+pub mod routers;
+pub mod state;
+pub mod ws;
+
+/// Build the complete Axum application router.
+pub fn app(state: state::AppState) -> axum::Router {
+    let api = routers::build_api_v1(state.clone());
+    axum::Router::new()
+        .merge(routers::health::router())
+        .nest("/api/v1", api)
+        .with_state(state)
+}

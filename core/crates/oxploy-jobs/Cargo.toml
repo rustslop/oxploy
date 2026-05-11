@@ -19,6 +19,8 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 bytes = { workspace = true }
 time = { workspace = true }
+bollard = { workspace = true }
+sea-orm = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true }

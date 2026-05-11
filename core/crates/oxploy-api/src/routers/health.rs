@@ -1,5 +1,7 @@
 //! Health check endpoints.
 
+#![allow(missing_docs, clippy::missing_errors_doc)]
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;

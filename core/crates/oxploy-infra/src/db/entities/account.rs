@@ -1,5 +1,7 @@
 //! Maps to: dokploy/packages/server/src/db/schema/account.ts
 
+#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+
 use sea_orm::entity::prelude::*;
 
 /// Account model (stores auth provider credentials and password).

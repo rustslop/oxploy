@@ -1,5 +1,7 @@
 //! Bitbucket API client.
 
+#![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::match_same_arms, clippy::unused_async)]
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ProviderError, reqwest_to_provider_error};

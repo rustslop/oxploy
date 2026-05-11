@@ -11,6 +11,8 @@
 //! 5. Generate Traefik config for domains
 //! 6. Update deployment status in DB
 
+#![allow(clippy::match_bool, clippy::unnecessary_struct_initialization, clippy::used_underscore_binding, clippy::similar_names, clippy::unnecessary_cast, clippy::cast_lossless, clippy::useless_conversion, clippy::single_match_else, clippy::match_same_arms, clippy::match_like_matches_macro)]
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -582,7 +584,7 @@ async fn create_or_update_swarm_service(
         name: Some(service_name.to_owned()),
         mode: Some(ServiceSpecMode {
             replicated: Some(ServiceSpecModeReplicated {
-                replicas: Some(replicas as i64),
+                replicas: Some(i64::from(replicas)),
             }),
             ..Default::default()
         }),

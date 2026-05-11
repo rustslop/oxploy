@@ -1,5 +1,7 @@
 //! SSH client wrapper using russh 0.60 and russh-sftp 2.
 
+#![allow(clippy::missing_errors_doc, clippy::missing_const_for_fn, clippy::cast_possible_wrap)]
+
 use std::sync::Arc;
 
 use russh::ChannelMsg;

@@ -1,5 +1,7 @@
 //! SeaORM entity definitions for all database tables.
 
+#![allow(missing_docs, clippy::derive_partial_eq_without_eq, clippy::doc_markdown)]
+
 pub mod enums;
 
 pub mod account;

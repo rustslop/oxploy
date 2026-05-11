@@ -1,5 +1,7 @@
 //! Maps to: dokploy/packages/server/src/db/schema/account.ts (twoFactor table)
 
+#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+
 use sea_orm::entity::prelude::*;
 
 /// Two-factor authentication model.

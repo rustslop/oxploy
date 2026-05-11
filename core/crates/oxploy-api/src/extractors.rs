@@ -4,6 +4,8 @@
 //! 1. Session cookie (`__Host-oxploy_session`) — for browser clients
 //! 2. API key via `Sec-WebSocket-Protocol: bearer.{key}` or `Authorization: Bearer {key}` — for API clients
 
+#![allow(clippy::use_self)]
+
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, COOKIE, SEC_WEBSOCKET_PROTOCOL};
 use axum::http::request::Parts;

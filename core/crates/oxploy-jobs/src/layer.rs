@@ -7,6 +7,8 @@
 //! (another deployment is in progress for the same server), the job is
 //! re-enqueued rather than rejected.
 
+#![allow(clippy::option_if_let_else)]
+
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use tracing::{debug, info, instrument};
 

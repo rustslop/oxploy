@@ -3,6 +3,8 @@
 //!
 //! Each function wraps a SeaORM active-model operation with tracing spans.
 
+#![allow(clippy::missing_errors_doc, missing_docs, clippy::doc_markdown, clippy::too_many_arguments, clippy::wildcard_imports)]
+
 use sea_orm::*;
 use tracing::instrument;
 

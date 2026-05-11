@@ -9,7 +9,7 @@ pub mod ws;
 
 /// Build the complete Axum application router.
 pub fn app(state: state::AppState) -> axum::Router {
-    let api = routers::build_api_v1(state.clone());
+    let api = routers::build_api_v1(&state);
     let ws = routers::build_ws_router(state.clone());
     axum::Router::new()
         .merge(routers::health::router())

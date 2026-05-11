@@ -1,5 +1,7 @@
 //! Job scheduler using tokio intervals.
 
+#![allow(clippy::unused_async)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;

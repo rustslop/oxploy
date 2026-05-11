@@ -4,6 +4,8 @@
 //! atomically renamed into place.  This guarantees that concurrent readers
 //! never see a partially-written config.
 
+#![allow(clippy::missing_errors_doc)]
+
 use std::path::Path;
 
 use tracing::{debug, instrument};
@@ -92,6 +94,7 @@ pub fn delete_config(path: &Path) -> Result<(), TraefikError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use std::fs;

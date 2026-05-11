@@ -3,6 +3,8 @@
 //! Volume suffixing: renames root keys and updates service references.
 //! Bind mounts (`./`, `/`, `$`) are preserved.
 
+#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
+
 use crate::compose::randomize::add_suffix;
 use crate::compose::ComposeSpecification;
 use std::collections::HashMap;
@@ -131,6 +133,7 @@ fn suffix_volume_ref(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;

@@ -1,5 +1,7 @@
 //! Environment management endpoints.
 
+#![allow(missing_docs, clippy::missing_errors_doc)]
+
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;

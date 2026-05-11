@@ -1,5 +1,7 @@
 //! Authentication endpoints: login, logout, 2FA enrollment/verification.
 
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::format_collect)]
+
 use axum::extract::State;
 use axum::http::header::SET_COOKIE;
 use axum::http::HeaderMap;

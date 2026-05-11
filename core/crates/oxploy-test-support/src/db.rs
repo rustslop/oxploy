@@ -1,4 +1,5 @@
 //! Test database utilities.
+#![allow(clippy::expect_used, clippy::useless_conversion, clippy::too_many_lines)]
 //!
 //! Provides helpers for creating in-memory SQLite databases with the schema
 //! needed for service-layer unit tests. The production migrations are PostgreSQL-

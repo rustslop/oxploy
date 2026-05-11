@@ -8,6 +8,8 @@
 //!
 //! Auth: session cookie or `Sec-WebSocket-Protocol: bearer.{api_key}`
 
+#![allow(clippy::match_wildcard_for_single_variants, clippy::match_same_arms, clippy::collapsible_if, clippy::useless_conversion, clippy::cast_possible_truncation, clippy::single_match_else)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -1,5 +1,7 @@
 //! API router modules.
 
+#![allow(clippy::needless_pass_by_value)]
+
 pub mod application;
 pub mod auth;
 pub mod backup;
@@ -27,7 +29,7 @@ use crate::state::AppState;
 use crate::ws;
 
 /// Build the `/api/v1` router with all resource groups.
-pub fn build_api_v1(state: AppState) -> Router<AppState> {
+pub fn build_api_v1(state: &AppState) -> Router<AppState> {
     Router::new()
         // Auth
         .route("/auth/login", post(auth::login))

@@ -2,6 +2,8 @@
 //!
 //! Secret suffixing: renames root keys and updates service references.
 
+#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
+
 use crate::compose::randomize::add_suffix;
 use crate::compose::ComposeSpecification;
 use std::collections::HashMap;
@@ -112,6 +114,7 @@ fn rename_secret(name: &str, rename_map: &HashMap<String, String>, suffix: &str)
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;

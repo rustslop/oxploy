@@ -466,6 +466,7 @@ pub fn router_name(domain_type: DomainType, app_name: &str, idx: usize) -> Strin
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

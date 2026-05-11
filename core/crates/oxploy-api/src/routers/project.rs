@@ -1,5 +1,7 @@
 //! Project management endpoints.
 
+#![allow(missing_docs, clippy::missing_errors_doc)]
+
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;

@@ -2,6 +2,8 @@
 //!
 //! Adds dokploy-network or app-name networks for isolated deployments.
 
+#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
+
 use crate::compose::{ComposeSpecification, NetworkDefinition, DOKPLOY_NETWORK};
 
 /// Add the dokploy-network to all services and root networks.
@@ -89,6 +91,7 @@ fn add_network_to_service(svc: &mut crate::compose::ServiceDefinition, network_n
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;

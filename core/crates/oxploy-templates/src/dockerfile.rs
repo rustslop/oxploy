@@ -1,5 +1,7 @@
 //! Dockerfile template generation.
 
+#![allow(clippy::needless_raw_string_hashes)]
+
 /// Generate a Dockerfile for a Node.js application.
 pub fn node_dockerfile(node_version: &str, build_cmd: &str, start_cmd: &str, port: u16) -> String {
     format!(

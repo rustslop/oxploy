@@ -1,5 +1,7 @@
 //! User management endpoints.
 
+#![allow(missing_docs, clippy::missing_errors_doc)]
+
 use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};

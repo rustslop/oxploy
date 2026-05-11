@@ -5,6 +5,8 @@
 //!          dokploy/packages/server/src/db/schema/session.ts (session table),
 //!          dokploy/packages/server/src/db/schema/sso.ts (sso_provider table).
 
+#![allow(clippy::doc_markdown, clippy::too_many_lines, clippy::wildcard_imports)]
+
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::*;
 

@@ -4167,6 +4167,8 @@ dependencies = [
  "oxploy-domain",
  "oxploy-infra",
  "oxploy-jobs",
+ "oxploy-monitoring",
+ "oxploy-test-support",
  "rand 0.9.4",
  "ring",
  "sea-orm",

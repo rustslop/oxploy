@@ -1,4 +1,6 @@
 //! Backup management endpoints.
+
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;

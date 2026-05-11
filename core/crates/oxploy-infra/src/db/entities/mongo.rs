@@ -1,5 +1,7 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Mongo.ts
 
+#![allow(missing_docs, clippy::derive_partial_eq_without_eq, clippy::doc_markdown)]
+
 use sea_orm::entity::prelude::*;
 
 use super::enums::ApplicationStatus;

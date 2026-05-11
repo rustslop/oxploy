@@ -86,6 +86,7 @@ pub fn parse_key(hex_key: &str) -> Result<Vec<u8>, AuthError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

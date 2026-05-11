@@ -1,5 +1,7 @@
 //! Docker Compose template generation.
 
+#![allow(clippy::uninlined_format_args)]
+
 /// Generate a docker-compose.yml for a service with Traefik labels.
 pub fn traefik_service_compose(
     service_name: &str,
@@ -10,7 +12,7 @@ pub fn traefik_service_compose(
 ) -> String {
     let env_lines: Vec<String> = env_vars
         .iter()
-        .map(|(k, v)| format!("      - {}={}", k, v))
+        .map(|(k, v)| format!("      - {k}={v}"))
         .collect();
     let env_block = if env_lines.is_empty() {
         String::new()

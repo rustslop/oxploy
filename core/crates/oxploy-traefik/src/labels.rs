@@ -9,6 +9,8 @@
 //! patterns (compose labels, redirects) that mirror dokploy's
 //! `createDomainLabels`.
 
+#![allow(clippy::redundant_clone, clippy::branches_sharing_code)]
+
 use std::collections::HashMap;
 
 use crate::TraefikDynamicConfig;
@@ -49,17 +51,19 @@ pub fn generate_compose_labels(
     // Enable Traefik
     labels.insert("traefik.enable".to_owned(), "true".to_owned());
 
+    // Common: web router rule + entrypoint
+    labels
+        .insert(format!("traefik.http.routers.{router_web}.rule"), format!("Host(`{domain}`)"));
+    labels.insert(format!("traefik.http.routers.{router_web}.entrypoints"), "web".to_owned());
+
     if https {
-        // --- Web router (HTTP): redirect to HTTPS ---
-        labels
-            .insert(format!("traefik.http.routers.{router_web}.rule"), format!("Host(`{domain}`)"));
-        labels.insert(format!("traefik.http.routers.{router_web}.entrypoints"), "web".to_owned());
+        // Web router: redirect to HTTPS
         labels.insert(
             format!("traefik.http.routers.{router_web}.middlewares"),
             "redirect-to-https@file".to_owned(),
         );
 
-        // --- Websecure router (HTTPS) ---
+        // Websecure router (HTTPS)
         labels.insert(
             format!("traefik.http.routers.{router_secure}.rule"),
             format!("Host(`{domain}`)"),
@@ -79,10 +83,7 @@ pub fn generate_compose_labels(
             port.to_string(),
         );
     } else {
-        // --- Web-only router (plain HTTP) ---
-        labels
-            .insert(format!("traefik.http.routers.{router_web}.rule"), format!("Host(`{domain}`)"));
-        labels.insert(format!("traefik.http.routers.{router_web}.entrypoints"), "web".to_owned());
+        // Plain HTTP: route directly to web service
         labels.insert(format!("traefik.http.routers.{router_web}.service"), router_web.clone());
         labels.insert(
             format!("traefik.http.services.{router_web}.loadbalancer.server.port"),
@@ -207,6 +208,7 @@ pub fn generate_redirect_config(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

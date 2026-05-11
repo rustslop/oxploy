@@ -2,6 +2,8 @@
 //!
 //! Creates the server table and all managed database service tables.
 
+#![allow(clippy::doc_markdown, clippy::too_many_lines, clippy::wildcard_imports)]
+
 use sea_orm_migration::prelude::*;
 
 #[derive(DeriveMigrationName)]

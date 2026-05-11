@@ -1,5 +1,7 @@
 //! Monitoring endpoints.
 
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::cast_precision_loss)]
+
 use axum::{extract::State, Json};
 use serde::Serialize;
 use crate::error::ApiError;

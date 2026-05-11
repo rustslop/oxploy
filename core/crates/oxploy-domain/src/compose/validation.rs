@@ -2,6 +2,8 @@
 //!
 //! Compose file validation: checks required fields and structure.
 
+#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
+
 use crate::compose::ComposeSpecification;
 
 /// Validation error for compose files.
@@ -72,6 +74,7 @@ pub fn validate_compose(spec: &ComposeSpecification) -> Result<(), Vec<Validatio
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;

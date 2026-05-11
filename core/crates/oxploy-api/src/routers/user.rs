@@ -1,10 +1,12 @@
 //! User management endpoints.
 
 use axum::{extract::{Path, State}, Json};
+use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::state::AppState;
 
+/// Response returned for individual user resources.
 #[derive(Debug, Serialize)]
 pub struct UserResponse {
     pub id: String,
@@ -16,14 +18,36 @@ pub struct UserResponse {
     pub created_at: String,
 }
 
+impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
+    fn from(m: oxploy_infra::db::entities::user::Model) -> Self {
+        Self {
+            id: m.id,
+            email: m.email,
+            is_admin: m.role == "admin",
+            first_name: if m.first_name.is_empty() { None } else { Some(m.first_name) },
+            last_name: if m.last_name.is_empty() { None } else { Some(m.last_name) },
+            avatar_url: m.image,
+            created_at: m.created_at_text,
+        }
+    }
+}
+
+/// Get the currently authenticated user.
+///
+/// TODO: wire to auth extractor once ready.
 pub async fn get_current_user(State(_state): State<AppState>) -> Result<Json<UserResponse>, ApiError> {
     Err(ApiError::Unauthorized)
 }
 
-pub async fn list_users(State(_state): State<AppState>) -> Result<Json<Vec<UserResponse>>, ApiError> {
-    Ok(Json(vec![]))
+/// List all users.
+pub async fn list_users(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<UserResponse>>, ApiError> {
+    let users = oxploy_infra::db::services::auth::find_all_users(&state.db).await?;
+    Ok(Json(users.into_iter().map(UserResponse::from).collect()))
 }
 
+/// Request body for creating a user.
 #[derive(Debug, Deserialize)]
 pub struct CreateUserRequest {
     pub email: String,
@@ -32,14 +56,51 @@ pub struct CreateUserRequest {
     pub last_name: Option<String>,
 }
 
-pub async fn create_user(State(_state): State<AppState>, Json(_body): Json<CreateUserRequest>) -> Result<Json<UserResponse>, ApiError> {
-    Err(ApiError::BadRequest("not implemented".into()))
+/// Create a new user.
+pub async fn create_user(
+    State(state): State<AppState>,
+    Json(body): Json<CreateUserRequest>,
+) -> Result<Json<UserResponse>, ApiError> {
+    let user = oxploy_infra::db::services::auth::create_user(
+        &state.db,
+        body.email,
+        false,
+    )
+    .await?;
+
+    // Update name fields if provided.
+    if body.first_name.is_some() || body.last_name.is_some() {
+        let mut active: oxploy_infra::db::entities::user::ActiveModel = user.clone().into();
+        if let Some(first_name) = body.first_name {
+            active.first_name = Set(first_name);
+        }
+        if let Some(last_name) = body.last_name {
+            active.last_name = Set(last_name);
+        }
+        let updated = oxploy_infra::db::services::auth::update_user(
+            &state.db,
+            &user.id,
+            active,
+        )
+        .await?;
+        return Ok(Json(UserResponse::from(updated)));
+    }
+
+    Ok(Json(UserResponse::from(user)))
 }
 
-pub async fn get_user(State(_state): State<AppState>, Path(_id): Path<String>) -> Result<Json<UserResponse>, ApiError> {
-    Err(ApiError::NotFound("user not found".into()))
+/// Get a user by ID.
+pub async fn get_user(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<UserResponse>, ApiError> {
+    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+    Ok(Json(UserResponse::from(user)))
 }
 
+/// Request body for updating a user.
 #[derive(Debug, Deserialize)]
 pub struct UpdateUserRequest {
     pub email: Option<String>,
@@ -48,10 +109,36 @@ pub struct UpdateUserRequest {
     pub password: Option<String>,
 }
 
-pub async fn update_user(State(_state): State<AppState>, Path(_id): Path<String>, Json(_body): Json<UpdateUserRequest>) -> Result<Json<UserResponse>, ApiError> {
-    Err(ApiError::NotFound("user not found".into()))
+/// Update a user by ID.
+pub async fn update_user(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateUserRequest>,
+) -> Result<Json<UserResponse>, ApiError> {
+    let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::user::ActiveModel = existing.into();
+    if let Some(email) = body.email {
+        active.email = Set(email);
+    }
+    if let Some(first_name) = body.first_name {
+        active.first_name = Set(first_name);
+    }
+    if let Some(last_name) = body.last_name {
+        active.last_name = Set(last_name);
+    }
+
+    let updated = oxploy_infra::db::services::auth::update_user(&state.db, &id, active).await?;
+    Ok(Json(UserResponse::from(updated)))
 }
 
-pub async fn delete_user(State(_state): State<AppState>, Path(_id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> {
+/// Delete a user by ID.
+pub async fn delete_user(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    oxploy_infra::db::services::auth::delete_user(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

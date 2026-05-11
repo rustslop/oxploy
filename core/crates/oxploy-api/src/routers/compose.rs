@@ -1,20 +1,211 @@
 //! Compose management endpoints.
 use axum::{extract::{Path, State}, Json};
+use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::state::AppState;
 
+/// Response for compose resources.
 #[derive(Debug, Serialize)]
-pub struct ComposeResponse { pub id: String, pub name: String, pub description: Option<String>, pub project_id: String, pub server_id: Option<String>, pub compose_source_type: String, pub compose_status: String, pub repo_url: Option<String>, pub branch: Option<String>, pub created_at: String, pub updated_at: String }
+pub struct ComposeResponse {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub project_id: String,
+    pub server_id: Option<String>,
+    pub compose_source_type: String,
+    pub compose_status: String,
+    pub repo_url: Option<String>,
+    pub branch: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
 
-#[derive(Debug, Deserialize)] pub struct CreateComposeRequest { pub name: String, pub description: Option<String>, pub project_id: String, pub server_id: Option<String>, pub compose_source_type: Option<String>, pub repo_url: Option<String>, pub branch: Option<String>, pub compose_content: Option<String> }
-#[derive(Debug, Deserialize)] pub struct UpdateComposeRequest { pub name: Option<String>, pub description: Option<String>, pub server_id: Option<String>, pub compose_content: Option<String> }
+impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
+    fn from(m: oxploy_infra::db::entities::compose::Model) -> Self {
+        let repo_url = match (&m.owner, &m.repository) {
+            (Some(owner), Some(repo)) => Some(format!("https://github.com/{owner}/{repo}")),
+            _ => None,
+        };
+        Self {
+            id: m.compose_id,
+            name: m.name,
+            description: m.description,
+            project_id: m.environment_id,
+            server_id: m.server_id,
+            compose_source_type: serde_json::to_string(&m.source_type).unwrap_or_default(),
+            compose_status: serde_json::to_string(&m.compose_status).unwrap_or_default(),
+            repo_url,
+            branch: m.branch,
+            created_at: m.created_at.clone(),
+            updated_at: m.created_at,
+        }
+    }
+}
 
-pub async fn list_composes(State(_s): State<AppState>) -> Result<Json<Vec<ComposeResponse>>, ApiError> { Ok(Json(vec![])) }
-pub async fn create_compose(State(_s): State<AppState>, Json(_b): Json<CreateComposeRequest>) -> Result<Json<ComposeResponse>, ApiError> { Err(ApiError::BadRequest("not implemented".into())) }
-pub async fn get_compose(State(_s): State<AppState>, Path(_id): Path<String>) -> Result<Json<ComposeResponse>, ApiError> { Err(ApiError::NotFound("compose not found".into())) }
-pub async fn update_compose(State(_s): State<AppState>, Path(_id): Path<String>, Json(_b): Json<UpdateComposeRequest>) -> Result<Json<ComposeResponse>, ApiError> { Err(ApiError::NotFound("compose not found".into())) }
-pub async fn delete_compose(State(_s): State<AppState>, Path(_id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> { Ok(Json(serde_json::json!({"ok": true}))) }
-pub async fn deploy(State(_s): State<AppState>, Path(_id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> { Ok(Json(serde_json::json!({"status": "running"}))) }
-pub async fn stop(State(_s): State<AppState>, Path(_id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> { Ok(Json(serde_json::json!({"ok": true}))) }
-pub async fn start(State(_s): State<AppState>, Path(_id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> { Ok(Json(serde_json::json!({"ok": true}))) }
+/// List all compose services.
+pub async fn list_composes(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ComposeResponse>>, ApiError> {
+    let composes = oxploy_infra::db::services::core::find_all_composes(&state.db).await?;
+    Ok(Json(composes.into_iter().map(ComposeResponse::from).collect()))
+}
+
+/// Request body for creating a compose service.
+#[derive(Debug, Deserialize)]
+pub struct CreateComposeRequest {
+    pub name: String,
+    pub description: Option<String>,
+    pub project_id: String,
+    pub server_id: Option<String>,
+    pub compose_source_type: Option<String>,
+    pub repo_url: Option<String>,
+    pub branch: Option<String>,
+    pub compose_content: Option<String>,
+}
+
+/// Create a new compose service.
+pub async fn create_compose(
+    State(state): State<AppState>,
+    Json(body): Json<CreateComposeRequest>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    let compose = oxploy_infra::db::services::core::create_compose(
+        &state.db,
+        body.name.clone(),
+        body.name, // app_name
+        body.project_id,
+        body.compose_content.unwrap_or_default(),
+    )
+    .await?;
+
+    // Apply optional fields via update.
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
+    if let Some(desc) = body.description {
+        active.description = Set(Some(desc));
+    }
+    if let Some(server_id) = body.server_id {
+        active.server_id = Set(Some(server_id));
+    }
+    if let Some(branch) = body.branch {
+        active.branch = Set(Some(branch));
+    }
+    if let Some(ref repo_url) = body.repo_url {
+        active.repository = Set(repo_url.split('/').last().map(|s| s.to_string()));
+    }
+
+    let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+    Ok(Json(ComposeResponse::from(updated)))
+}
+
+/// Get a compose service by ID.
+pub async fn get_compose(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    Ok(Json(ComposeResponse::from(compose)))
+}
+
+/// Request body for updating a compose service.
+#[derive(Debug, Deserialize)]
+pub struct UpdateComposeRequest {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub server_id: Option<String>,
+    pub compose_content: Option<String>,
+}
+
+/// Update a compose service by ID.
+pub async fn update_compose(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateComposeRequest>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    if let Some(desc) = body.description {
+        active.description = Set(Some(desc));
+    }
+    if let Some(server_id) = body.server_id {
+        active.server_id = Set(Some(server_id));
+    }
+    if let Some(compose_content) = body.compose_content {
+        active.compose_file = Set(compose_content);
+    }
+
+    let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+    Ok(Json(ComposeResponse::from(updated)))
+}
+
+/// Delete a compose service by ID.
+pub async fn delete_compose(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Deploy a compose service (create a deployment record).
+pub async fn deploy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("compose-deploy-{id}"),
+        format!("/var/lib/oxploy/deployments/compose-{id}/log"),
+    )
+    .await?;
+
+    Ok(Json(serde_json::json!({
+        "deploymentId": deployment.deployment_id,
+        "status": "running"
+    })))
+}
+
+/// Stop a compose service.
+pub async fn stop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    use oxploy_infra::db::entities::enums::ApplicationStatus;
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    active.compose_status = Set(ApplicationStatus::Idle);
+    oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Start a compose service.
+pub async fn start(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    use oxploy_infra::db::entities::enums::ApplicationStatus;
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    active.compose_status = Set(ApplicationStatus::Running);
+    oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}

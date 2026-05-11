@@ -1,32 +1,171 @@
 //! Server management endpoints.
 
 use axum::{extract::{Path, State}, Json};
+use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::state::AppState;
 
+/// Response for server resources.
 #[derive(Debug, Serialize)]
 pub struct ServerResponse {
-    pub id: String, pub name: String, pub ip_address: String, pub port: i32,
-    pub username: String, pub status: String, pub server_type: String,
-    pub organization_id: String, pub created_at: String, pub updated_at: String,
+    pub id: String,
+    pub name: String,
+    pub ip_address: String,
+    pub port: i32,
+    pub username: String,
+    pub status: String,
+    pub server_type: String,
+    pub organization_id: String,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
+impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
+    fn from(m: oxploy_infra::db::entities::server::Model) -> Self {
+        Self {
+            id: m.server_id,
+            name: m.name,
+            ip_address: m.ip_address,
+            port: m.port,
+            username: m.username,
+            status: serde_json::to_string(&m.server_status).unwrap_or_default(),
+            server_type: serde_json::to_string(&m.server_type).unwrap_or_default(),
+            organization_id: m.organization_id,
+            created_at: m.created_at.clone(),
+            updated_at: m.created_at,
+        }
+    }
+}
+
+/// List all servers.
+pub async fn list_servers(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ServerResponse>>, ApiError> {
+    let servers = oxploy_infra::db::services::core::find_all_servers(&state.db).await?;
+    Ok(Json(servers.into_iter().map(ServerResponse::from).collect()))
+}
+
+/// Request body for creating a server.
 #[derive(Debug, Deserialize)]
 pub struct CreateServerRequest {
-    pub name: String, pub ip_address: String, pub port: Option<i32>,
-    pub username: String, pub ssh_key_id: Option<String>, pub server_type: Option<String>,
+    pub name: String,
+    pub ip_address: String,
+    pub port: Option<i32>,
+    pub username: String,
+    pub ssh_key_id: Option<String>,
+    pub server_type: Option<String>,
 }
 
+/// Create a new server.
+pub async fn create_server(
+    State(state): State<AppState>,
+    Json(body): Json<CreateServerRequest>,
+) -> Result<Json<ServerResponse>, ApiError> {
+    let server = oxploy_infra::db::services::core::create_server(
+        &state.db,
+        body.name.clone(),
+        body.ip_address,
+        body.port.unwrap_or(22),
+        body.username,
+        body.name, // app_name defaults to name
+        "default".to_string(), // organization_id -- TODO: from auth context
+    )
+    .await?;
+
+    // Apply optional SSH key if provided.
+    if body.ssh_key_id.is_some() {
+        let mut active: oxploy_infra::db::entities::server::ActiveModel = server.clone().into();
+        active.ssh_key_id = Set(body.ssh_key_id);
+        let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
+        return Ok(Json(ServerResponse::from(updated)));
+    }
+
+    Ok(Json(ServerResponse::from(server)))
+}
+
+/// Get a server by ID.
+pub async fn get_server(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ServerResponse>, ApiError> {
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    Ok(Json(ServerResponse::from(server)))
+}
+
+/// Request body for updating a server.
 #[derive(Debug, Deserialize)]
 pub struct UpdateServerRequest {
-    pub name: Option<String>, pub ip_address: Option<String>, pub port: Option<i32>,
-    pub username: Option<String>, pub ssh_key_id: Option<String>,
+    pub name: Option<String>,
+    pub ip_address: Option<String>,
+    pub port: Option<i32>,
+    pub username: Option<String>,
+    pub ssh_key_id: Option<String>,
 }
 
-pub async fn list_servers(State(_state): State<AppState>) -> Result<Json<Vec<ServerResponse>>, ApiError> { Ok(Json(vec![])) }
-pub async fn create_server(State(_state): State<AppState>, Json(_body): Json<CreateServerRequest>) -> Result<Json<ServerResponse>, ApiError> { Err(ApiError::BadRequest("not implemented".into())) }
-pub async fn get_server(State(_state): State<AppState>, Path(_id): Path<String>) -> Result<Json<ServerResponse>, ApiError> { Err(ApiError::NotFound("server not found".into())) }
-pub async fn update_server(State(_state): State<AppState>, Path(_id): Path<String>, Json(_body): Json<UpdateServerRequest>) -> Result<Json<ServerResponse>, ApiError> { Err(ApiError::NotFound("server not found".into())) }
-pub async fn delete_server(State(_state): State<AppState>, Path(_id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> { Ok(Json(serde_json::json!({"ok": true}))) }
-pub async fn test_connection(State(_state): State<AppState>, Path(_id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> { Ok(Json(serde_json::json!({"connected": false, "message": "not implemented"}))) }
+/// Update a server by ID.
+pub async fn update_server(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateServerRequest>,
+) -> Result<Json<ServerResponse>, ApiError> {
+    let existing = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    if let Some(ip_address) = body.ip_address {
+        active.ip_address = Set(ip_address);
+    }
+    if let Some(port) = body.port {
+        active.port = Set(port);
+    }
+    if let Some(username) = body.username {
+        active.username = Set(username);
+    }
+    if let Some(ssh_key_id) = body.ssh_key_id {
+        active.ssh_key_id = Set(Some(ssh_key_id));
+    }
+
+    let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
+    Ok(Json(ServerResponse::from(updated)))
+}
+
+/// Delete a server by ID.
+pub async fn delete_server(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Test the SSH connection to a server.
+pub async fn test_connection(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // Attempt an SSH connection.
+    let addr = format!("{}:{}", server.ip_address, server.port);
+    let result = tokio::net::TcpStream::connect(&addr).await;
+
+    match result {
+        Ok(_stream) => Ok(Json(serde_json::json!({
+            "connected": true,
+            "message": format!("Successfully connected to {addr}")
+        }))),
+        Err(e) => Ok(Json(serde_json::json!({
+            "connected": false,
+            "message": format!("Failed to connect to {addr}: {e}")
+        }))),
+    }
+}

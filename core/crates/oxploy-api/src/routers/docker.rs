@@ -3,5 +3,35 @@ use axum::{extract::{Path, State}, Json};
 use crate::error::ApiError;
 use crate::state::AppState;
 
-pub async fn list_containers(State(_s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> { Ok(Json(serde_json::json!([]))) }
-pub async fn inspect_container(State(_s): State<AppState>, Path(_id): Path<String>) -> Result<Json<serde_json::Value>, ApiError> { Err(ApiError::NotFound("container not found".into())) }
+/// List all Docker containers (including stopped).
+pub async fn list_containers(
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let client = oxploy_infra::docker::DockerClient::connect_defaults()
+        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
+
+    let containers = client.list_containers().await
+        .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+
+    let json = serde_json::to_value(&containers)
+        .map_err(|e| ApiError::Internal(format!("Failed to serialize containers: {e}")))?;
+
+    Ok(Json(json))
+}
+
+/// Inspect a Docker container by ID.
+pub async fn inspect_container(
+    State(_state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let client = oxploy_infra::docker::DockerClient::connect_defaults()
+        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
+
+    let container = client.inspect_container(&id).await
+        .map_err(|e| ApiError::Upstream(format!("Failed to inspect container {id}: {e}")))?;
+
+    let json = serde_json::to_value(&container)
+        .map_err(|e| ApiError::Internal(format!("Failed to serialize container: {e}")))?;
+
+    Ok(Json(json))
+}

@@ -16,6 +16,7 @@ pub mod user;
 use axum::routing::{get, post};
 use axum::Router;
 use crate::state::AppState;
+use crate::ws;
 
 /// Build the `/api/v1` router with all resource groups.
 pub fn build_api_v1(state: AppState) -> Router<AppState> {
@@ -57,5 +58,15 @@ pub fn build_api_v1(state: AppState) -> Router<AppState> {
         .route("/schedule", get(schedule::list_schedules).post(schedule::create_schedule))
         .route("/schedule/{id}", get(schedule::get_schedule).patch(schedule::update_schedule).delete(schedule::delete_schedule))
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
+        .with_state(state.clone())
+}
+
+/// Build the WebSocket router.
+pub fn build_ws_router(state: AppState) -> Router<AppState> {
+    Router::new()
+        .route("/ws/listen-deployment/{id}", get(ws::deployment_logs_ws))
+        .route("/ws/docker-container-logs/{id}", get(ws::container_logs_ws))
+        .route("/ws/docker-container-terminal/{id}", get(ws::container_terminal_ws))
+        .route("/ws/listen-docker-stats-monitoring/{id}", get(ws::container_stats_ws))
         .with_state(state)
 }

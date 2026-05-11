@@ -1,0 +1,203 @@
+//! Shared notification types.
+
+use serde::{Deserialize, Serialize};
+
+/// Supported notification channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotificationChannel {
+    /// Slack incoming webhook.
+    Slack,
+    /// Telegram Bot API.
+    Telegram,
+    /// Discord webhook.
+    Discord,
+    /// Email via SMTP.
+    Email,
+    /// Gotify push server.
+    Gotify,
+    /// ntfy.sh push notifications.
+    Ntfy,
+    /// Generic webhook.
+    Webhook,
+}
+
+impl NotificationChannel {
+    /// Returns the string name of the channel.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Slack => "slack",
+            Self::Telegram => "telegram",
+            Self::Discord => "discord",
+            Self::Email => "email",
+            Self::Gotify => "gotify",
+            Self::Ntfy => "ntfy",
+            Self::Webhook => "webhook",
+        }
+    }
+}
+
+impl std::fmt::Display for NotificationChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Events that can trigger a notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationEvent {
+    /// Application deployed successfully.
+    AppDeploy,
+    /// Application build failed.
+    AppBuildError,
+    /// Database backup completed.
+    DatabaseBackup,
+    /// Volume backup completed.
+    VolumeBackup,
+    /// Server (dokploy) backup completed.
+    ServerBackup,
+    /// Server restarted.
+    ServerRestart,
+    /// Docker cleanup completed.
+    DockerCleanup,
+    /// Server resource threshold exceeded.
+    ServerThreshold,
+}
+
+impl NotificationEvent {
+    /// Returns a human-readable label for the event.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::AppDeploy => "App Deploy",
+            Self::AppBuildError => "Build Error",
+            Self::DatabaseBackup => "Database Backup",
+            Self::VolumeBackup => "Volume Backup",
+            Self::ServerBackup => "Server Backup",
+            Self::ServerRestart => "Server Restart",
+            Self::DockerCleanup => "Docker Cleanup",
+            Self::ServerThreshold => "Server Threshold",
+        }
+    }
+
+    /// Returns the string name of the event.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::AppDeploy => "app_deploy",
+            Self::AppBuildError => "app_build_error",
+            Self::DatabaseBackup => "database_backup",
+            Self::VolumeBackup => "volume_backup",
+            Self::ServerBackup => "server_backup",
+            Self::ServerRestart => "server_restart",
+            Self::DockerCleanup => "docker_cleanup",
+            Self::ServerThreshold => "server_threshold",
+        }
+    }
+}
+
+impl std::fmt::Display for NotificationEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// Message severity level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Severity {
+    /// Informational.
+    #[default]
+    Info,
+    /// Warning.
+    Warn,
+    /// Error.
+    Error,
+}
+
+impl Severity {
+    /// Returns the string representation.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
+    /// Returns an emoji indicator.
+    #[must_use]
+    pub fn emoji(&self) -> &'static str {
+        match self {
+            Self::Info => "ℹ️",
+            Self::Warn => "⚠️",
+            Self::Error => "❌",
+        }
+    }
+
+    /// Returns a hex color suitable for Discord embeds.
+    #[must_use]
+    pub fn discord_color(&self) -> u32 {
+        match self {
+            Self::Info => 0x3498_db,  // blue
+            Self::Warn => 0xf39c_12,  // orange
+            Self::Error => 0xe74c_3c, // red
+        }
+    }
+}
+
+impl std::fmt::Display for Severity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A notification message to be dispatched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationMessage {
+    /// Message title.
+    pub title: String,
+    /// Message body / description.
+    pub body: String,
+    /// Severity level.
+    pub severity: Severity,
+    /// Optional URL associated with the event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Optional extra fields (key-value pairs).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fields: std::collections::BTreeMap<String, String>,
+}
+
+impl NotificationMessage {
+    /// Create a new notification message.
+    pub fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            body: body.into(),
+            severity: Severity::default(),
+            url: None,
+            fields: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Set the severity.
+    pub fn severity(mut self, severity: Severity) -> Self {
+        self.severity = severity;
+        self
+    }
+
+    /// Set an associated URL.
+    pub fn url(mut self, url: impl Into<String>) -> Self {
+        self.url = Some(url.into());
+        self
+    }
+
+    /// Add a key-value field.
+    pub fn field(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.fields.insert(key.into(), value.into());
+        self
+    }
+}

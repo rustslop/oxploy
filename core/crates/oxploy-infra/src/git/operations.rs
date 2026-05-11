@@ -1,351 +1,184 @@
-//! Git operations using `git2`.
-//!
-//! Provides async wrappers around `git2` for cloning, pulling, and
-//! inspecting Git repositories.
+//! Git operations backed by git2 0.20.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use git2::{BranchType, FetchOptions, RemoteCallbacks, Repository};
-use tokio::task;
+use git2::{BranchType, Cred, FetchOptions, PushOptions, RemoteCallbacks, Repository, Signature};
 
 use crate::error::InfraError;
 
-/// Information about the last commit in a repository.
+/// Configuration for Git authentication.
 #[derive(Debug, Clone)]
-pub struct CommitInfo {
-    /// Commit SHA (full 40-character hex string).
-    pub id: String,
-    /// Commit short SHA (7 characters).
-    pub short_id: String,
-    /// Author name.
-    pub author_name: String,
-    /// Author email.
-    pub author_email: String,
-    /// Commit message summary (first line).
-    pub message: String,
-    /// Commit timestamp as Unix epoch seconds.
-    pub timestamp: i64,
-    /// Reference branch name (e.g. "refs/heads/main").
-    pub reference: Option<String>,
+pub struct GitAuth {
+    /// SSH private key path.
+    pub ssh_key_path: Option<String>,
+    /// SSH private key content.
+    pub ssh_key_content: Option<String>,
+    /// Username for HTTPS auth.
+    pub username: Option<String>,
+    /// Password/token for HTTPS auth.
+    pub password: Option<String>,
 }
 
-/// Authentication credentials for Git operations.
-#[derive(Debug, Clone)]
-pub enum GitAuth {
-    /// SSH authentication with a private key.
-    Ssh {
-        /// Path to the SSH private key file.
-        private_key_path: PathBuf,
-        /// SSH passphrase (if the key is encrypted).
-        passphrase: Option<String>,
-    },
-    /// Token-based authentication (GitHub/GitLab/Bitbucket personal access token).
-    Token {
-        /// Personal access token.
-        token: String,
-    },
-    /// Basic username/password authentication.
-    Basic {
-        /// Username.
-        username: String,
-        /// Password.
-        password: String,
-    },
+/// Result of a git clone operation.
+#[derive(Debug)]
+pub struct CloneResult {
+    /// Path to the cloned repository.
+    pub path: String,
+    /// The default branch name (e.g. "main", "master").
+    pub default_branch: String,
 }
 
 /// Clone a Git repository.
-///
-/// # Arguments
-///
-/// * `url` - Remote repository URL.
-/// * `path` - Local directory to clone into (will be created).
-/// * `branch` - Branch to checkout (e.g. "main"). Uses default if `None`.
-/// * `auth` - Optional authentication credentials.
-///
-/// # Errors
-///
-/// Returns [`InfraError::GitClone`] if the clone operation fails.
-pub async fn clone_repo(
+pub fn clone_repo(
     url: &str,
-    path: &Path,
-    branch: Option<&str>,
-    auth: Option<&GitAuth>,
-) -> Result<(), InfraError> {
-    let url = url.to_owned();
-    let path = path.to_owned();
-    let branch = branch.map(|b| b.to_owned());
-    let auth = auth.cloned();
+    target_path: &Path,
+    auth: &GitAuth,
+) -> Result<CloneResult, InfraError> {
+    let mut builder = git2::build::RepoBuilder::new();
 
-    task::spawn_blocking(move || clone_repo_inner(&url, &path, branch.as_deref(), auth.as_ref()))
-        .await
-        .map_err(|e| InfraError::GitClone {
-            url: url.clone(),
-            reason: format!("task join error: {e}"),
-        })?
+    let callbacks = make_callbacks(auth)?;
+    let mut fetch_opts = FetchOptions::new();
+    fetch_opts.remote_callbacks(callbacks);
+    builder.fetch_options(fetch_opts);
+
+    let repo = builder.clone(url, target_path)?;
+
+    let head = repo.head()?;
+    let default_branch = head.shorthand().unwrap_or("unknown").to_owned();
+
+    Ok(CloneResult { path: target_path.to_string_lossy().to_string(), default_branch })
 }
 
-fn clone_repo_inner(
-    url: &str,
-    path: &Path,
-    branch: Option<&str>,
-    auth: Option<&GitAuth>,
-) -> Result<(), InfraError> {
-    // Create parent directories
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let mut builder = git2::Repository::clone_builder();
-    builder.fetch_options(fetch_options(auth));
-
-    if let Some(branch_name) = branch {
-        builder.branch(branch_name);
-    }
-
-    let _repo = builder.clone(url, path).map_err(|e| InfraError::GitClone {
-        url: url.to_owned(),
-        reason: e.message().to_owned(),
-    })?;
-
-    Ok(())
+/// Open an existing Git repository.
+pub fn open_repo(path: &Path) -> Result<Repository, InfraError> {
+    let repo = Repository::open(path)?;
+    Ok(repo)
 }
 
 /// Pull the latest changes for a repository.
-///
-/// # Arguments
-///
-/// * `path` - Path to the local repository.
-/// * `branch` - Branch to pull (e.g. "main"). Uses current branch if `None`.
-///
-/// # Errors
-///
-/// Returns [`InfraError::GitPull`] if the pull operation fails.
-pub async fn pull_repo(path: &Path, branch: Option<&str>) -> Result<(), InfraError> {
-    let path = path.to_owned();
-    let branch = branch.map(|b| b.to_owned());
-
-    task::spawn_blocking(move || pull_repo_inner(&path, branch.as_deref())).await.map_err(|e| {
-        InfraError::GitPull { path: path.clone(), reason: format!("task join error: {e}") }
-    })?
-}
-
-fn pull_repo_inner(path: &Path, branch: Option<&str>) -> Result<(), InfraError> {
-    let repo = Repository::open(path).map_err(|e| InfraError::GitPull {
-        path: path.to_owned(),
-        reason: format!("failed to open repository: {e}"),
+pub fn pull(repo: &Repository, auth: &GitAuth) -> Result<(), InfraError> {
+    let mut remote = repo.find_remote("origin").or_else(|_| {
+        repo.remote_anonymous(repo.find_remote("origin")?.url().unwrap_or_default())
     })?;
 
-    // Determine which branch to pull
-    let refname = if let Some(branch_name) = branch {
-        format!("refs/heads/{branch_name}")
-    } else {
-        let head = repo.head().map_err(|e| InfraError::GitPull {
-            path: path.to_owned(),
-            reason: format!("failed to get HEAD: {e}"),
-        })?;
-        let shorthand = head.shorthand().ok_or_else(|| InfraError::GitPull {
-            path: path.to_owned(),
-            reason: "HEAD is detached, cannot pull".to_owned(),
-        })?;
-        format!("refs/heads/{shorthand}")
-    };
+    let callbacks = make_callbacks(auth)?;
+    let mut fetch_opts = FetchOptions::new();
+    fetch_opts.remote_callbacks(callbacks);
 
-    // Find the remote (default to "origin")
-    let remote_name = "origin";
-    let mut remote = repo.find_remote(remote_name).map_err(|e| InfraError::GitPull {
-        path: path.to_owned(),
-        reason: format!("failed to find remote '{remote_name}': {e}"),
-    })?;
-
-    let refspec = format!("{refname}:{refname}");
-    let mut fetch_opts = git2::FetchOptions::new();
-    let mut cbs = RemoteCallbacks::new();
-    cbs.credentials(|_url, username_from_url, _allowed_types| git2::Cred::default());
-    fetch_opts.remote_callbacks(cbs);
-
-    remote.fetch(&[&refspec], Some(&mut fetch_opts), None).map_err(|e| InfraError::GitPull {
-        path: path.to_owned(),
-        reason: format!("fetch failed: {e}"),
-    })?;
+    let refspec = format!(
+        "refs/heads/{}:refs/heads/{}",
+        current_branch_name(repo)?,
+        current_branch_name(repo)?
+    );
+    remote.fetch(&[&refspec], Some(&mut fetch_opts), None)?;
 
     // Fast-forward merge
-    let fetch_head = repo.find_reference("FETCH_HEAD").map_err(|e| InfraError::GitPull {
-        path: path.to_owned(),
-        reason: format!("failed to find FETCH_HEAD: {e}"),
-    })?;
-    let fetch_commit = fetch_head.peel_to_commit().map_err(|e| InfraError::GitPull {
-        path: path.to_owned(),
-        reason: format!("failed to peel FETCH_HEAD to commit: {e}"),
-    })?;
+    let fetch_head = repo.find_reference("FETCH_HEAD")?;
+    let fetch_commit = repo.reference_to_annotated_commit(&fetch_head)?;
 
-    let head_ref = repo.find_reference(&refname).map_err(|e| InfraError::GitPull {
-        path: path.to_owned(),
-        reason: format!("failed to find reference '{refname}': {e}"),
-    })?;
+    let head_ref = repo
+        .head()?
+        .target()
+        .ok_or_else(|| InfraError::Git(git2::Error::from_str("No HEAD reference found")))?;
+    let _head_commit = repo.find_commit(head_ref)?;
 
-    let head_commit = head_ref.peel_to_commit().map_err(|e| InfraError::GitPull {
-        path: path.to_owned(),
-        reason: format!("failed to peel HEAD to commit: {e}"),
-    })?;
+    let (analysis, _) = repo.merge_analysis(&[&fetch_commit])?;
 
-    // Check if already up to date
-    if head_commit.id() == fetch_commit.id() {
-        tracing::debug!("repository is already up to date");
-        return Ok(());
+    if analysis.is_fast_forward() {
+        let refname = format!("refs/heads/{}", current_branch_name(repo)?);
+        let mut head_ref = repo.find_reference(&refname)?;
+        head_ref.set_target(fetch_commit.id(), "Fast-forward pull")?;
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))?;
+    } else if analysis.is_up_to_date() {
+        // Already up to date, nothing to do
+    } else {
+        return Err(InfraError::OperationFailed(
+            "Only fast-forward merges are supported".to_owned(),
+        ));
     }
-
-    // Fast-forward
-    head_ref.set_target(fetch_commit.id(), "fast-forward pull").map_err(|e| {
-        InfraError::GitPull {
-            path: path.to_owned(),
-            reason: format!("failed to fast-forward: {e}"),
-        }
-    })?;
-
-    // Update working tree
-    repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force())).map_err(|e| {
-        InfraError::GitPull { path: path.to_owned(), reason: format!("failed to checkout: {e}") }
-    })?;
 
     Ok(())
 }
 
-/// Get information about the last (HEAD) commit in a repository.
-///
-/// # Errors
-///
-/// Returns [`InfraError::Git`] if the repository cannot be opened or HEAD is not available.
-pub async fn get_last_commit(path: &Path) -> Result<CommitInfo, InfraError> {
-    let path = path.to_owned();
+/// Push commits to a remote repository.
+pub fn push(repo: &Repository, auth: &GitAuth) -> Result<(), InfraError> {
+    let branch_name = current_branch_name(repo)?;
 
-    task::spawn_blocking(move || {
-        let repo = Repository::open(&path)?;
+    let callbacks = make_callbacks(auth)?;
+    let mut push_opts = PushOptions::new();
+    push_opts.remote_callbacks(callbacks);
 
-        let head = repo.head()?;
-        let commit = head.peel_to_commit()?;
-        let author = commit.author();
-        let time = commit.time();
+    let mut remote = repo.find_remote("origin")?;
+    let refspec = format!("refs/heads/{}:refs/heads/{}", branch_name, branch_name);
+    remote.push(&[&refspec], Some(&mut push_opts))?;
 
-        let reference = head.name().map(|s| s.to_owned());
-
-        Ok(CommitInfo {
-            id: commit.id().to_string(),
-            short_id: commit.id().to_string()[..7].to_owned(),
-            author_name: author.name().unwrap_or("<unknown>").to_owned(),
-            author_email: author.email().unwrap_or("<unknown>").to_owned(),
-            message: commit
-                .message()
-                .unwrap_or("<no message>")
-                .lines()
-                .next()
-                .unwrap_or("<no message>")
-                .to_owned(),
-            timestamp: time.seconds(),
-            reference,
-        })
-    })
-    .await
-    .map_err(|e| InfraError::Git(e.to_string()))?
+    Ok(())
 }
 
 /// Get the current branch name of a repository.
-///
-/// # Errors
-///
-/// Returns [`InfraError::Git`] if the repository cannot be opened or HEAD is detached.
-pub async fn get_current_branch(path: &Path) -> Result<String, InfraError> {
-    let path = path.to_owned();
-
-    task::spawn_blocking(move || {
-        let repo = Repository::open(&path)?;
-        let head = repo.head()?;
-
-        head.shorthand()
-            .ok_or_else(|| InfraError::Git("HEAD is detached, no current branch".to_owned()))
-            .map(|s| s.to_owned())
-    })
-    .await
-    .map_err(|e| InfraError::Git(e.to_string()))?
+pub fn current_branch_name(repo: &Repository) -> Result<String, InfraError> {
+    let head = repo.head()?;
+    let name = head
+        .shorthand()
+        .ok_or_else(|| InfraError::OperationFailed("Detached HEAD, no branch name".to_owned()))?;
+    Ok(name.to_owned())
 }
 
-/// Check if a path contains a valid Git repository.
-///
-/// # Errors
-///
-/// Returns [`InfraError::Git`] if the check fails.
-pub async fn is_git_repository(path: &Path) -> Result<bool, InfraError> {
-    let path = path.to_owned();
-
-    task::spawn_blocking(move || Repository::open(&path).is_ok())
-        .await
-        .map_err(|e| InfraError::Git(e.to_string()))
+/// List all branches in a repository.
+pub fn list_branches(repo: &Repository) -> Result<Vec<String>, InfraError> {
+    let branches = repo.branches(Some(BranchType::Local))?;
+    let names: Vec<String> = branches
+        .filter_map(|r| r.ok())
+        .map(|(branch, _)| branch.name().unwrap_or(None).unwrap_or("unknown").to_owned())
+        .collect();
+    Ok(names)
 }
 
-/// Build fetch options from optional authentication.
-fn fetch_options(auth: Option<&GitAuth>) -> FetchOptions<'static> {
-    let mut cbs = RemoteCallbacks::new();
+/// Create a commit with the given message.
+pub fn commit(repo: &Repository, message: &str) -> Result<String, InfraError> {
+    let signature = Signature::now("oxploy", "oxploy@localhost").map_err(|e| InfraError::Git(e))?;
 
-    if let Some(auth_config) = auth {
-        let auth_config = auth_config.clone();
-        cbs.credentials(move |_url, username_from_url, _allowed_types| match &auth_config {
-            GitAuth::Ssh { private_key_path, passphrase } => git2::Cred::ssh_key(
-                username_from_url.unwrap_or("git"),
-                None,
-                private_key_path,
-                passphrase.as_deref(),
-            ),
-            GitAuth::Token { token } => git2::Cred::userpass_plaintext(token, "x-oauth-basic"),
-            GitAuth::Basic { username, password } => {
-                git2::Cred::userpass_plaintext(username, password)
-            }
-        });
-    } else {
-        cbs.credentials(|_url, _username_from_url, _allowed_types| git2::Cred::default());
-    }
+    let mut index = repo.index()?;
+    index.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)?;
+    index.write()?;
 
-    let mut fetch_opts = FetchOptions::new();
-    fetch_opts.remote_callbacks(cbs);
-    fetch_opts
+    let tree_id = index.write_tree()?;
+    let tree = repo.find_tree(tree_id)?;
+
+    let parent_commit = repo.head()?.peel_to_commit()?;
+
+    let commit_id =
+        repo.commit(Some("HEAD"), &signature, &signature, message, &tree, &[&parent_commit])?;
+
+    Ok(commit_id.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Create git2 RemoteCallbacks from GitAuth.
+fn make_callbacks(auth: &GitAuth) -> Result<RemoteCallbacks<'static>, InfraError> {
+    let key_path = auth.ssh_key_path.clone();
+    let key_content = auth.ssh_key_content.clone();
+    let username = auth.username.clone().unwrap_or_else(|| "git".to_owned());
+    let password = auth.password.clone();
 
-    #[test]
-    fn commit_info_fields() {
-        let info = CommitInfo {
-            id: "abc123".repeat(7).to_owned(),
-            short_id: "abc1234".to_owned(),
-            author_name: "Test".to_owned(),
-            author_email: "test@example.com".to_owned(),
-            message: "Initial commit".to_owned(),
-            timestamp: 1_700_000_000,
-            reference: Some("refs/heads/main".to_owned()),
-        };
-        assert_eq!(info.short_id.len(), 7);
-        assert_eq!(info.author_name, "Test");
-    }
+    let mut callbacks = RemoteCallbacks::new();
 
-    #[test]
-    fn git_auth_ssh_variant() {
-        let auth = GitAuth::Ssh { private_key_path: PathBuf::from("/tmp/key"), passphrase: None };
-        match auth {
-            GitAuth::Ssh { private_key_path, .. } => {
-                assert_eq!(private_key_path, PathBuf::from("/tmp/key"));
-            }
-            _ => panic!("expected Ssh variant"),
+    callbacks.credentials(move |_url, username_from_url, _allowed_types| {
+        let user = username_from_url.unwrap_or(&username);
+
+        if let Some(ref key_path) = key_path {
+            return Cred::ssh_key(user, None, std::path::Path::new(key_path), password.as_deref());
         }
-    }
 
-    #[test]
-    fn git_auth_token_variant() {
-        let auth = GitAuth::Token { token: "ghp_xxx".to_owned() };
-        match auth {
-            GitAuth::Token { token } => {
-                assert_eq!(token, "ghp_xxx");
-            }
-            _ => panic!("expected Token variant"),
+        if let Some(ref key_content) = key_content {
+            return Cred::ssh_key_from_memory(user, None, key_content, password.as_deref());
         }
-    }
+
+        if let Some(ref pass) = password {
+            return Cred::userpass_plaintext(user, pass);
+        }
+
+        Err(git2::Error::from_str("No valid authentication method available"))
+    });
+
+    Ok(callbacks)
 }

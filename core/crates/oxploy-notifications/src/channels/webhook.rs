@@ -1,0 +1,77 @@
+//! Generic webhook notification sender.
+
+use crate::channels::NotificationSender;
+use crate::error::NotificationError;
+use crate::types::NotificationMessage;
+
+/// Generic webhook sender.
+pub struct WebhookSender {
+    client: reqwest::Client,
+    endpoint: String,
+    headers: std::collections::BTreeMap<String, String>,
+}
+
+impl WebhookSender {
+    /// Create a new generic webhook sender.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint URL is empty.
+    pub fn new(
+        client: reqwest::Client,
+        endpoint: impl Into<String>,
+        headers: std::collections::BTreeMap<String, String>,
+    ) -> Result<Self, NotificationError> {
+        let endpoint = endpoint.into();
+        if endpoint.is_empty() {
+            return Err(NotificationError::config("webhook", "endpoint URL is required"));
+        }
+        Ok(Self { client, endpoint, headers })
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSender for WebhookSender {
+    fn name(&self) -> &str {
+        "webhook"
+    }
+
+    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+        let mut payload = serde_json::json!({
+            "title": message.title,
+            "body": message.body,
+            "severity": message.severity.as_str(),
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+        });
+
+        if let Some(url) = &message.url {
+            payload["url"] = serde_json::json!(url);
+        }
+
+        if !message.fields.is_empty() {
+            payload["fields"] = serde_json::json!(message.fields);
+        }
+
+        let mut request =
+            self.client.post(&self.endpoint).header("Content-Type", "application/json");
+
+        // Add custom headers
+        for (key, value) in &self.headers {
+            request = request.header(key.as_str(), value.as_str());
+        }
+
+        let response = request
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| NotificationError::send("webhook", e.to_string()))?;
+
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            return Err(NotificationError::http("webhook", status, body));
+        }
+
+        Ok(())
+    }
+}

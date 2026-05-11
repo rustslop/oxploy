@@ -15,6 +15,9 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 lettre = { workspace = true }
 minijinja = { workspace = true }
+tokio = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+async-trait = { workspace = true }
 
 [dev-dependencies]
 

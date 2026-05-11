@@ -56,9 +56,11 @@ pub struct MainTraefikConfig {
     pub certificates_resolvers: Option<HashMap<String, MainCertResolver>>,
 }
 
+/// Global Traefik settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainGlobal {
+    /// Whether to send anonymous usage data to Traefik.
     #[serde(default = "default_false")]
     pub send_anonymous_usage: bool,
 }
@@ -67,6 +69,7 @@ fn default_false() -> bool {
     false
 }
 
+/// Traefik provider configuration (Docker, Swarm, File).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainProviders {
@@ -80,24 +83,32 @@ pub struct MainProviders {
     pub file: FileProvider,
 }
 
+/// Docker provider configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DockerProvider {
+    /// Whether to expose containers by default.
     #[serde(default = "default_false")]
     pub exposed_by_default: bool,
+    /// Whether to watch for Docker events.
     #[serde(default = "default_true")]
     pub watch: bool,
+    /// Docker network to use for routing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
+    /// Default routing rule for containers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_rule: Option<String>,
 }
 
+/// Docker Swarm provider configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SwarmProvider {
+    /// Whether to expose Swarm services by default.
     #[serde(default = "default_false")]
     pub exposed_by_default: bool,
+    /// Whether to watch for Swarm events.
     #[serde(default = "default_true")]
     pub watch: bool,
 }
@@ -106,66 +117,89 @@ fn default_true() -> bool {
     true
 }
 
+/// File provider configuration for dynamic config files.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct FileProvider {
+    /// Directory containing dynamic configuration files.
     pub directory: String,
+    /// Whether to watch the directory for changes.
     #[serde(default = "default_true")]
     pub watch: bool,
 }
 
+/// Traefik entry point configuration (e.g., web, websecure).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainEntryPoint {
+    /// Address the entry point listens on (e.g., ":443").
     pub address: String,
+    /// HTTP/3 (QUIC) configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http3: Option<MainHttp3>,
+    /// HTTP-specific configuration (TLS settings).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<MainHttp>,
 }
 
+/// HTTP/3 (QUIC) advertisement settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainHttp3 {
+    /// Port to advertise for HTTP/3 connections.
     pub advertised_port: u16,
 }
 
+/// HTTP-level configuration for an entry point.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainHttp {
+    /// TLS configuration for this HTTP entry point.
     pub tls: MainTls,
 }
 
+/// TLS configuration for an entry point.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainTls {
+    /// Name of the certificate resolver to use.
     pub cert_resolver: String,
 }
 
+/// Traefik API / dashboard configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainApi {
+    /// Whether to enable the insecure (non-authenticated) API endpoint.
     #[serde(default = "default_true")]
     pub insecure: bool,
 }
 
+/// Certificate resolver configuration (e.g., Let's Encrypt).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainCertResolver {
+    /// ACME configuration for automatic certificate management.
     pub acme: MainAcme,
 }
 
+/// ACME (Let's Encrypt) configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainAcme {
+    /// Email address for ACME account registration.
     pub email: String,
+    /// File path for ACME certificate storage.
     pub storage: String,
+    /// HTTP-01 challenge configuration.
     pub http_challenge: MainHttpChallenge,
 }
 
+/// HTTP-01 challenge configuration for ACME.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MainHttpChallenge {
+    /// Entry point name used for HTTP-01 challenges (typically "web").
     pub entry_point: String,
 }
 

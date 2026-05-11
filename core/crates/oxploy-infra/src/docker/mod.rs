@@ -1,3 +1,5 @@
-//! Docker operations module.
+//! Docker module.
 
 pub mod client;
+
+pub use client::DockerClient;

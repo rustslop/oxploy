@@ -1,22 +1,26 @@
-//! Organization entity.
+//! Maps to: dokploy/packages/server/src/db/schema/Organization.ts
 
 use sea_orm::entity::prelude::*;
 
 /// Organization (tenant) model.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "organizations")]
+#[sea_orm(table_name = "organization")]
 pub struct Model {
-    /// Unique organization ID (ULID).
+    /// Unique organization ID (nanoid).
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: String,
-    /// Organization name.
+    /// Organization display name.
     pub name: String,
-    /// Owner user ID.
-    pub owner_id: String,
+    /// URL slug (unique).
+    pub slug: Option<String>,
+    /// Logo URL.
+    pub logo: Option<String>,
     /// Creation timestamp.
     pub created_at: DateTime,
-    /// Last update timestamp.
-    pub updated_at: DateTime,
+    /// Metadata (JSON string).
+    pub metadata: Option<String>,
+    /// Owner user ID.
+    pub owner_id: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -27,6 +31,12 @@ pub enum Relation {
         to = "super::user::Column::Id"
     )]
     Owner,
+}
+
+impl Related<super::user::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Owner.def()
+    }
 }
 
 impl ActiveModelBehavior for ActiveModel {}

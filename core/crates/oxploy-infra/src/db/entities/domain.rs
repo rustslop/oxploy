@@ -1,37 +1,57 @@
-//! Domain entity.
+//! Maps to: dokploy/packages/server/src/db/schema/domains.ts
 
 use sea_orm::entity::prelude::*;
 
+use super::enums::{CertificateType, DomainType};
+
 /// Domain routing configuration.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "domains")]
+#[sea_orm(table_name = "domain")]
 pub struct Model {
-    /// Unique domain ID (ULID).
-    #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
-    /// Hostname.
+    #[sea_orm(primary_key, auto_increment = false, column_name = "domainId")]
+    pub domain_id: String,
     pub host: String,
-    /// Port number.
-    pub port: i32,
-    /// Path prefix.
-    pub path: Option<String>,
-    /// Certificate type.
-    pub certificate_type: String,
-    /// Whether HTTPS is enabled.
     pub https: bool,
-    /// Unique Traefik config key.
-    pub unique_config_key: Option<String>,
-    /// Parent service type (application, compose, preview).
-    pub service_type: String,
-    /// Parent service ID.
-    pub service_id: String,
-    /// Creation timestamp.
-    pub created_at: DateTime,
-    /// Last update timestamp.
-    pub updated_at: DateTime,
+    pub port: Option<i32>,
+    pub custom_entrypoint: Option<String>,
+    pub path: Option<String>,
+    pub service_name: Option<String>,
+    pub domain_type: Option<DomainType>,
+    pub unique_config_key: Option<i32>,
+    pub created_at: String,
+    #[sea_orm(column_name = "composeId")]
+    pub compose_id: Option<String>,
+    pub custom_cert_resolver: Option<String>,
+    #[sea_orm(column_name = "applicationId")]
+    pub application_id: Option<String>,
+    #[sea_orm(column_name = "previewDeploymentId")]
+    pub preview_deployment_id: Option<String>,
+    pub certificate_type: CertificateType,
+    pub internal_path: Option<String>,
+    pub strip_path: bool,
+    pub middlewares: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+pub enum Relation {
+    #[sea_orm(
+        belongs_to = "super::application::Entity",
+        from = "Column::ApplicationId",
+        to = "super::application::Column::ApplicationId"
+    )]
+    Application,
+    #[sea_orm(
+        belongs_to = "super::compose::Entity",
+        from = "Column::ComposeId",
+        to = "super::compose::Column::ComposeId"
+    )]
+    Compose,
+    #[sea_orm(
+        belongs_to = "super::preview_deployment::Entity",
+        from = "Column::PreviewDeploymentId",
+        to = "super::preview_deployment::Column::PreviewDeploymentId"
+    )]
+    PreviewDeployment,
+}
 
 impl ActiveModelBehavior for ActiveModel {}

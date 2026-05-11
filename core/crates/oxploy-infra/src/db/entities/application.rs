@@ -1,72 +1,170 @@
-//! Application entity.
+//! Maps to: dokploy/packages/server/src/db/schema/application.ts
 
 use sea_orm::entity::prelude::*;
 
+use super::enums::{ApplicationStatus, BuildType, CertificateType, SourceType, TriggerType};
+
 /// Application (service) model.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "applications")]
+#[sea_orm(table_name = "application")]
 pub struct Model {
-    /// Unique application ID (ULID).
-    #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
-    /// Application name.
+    #[sea_orm(primary_key, auto_increment = false, column_name = "applicationId")]
+    pub application_id: String,
     pub name: String,
-    /// Application description.
+    #[sea_orm(unique)]
+    pub app_name: String,
     pub description: Option<String>,
-    /// Project this application belongs to.
-    pub project_id: String,
-    /// Server this application is deployed to.
-    pub server_id: Option<String>,
-    /// Build type (dockerfile, nixpacks, etc.).
-    pub build_type: String,
-    /// Source type (github, gitlab, docker, etc.).
-    pub source_type: String,
-    /// Current application status.
-    pub app_status: String,
-    /// Repository URL.
-    pub repo_url: Option<String>,
-    /// Git branch.
+    pub env: Option<String>,
+    pub preview_env: Option<String>,
+    pub watch_paths: Option<Json>,
+    pub preview_build_args: Option<String>,
+    pub preview_build_secrets: Option<String>,
+    pub preview_labels: Option<Json>,
+    pub preview_wildcard: Option<String>,
+    pub preview_port: Option<i32>,
+    pub preview_https: Option<bool>,
+    pub preview_path: Option<String>,
+    pub preview_certificate_type: CertificateType,
+    pub preview_custom_cert_resolver: Option<String>,
+    pub preview_limit: Option<i32>,
+    pub is_preview_deployments_active: Option<bool>,
+    pub preview_require_collaborator_permissions: Option<bool>,
+    pub rollback_active: Option<bool>,
+    pub build_args: Option<String>,
+    pub build_secrets: Option<String>,
+    pub memory_reservation: Option<String>,
+    pub memory_limit: Option<String>,
+    pub cpu_reservation: Option<String>,
+    pub cpu_limit: Option<String>,
+    pub title: Option<String>,
+    pub enabled: Option<bool>,
+    pub subtitle: Option<String>,
+    pub command: Option<String>,
+    pub args: Option<Json>,
+    pub icon: Option<String>,
+    pub refresh_token: Option<String>,
+    pub source_type: SourceType,
+    pub clean_cache: Option<bool>,
+    pub repository: Option<String>,
+    pub owner: Option<String>,
     pub branch: Option<String>,
-    /// Dockerfile path within repo.
-    pub dockerfile_path: Option<String>,
-    /// Build output path.
     pub build_path: Option<String>,
-    /// Docker image name (for pre-built images).
-    pub image_name: Option<String>,
-    /// Environment variables (JSON object).
-    pub env_vars: Option<Json>,
-    /// Build environment variables (JSON object).
-    pub build_env_vars: Option<Json>,
-    /// Container registry ID.
+    pub trigger_type: Option<TriggerType>,
+    pub auto_deploy: Option<bool>,
+    pub gitlab_project_id: Option<i32>,
+    pub gitlab_repository: Option<String>,
+    pub gitlab_owner: Option<String>,
+    pub gitlab_branch: Option<String>,
+    pub gitlab_build_path: Option<String>,
+    pub gitlab_path_namespace: Option<String>,
+    pub gitea_repository: Option<String>,
+    pub gitea_owner: Option<String>,
+    pub gitea_branch: Option<String>,
+    pub gitea_build_path: Option<String>,
+    pub bitbucket_repository: Option<String>,
+    pub bitbucket_repository_slug: Option<String>,
+    pub bitbucket_owner: Option<String>,
+    pub bitbucket_branch: Option<String>,
+    pub bitbucket_build_path: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub docker_image: Option<String>,
+    pub registry_url: Option<String>,
+    pub custom_git_url: Option<String>,
+    pub custom_git_branch: Option<String>,
+    pub custom_git_build_path: Option<String>,
+    pub custom_git_ssh_key_id: Option<String>,
+    pub enable_submodules: bool,
+    pub dockerfile: Option<String>,
+    pub docker_context_path: Option<String>,
+    pub docker_build_stage: Option<String>,
+    pub drop_build_path: Option<String>,
+    pub health_check_swarm: Option<Json>,
+    pub restart_policy_swarm: Option<Json>,
+    pub placement_swarm: Option<Json>,
+    pub update_config_swarm: Option<Json>,
+    pub rollback_config_swarm: Option<Json>,
+    pub mode_swarm: Option<Json>,
+    pub labels_swarm: Option<Json>,
+    pub network_swarm: Option<Json>,
+    pub stop_grace_period_swarm: Option<i64>,
+    pub endpoint_spec_swarm: Option<Json>,
+    pub ulimits_swarm: Option<Json>,
+    pub replicas: i32,
+    pub application_status: ApplicationStatus,
+    pub build_type: BuildType,
+    pub railpack_version: Option<String>,
+    pub heroku_version: Option<String>,
+    pub publish_directory: Option<String>,
+    pub is_static_spa: Option<bool>,
+    pub create_env_file: bool,
+    pub created_at: String,
+    #[sea_orm(column_name = "registryId")]
     pub registry_id: Option<String>,
-    /// Git provider ID.
-    pub git_provider_id: Option<String>,
-    /// Repository ID from the git provider.
-    pub git_provider_repo_id: Option<String>,
-    /// Auto-deploy on push.
-    pub auto_deploy: bool,
-    /// Auto-preview deployments.
-    pub preview_deployments: bool,
-    /// Creation timestamp.
-    pub created_at: DateTime,
-    /// Last update timestamp.
-    pub updated_at: DateTime,
+    #[sea_orm(column_name = "rollbackRegistryId")]
+    pub rollback_registry_id: Option<String>,
+    #[sea_orm(column_name = "environmentId")]
+    pub environment_id: String,
+    #[sea_orm(column_name = "githubId")]
+    pub github_id: Option<String>,
+    #[sea_orm(column_name = "gitlabId")]
+    pub gitlab_id: Option<String>,
+    #[sea_orm(column_name = "giteaId")]
+    pub gitea_id: Option<String>,
+    #[sea_orm(column_name = "bitbucketId")]
+    pub bitbucket_id: Option<String>,
+    #[sea_orm(column_name = "serverId")]
+    pub server_id: Option<String>,
+    #[sea_orm(column_name = "buildServerId")]
+    pub build_server_id: Option<String>,
+    #[sea_orm(column_name = "buildRegistryId")]
+    pub build_registry_id: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
     #[sea_orm(
-        belongs_to = "super::project::Entity",
-        from = "Column::ProjectId",
-        to = "super::project::Column::Id"
+        belongs_to = "super::environment::Entity",
+        from = "Column::EnvironmentId",
+        to = "super::environment::Column::EnvironmentId"
     )]
-    Project,
+    Environment,
+    #[sea_orm(
+        belongs_to = "super::registry::Entity",
+        from = "Column::RegistryId",
+        to = "super::registry::Column::RegistryId"
+    )]
+    Registry,
     #[sea_orm(
         belongs_to = "super::server::Entity",
         from = "Column::ServerId",
-        to = "super::server::Column::Id"
+        to = "super::server::Column::ServerId"
     )]
     Server,
+    #[sea_orm(
+        belongs_to = "super::github::Entity",
+        from = "Column::GithubId",
+        to = "super::github::Column::GithubId"
+    )]
+    Github,
+    #[sea_orm(
+        belongs_to = "super::gitlab::Entity",
+        from = "Column::GitlabId",
+        to = "super::gitlab::Column::GitlabId"
+    )]
+    Gitlab,
+    #[sea_orm(
+        belongs_to = "super::gitea::Entity",
+        from = "Column::GiteaId",
+        to = "super::gitea::Column::GiteaId"
+    )]
+    Gitea,
+    #[sea_orm(
+        belongs_to = "super::bitbucket::Entity",
+        from = "Column::BitbucketId",
+        to = "super::bitbucket::Column::BitbucketId"
+    )]
+    Bitbucket,
 }
 
 impl ActiveModelBehavior for ActiveModel {}

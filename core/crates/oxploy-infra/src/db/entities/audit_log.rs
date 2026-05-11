@@ -1,31 +1,41 @@
-//! Audit log entity.
+//! Maps to: dokploy/packages/server/src/db/schema/AuditLog.ts
 
 use sea_orm::entity::prelude::*;
 
 /// Audit trail record.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "audit_logs")]
+#[sea_orm(table_name = "audit_log")]
 pub struct Model {
-    /// Unique audit log ID (ULID).
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: String,
-    /// User who performed the action.
+    #[sea_orm(column_name = "organizationId")]
+    pub organization_id: Option<String>,
+    #[sea_orm(column_name = "userId")]
     pub user_id: Option<String>,
-    /// Action performed.
+    pub user_email: String,
+    pub user_role: String,
     pub action: String,
-    /// Resource type affected.
     pub resource_type: String,
-    /// Resource ID affected.
     pub resource_id: Option<String>,
-    /// Additional details (JSON).
-    pub details: Option<Json>,
-    /// IP address of the client.
-    pub ip_address: Option<String>,
-    /// Creation timestamp.
+    pub resource_name: Option<String>,
+    pub metadata: Option<String>,
     pub created_at: DateTime,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+pub enum Relation {
+    #[sea_orm(
+        belongs_to = "super::organization::Entity",
+        from = "Column::OrganizationId",
+        to = "super::organization::Column::Id"
+    )]
+    Organization,
+    #[sea_orm(
+        belongs_to = "super::user::Entity",
+        from = "Column::UserId",
+        to = "super::user::Column::Id"
+    )]
+    User,
+}
 
 impl ActiveModelBehavior for ActiveModel {}

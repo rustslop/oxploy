@@ -78,31 +78,72 @@ Class names (Tailwind) copy verbatim — they are framework-agnostic.
 
 ---
 
-## Required tooling
+## Required tooling (Hermes-native)
 
-Two MCP tools are mandatory for verification. They must be invoked as part of the implementation workflow for every page or component port.
+This project runs on **Hermes Agent + ZAI provider** (see `docs/runtime-hermes.md`). The verification workflow uses Hermes-native tools — not bigmodel.cn's platform tools, which are unreachable through this integration.
 
-### 1. Browser agent (`agent-browser` skill)
+### 1. Browser tools (Hermes `browser_*`)
 
-Use the `agent-browser` skill (already available in this repo's tooling) to:
+The Hermes browser toolset drives a real Chromium instance:
 
-1. Open Dokploy locally (running via the vendored `dokploy/` dev server) and navigate to the page being ported.
-2. Take a full-page screenshot.
-3. Open the corresponding Oxploy admin page (running via `bun -C admin run dev`) and navigate to the same route.
-4. Take a full-page screenshot.
-5. Repeat for each viewport breakpoint that Dokploy supports (`sm`, `md`, `lg`, `xl`, `2xl`).
-6. Capture interaction states: hover, focus, active, disabled, error, loading, empty.
+| Tool | Use for |
+|---|---|
+| `browser_navigate` | Go to a URL (Dokploy page or Oxploy admin route) |
+| `browser_snapshot` | Take a full-page screenshot — saves the PNG locally |
+| `browser_get_images` | Pull down image assets / icons referenced by the page |
+| `browser_vision` | Send the current viewport directly to a vision model in one step |
+| `browser_click`, `browser_type`, `browser_press` | Capture interaction states (hover, focus, click, keyboard) |
+| `browser_scroll` | Reach below-the-fold content before snapshotting |
+| `browser_back` | Restore prior route after exploratory navigation |
+| `browser_console` | Inspect console errors / warnings during the snapshot |
 
-### 2. Image vision MCP
+Workflow per page:
 
-Hand both screenshots to the image-vision MCP tool (the IDE/agent's vision capability is sufficient — `Read` on a screenshot file is multimodal). The agent must:
+1. Open Dokploy locally (vendored `dokploy/` dev server) — `browser_navigate` to its route.
+2. `browser_snapshot` → save as `dokploy-{viewport}.png`.
+3. Open the corresponding Oxploy admin page (running via `bun -C admin run dev`) — `browser_navigate` to its route.
+4. `browser_snapshot` → save as `oxploy-{viewport}.png`.
+5. Repeat for every viewport breakpoint Dokploy supports (`sm`, `md`, `lg`, `xl`, `2xl`).
+6. Capture interaction states (hover, focus, active, disabled, error, loading, empty) by chaining `browser_click` / `browser_type` / `browser_press` before each `browser_snapshot`.
 
-1. Identify visual deltas between Dokploy and Oxploy at the structural level (region positions, component selection, variant choice, spacing scale).
-2. Identify visual deltas at the pixel level (font weight, color shade, icon variant, border radius).
-3. Produce a written checklist of differences.
-4. Iterate the Svelte component until vision-comparison reports zero structural deltas and only acceptable rasterization differences (e.g., minor anti-aliasing variance between Chromium versions).
+### 2. Vision diff (Hermes `vision_analyze`)
 
-### Workflow
+Hand both PNGs to `vision_analyze`. The model must:
+
+1. Identify *structural* deltas: region positions, component selection, variant choice, spacing scale.
+2. Identify *pixel-level* deltas: font weight, color shade, icon variant, border radius.
+3. Produce a written checklist of differences (saved as `delta.md`).
+4. Iterate the Svelte component until `vision_analyze` reports zero structural deltas and only acceptable rasterization differences (minor anti-aliasing variance between Chromium versions is fine).
+
+> `browser_vision` is a one-shot alternative that combines snapshot + vision query against the live viewport — useful for quick checks but does not produce the persisted PNG that the parity artifact requires. Prefer `browser_snapshot` + `vision_analyze` for the official verification.
+
+### 3. Concrete tool-call sequence
+
+```
+# Start both dev servers in the background
+terminal (background): pnpm --filter=dokploy dev   # in dokploy/
+terminal (background): bun -C admin run dev        # in admin/
+
+# Per route, per viewport:
+browser_navigate     → http://localhost:3000{dokploy-route}
+browser_snapshot     → admin/__visual_parity__/{page}/dokploy-{viewport}.png
+browser_navigate     → http://localhost:5173/#{oxploy-route}
+browser_snapshot     → admin/__visual_parity__/{page}/oxploy-{viewport}.png
+
+# Diff
+vision_analyze       → both PNGs, prompt: "list structural/variant/spacing/icon/color deltas"
+write_file           → admin/__visual_parity__/{page}/delta.md
+
+# If deltas exist:
+patch                → admin/src/pages/{page}.svelte
+# (re-run snapshot + vision_analyze loop)
+
+# Commit the artifacts (PNGs + delta.md) together with the .svelte change
+```
+
+For multi-page batches, consider `delegate_task` with up to 3 parallel subagents, each scoped to one page (toolsets `["browser", "vision", "file"]`). See `docs/runtime-hermes.md` for delegation rules.
+
+### Workflow summary
 
 ```
 For each admin page or component being ported:
@@ -113,13 +154,12 @@ For each admin page or component being ported:
      Add it via `bunx shadcn-svelte add <name>` if missing.
   4. Translate the JSX to Svelte 5 runes following the table above.
      Copy Tailwind class strings verbatim.
-  5. Run admin dev server: `bun -C admin run dev`.
-  6. Run Dokploy dev server (in vendored dir): `pnpm --filter=dokploy dev`.
-  7. Browser agent → screenshot both URLs at all breakpoints.
-  8. Vision MCP → diff. Iterate until clean.
-  9. Save screenshots under `admin/__visual_parity__/{page-name}/`
-     (one subdir per page, dokploy.png + oxploy.png + delta.md).
- 10. Commit the parity artifacts together with the component change.
+  5. Ensure both dev servers are running (terminal, background).
+  6. browser_navigate + browser_snapshot for both URLs at all breakpoints.
+  7. vision_analyze → diff. Iterate until clean.
+  8. Save artifacts under admin/__visual_parity__/{page}/
+     (dokploy-*.png + oxploy-*.png + delta.md).
+  9. Commit the parity artifacts with the component change.
 ```
 
 The `__visual_parity__` directory is checked into git so reviewers can compare without re-running the screenshot pipeline.

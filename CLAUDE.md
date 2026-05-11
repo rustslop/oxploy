@@ -1,6 +1,34 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to the agent runtime (Claude Code, Hermes Agent, or any other) when working with code in this repository.
+
+## Runtime — Hermes Agent + ZAI Provider
+
+This project is operated by **Hermes Agent** with the **ZAI (z.ai) provider**:
+
+- **Main model:** `glm-5.1`
+- **Delegation model:** `GLM-5-Turbo`
+- **Endpoint:** `https://api.z.ai/api/coding/paas/v4` (OpenAI-compatible)
+- **Hermes config:** `hermes.md` (repo root)
+- **Tool reference:** `docs/runtime-hermes.md`
+
+**Important:** ZAI's *platform-side* tools on bigmodel.cn (`web_search`, `web_read`, `image_vision`, `code_interpreter`, `drawing`) are **not reachable** through this integration. Use the Hermes-native equivalents instead:
+
+| Need | Hermes-native tool |
+|---|---|
+| Web search | `web_search` |
+| Read a static URL | `web_extract` |
+| Drive a live web page (SPA, auth flows, screenshots) | `browser_navigate` + `browser_snapshot` + other `browser_*` |
+| Analyze an image | `vision_analyze` (or `browser_vision` for one-shot viewport) |
+| Run a Python snippet with repo file access | `execute_code` |
+| Edit a file | `read_file` + `patch` (or `write_file` for new files) |
+| Find a symbol or string | `search_files` |
+| Run cargo / bun / pnpm | `terminal` (foreground or background) |
+| Parallel work across independent areas | `delegate_task` (max 3 concurrent, depth 1, 600 s, 50 iters) |
+
+When delegating, brief subagents thoroughly — they have **no memory of the conversation**. State the goal, the relevant files, the constraints, and any prior findings explicitly. Specify `toolsets` to keep token overhead down (`["file", "terminal"]` for code, `["browser", "vision"]` for UI parity, `["web"]` for research).
+
+Full delegation rules and the per-tool catalog: `docs/runtime-hermes.md`.
 
 ## Implementation Status
 
@@ -14,7 +42,8 @@ The canonical references — every one of these files is required reading before
 - `docs/test-parity-matrix.md` — Dokploy's 48 vitest files mapped to Rust test targets, plus 10 added test categories.
 - `docs/api-reference.md` — REST naming convention, 450-endpoint resource group catalog, WebSocket protocol details, RFC 9457 error format.
 - `docs/rust-conventions.md` — 15 hard rules (errors, dispatch, tracing, MSRV, lints, CI gates).
-- `docs/ui-parity.md` — **HARD RULE**: admin SPA must be visually 1:1 with Dokploy. Verification via browser agent + image vision MCP is mandatory for every UI change.
+- `docs/ui-parity.md` — **HARD RULE**: admin SPA must be visually 1:1 with Dokploy. Verification via Hermes `browser_navigate` + `browser_snapshot` + `vision_analyze` is mandatory for every UI change.
+- `docs/runtime-hermes.md` — Hermes Agent + ZAI provider specifics, full Hermes-native tool catalog, subagent (`delegate_task`) rules.
 - `docs/complete-feature-reference.md` — full feature inventory.
 
 If a question's answer might already live in `docs/`, look there first.
@@ -230,9 +259,14 @@ Data layer:
 
 Type-safe API client: `bun run gen:api` runs `openapi-typescript docs/openapi.json -o src/lib/api/types.ts`. Drift between core and admin breaks the admin build first — by design.
 
-Required tooling for UI work:
-- `agent-browser` skill — drives Chromium for screenshot capture at all viewport breakpoints.
-- Image vision MCP (multimodal `Read` on screenshot files) — diffs Dokploy vs Oxploy renderings.
+Required tooling for UI work (Hermes-native, see `docs/runtime-hermes.md`):
+- `terminal` (background) → run `pnpm --filter=dokploy dev` and `bun -C admin run dev` side-by-side.
+- `browser_navigate` → open Dokploy and Oxploy routes.
+- `browser_snapshot` → capture full-page PNGs at every viewport (`sm`, `md`, `lg`, `xl`, `2xl`).
+- `browser_click` / `browser_type` / `browser_press` → reach interaction states (hover/focus/disabled/loading/empty) before snapshotting.
+- `vision_analyze` → diff Dokploy vs Oxploy PNGs; output structural/variant/spacing/icon/color deltas.
+- `write_file` → save artifacts under `admin/__visual_parity__/{page}/` (PNGs + `delta.md`); committed with the code.
+- `delegate_task` (optional, max 3 parallel) → port multiple pages concurrently with `toolsets: ["browser", "vision", "file"]`.
 
 ## Tests
 
@@ -251,6 +285,8 @@ Run via `cargo nextest run --workspace`. Integration tests under `tests/` use `o
 | API contract | `docs/api-reference.md` |
 | Rust style/convention | `docs/rust-conventions.md` |
 | UI 1:1 parity rule | `docs/ui-parity.md` |
+| Hermes runtime + tool catalog | `docs/runtime-hermes.md` |
+| Hermes provider config | `hermes.md` (repo root) |
 | Feature inventory | `docs/complete-feature-reference.md` |
 | Vendored upstream (read-only) | `dokploy/` |
 | Admin component reference | `~/os/vibekit` |

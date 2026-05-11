@@ -6,6 +6,7 @@ use crate::types::NotificationMessage;
 use serde_json::json;
 
 /// Slack incoming webhook sender.
+#[derive(Debug)]
 pub struct SlackSender {
     client: reqwest::Client,
     webhook_url: String,

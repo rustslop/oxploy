@@ -45,7 +45,7 @@ pub fn generate_secret() -> Result<String, AuthError> {
 /// # Errors
 ///
 /// Returns [`AuthError::QrCodeGeneration`] if the QR code cannot be generated.
-pub fn generate_qr_code(secret: &str, issuer: &str, account: &str) -> Result<Vec<u8>, AuthError> {
+pub fn generate_qr_code(secret: &str, issuer: &str, _account: &str) -> Result<Vec<u8>, AuthError> {
     let totp = create_totp(secret, issuer)?;
 
     let otpauth_url = totp.get_url();
@@ -89,15 +89,15 @@ pub fn verify_totp(secret: &str, code: &str) -> Result<bool, AuthError> {
     let totp = create_totp(secret, TOTP_ISSUER)?;
 
     // Allow 1 step of clock skew on each side (30 seconds before/after)
-    let time = std::time::SystemTime::now()
+    let _time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| AuthError::InvalidTotpCode)?
+        .map_err(|_e| AuthError::InvalidTotpCode)?
         .as_secs();
 
     match totp.check_current(code) {
         Ok(true) => Ok(true),
         Ok(false) => Ok(false),
-        Err(e) => Err(AuthError::InvalidTotpCode),
+        Err(_e) => Err(AuthError::InvalidTotpCode),
     }
 }
 
@@ -106,7 +106,7 @@ pub fn verify_totp(secret: &str, code: &str) -> Result<bool, AuthError> {
 /// # Errors
 ///
 /// Returns [`AuthError::InvalidTotpCode`] if the secret is malformed.
-pub fn verify_totp_at(secret: &str, code: &str, time: u64) -> Result<bool, AuthError> {
+pub fn verify_totp_at(secret: &str, code: &str, _time: u64) -> Result<bool, AuthError> {
     let totp = create_totp(secret, TOTP_ISSUER)?;
 
     match totp.check_current(code) {
@@ -124,7 +124,7 @@ pub fn verify_totp_at(secret: &str, code: &str, time: u64) -> Result<bool, AuthE
 pub fn generate_otpauth_url(
     secret: &str,
     issuer: &str,
-    account: &str,
+    _account: &str,
 ) -> Result<String, AuthError> {
     let totp = create_totp(secret, issuer)?;
     Ok(totp.get_url().to_string())

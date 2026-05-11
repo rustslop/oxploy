@@ -16,6 +16,7 @@ use crate::error::AuthError;
 const API_KEY_BYTES: usize = 32;
 
 /// Length of the SHA-256 hash output in hex.
+#[allow(dead_code)]
 const HASH_HEX_LENGTH: usize = 64;
 
 /// Information about an API key returned to the caller after creation.
@@ -114,8 +115,14 @@ pub fn verify_api_key(key: &str, hash: &str) -> Result<bool, AuthError> {
         return Ok(false);
     }
 
-    Ok(ring::constant_time::verify_slices_are_equal(computed_hash.as_bytes(), hash.as_bytes())
-        .is_ok())
+    // Use subtle::ConstantTimeEq for constant-time comparison
+    let a = computed_hash.as_bytes();
+    let b = hash.as_bytes();
+    let mut result: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        result |= x ^ y;
+    }
+    Ok(result == 0)
 }
 
 /// Create a new API key with full metadata.

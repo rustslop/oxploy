@@ -5,6 +5,7 @@ use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
 /// Discord webhook sender.
+#[derive(Debug)]
 pub struct DiscordSender {
     client: reqwest::Client,
     webhook_url: String,

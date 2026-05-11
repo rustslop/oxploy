@@ -5,6 +5,7 @@ use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
 /// Generic webhook sender.
+#[derive(Debug)]
 pub struct WebhookSender {
     client: reqwest::Client,
     endpoint: String,

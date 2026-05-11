@@ -55,6 +55,7 @@ pub struct CreateServerRequest {
     pub username: String,
     pub ssh_key_id: Option<String>,
     pub server_type: Option<String>,
+    pub organization_id: Option<String>,
 }
 
 /// Create a new server.
@@ -68,8 +69,8 @@ pub async fn create_server(
         body.ip_address,
         body.port.unwrap_or(22),
         body.username,
-        body.name, // app_name defaults to name
-        "default".to_string(), // organization_id -- TODO: from auth context
+        body.name.clone(), // app_name defaults to name
+        body.organization_id.unwrap_or_else(|| body.name),
     )
     .await?;
 

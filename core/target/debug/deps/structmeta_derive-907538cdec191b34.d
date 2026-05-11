@@ -1,0 +1,10 @@
+/Users/hmziq/ps/oxploy/core/target/debug/deps/structmeta_derive-907538cdec191b34.d: /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/lib.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/syn_utils.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/parse.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/struct_meta.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/to_tokens.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/to_tokens_attribute.rs
+
+/Users/hmziq/ps/oxploy/core/target/debug/deps/libstructmeta_derive-907538cdec191b34.dylib: /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/lib.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/syn_utils.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/parse.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/struct_meta.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/to_tokens.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/to_tokens_attribute.rs
+
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/lib.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/syn_utils.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/parse.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/struct_meta.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/to_tokens.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/structmeta-derive-0.3.0/src/to_tokens_attribute.rs:

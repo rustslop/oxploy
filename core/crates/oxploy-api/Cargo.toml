@@ -1,0 +1,32 @@
+[package]
+name = "oxploy-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oxploy-domain = { path = "../oxploy-domain" }
+oxploy-auth = { path = "../oxploy-auth" }
+oxploy-infra = { path = "../oxploy-infra" }
+oxploy-jobs = { path = "../oxploy-jobs" }
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+utoipa = { workspace = true }
+utoipa-swagger-ui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+garde = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+bytes = { workspace = true }
+tower_governor = { workspace = true }
+ulid = { workspace = true }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

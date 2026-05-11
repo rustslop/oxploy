@@ -4,7 +4,7 @@ A Rust-based Docker deployment platform (alternative to Coolify / Dokploy). Sing
 
 > **Status — pre-implementation.** `core/` is a `Hello, world!` Rust binary and `admin/` is a default Flutter scaffold awaiting deletion. The Dokploy upstream (vendored at `dokploy/`) is the 1:1 reference implementation. The plan, locked stack, and full crate/test mapping live under `docs/` — start there before writing code.
 
-> **Runtime.** This project is operated by **Hermes Agent** with the **ZAI (z.ai) provider** (main model `glm-5.1`, delegation `GLM-5-Turbo`, OpenAI-compatible endpoint `https://api.z.ai/api/coding/paas/v4`). ZAI's bigmodel.cn platform tools are *not* reachable through this integration — use the Hermes-native equivalents. See `hermes.md` (config) and `docs/runtime-hermes.md` (tool catalog + delegation rules).
+> **Runtime.** Operated on the **ZAI (z.ai) provider** (main model `glm-5.1`, delegation `GLM-5-Turbo`, OpenAI-compatible endpoint `https://api.z.ai/api/coding/paas/v4`). The project depends on three cloud MCP tools — `web_search`, `zread`, and `image_vision` — and uses whatever native tools the agent runtime provides for everything else. See `hermes.md` and `docs/runtime-hermes.md`.
 
 ## Structure
 
@@ -27,8 +27,8 @@ Every doc serves a different question. Read in this order if new to the project:
 4. **`docs/test-parity-matrix.md`** — every one of Dokploy's 48 vitest files mapped to a Rust test target, plus 10 added test categories.
 5. **`docs/api-reference.md`** — REST conventions, resource group catalog (450 endpoints across 43 groups), WebSocket protocol details, error format.
 6. **`docs/rust-conventions.md`** — 15 hard rules for Rust code (errors, dispatch, tracing, MSRV, CI gates, lints).
-7. **`docs/ui-parity.md`** — hard rule that the admin SPA is visually 1:1 with Dokploy. Verification via Hermes `browser_navigate` + `browser_snapshot` + `vision_analyze`.
-8. **`docs/runtime-hermes.md`** — Hermes Agent + ZAI provider tool catalog, ZAI-platform → Hermes-native tool map, `delegate_task` rules.
+7. **`docs/ui-parity.md`** — hard rule that the admin SPA is visually 1:1 with Dokploy. Verification via the `image_vision` cloud MCP tool.
+8. **`docs/runtime-hermes.md`** — ZAI provider details + the three required cloud MCP tools (`web_search`, `zread`, `image_vision`).
 9. **`docs/complete-feature-reference.md`** — exhaustive feature inventory tied back to Dokploy file paths and Rust targets.
 
 ## Planned Quick Start (post-implementation)

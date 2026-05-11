@@ -1,0 +1,24 @@
+[package]
+name = "oxploy-monitoring"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oxploy-domain = { path = "../oxploy-domain" }
+oxploy-infra = { path = "../oxploy-infra" }
+oxploy-notifications = { path = "../oxploy-notifications" }
+bollard = { workspace = true }
+sysinfo = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

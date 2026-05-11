@@ -1,0 +1,30 @@
+[package]
+name = "oxploy-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "oxploy"
+path = "src/main.rs"
+
+[dependencies]
+oxploy-domain = { path = "../oxploy-domain" }
+oxploy-auth = { path = "../oxploy-auth" }
+oxploy-infra = { path = "../oxploy-infra" }
+oxploy-api = { path = "../oxploy-api" }
+oxploy-jobs = { path = "../oxploy-jobs" }
+oxploy-monitoring = { path = "../oxploy-monitoring" }
+clap = { workspace = true }
+figment = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

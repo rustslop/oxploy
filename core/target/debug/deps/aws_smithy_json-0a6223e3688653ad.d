@@ -1,0 +1,10 @@
+/Users/hmziq/ps/oxploy/core/target/debug/deps/aws_smithy_json-0a6223e3688653ad.d: /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/lib.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/deserialize.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/deserialize/error.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/deserialize/token.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/escape.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/serialize.rs
+
+/Users/hmziq/ps/oxploy/core/target/debug/deps/libaws_smithy_json-0a6223e3688653ad.rmeta: /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/lib.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/deserialize.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/deserialize/error.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/deserialize/token.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/escape.rs /Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/serialize.rs
+
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/lib.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/deserialize.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/deserialize/error.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/deserialize/token.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/escape.rs:
+/Users/hmziq/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/aws-smithy-json-0.61.7/src/serialize.rs:

@@ -1,0 +1,27 @@
+[package]
+name = "oxploy-auth"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oxploy-domain = { path = "../oxploy-domain" }
+argon2 = { workspace = true }
+rand = { workspace = true }
+totp-rs = { workspace = true }
+aes-gcm = { workspace = true }
+cookie = { workspace = true }
+ring = { workspace = true }
+qrcode = { workspace = true }
+base64 = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+insta = { workspace = true }
+
+[lints]
+workspace = true

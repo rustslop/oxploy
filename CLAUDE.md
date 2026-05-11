@@ -2,33 +2,24 @@
 
 This file provides guidance to the agent runtime (Claude Code, Hermes Agent, or any other) when working with code in this repository.
 
-## Runtime — Hermes Agent + ZAI Provider
+## Runtime — ZAI Provider
 
-This project is operated by **Hermes Agent** with the **ZAI (z.ai) provider**:
+This project runs on the **ZAI (z.ai) provider**:
 
 - **Main model:** `glm-5.1`
 - **Delegation model:** `GLM-5-Turbo`
 - **Endpoint:** `https://api.z.ai/api/coding/paas/v4` (OpenAI-compatible)
-- **Hermes config:** `hermes.md` (repo root)
-- **Tool reference:** `docs/runtime-hermes.md`
+- **Provider config:** `hermes.md` (repo root)
 
-**Important:** ZAI's *platform-side* tools on bigmodel.cn (`web_search`, `web_read`, `image_vision`, `code_interpreter`, `drawing`) are **not reachable** through this integration. Use the Hermes-native equivalents instead:
+The project depends on three **cloud MCP tools** (everything else — file I/O, shell, browser, parallelism — is the agent runtime's own concern; use whatever native tools you have):
 
-| Need | Hermes-native tool |
+| Cloud MCP tool | Purpose |
 |---|---|
-| Web search | `web_search` |
-| Read a static URL | `web_extract` |
-| Drive a live web page (SPA, auth flows, screenshots) | `browser_navigate` + `browser_snapshot` + other `browser_*` |
-| Analyze an image | `vision_analyze` (or `browser_vision` for one-shot viewport) |
-| Run a Python snippet with repo file access | `execute_code` |
-| Edit a file | `read_file` + `patch` (or `write_file` for new files) |
-| Find a symbol or string | `search_files` |
-| Run cargo / bun / pnpm | `terminal` (foreground or background) |
-| Parallel work across independent areas | `delegate_task` (max 3 concurrent, depth 1, 600 s, 50 iters) |
+| **`web_search`** | Web search (library docs, upstream issues, crate alternatives) |
+| **`zread`** | Fetch and clean a URL into agent-readable form (vendor docs, READMEs, RFCs) |
+| **`image_vision`** | Analyze an image; answer structural/visual questions about it (used by `docs/ui-parity.md` for Dokploy ↔ Oxploy admin diffing) |
 
-When delegating, brief subagents thoroughly — they have **no memory of the conversation**. State the goal, the relevant files, the constraints, and any prior findings explicitly. Specify `toolsets` to keep token overhead down (`["file", "terminal"]` for code, `["browser", "vision"]` for UI parity, `["web"]` for research).
-
-Full delegation rules and the per-tool catalog: `docs/runtime-hermes.md`.
+If your runtime exposes equivalents under different names (`web_extract` for `zread`, `vision_analyze` for `image_vision`), that's fine — capability matters, not the binding name. See `docs/runtime-hermes.md`.
 
 ## Implementation Status
 
@@ -42,8 +33,8 @@ The canonical references — every one of these files is required reading before
 - `docs/test-parity-matrix.md` — Dokploy's 48 vitest files mapped to Rust test targets, plus 10 added test categories.
 - `docs/api-reference.md` — REST naming convention, 450-endpoint resource group catalog, WebSocket protocol details, RFC 9457 error format.
 - `docs/rust-conventions.md` — 15 hard rules (errors, dispatch, tracing, MSRV, lints, CI gates).
-- `docs/ui-parity.md` — **HARD RULE**: admin SPA must be visually 1:1 with Dokploy. Verification via Hermes `browser_navigate` + `browser_snapshot` + `vision_analyze` is mandatory for every UI change.
-- `docs/runtime-hermes.md` — Hermes Agent + ZAI provider specifics, full Hermes-native tool catalog, subagent (`delegate_task`) rules.
+- `docs/ui-parity.md` — **HARD RULE**: admin SPA must be visually 1:1 with Dokploy. Verification via the `image_vision` cloud MCP tool is mandatory for every UI change.
+- `docs/runtime-hermes.md` — ZAI provider specifics + the three required cloud MCP tools (`web_search`, `zread`, `image_vision`).
 - `docs/complete-feature-reference.md` — full feature inventory.
 
 If a question's answer might already live in `docs/`, look there first.
@@ -259,14 +250,7 @@ Data layer:
 
 Type-safe API client: `bun run gen:api` runs `openapi-typescript docs/openapi.json -o src/lib/api/types.ts`. Drift between core and admin breaks the admin build first — by design.
 
-Required tooling for UI work (Hermes-native, see `docs/runtime-hermes.md`):
-- `terminal` (background) → run `pnpm --filter=dokploy dev` and `bun -C admin run dev` side-by-side.
-- `browser_navigate` → open Dokploy and Oxploy routes.
-- `browser_snapshot` → capture full-page PNGs at every viewport (`sm`, `md`, `lg`, `xl`, `2xl`).
-- `browser_click` / `browser_type` / `browser_press` → reach interaction states (hover/focus/disabled/loading/empty) before snapshotting.
-- `vision_analyze` → diff Dokploy vs Oxploy PNGs; output structural/variant/spacing/icon/color deltas.
-- `write_file` → save artifacts under `admin/__visual_parity__/{page}/` (PNGs + `delta.md`); committed with the code.
-- `delegate_task` (optional, max 3 parallel) → port multiple pages concurrently with `toolsets: ["browser", "vision", "file"]`.
+UI parity verification depends on the **`image_vision`** cloud MCP tool — it diffs Dokploy and Oxploy admin screenshots and reports structural/variant/spacing/icon/color deltas. Capture the screenshots, save artifacts, and run dev servers using whatever native tooling your agent runtime provides; those steps are not project-specific. Full workflow in `docs/ui-parity.md`.
 
 ## Tests
 

@@ -4223,10 +4223,12 @@ dependencies = [
  "oxploy-jobs",
  "oxploy-monitoring",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "ulid",
 ]
 
 [[package]]

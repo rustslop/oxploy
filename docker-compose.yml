@@ -26,6 +26,8 @@ services:
       POSTGRES_USER: oxploy
       POSTGRES_PASSWORD: oxploy
       POSTGRES_DB: oxploy
+    ports:
+      - "5432:5432"
     volumes:
       - oxploy-pgdata:/var/lib/postgresql/data
     healthcheck:

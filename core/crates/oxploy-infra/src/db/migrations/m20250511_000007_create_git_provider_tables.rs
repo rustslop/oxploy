@@ -19,7 +19,7 @@ impl MigrationTrait for Migration {
                     .table(GitProvider::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(GitProvider::GitProviderId)
+                        ColumnDef::new(Alias::new("gitProviderId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -56,7 +56,7 @@ impl MigrationTrait for Migration {
                     .table(Github::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Github::GithubId)
+                        ColumnDef::new(Alias::new("githubId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -69,7 +69,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Github::GithubPrivateKey).text())
                     .col(ColumnDef::new(Github::GithubWebhookSecret).text())
                     .col(
-                        ColumnDef::new(Github::GitProviderId)
+                        ColumnDef::new(Alias::new("gitProviderId"))
                             .text()
                             .not_null(),
                     )
@@ -84,7 +84,7 @@ impl MigrationTrait for Migration {
                     .table(Gitlab::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Gitlab::GitlabId)
+                        ColumnDef::new(Alias::new("gitlabId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -104,7 +104,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Gitlab::GroupName).text())
                     .col(ColumnDef::new(Gitlab::ExpiresAt).integer())
                     .col(
-                        ColumnDef::new(Gitlab::GitProviderId)
+                        ColumnDef::new(Alias::new("gitProviderId"))
                             .text()
                             .not_null(),
                     )
@@ -119,7 +119,7 @@ impl MigrationTrait for Migration {
                     .table(Gitea::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Gitea::GiteaId)
+                        ColumnDef::new(Alias::new("giteaId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -135,7 +135,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Gitea::ClientId).text())
                     .col(ColumnDef::new(Gitea::ClientSecret).text())
                     .col(
-                        ColumnDef::new(Gitea::GitProviderId)
+                        ColumnDef::new(Alias::new("gitProviderId"))
                             .text()
                             .not_null(),
                     )
@@ -159,7 +159,7 @@ impl MigrationTrait for Migration {
                     .table(Bitbucket::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Bitbucket::BitbucketId)
+                        ColumnDef::new(Alias::new("bitbucketId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -170,7 +170,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Bitbucket::ApiToken).text())
                     .col(ColumnDef::new(Bitbucket::BitbucketWorkspaceName).text())
                     .col(
-                        ColumnDef::new(Bitbucket::GitProviderId)
+                        ColumnDef::new(Alias::new("gitProviderId"))
                             .text()
                             .not_null(),
                     )
@@ -206,7 +206,6 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum GitProvider {
     Table,
-    GitProviderId,
     Name,
     ProviderType,
     CreatedAt,
@@ -218,7 +217,6 @@ enum GitProvider {
 #[derive(DeriveIden)]
 enum Github {
     Table,
-    GithubId,
     GithubAppName,
     GithubAppId,
     GithubClientId,
@@ -226,13 +224,11 @@ enum Github {
     GithubInstallationId,
     GithubPrivateKey,
     GithubWebhookSecret,
-    GitProviderId,
 }
 
 #[derive(DeriveIden)]
 enum Gitlab {
     Table,
-    GitlabId,
     GitlabUrl,
     GitlabInternalUrl,
     ApplicationId,
@@ -242,19 +238,16 @@ enum Gitlab {
     RefreshToken,
     GroupName,
     ExpiresAt,
-    GitProviderId,
 }
 
 #[derive(DeriveIden)]
 enum Gitea {
     Table,
-    GiteaId,
     GiteaUrl,
     GiteaInternalUrl,
     RedirectUri,
     ClientId,
     ClientSecret,
-    GitProviderId,
     AccessToken,
     RefreshToken,
     ExpiresAt,
@@ -265,11 +258,9 @@ enum Gitea {
 #[derive(DeriveIden)]
 enum Bitbucket {
     Table,
-    BitbucketId,
     BitbucketUsername,
     BitbucketEmail,
     AppPassword,
     ApiToken,
     BitbucketWorkspaceName,
-    GitProviderId,
 }

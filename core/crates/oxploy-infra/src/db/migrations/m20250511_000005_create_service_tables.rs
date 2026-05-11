@@ -20,7 +20,7 @@ impl MigrationTrait for Migration {
                     .table(Application::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Application::ApplicationId)
+                        ColumnDef::new(Alias::new("applicationId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -263,20 +263,20 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(ColumnDef::new(Application::RegistryId).text())
-                    .col(ColumnDef::new(Application::RollbackRegistryId).text())
+                    .col(ColumnDef::new(Alias::new("registryId")).text())
+                    .col(ColumnDef::new(Alias::new("rollbackRegistryId")).text())
                     .col(
-                        ColumnDef::new(Application::EnvironmentId)
+                        ColumnDef::new(Alias::new("environmentId"))
                             .text()
                             .not_null(),
                     )
-                    .col(ColumnDef::new(Application::GithubId).text())
-                    .col(ColumnDef::new(Application::GitlabId).text())
-                    .col(ColumnDef::new(Application::GiteaId).text())
-                    .col(ColumnDef::new(Application::BitbucketId).text())
-                    .col(ColumnDef::new(Application::ServerId).text())
-                    .col(ColumnDef::new(Application::BuildServerId).text())
-                    .col(ColumnDef::new(Application::BuildRegistryId).text())
+                    .col(ColumnDef::new(Alias::new("githubId")).text())
+                    .col(ColumnDef::new(Alias::new("gitlabId")).text())
+                    .col(ColumnDef::new(Alias::new("giteaId")).text())
+                    .col(ColumnDef::new(Alias::new("bitbucketId")).text())
+                    .col(ColumnDef::new(Alias::new("serverId")).text())
+                    .col(ColumnDef::new(Alias::new("buildServerId")).text())
+                    .col(ColumnDef::new(Alias::new("buildRegistryId")).text())
                     .to_owned(),
             )
             .await?;
@@ -288,7 +288,7 @@ impl MigrationTrait for Migration {
                     .table(Compose::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Compose::ComposeId)
+                        ColumnDef::new(Alias::new("composeId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -398,7 +398,7 @@ impl MigrationTrait for Migration {
                             .default("idle"),
                     )
                     .col(
-                        ColumnDef::new(Compose::EnvironmentId)
+                        ColumnDef::new(Alias::new("environmentId"))
                             .text()
                             .not_null(),
                     )
@@ -412,11 +412,11 @@ impl MigrationTrait for Migration {
                         ColumnDef::new(Compose::WatchPaths)
                             .array(ColumnType::Text),
                     )
-                    .col(ColumnDef::new(Compose::GithubId).text())
-                    .col(ColumnDef::new(Compose::GitlabId).text())
-                    .col(ColumnDef::new(Compose::BitbucketId).text())
-                    .col(ColumnDef::new(Compose::GiteaId).text())
-                    .col(ColumnDef::new(Compose::ServerId).text())
+                    .col(ColumnDef::new(Alias::new("githubId")).text())
+                    .col(ColumnDef::new(Alias::new("gitlabId")).text())
+                    .col(ColumnDef::new(Alias::new("bitbucketId")).text())
+                    .col(ColumnDef::new(Alias::new("giteaId")).text())
+                    .col(ColumnDef::new(Alias::new("serverId")).text())
                     .to_owned(),
             )
             .await?;
@@ -428,7 +428,7 @@ impl MigrationTrait for Migration {
                     .table(Deployment::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Deployment::DeploymentId)
+                        ColumnDef::new(Alias::new("deploymentId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -446,15 +446,15 @@ impl MigrationTrait for Migration {
                             .not_null(),
                     )
                     .col(ColumnDef::new(Deployment::Pid).text())
-                    .col(ColumnDef::new(Deployment::ApplicationId).text())
-                    .col(ColumnDef::new(Deployment::ComposeId).text())
-                    .col(ColumnDef::new(Deployment::ServerId).text())
+                    .col(ColumnDef::new(Alias::new("applicationId")).text())
+                    .col(ColumnDef::new(Alias::new("composeId")).text())
+                    .col(ColumnDef::new(Alias::new("serverId")).text())
                     .col(
                         ColumnDef::new(Deployment::IsPreviewDeployment)
                             .boolean()
                             .default(false),
                     )
-                    .col(ColumnDef::new(Deployment::PreviewDeploymentId).text())
+                    .col(ColumnDef::new(Alias::new("previewDeploymentId")).text())
                     .col(
                         ColumnDef::new(Deployment::CreatedAt)
                             .text()
@@ -464,11 +464,11 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Deployment::StartedAt).text())
                     .col(ColumnDef::new(Deployment::FinishedAt).text())
                     .col(ColumnDef::new(Deployment::ErrorMessage).text())
-                    .col(ColumnDef::new(Deployment::ScheduleId).text())
-                    .col(ColumnDef::new(Deployment::BackupId).text())
-                    .col(ColumnDef::new(Deployment::RollbackId).text())
-                    .col(ColumnDef::new(Deployment::VolumeBackupId).text())
-                    .col(ColumnDef::new(Deployment::BuildServerId).text())
+                    .col(ColumnDef::new(Alias::new("scheduleId")).text())
+                    .col(ColumnDef::new(Alias::new("backupId")).text())
+                    .col(ColumnDef::new(Alias::new("rollbackId")).text())
+                    .col(ColumnDef::new(Alias::new("volumeBackupId")).text())
+                    .col(ColumnDef::new(Alias::new("buildServerId")).text())
                     .to_owned(),
             )
             .await?;
@@ -480,7 +480,7 @@ impl MigrationTrait for Migration {
                     .table(Domain::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Domain::DomainId)
+                        ColumnDef::new(Alias::new("domainId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -516,10 +516,10 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(ColumnDef::new(Domain::ComposeId).text())
+                    .col(ColumnDef::new(Alias::new("composeId")).text())
                     .col(ColumnDef::new(Domain::CustomCertResolver).text())
-                    .col(ColumnDef::new(Domain::ApplicationId).text())
-                    .col(ColumnDef::new(Domain::PreviewDeploymentId).text())
+                    .col(ColumnDef::new(Alias::new("applicationId")).text())
+                    .col(ColumnDef::new(Alias::new("previewDeploymentId")).text())
                     .col(
                         ColumnDef::new(Domain::CertificateType)
                             .custom(Alias::new("certificate_type"))
@@ -553,7 +553,7 @@ impl MigrationTrait for Migration {
                     .table(PreviewDeployment::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(PreviewDeployment::PreviewDeploymentId)
+                        ColumnDef::new(Alias::new("previewDeploymentId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -596,11 +596,11 @@ impl MigrationTrait for Migration {
                             .unique_key(),
                     )
                     .col(
-                        ColumnDef::new(PreviewDeployment::ApplicationId)
+                        ColumnDef::new(Alias::new("applicationId"))
                             .text()
                             .not_null(),
                     )
-                    .col(ColumnDef::new(PreviewDeployment::DomainId).text())
+                    .col(ColumnDef::new(Alias::new("domainId")).text())
                     .col(
                         ColumnDef::new(PreviewDeployment::CreatedAt)
                             .text()
@@ -640,7 +640,6 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Application {
     Table,
-    ApplicationId,
     Name,
     AppName,
     Description,
@@ -729,22 +728,11 @@ enum Application {
     IsStaticSpa,
     CreateEnvFile,
     CreatedAt,
-    RegistryId,
-    RollbackRegistryId,
-    EnvironmentId,
-    GithubId,
-    GitlabId,
-    GiteaId,
-    BitbucketId,
-    ServerId,
-    BuildServerId,
-    BuildRegistryId,
 }
 
 #[derive(DeriveIden)]
 enum Compose {
     Table,
-    ComposeId,
     Name,
     AppName,
     Description,
@@ -781,45 +769,28 @@ enum Compose {
     IsolatedDeploymentsVolume,
     TriggerType,
     ComposeStatus,
-    EnvironmentId,
     CreatedAt,
     WatchPaths,
-    GithubId,
-    GitlabId,
-    BitbucketId,
-    GiteaId,
-    ServerId,
 }
 
 #[derive(DeriveIden)]
 enum Deployment {
     Table,
-    DeploymentId,
     Title,
     Description,
     Status,
     LogPath,
     Pid,
-    ApplicationId,
-    ComposeId,
-    ServerId,
     IsPreviewDeployment,
-    PreviewDeploymentId,
     CreatedAt,
     StartedAt,
     FinishedAt,
     ErrorMessage,
-    ScheduleId,
-    BackupId,
-    RollbackId,
-    VolumeBackupId,
-    BuildServerId,
 }
 
 #[derive(DeriveIden)]
 enum Domain {
     Table,
-    DomainId,
     Host,
     Https,
     Port,
@@ -829,10 +800,7 @@ enum Domain {
     DomainType,
     UniqueConfigKey,
     CreatedAt,
-    ComposeId,
     CustomCertResolver,
-    ApplicationId,
-    PreviewDeploymentId,
     CertificateType,
     InternalPath,
     StripPath,
@@ -842,7 +810,6 @@ enum Domain {
 #[derive(DeriveIden)]
 enum PreviewDeployment {
     Table,
-    PreviewDeploymentId,
     Branch,
     PullRequestId,
     PullRequestNumber,
@@ -851,8 +818,6 @@ enum PreviewDeployment {
     PullRequestCommentId,
     PreviewStatus,
     AppName,
-    ApplicationId,
-    DomainId,
     CreatedAt,
     ExpiresAt,
 }

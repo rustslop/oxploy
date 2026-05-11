@@ -20,7 +20,7 @@ impl MigrationTrait for Migration {
                     .table(Certificate::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Certificate::CertificateId)
+                        ColumnDef::new(Alias::new("certificateId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -44,11 +44,11 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(Certificate::AutoRenew).boolean())
                     .col(
-                        ColumnDef::new(Certificate::OrganizationId)
+                        ColumnDef::new(Alias::new("organizationId"))
                             .text()
                             .not_null(),
                     )
-                    .col(ColumnDef::new(Certificate::ServerId).text())
+                    .col(ColumnDef::new(Alias::new("serverId")).text())
                     .to_owned(),
             )
             .await?;
@@ -60,7 +60,7 @@ impl MigrationTrait for Migration {
                     .table(Port::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Port::PortId)
+                        ColumnDef::new(Alias::new("portId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -87,7 +87,7 @@ impl MigrationTrait for Migration {
                             .not_null(),
                     )
                     .col(
-                        ColumnDef::new(Port::ApplicationId)
+                        ColumnDef::new(Alias::new("applicationId"))
                             .text()
                             .not_null(),
                     )
@@ -102,7 +102,7 @@ impl MigrationTrait for Migration {
                     .table(Redirect::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Redirect::RedirectId)
+                        ColumnDef::new(Alias::new("redirectId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -127,7 +127,7 @@ impl MigrationTrait for Migration {
                             .default(Expr::current_timestamp()),
                     )
                     .col(
-                        ColumnDef::new(Redirect::ApplicationId)
+                        ColumnDef::new(Alias::new("applicationId"))
                             .text()
                             .not_null(),
                     )
@@ -142,7 +142,7 @@ impl MigrationTrait for Migration {
                     .table(Security::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Security::SecurityId)
+                        ColumnDef::new(Alias::new("securityId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -156,7 +156,7 @@ impl MigrationTrait for Migration {
                             .default(Expr::current_timestamp()),
                     )
                     .col(
-                        ColumnDef::new(Security::ApplicationId)
+                        ColumnDef::new(Alias::new("applicationId"))
                             .text()
                             .not_null(),
                     )
@@ -171,7 +171,7 @@ impl MigrationTrait for Migration {
                     .name("security_username_applicationId_key")
                     .table(Security::Table)
                     .col(Security::Username)
-                    .col(Security::ApplicationId)
+                    .col(Alias::new("applicationId"))
                     .unique()
                     .to_owned(),
             )
@@ -210,45 +210,36 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Certificate {
     Table,
-    CertificateId,
     Name,
     CertificateData,
     PrivateKey,
     CertificatePath,
     AutoRenew,
-    OrganizationId,
-    ServerId,
 }
 
 #[derive(DeriveIden)]
 enum Port {
     Table,
-    PortId,
     PublishedPort,
     PublishMode,
     TargetPort,
     Protocol,
-    ApplicationId,
 }
 
 #[derive(DeriveIden)]
 enum Redirect {
     Table,
-    RedirectId,
     Regex,
     Replacement,
     Permanent,
     UniqueConfigKey,
     CreatedAt,
-    ApplicationId,
 }
 
 #[derive(DeriveIden)]
 enum Security {
     Table,
-    SecurityId,
     Username,
     Password,
     CreatedAt,
-    ApplicationId,
 }

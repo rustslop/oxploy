@@ -90,6 +90,10 @@ pub struct EnvResolver<'a> {
 
 impl<'a> EnvResolver<'a> {
     /// Create a new resolver with the given environment variable map.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal regex fails to compile (should never happen).
     #[must_use]
     pub fn new(vars: &'a HashMap<String, String>) -> Self {
         // Match $VAR or ${VAR} patterns, but not $$
@@ -109,7 +113,7 @@ impl<'a> EnvResolver<'a> {
     /// found in the environment map.
     pub fn resolve(&self, input: &str) -> Result<String, DomainError> {
         // Handle escaped $$ first
-        let input = input.replace("$$", "\x00DOLLAR\x00");
+        let input = input.replace("$$", "\x00");
 
         let mut result: String = input;
         let mut max_iterations = 20;
@@ -131,7 +135,7 @@ impl<'a> EnvResolver<'a> {
                 let var_name = self
                     .pattern
                     .captures(matched)
-                    .and_then(|c| c.get(1).or(c.get(2)).map(|m| m.as_str().to_owned()))
+                    .and_then(|c| c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().to_owned()))
                     .unwrap_or_default();
 
                 if seen.contains(&var_name) {
@@ -140,7 +144,7 @@ impl<'a> EnvResolver<'a> {
                 seen.insert(var_name.clone());
 
                 if let Some(value) = self.vars.get(&var_name) {
-                    let resolved = value.replace("$$", "\x00DOLLAR\x00");
+                    let resolved = value.replace("$$", "\x00");
                     current = current.replacen(matched, &resolved, 1);
                     changed = true;
                 } else {
@@ -155,7 +159,7 @@ impl<'a> EnvResolver<'a> {
         }
 
         // Restore escaped dollars
-        let result = result.replace('\x00', "$").replace("DOLLAR", "");
+        let result = result.replace('\x00', "$");
 
         Ok(result)
     }

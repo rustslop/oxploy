@@ -37,14 +37,14 @@ pub enum Action {
 impl Action {
     /// All possible actions.
     #[must_use]
-    pub const fn all() -> &'static [Action] {
+    pub const fn all() -> &'static [Self] {
         &[
-            Action::Create,
-            Action::Read,
-            Action::Update,
-            Action::Delete,
-            Action::Execute,
-            Action::Admin,
+            Self::Create,
+            Self::Read,
+            Self::Update,
+            Self::Delete,
+            Self::Execute,
+            Self::Admin,
         ]
     }
 }
@@ -155,38 +155,38 @@ pub enum ResourceType {
 impl ResourceType {
     /// All possible resource types.
     #[must_use]
-    pub const fn all() -> &'static [ResourceType] {
+    pub const fn all() -> &'static [Self] {
         &[
-            ResourceType::Application,
-            ResourceType::Compose,
-            ResourceType::Project,
-            ResourceType::Environment,
-            ResourceType::Deployment,
-            ResourceType::Server,
-            ResourceType::Domain,
-            ResourceType::Certificate,
-            ResourceType::SshKey,
-            ResourceType::Registry,
-            ResourceType::GitProvider,
-            ResourceType::Destination,
-            ResourceType::Notification,
-            ResourceType::Mount,
-            ResourceType::Port,
-            ResourceType::Redirect,
-            ResourceType::Security,
-            ResourceType::Schedule,
-            ResourceType::Backup,
-            ResourceType::VolumeBackup,
-            ResourceType::User,
-            ResourceType::Organization,
-            ResourceType::Member,
-            ResourceType::ApiKey,
-            ResourceType::Settings,
-            ResourceType::Docker,
-            ResourceType::PreviewDeployment,
-            ResourceType::Database,
-            ResourceType::Redis,
-            ResourceType::AuditLog,
+            Self::Application,
+            Self::Compose,
+            Self::Project,
+            Self::Environment,
+            Self::Deployment,
+            Self::Server,
+            Self::Domain,
+            Self::Certificate,
+            Self::SshKey,
+            Self::Registry,
+            Self::GitProvider,
+            Self::Destination,
+            Self::Notification,
+            Self::Mount,
+            Self::Port,
+            Self::Redirect,
+            Self::Security,
+            Self::Schedule,
+            Self::Backup,
+            Self::VolumeBackup,
+            Self::User,
+            Self::Organization,
+            Self::Member,
+            Self::ApiKey,
+            Self::Settings,
+            Self::Docker,
+            Self::PreviewDeployment,
+            Self::Database,
+            Self::Redis,
+            Self::AuditLog,
         ]
     }
 }
@@ -341,7 +341,7 @@ impl PermissionSet {
     }
 
     /// Create a permission set from an iterator of permissions.
-    pub fn from_iter<I>(iter: I) -> Self
+    pub fn from_permissions<I>(iter: I) -> Self
     where
         I: IntoIterator<Item = Permission>,
     {
@@ -400,7 +400,7 @@ impl PermissionSet {
     }
 
     /// Merge another permission set into this one.
-    pub fn merge(&mut self, other: &PermissionSet) {
+    pub fn merge(&mut self, other: &Self) {
         self.permissions.extend(other.permissions.iter().copied());
     }
 
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn test_permission_set_allows() {
-        let set = PermissionSet::from_iter([
+        let set = PermissionSet::from_permissions([
             Permission::new(Action::Create, ResourceType::Application),
             Permission::new(Action::Read, ResourceType::Application),
         ]);
@@ -550,7 +550,7 @@ mod tests {
 
     #[test]
     fn test_permission_set_allows_all() {
-        let set = PermissionSet::from_iter([
+        let set = PermissionSet::from_permissions([
             Permission::new(Action::Create, ResourceType::Application),
             Permission::new(Action::Read, ResourceType::Application),
             Permission::new(Action::Update, ResourceType::Application),
@@ -582,9 +582,9 @@ mod tests {
     #[test]
     fn test_merge() {
         let mut a =
-            PermissionSet::from_iter([Permission::new(Action::Create, ResourceType::Application)]);
+            PermissionSet::from_permissions([Permission::new(Action::Create, ResourceType::Application)]);
         let b =
-            PermissionSet::from_iter([Permission::new(Action::Delete, ResourceType::Application)]);
+            PermissionSet::from_permissions([Permission::new(Action::Delete, ResourceType::Application)]);
         a.merge(&b);
         assert!(a.allows(Action::Create, ResourceType::Application));
         assert!(a.allows(Action::Delete, ResourceType::Application));

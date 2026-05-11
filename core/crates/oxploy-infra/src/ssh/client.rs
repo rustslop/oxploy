@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use russh::ChannelMsg;
 use russh::client;
-use russh::keys::PublicKey;
+use russh::keys::{PublicKey, PrivateKeyWithHashAlg, load_secret_key, decode_secret_key};
 use russh_sftp::client::SftpSession;
 use tracing::instrument;
 
@@ -174,6 +174,75 @@ impl SshClient {
         let data = sftp.read(remote_path).await.map_err(|e| InfraError::Sftp(e.to_string()))?;
 
         Ok(data)
+    }
+
+    /// Connect to an SSH server with SSH key authentication (from file path).
+    #[instrument(skip_all)]
+    pub async fn connect_with_key_file(
+        host: &str,
+        port: u16,
+        username: &str,
+        key_path: &str,
+        passphrase: Option<&str>,
+    ) -> Result<Self, InfraError> {
+        let key_pair = load_secret_key(key_path, passphrase)
+            .map_err(|e| InfraError::Ssh(format!("Failed to load key: {e}")))?;
+
+        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair)).await
+    }
+
+    /// Connect to an SSH server with an in-memory SSH key.
+    #[instrument(skip(key_content, passphrase))]
+    pub async fn connect_with_key_memory(
+        host: &str,
+        port: u16,
+        username: &str,
+        key_content: &str,
+        passphrase: Option<&str>,
+    ) -> Result<Self, InfraError> {
+        let key_pair = decode_secret_key(key_content, passphrase)
+            .map_err(|e| InfraError::Ssh(format!("Failed to decode key: {e}")))?;
+
+        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair)).await
+    }
+
+    /// Internal: connect using a pre-loaded key pair.
+    async fn connect_with_key_pair(
+        host: &str,
+        port: u16,
+        username: &str,
+        key_pair: Arc<russh::keys::PrivateKey>,
+    ) -> Result<Self, InfraError> {
+        let config = Arc::new(client::Config::default());
+        let handler = ClientHandler;
+        let mut handle = client::connect(config, (host, port), handler)
+            .await
+            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+
+        let hash_alg = handle
+            .best_supported_rsa_hash()
+            .await
+            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+
+        let auth_key = PrivateKeyWithHashAlg::new(key_pair, hash_alg.flatten());
+
+        let auth_result = handle
+            .authenticate_publickey(username, auth_key)
+            .await
+            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+
+        if !auth_result.success() {
+            return Err(InfraError::Ssh("Public key authentication failed".to_string()));
+        }
+
+        let ssh_config = SshConfig {
+            host: host.to_string(),
+            port,
+            username: username.to_string(),
+            password: None,
+        };
+
+        Ok(Self { handle, config: ssh_config })
     }
 
     /// Get the config for this connection.

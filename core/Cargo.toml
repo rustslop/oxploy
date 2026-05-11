@@ -107,6 +107,7 @@ minijinja = "2"
 
 # Object storage
 aws-sdk-s3 = "1"
+aws-config = "1"
 
 # OAuth / Git providers
 octocrab = "0.50"

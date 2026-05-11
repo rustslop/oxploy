@@ -1,14 +1,20 @@
 //! Docker client wrapper using bollard 0.20.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use bollard::container::LogOutput;
-use bollard::models::ContainerCreateBody;
-use bollard::query_parameters::{
-    CreateContainerOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
-    RemoveContainerOptionsBuilder, StatsOptions, StopContainerOptionsBuilder,
+use bollard::models::{
+    ContainerCreateBody, NetworkCreateRequest, ServiceSpec, VolumeCreateRequest,
 };
-use bollard::{ClientVersion, Docker};
+use bollard::query_parameters::{
+    BuildImageOptionsBuilder, CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
+    ListContainersOptionsBuilder, ListServicesOptions, LogsOptionsBuilder,
+    RemoveContainerOptionsBuilder, StatsOptions, StopContainerOptionsBuilder,
+    UpdateServiceOptionsBuilder,
+};
+use bollard::service::{ServiceSpecMode, ServiceSpecModeReplicated};
+use bollard::{body_full, ClientVersion, Docker};
 use futures_core::Stream;
 use tracing::instrument;
 
@@ -139,4 +145,270 @@ impl DockerClient {
         let options = StatsOptions { stream: false, ..Default::default() };
         self.docker.stats(id, Some(options))
     }
+
+    // ---------------------------------------------------------------------------
+    // Swarm service operations
+    // ---------------------------------------------------------------------------
+
+    /// Deploy a Docker Swarm service.
+    #[instrument(skip(self))]
+    pub async fn create_service(
+        &self,
+        config: ServiceSpec,
+    ) -> Result<bollard::models::ServiceCreateResponse, InfraError> {
+        self.docker
+            .create_service(config, None)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    /// Inspect a Swarm service by name or ID.
+    #[instrument(skip(self))]
+    pub async fn inspect_service(
+        &self,
+        name: &str,
+    ) -> Result<bollard::models::Service, InfraError> {
+        self.docker
+            .inspect_service(name, None)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    /// Update a Swarm service (for rolling deploys).
+    ///
+    /// `version` is the current service version index obtained from
+    /// `inspect_service`. The Docker API rejects stale version numbers.
+    #[instrument(skip(self))]
+    pub async fn update_service(
+        &self,
+        name: &str,
+        spec: ServiceSpec,
+        version: u64,
+    ) -> Result<(), InfraError> {
+        let version_i32: i32 = version
+            .try_into()
+            .map_err(|_| InfraError::OperationFailed("Service version too large for i32".into()))?;
+        let options = UpdateServiceOptionsBuilder::default()
+            .version(version_i32)
+            .build();
+        self.docker
+            .update_service(name, spec, options, None)
+            .await
+            .map_err(InfraError::Docker)?;
+        Ok(())
+    }
+
+    /// Remove a Swarm service.
+    #[instrument(skip(self))]
+    pub async fn remove_service(&self, name: &str) -> Result<(), InfraError> {
+        self.docker.delete_service(name).await.map_err(InfraError::Docker)
+    }
+
+    /// Scale a Swarm service to the given number of replicas.
+    ///
+    /// Fetches the current service spec and version index, updates the replica
+    /// count, and applies the change.
+    #[instrument(skip(self))]
+    pub async fn scale_service(&self, name: &str, replicas: u64) -> Result<(), InfraError> {
+        let service = self.inspect_service(name).await?;
+        let version = service
+            .version
+            .and_then(|v| v.index)
+            .ok_or_else(|| InfraError::OperationFailed(format!(
+                "Service '{name}' has no version index"
+            )))?;
+
+        let mut spec: ServiceSpec = service
+            .spec
+            .ok_or_else(|| InfraError::OperationFailed(format!(
+                "Service '{name}' has no spec"
+            )))?;
+
+        spec.mode = Some(ServiceSpecMode {
+            replicated: Some(ServiceSpecModeReplicated {
+                replicas: Some(replicas as i64),
+            }),
+            ..Default::default()
+        });
+
+        self.update_service(name, spec, version).await
+    }
+
+    /// List Swarm services, optionally filtered by label selectors.
+    #[instrument(skip(self))]
+    pub async fn list_services(
+        &self,
+        filter: Option<HashMap<String, Vec<String>>>,
+    ) -> Result<Vec<bollard::models::Service>, InfraError> {
+        let options = ListServicesOptions {
+            filters: filter,
+            status: None,
+        };
+        self.docker.list_services(Some(options)).await.map_err(InfraError::Docker)
+    }
+
+    // ---------------------------------------------------------------------------
+    // Image operations
+    // ---------------------------------------------------------------------------
+
+    /// Pull an image from a registry.
+    ///
+    /// Returns a stream of [`CreateImageInfo`] progress events.
+    #[instrument(skip(self))]
+    pub fn pull_image(
+        &self,
+        image: &str,
+    ) -> impl Stream<Item = Result<bollard::models::CreateImageInfo, bollard::errors::Error>> {
+        let options = CreateImageOptionsBuilder::default()
+            .from_image(image)
+            .build();
+        self.docker.create_image(Some(options), None, None)
+    }
+
+    /// Build a Docker image from a build context directory.
+    ///
+    /// Creates a tar archive of `dockerfile_path`, then sends it to the Docker
+    /// daemon with the given tag and build arguments.
+    ///
+    /// Returns a stream of [`BuildInfo`] progress events.
+    #[instrument(skip(self, build_args))]
+    pub fn build_image(
+        &self,
+        dockerfile_path: &str,
+        tag: &str,
+        build_args: HashMap<String, String>,
+    ) -> impl Stream<Item = Result<bollard::models::BuildInfo, bollard::errors::Error>> {
+        let tar_data = build_tar_from_path(dockerfile_path);
+
+        let options = BuildImageOptionsBuilder::default()
+            .dockerfile("Dockerfile")
+            .t(tag)
+            .buildargs(&build_args)
+            .rm(true)
+            .build();
+
+        self.docker.build_image(options, None, Some(body_full(tar_data.into())))
+    }
+
+    /// Remove an image from the local daemon.
+    #[instrument(skip(self))]
+    pub async fn remove_image(
+        &self,
+        name: &str,
+    ) -> Result<Vec<bollard::models::ImageDeleteResponseItem>, InfraError> {
+        self.docker
+            .remove_image(name, None::<bollard::query_parameters::RemoveImageOptions>, None)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    /// List images on the Docker daemon.
+    #[instrument(skip(self))]
+    pub async fn list_images(
+        &self,
+    ) -> Result<Vec<bollard::models::ImageSummary>, InfraError> {
+        self.docker
+            .list_images(None::<bollard::query_parameters::ListImagesOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    // ---------------------------------------------------------------------------
+    // Network operations
+    // ---------------------------------------------------------------------------
+
+    /// Create a Docker network with the given name and driver.
+    #[instrument(skip(self))]
+    pub async fn create_network(
+        &self,
+        name: &str,
+        driver: &str,
+    ) -> Result<bollard::models::NetworkCreateResponse, InfraError> {
+        let config = NetworkCreateRequest {
+            name: name.to_string(),
+            driver: Some(driver.to_string()),
+            ..Default::default()
+        };
+        self.docker.create_network(config).await.map_err(InfraError::Docker)
+    }
+
+    /// Remove a Docker network by name.
+    #[instrument(skip(self))]
+    pub async fn remove_network(&self, name: &str) -> Result<(), InfraError> {
+        self.docker.remove_network(name).await.map_err(InfraError::Docker)
+    }
+
+    // ---------------------------------------------------------------------------
+    // Volume operations
+    // ---------------------------------------------------------------------------
+
+    /// Create a Docker volume with the given name.
+    #[instrument(skip(self))]
+    pub async fn create_volume(
+        &self,
+        name: &str,
+    ) -> Result<bollard::models::Volume, InfraError> {
+        let config = VolumeCreateRequest {
+            name: Some(name.to_string()),
+            ..Default::default()
+        };
+        self.docker.create_volume(config).await.map_err(InfraError::Docker)
+    }
+
+    /// Remove a Docker volume by name.
+    #[instrument(skip(self))]
+    pub async fn remove_volume(&self, name: &str) -> Result<(), InfraError> {
+        self.docker
+            .remove_volume(name, None::<bollard::query_parameters::RemoveVolumeOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
+}
+
+/// Build a tar archive from a filesystem path for use as a Docker build context.
+///
+/// Recursively archives the directory contents. If the path points to a file,
+/// archives the parent directory.
+fn build_tar_from_path(dockerfile_path: &str) -> Vec<u8> {
+    let path = Path::new(dockerfile_path);
+    let base = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| path.to_path_buf())
+    };
+
+    let mut archive = Vec::new();
+    {
+        let mut tar = tar::Builder::new(&mut archive);
+        if let Err(e) = walk_dir_into_tar(&base, &mut tar) {
+            tracing::warn!(path = %dockerfile_path, error = %e, "failed to archive build context");
+        }
+        let _ = tar.finish();
+    }
+    archive
+}
+
+/// Recursively walk a directory and append its contents to a tar archive.
+fn walk_dir_into_tar<W: std::io::Write>(
+    dir: &Path,
+    tar: &mut tar::Builder<W>,
+) -> Result<(), std::io::Error> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = path
+            .strip_prefix(dir)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+
+        if path.is_dir() {
+            tar.append_dir(name, &path)?;
+            walk_dir_into_tar(&path, tar)?;
+        } else {
+            let mut file = std::fs::File::open(&path)?;
+            tar.append_file(name, &mut file)?;
+        }
+    }
+    Ok(())
 }

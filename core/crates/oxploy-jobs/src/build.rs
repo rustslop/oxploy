@@ -388,8 +388,8 @@ mod tests {
         env.insert("API_URL".to_owned(), "https://api.example.com".to_owned());
 
         let args = resolve_build_args(&Some(raw.to_owned()), &env);
-        assert_eq!(args.get("NODE_ENV").unwrap(), "production");
-        assert_eq!(args.get("API_URL").unwrap(), "https://api.example.com");
+        assert_eq!(args.get("NODE_ENV"), Some(&"production".to_owned()));
+        assert_eq!(args.get("API_URL"), Some(&"https://api.example.com".to_owned()));
     }
 
     #[test]
@@ -439,15 +439,7 @@ mod tests {
         ];
         // Just verify the match compiles for all variants
         for bt in &variants {
-            match bt {
-                BuildType::Dockerfile
-                | BuildType::Nixpacks
-                | BuildType::Static
-                | BuildType::Railpack
-                | BuildType::HerokuBuildpacks
-                | BuildType::PaketoBuildpacks => {}
-                _ => {}
-            }
+            let _ = bt; // verify all BuildType variants exist
         }
     }
 }

@@ -42,8 +42,8 @@ print_stderr = "deny"
 tokio = { version = "1", features = ["full"] }
 
 # Web framework
-axum = { version = "0.8", features = ["ws", "macros"] }
-tower = { version = "0.5", features = ["full"] }
+axum = { version = "0.8.9", features = ["ws", "macros"] }
+tower = { version = "0.5.3", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "limit"] }
 hyper = { version = "1", features = ["full"] }
 
@@ -173,3 +173,4 @@ wiremock = "0.6"
 testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
 proptest = "1"
+async-trait = "0.1"

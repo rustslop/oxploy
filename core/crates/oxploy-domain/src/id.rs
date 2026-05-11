@@ -103,127 +103,46 @@ macro_rules! define_id {
 // Entity IDs
 // ---------------------------------------------------------------------------
 
-/// Unique identifier for an application.
 define_id!(ApplicationId, "app");
-
-/// Unique identifier for a compose service.
 define_id!(ComposeId, "cmp");
-
-/// Unique identifier for a deployment.
 define_id!(DeploymentId, "dpl");
-
-/// Unique identifier for a remote server.
 define_id!(ServerId, "srv");
-
-/// Unique identifier for a project.
 define_id!(ProjectId, "prj");
-
-/// Unique identifier for an environment.
 define_id!(EnvironmentId, "env");
-
-/// Unique identifier for a domain.
 define_id!(DomainId, "dom");
-
-/// Unique identifier for a certificate.
 define_id!(CertificateId, "crt");
-
-/// Unique identifier for a volume mount.
 define_id!(MountId, "mnt");
-
-/// Unique identifier for a published port.
 define_id!(PortId, "prt");
-
-/// Unique identifier for a redirect rule.
 define_id!(RedirectId, "rdr");
-
-/// Unique identifier for a security (basic auth) entry.
 define_id!(SecurityId, "sec");
-
-/// Unique identifier for a cron schedule.
 define_id!(ScheduleId, "sch");
-
-/// Unique identifier for a backup.
 define_id!(BackupId, "bkp");
-
-/// Unique identifier for a volume backup.
 define_id!(VolumeBackupId, "vbk");
-
-/// Unique identifier for a backup destination.
 define_id!(DestinationId, "dst");
-
-/// Unique identifier for a registry.
 define_id!(RegistryId, "reg");
-
-/// Unique identifier for an SSH key.
 define_id!(SshKeyId, "ssh");
-
-/// Unique identifier for a Git provider.
 define_id!(GitProviderId, "git");
-
-/// Unique identifier for a GitHub provider.
 define_id!(GithubId, "gh");
-
-/// Unique identifier for a GitLab provider.
 define_id!(GitlabId, "gl");
-
-/// Unique identifier for a Bitbucket provider.
 define_id!(BitbucketId, "bb");
-
-/// Unique identifier for a Gitea provider.
 define_id!(GiteaId, "gt");
-
-/// Unique identifier for a notification.
 define_id!(NotificationId, "ntf");
-
-/// Unique identifier for a preview deployment.
 define_id!(PreviewDeploymentId, "prv");
-
-/// Unique identifier for a user.
 define_id!(UserId, "usr");
-
-/// Unique identifier for an organization.
 define_id!(OrganizationId, "org");
-
-/// Unique identifier for an organization member.
 define_id!(MemberId, "mbr");
-
-/// Unique identifier for an organization invitation.
 define_id!(InvitationId, "inv");
-
-/// Unique identifier for an organization role.
 define_id!(OrganizationRoleId, "orl");
-
-/// Unique identifier for an audit log entry.
 define_id!(AuditLogId, "aud");
-
-/// Unique identifier for a session.
 define_id!(SessionId, "ses");
-
-/// Unique identifier for an API key.
 define_id!(ApiKeyId, "apk");
-
-/// Unique identifier for a rollback.
 define_id!(RollbackId, "rll");
-
-/// Unique identifier for a database service.
 define_id!(DatabaseId, "dbs");
-
-/// Unique identifier for a Redis service.
 define_id!(RedisId, "rds");
-
-/// Unique identifier for a tag.
 define_id!(TagId, "tag");
-
-/// Unique identifier for a patch.
 define_id!(PatchId, "pch");
-
-/// Unique identifier for a web server settings record.
 define_id!(WebServerSettingsId, "wss");
-
-/// Unique identifier for an SSO provider.
 define_id!(SsoProviderId, "sso");
-
-/// Unique identifier for a monitoring service.
 define_id!(MonitoringId, "mon");
 
 // ---------------------------------------------------------------------------

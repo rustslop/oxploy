@@ -1,16 +1,13 @@
-#![doc = include_str!("../README.md")]
-#![warn(missing_docs)]
-
-//! Infrastructure layer for OXploy.
+//! OXploy Infrastructure Layer
 //!
-//! Provides database entities (SeaORM), Docker client (bollard),
-//! Git operations (git2), and SSH client (russh).
+//! Provides Docker, SSH, Git, and S3 client implementations backed by
+//! bollard, russh/russh-sftp, git2, and reqwest respectively.
+
+#![warn(missing_docs)]
 
 pub mod db;
 pub mod docker;
 pub mod error;
 pub mod git;
+pub mod s3;
 pub mod ssh;
-
-// Re-export core error type
-pub use error::InfraError;

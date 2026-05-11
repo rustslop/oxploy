@@ -1,0 +1,87 @@
+//! Discord webhook notification sender.
+
+use crate::channels::NotificationSender;
+use crate::error::NotificationError;
+use crate::types::NotificationMessage;
+
+/// Discord webhook sender.
+pub struct DiscordSender {
+    client: reqwest::Client,
+    webhook_url: String,
+}
+
+impl DiscordSender {
+    /// Create a new Discord sender.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the webhook URL is empty.
+    pub fn new(
+        client: reqwest::Client,
+        webhook_url: impl Into<String>,
+    ) -> Result<Self, NotificationError> {
+        let webhook_url = webhook_url.into();
+        if webhook_url.is_empty() {
+            return Err(NotificationError::config("discord", "webhook URL is required"));
+        }
+        Ok(Self { client, webhook_url })
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSender for DiscordSender {
+    fn name(&self) -> &str {
+        "discord"
+    }
+
+    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+        let mut embed = serde_json::json!({
+            "title": message.title,
+            "description": message.body,
+            "color": message.severity.discord_color(),
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+        });
+
+        // Add fields
+        if !message.fields.is_empty() {
+            let fields: Vec<serde_json::Value> = message
+                .fields
+                .iter()
+                .map(|(k, v)| {
+                    serde_json::json!({
+                        "name": k,
+                        "value": v,
+                        "inline": true,
+                    })
+                })
+                .collect();
+            embed["fields"] = serde_json::json!(fields);
+        }
+
+        // Add URL
+        if let Some(url) = &message.url {
+            embed["url"] = serde_json::json!(url);
+        }
+
+        let payload = serde_json::json!({
+            "embeds": [embed],
+        });
+
+        let response = self
+            .client
+            .post(&self.webhook_url)
+            .header("Content-Type", "application/json")
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| NotificationError::send("discord", e.to_string()))?;
+
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            return Err(NotificationError::http("discord", status, body));
+        }
+
+        Ok(())
+    }
+}

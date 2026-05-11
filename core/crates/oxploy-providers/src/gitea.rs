@@ -1,0 +1,370 @@
+//! Gitea API client.
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{ProviderError, reqwest_to_provider_error};
+use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
+
+const PROVIDER: &str = "gitea";
+
+// ---------------------------------------------------------------------------
+// Data types
+// ---------------------------------------------------------------------------
+
+/// Information about a Gitea repository.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoInfo {
+    /// Full name (e.g. `owner/repo`).
+    pub full_name: String,
+    /// Whether the repo is private.
+    pub private: bool,
+    /// Default branch name.
+    pub default_branch: String,
+    /// Description.
+    pub description: Option<String>,
+    /// Clone URL (HTTPS).
+    pub clone_url: String,
+    /// SSH clone URL.
+    pub ssh_url: String,
+}
+
+/// A branch in a Gitea repository.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Branch {
+    /// Branch name.
+    pub name: String,
+    /// Tip commit SHA.
+    pub commit_sha: String,
+}
+
+/// A deployment on a Gitea repository (emulated — Gitea has no native deployments).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Deployment {
+    /// Deployment ID.
+    pub id: i64,
+    /// The ref.
+    pub r#ref: String,
+    /// Environment.
+    pub environment: String,
+    /// Description.
+    pub description: Option<String>,
+    /// Commit SHA.
+    pub sha: String,
+    /// Creator username.
+    pub creator: String,
+}
+
+// ---------------------------------------------------------------------------
+// Client
+// ---------------------------------------------------------------------------
+
+/// Gitea API client.
+#[derive(Debug, Clone)]
+pub struct GiteaClient {
+    /// Base URL (e.g. `https://gitea.example.com`).
+    pub base_url: String,
+    /// Personal access token.
+    pub token: String,
+    /// HTTP client.
+    client: reqwest::Client,
+}
+
+impl GiteaClient {
+    /// Create a new Gitea client.
+    pub fn new(base_url: &str, token: &str) -> Self {
+        let client = reqwest::Client::builder().build().unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            token: token.to_owned(),
+            client,
+        }
+    }
+
+    /// Get repository information.
+    pub async fn get_repo(&self, owner: &str, repo: &str) -> Result<RepoInfo, ProviderError> {
+        let url = format!("{}/api/v1/repos/{owner}/{repo}", self.base_url);
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", format!("token {}", self.token))
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body, &format!("{owner}/{repo}")));
+        }
+
+        let v: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        Ok(RepoInfo {
+            full_name: v
+                .get("full_name")
+                .and_then(|n| n.as_str())
+                .unwrap_or(&format!("{owner}/{repo}"))
+                .to_owned(),
+            private: v.get("private").and_then(|p| p.as_bool()).unwrap_or(false),
+            default_branch: v
+                .get("default_branch")
+                .and_then(|b| b.as_str())
+                .unwrap_or("main")
+                .to_owned(),
+            description: v.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned()),
+            clone_url: v.get("clone_url").and_then(|c| c.as_str()).unwrap_or_default().to_owned(),
+            ssh_url: v.get("ssh_url").and_then(|s| s.as_str()).unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// List branches of a repository.
+    pub async fn list_branches(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Vec<Branch>, ProviderError> {
+        let url = format!("{}/api/v1/repos/{owner}/{repo}/branches", self.base_url);
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", format!("token {}", self.token))
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        check_status(PROVIDER, &resp)?;
+
+        let data: Vec<serde_json::Value> = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let branches = data
+            .into_iter()
+            .map(|v| Branch {
+                name: v.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_owned(),
+                commit_sha: v
+                    .get("commit")
+                    .and_then(|c| c.get("id"))
+                    .and_then(|id| id.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+            .collect();
+
+        Ok(branches)
+    }
+
+    /// Get a specific branch.
+    pub async fn get_branch(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Branch, ProviderError> {
+        let url = format!("{}/api/v1/repos/{owner}/{repo}/branches/{branch}", self.base_url);
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", format!("token {}", self.token))
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        check_status(PROVIDER, &resp)?;
+
+        let v: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        Ok(Branch {
+            name: v.get("name").and_then(|n| n.as_str()).unwrap_or(branch).to_owned(),
+            commit_sha: v
+                .get("commit")
+                .and_then(|c| c.get("id"))
+                .and_then(|id| id.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+        })
+    }
+
+    /// List deployments.
+    ///
+    /// Note: Gitea does not have a native deployments API. This returns an
+    /// empty list.
+    pub async fn list_deployments(
+        &self,
+        _owner: &str,
+        _repo: &str,
+    ) -> Result<Vec<Deployment>, ProviderError> {
+        // Gitea has no deployments API — return empty.
+        Ok(vec![])
+    }
+
+    /// Create a webhook on a repository.
+    pub async fn create_webhook(
+        &self,
+        owner: &str,
+        repo: &str,
+        url: &str,
+        events: &[String],
+    ) -> Result<Webhook, ProviderError> {
+        let api_url = format!("{}/api/v1/repos/{owner}/{repo}/hooks", self.base_url);
+
+        let body = serde_json::json!({
+            "type": "gitea",
+            "config": {
+                "url": url,
+                "content_type": "json",
+            },
+            "events": events,
+            "active": true,
+        });
+
+        let resp = self
+            .client
+            .post(&api_url)
+            .header("Authorization", format!("token {}", self.token))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        check_status(PROVIDER, &resp)?;
+
+        let data: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        Ok(Webhook {
+            id: data.get("id").and_then(|v| v.as_i64()).unwrap_or(0),
+            url: url.to_owned(),
+            events: events.to_vec(),
+        })
+    }
+
+    /// Delete a webhook from a repository.
+    pub async fn delete_webhook(
+        &self,
+        owner: &str,
+        repo: &str,
+        hook_id: i64,
+    ) -> Result<(), ProviderError> {
+        let url = format!("{}/api/v1/repos/{owner}/{repo}/hooks/{hook_id}", self.base_url);
+
+        let resp = self
+            .client
+            .delete(&url)
+            .header("Authorization", format!("token {}", self.token))
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        check_status(PROVIDER, &resp)?;
+        Ok(())
+    }
+
+    /// Parse an incoming Gitea webhook payload.
+    pub fn parse_webhook_payload(
+        headers: &reqwest::header::HeaderMap,
+        body: &[u8],
+        _secret: Option<&str>,
+    ) -> Result<WebhookEvent, ProviderError> {
+        let body_str = std::str::from_utf8(body).map_err(|e| ProviderError::Parse {
+            provider: "gitea".to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let value: serde_json::Value = serde_json::from_str(body_str).map_err(|e| {
+            ProviderError::Parse { provider: "gitea".to_owned(), reason: e.to_string() }
+        })?;
+
+        let event_type = crate::webhook::header_value_str(headers, "x-gitea-event")
+            .or_else(|| crate::webhook::header_value_str(headers, "x-gogs-event"))
+            .unwrap_or_default();
+
+        let (kind, r#ref, commit_sha) = match event_type.as_str() {
+            "push" => {
+                let r = value.get("ref").and_then(|v| v.as_str()).map(|s| s.to_owned());
+                let sha = value.get("after").and_then(|v| v.as_str()).map(|s| s.to_owned());
+                (WebhookEventKind::Push, r, sha)
+            }
+            "create" => {
+                let ref_type = value.get("ref_type").and_then(|v| v.as_str()).unwrap_or("");
+                let kind =
+                    if ref_type == "tag" { WebhookEventKind::Tag } else { WebhookEventKind::Push };
+                let r = value.get("ref").and_then(|v| v.as_str()).map(|s| s.to_owned());
+                let sha = value.get("sha").and_then(|v| v.as_str()).map(|s| s.to_owned());
+                (kind, r, sha)
+            }
+            "pull_request" => {
+                let pr = value.get("pull_request").unwrap_or(&value);
+                let r = pr
+                    .get("head")
+                    .and_then(|h| h.get("ref"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_owned());
+                let sha = pr
+                    .get("head")
+                    .and_then(|h| h.get("sha"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_owned());
+                (WebhookEventKind::PullRequest, r, sha)
+            }
+            other => {
+                tracing::debug!(event_type = other, "unhandled Gitea webhook event type");
+                let r = value.get("ref").and_then(|v| v.as_str()).map(|s| s.to_owned());
+                let sha = value.get("after").and_then(|v| v.as_str()).map(|s| s.to_owned());
+                (WebhookEventKind::Push, r, sha)
+            }
+        };
+
+        let repo_name = value
+            .get("repository")
+            .and_then(|r| r.get("full_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned();
+
+        Ok(WebhookEvent {
+            provider: GitProvider::Gitea,
+            kind,
+            repository: repo_name,
+            r#ref,
+            commit_sha,
+            raw_body: value,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn check_status(provider: &str, resp: &reqwest::Response) -> Result<(), ProviderError> {
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let body = format!("HTTP {status}");
+        return Err(classify_status(provider, status, &body, ""));
+    }
+    Ok(())
+}
+
+fn classify_status(provider: &str, status: u16, body: &str, resource: &str) -> ProviderError {
+    match status {
+        401 | 403 => ProviderError::Auth { provider: provider.to_owned(), reason: body.to_owned() },
+        404 => {
+            ProviderError::NotFound { provider: provider.to_owned(), resource: resource.to_owned() }
+        }
+        429 => ProviderError::RateLimit { provider: provider.to_owned(), details: body.to_owned() },
+        _ => ProviderError::Api { provider: provider.to_owned(), status, message: body.to_owned() },
+    }
+}

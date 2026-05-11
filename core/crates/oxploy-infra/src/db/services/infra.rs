@@ -3,7 +3,7 @@
 //!
 //! Each function wraps a SeaORM active-model operation with tracing spans.
 
-#![allow(clippy::missing_errors_doc, missing_docs, clippy::doc_markdown, clippy::too_many_arguments, clippy::wildcard_imports)]
+#![allow(clippy::missing_errors_doc, missing_docs, clippy::doc_markdown, clippy::too_many_arguments, clippy::wildcard_imports, unused_imports)]
 
 use sea_orm::*;
 use tracing::instrument;
@@ -11,11 +11,11 @@ use tracing::instrument;
 use crate::db::entities::enums::{
     ApplicationStatus, BackupType, CertificateType, DatabaseType, GitProviderType, MountType,
     NotificationType, ProtocolType, PublishModeType, RegistryType, ScheduleType, ServiceType,
-    ShellType,
+    ShellType, SqldNode,
 };
 use crate::db::entities::{
-    backup, certificate, destination, domain, git_provider, mount,
-    notification, patch, port, preview_deployment, redirect, registry, rollback,
+    backup, certificate, destination, domain, git_provider, libsql, mariadb, mongo, mount, mysql,
+    notification, patch, port, postgres, preview_deployment, redirect, redis, registry, rollback,
     schedule, security, ssh_key, volume_backup, web_server_settings,
 };
 
@@ -1082,4 +1082,454 @@ pub async fn update_web_server_settings(
     active: web_server_settings::ActiveModel,
 ) -> Result<web_server_settings::Model, DbErr> {
     active.update(db).await
+}
+
+// ===========================================================================
+// Postgres
+// ===========================================================================
+
+#[instrument(skip(db), fields(postgres_name = %name))]
+pub async fn create_postgres(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_name: String,
+    database_user: String,
+    database_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<postgres::Model, DbErr> {
+    let model = postgres::ActiveModel {
+        postgres_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_name: Set(database_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn find_postgres_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<postgres::Model>, DbErr> {
+    postgres::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_postgres(
+    db: &DatabaseConnection,
+) -> Result<Vec<postgres::Model>, DbErr> {
+    postgres::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn delete_postgres(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    postgres::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// MySQL
+// ===========================================================================
+
+#[instrument(skip(db), fields(mysql_name = %name))]
+pub async fn create_mysql(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_name: String,
+    database_user: String,
+    database_password: String,
+    database_root_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<mysql::Model, DbErr> {
+    let model = mysql::ActiveModel {
+        mysql_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_name: Set(database_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        database_root_password: Set(database_root_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn find_mysql_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<mysql::Model>, DbErr> {
+    mysql::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_mysql(
+    db: &DatabaseConnection,
+) -> Result<Vec<mysql::Model>, DbErr> {
+    mysql::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn delete_mysql(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    mysql::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// MariaDB
+// ===========================================================================
+
+#[instrument(skip(db), fields(mariadb_name = %name))]
+pub async fn create_mariadb(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_name: String,
+    database_user: String,
+    database_password: String,
+    database_root_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<mariadb::Model, DbErr> {
+    let model = mariadb::ActiveModel {
+        mariadb_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_name: Set(database_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        database_root_password: Set(database_root_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn find_mariadb_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<mariadb::Model>, DbErr> {
+    mariadb::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_mariadb(
+    db: &DatabaseConnection,
+) -> Result<Vec<mariadb::Model>, DbErr> {
+    mariadb::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn delete_mariadb(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    mariadb::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// MongoDB
+// ===========================================================================
+
+#[instrument(skip(db), fields(mongo_name = %name))]
+pub async fn create_mongo(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_user: String,
+    database_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<mongo::Model, DbErr> {
+    let model = mongo::ActiveModel {
+        mongo_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        replica_sets: Set(None),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn find_mongo_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<mongo::Model>, DbErr> {
+    mongo::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_mongo(
+    db: &DatabaseConnection,
+) -> Result<Vec<mongo::Model>, DbErr> {
+    mongo::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn delete_mongo(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    mongo::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Redis
+// ===========================================================================
+
+#[instrument(skip(db), fields(redis_name = %name))]
+pub async fn create_redis(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<redis::Model, DbErr> {
+    let model = redis::ActiveModel {
+        redis_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_password: Set(database_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn find_redis_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<redis::Model>, DbErr> {
+    redis::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_redis(
+    db: &DatabaseConnection,
+) -> Result<Vec<redis::Model>, DbErr> {
+    redis::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn delete_redis(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    redis::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// LibSQL
+// ===========================================================================
+
+#[instrument(skip(db), fields(libsql_name = %name))]
+pub async fn create_libsql(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_user: String,
+    database_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<libsql::Model, DbErr> {
+    let model = libsql::ActiveModel {
+        libsql_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        sqld_node: Set(SqldNode::Primary),
+        sqld_primary_url: Set(None),
+        enable_namespaces: Set(false),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        external_grpc_port: Set(None),
+        external_admin_port: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn find_libsql_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<libsql::Model>, DbErr> {
+    libsql::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_libsql(
+    db: &DatabaseConnection,
+) -> Result<Vec<libsql::Model>, DbErr> {
+    libsql::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn delete_libsql(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    libsql::Entity::delete_by_id(id).exec(db).await
 }

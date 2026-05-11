@@ -1,0 +1,96 @@
+//! Git provider configuration endpoints.
+
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
+use axum::{extract::{Path, State}, Json};
+use serde::{Deserialize, Serialize};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+/// Response for git provider resources.
+#[derive(Debug, Serialize)]
+pub struct GitProviderResponse {
+    pub id: String,
+    pub name: String,
+    pub provider_type: String,
+    pub organization_id: String,
+    pub user_id: String,
+    pub shared_with_organization: bool,
+    pub created_at: String,
+}
+
+impl From<oxploy_infra::db::entities::git_provider::Model> for GitProviderResponse {
+    fn from(m: oxploy_infra::db::entities::git_provider::Model) -> Self {
+        Self {
+            id: m.git_provider_id,
+            name: m.name,
+            provider_type: serde_json::to_string(&m.provider_type).unwrap_or_default(),
+            organization_id: m.organization_id,
+            user_id: m.user_id,
+            shared_with_organization: m.shared_with_organization,
+            created_at: m.created_at,
+        }
+    }
+}
+
+/// List git providers by organization ID.
+pub async fn list_git_providers(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<GitProviderResponse>>, ApiError> {
+    // Stub: return empty list until query parameter support is added.
+    Ok(Json(vec![]))
+}
+
+/// Request body for creating a git provider.
+#[derive(Debug, Deserialize)]
+pub struct CreateGitProviderRequest {
+    pub name: String,
+    pub provider_type: String,
+    pub organization_id: String,
+    pub user_id: String,
+}
+
+/// Create a new git provider.
+pub async fn create_git_provider(
+    State(state): State<AppState>,
+    Json(body): Json<CreateGitProviderRequest>,
+) -> Result<Json<GitProviderResponse>, ApiError> {
+    use oxploy_infra::db::entities::enums::GitProviderType;
+
+    let provider_type = match body.provider_type.as_str() {
+        "gitlab" => GitProviderType::Gitlab,
+        "bitbucket" => GitProviderType::Bitbucket,
+        "gitea" => GitProviderType::Gitea,
+        _ => GitProviderType::Github,
+    };
+
+    let provider = oxploy_infra::db::services::infra::create_git_provider(
+        &state.db,
+        body.name,
+        provider_type,
+        body.organization_id,
+        body.user_id,
+    )
+    .await?;
+
+    Ok(Json(GitProviderResponse::from(provider)))
+}
+
+/// Get a git provider by ID.
+pub async fn get_git_provider(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<GitProviderResponse>, ApiError> {
+    let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("git provider {id} not found")))?;
+    Ok(Json(GitProviderResponse::from(provider)))
+}
+
+/// Delete a git provider by ID.
+pub async fn delete_git_provider(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    oxploy_infra::db::services::infra::delete_git_provider(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}

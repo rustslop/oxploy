@@ -429,8 +429,10 @@ async fn test_create_and_list_environments() {
     let (status, body) = get(state, &format!("/projects/{project_id}/environments")).await;
     assert_eq!(status, StatusCode::OK);
     let envs: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
-    assert_eq!(envs.len(), 1);
-    assert_eq!(envs[0]["name"], "staging");
+    // Auto-created "production" + explicitly created "staging" = 2
+    assert_eq!(envs.len(), 2);
+    assert!(envs.iter().any(|e| e["name"] == "staging"));
+    assert!(envs.iter().any(|e| e["name"] == "production"));
 }
 
 // ── Application Tests ──────────────────────────────────────────────────
@@ -439,12 +441,11 @@ async fn test_create_and_list_environments() {
 async fn test_create_and_get_application() {
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "App Project").await;
-    let env_id = create_env_via_api(state.clone(), &project_id, "production").await;
 
     let (status, body) = post(
         state.clone(),
         "/applications",
-        &format!(r#"{{"name":"My App","project_id":"{env_id}"}}"#),
+        &format!(r#"{{"name":"My App","project_id":"{project_id}"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
@@ -471,12 +472,11 @@ async fn test_list_applications_empty() {
 async fn test_delete_application() {
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Del App Project").await;
-    let env_id = create_env_via_api(state.clone(), &project_id, "production").await;
 
     let (_, body) = post(
         state.clone(),
         "/applications",
-        &format!(r#"{{"name":"Bye App","project_id":"{env_id}"}}"#),
+        &format!(r#"{{"name":"Bye App","project_id":"{project_id}"}}"#),
     )
     .await;
     let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
@@ -495,12 +495,11 @@ async fn test_delete_application() {
 async fn test_application_deploy() {
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Deploy Project").await;
-    let env_id = create_env_via_api(state.clone(), &project_id, "production").await;
 
     let (_, body) = post(
         state.clone(),
         "/applications",
-        &format!(r#"{{"name":"Deployable","project_id":"{env_id}"}}"#),
+        &format!(r#"{{"name":"Deployable","project_id":"{project_id}"}}"#),
     )
     .await;
     let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
@@ -519,12 +518,11 @@ async fn test_application_deploy() {
 async fn test_application_stop_and_start() {
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "StartStop Project").await;
-    let env_id = create_env_via_api(state.clone(), &project_id, "production").await;
 
     let (_, body) = post(
         state.clone(),
         "/applications",
-        &format!(r#"{{"name":"Toggle","project_id":"{env_id}"}}"#),
+        &format!(r#"{{"name":"Toggle","project_id":"{project_id}"}}"#),
     )
     .await;
     let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]

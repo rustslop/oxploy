@@ -1067,14 +1067,16 @@ mod test_support {
         let envs1 = find_environments_by_project(&db, &project1.project_id)
             .await
             .expect("failed to find envs for project 1");
-        assert_eq!(envs1.len(), 1, "only project 1's env should be returned");
-        assert_eq!(envs1[0].name, "prod");
+        // auto-created "production" + explicitly created "prod" = 2
+        assert_eq!(envs1.len(), 2);
+        assert!(envs1.iter().any(|e| e.name == "prod"));
 
         let envs2 = find_environments_by_project(&db, &project2.project_id)
             .await
             .expect("failed to find envs for project 2");
-        assert_eq!(envs2.len(), 1, "only project 2's env should be returned");
-        assert_eq!(envs2[0].name, "staging");
+        // auto-created "production" + explicitly created "staging" = 2
+        assert_eq!(envs2.len(), 2);
+        assert!(envs2.iter().any(|e| e.name == "staging"));
     }
 
     #[tokio::test]
@@ -1085,7 +1087,9 @@ mod test_support {
         let envs = find_environments_by_project(&db, &project.project_id)
             .await
             .expect("failed to query environments");
-        assert!(envs.is_empty(), "no environments should exist yet");
+        // create_project auto-creates a "production" environment
+        assert_eq!(envs.len(), 1);
+        assert_eq!(envs[0].name, "production");
     }
 
     #[tokio::test]
@@ -1106,7 +1110,8 @@ mod test_support {
         let envs = find_environments_by_project(&db, &project.project_id)
             .await
             .expect("failed to list environments");
-        assert_eq!(envs.len(), 3);
+        // auto-created "production" + 3 explicitly created = 4
+        assert_eq!(envs.len(), 4);
     }
 
     // ── full chain test ───────────────────────────────────────────────
@@ -1160,7 +1165,8 @@ mod test_support {
         let envs = find_environments_by_project(&db, &project_id)
             .await
             .expect("failed to list envs");
-        assert_eq!(envs.len(), 2);
+        // auto-created "production" + 2 explicitly created = 3
+        assert_eq!(envs.len(), 3);
         assert!(envs.iter().any(|e| e.environment_id == prod.environment_id));
         assert!(envs.iter().any(|e| e.environment_id == staging.environment_id));
     }

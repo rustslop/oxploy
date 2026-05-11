@@ -227,7 +227,7 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "description"   TEXT,
             "created_at"     TEXT NOT NULL,
             "env"           TEXT NOT NULL DEFAULT '',
-            "project_id"    TEXT NOT NULL REFERENCES "project"("projectId"),
+            "project_id"    TEXT NOT NULL REFERENCES "project"("projectId") ON DELETE CASCADE,
             "is_default"    INTEGER NOT NULL DEFAULT 0
         )
         "#.into(),

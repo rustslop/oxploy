@@ -36,6 +36,7 @@ pub struct ContainerWatcher {
 
 impl ContainerWatcher {
     /// Create a new watcher.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             states: Arc::new(RwLock::new(HashMap::new())),
@@ -136,6 +137,7 @@ impl ContainerWatcher {
     }
 
     /// Get current state for a container.
+    #[must_use]
     pub async fn get_state(&self, container_id: &str) -> Option<String> {
         let states = self.states.read().await;
         states.get(container_id).cloned()

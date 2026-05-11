@@ -763,3 +763,579 @@ pub async fn update_web_server_settings(
 ) -> Result<web_server_settings::Model, DbErr> {
     active.update(db).await
 }
+
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Tests via oxploy-test-support (shared fixtures)
+// ---------------------------------------------------------------------------
+
+#[cfg(all(test, feature = "test-sqlite"))]
+mod test_support {
+    use super::*;
+    use crate::db::services::auth::create_user;
+    use oxploy_test_support::db::create_test_db_core;
+
+    /// Helper: create a user + organization pair for tests that need FK chains.
+    async fn setup(db: &DatabaseConnection) -> (String, organization::Model) {
+        let user = create_user(db, "test-owner@example.com".into(), true)
+            .await
+            .expect("failed to create test user");
+        let org = create_organization(db, "Test Org".into(), user.id.clone())
+            .await
+            .expect("failed to create test org");
+        (user.id, org)
+    }
+
+    /// Helper: create a user + organization + project triple.
+    async fn setup_with_project(
+        db: &DatabaseConnection,
+    ) -> (String, organization::Model, project::Model) {
+        let (user_id, org) = setup(db).await;
+        let project = create_project(db, "Test Project".into(), org.id.clone())
+            .await
+            .expect("failed to create test project");
+        (user_id, org, project)
+    }
+
+    // ── organization tests ────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_organization() {
+        let db = create_test_db_core().await;
+        let (user_id, org) = setup(&db).await;
+
+        assert!(!org.id.is_empty(), "org ID should be auto-generated");
+        assert_eq!(org.name, "Test Org");
+        assert_eq!(org.owner_id, user_id);
+
+        let found = find_organization_by_id(&db, &org.id)
+            .await
+            .expect("failed to query org")
+            .expect("org should exist");
+        assert_eq!(found.id, org.id);
+        assert_eq!(found.name, "Test Org");
+    }
+
+    #[tokio::test]
+    async fn test_find_organization_by_id_returns_none_for_nonexistent() {
+        let db = create_test_db_core().await;
+
+        let found = find_organization_by_id(&db, "nonexistent-org-id")
+            .await
+            .expect("failed to query");
+        assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_find_organizations_by_owner_filters_correctly() {
+        let db = create_test_db_core().await;
+        let (user_id, _) = setup(&db).await;
+
+        // Create a second user + org to verify owner filtering
+        let other_user =
+            create_user(&db, "other-owner@example.com".into(), true)
+                .await
+                .expect("failed to create second user");
+        create_organization(&db, "Other Org".into(), other_user.id)
+            .await
+            .expect("failed to create other org");
+
+        let orgs = find_organizations_by_owner(&db, &user_id)
+            .await
+            .expect("failed to find orgs by owner");
+        assert_eq!(orgs.len(), 1, "should only return orgs for the given owner");
+        assert_eq!(orgs[0].name, "Test Org");
+    }
+
+    #[tokio::test]
+    async fn test_update_organization_name_and_slug() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        let updated = update_organization(
+            &db,
+            &org.id,
+            Some("Renamed Org".into()),
+            Some("renamed-slug".into()),
+        )
+        .await
+        .expect("failed to update org");
+
+        assert_eq!(updated.name, "Renamed Org");
+        assert_eq!(updated.slug.as_deref(), Some("renamed-slug"));
+    }
+
+    #[tokio::test]
+    async fn test_update_organization_partial_update_name_only() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        let updated =
+            update_organization(&db, &org.id, Some("Only Name".into()), None)
+                .await
+                .expect("failed to update org");
+
+        assert_eq!(updated.name, "Only Name");
+        // Slug should remain None since we did not set it
+        assert!(updated.slug.is_none());
+    }
+
+    // ── project tests ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_project() {
+        let db = create_test_db_core().await;
+        let (_, org, project) = setup_with_project(&db).await;
+
+        assert!(!project.project_id.is_empty(), "project ID should be auto-generated");
+        assert_eq!(project.name, "Test Project");
+        assert_eq!(project.organization_id, org.id);
+
+        let found = find_project_by_id(&db, &project.project_id)
+            .await
+            .expect("failed to query project")
+            .expect("project should exist");
+        assert_eq!(found.project_id, project.project_id);
+        assert_eq!(found.name, "Test Project");
+    }
+
+    #[tokio::test]
+    async fn test_find_project_by_id_returns_none_for_nonexistent() {
+        let db = create_test_db_core().await;
+
+        let found = find_project_by_id(&db, "nonexistent-project-id")
+            .await
+            .expect("failed to query");
+        assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_find_all_projects_returns_empty_when_none_exist() {
+        let db = create_test_db_core().await;
+
+        let all = find_all_projects(&db).await.expect("failed to list projects");
+        assert!(all.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_find_all_projects_lists_all() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        create_project(&db, "P1".into(), org.id.clone())
+            .await
+            .expect("failed to create P1");
+        create_project(&db, "P2".into(), org.id.clone())
+            .await
+            .expect("failed to create P2");
+
+        let all = find_all_projects(&db).await.expect("failed to list projects");
+        assert_eq!(all.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_find_projects_by_organization() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        create_project(&db, "Org-Proj-1".into(), org.id.clone())
+            .await
+            .expect("failed to create project 1");
+        create_project(&db, "Org-Proj-2".into(), org.id.clone())
+            .await
+            .expect("failed to create project 2");
+
+        let projects = find_projects_by_organization(&db, &org.id)
+            .await
+            .expect("failed to find projects by org");
+        assert_eq!(projects.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_update_project() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let updated = update_project(
+            &db,
+            &project.project_id,
+            Some("Updated Project".into()),
+            Some("A meaningful description".into()),
+        )
+        .await
+        .expect("failed to update project");
+
+        assert_eq!(updated.name, "Updated Project");
+        assert_eq!(updated.description.as_deref(), Some("A meaningful description"));
+    }
+
+    #[tokio::test]
+    async fn test_delete_project() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let result = delete_project(&db, &project.project_id)
+            .await
+            .expect("failed to delete project");
+        assert_eq!(result.rows_affected, 1);
+
+        let found = find_project_by_id(&db, &project.project_id)
+            .await
+            .expect("failed to query after delete");
+        assert!(found.is_none(), "deleted project should not be found");
+    }
+
+    // ── environment tests ─────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_environment() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let env = create_environment(&db, "production".into(), project.project_id.clone())
+            .await
+            .expect("failed to create environment");
+
+        assert!(!env.environment_id.is_empty(), "env ID should be auto-generated");
+        assert_eq!(env.name, "production");
+        assert_eq!(env.project_id, project.project_id);
+        assert!(!env.is_default, "default envs should be false by default");
+    }
+
+    #[tokio::test]
+    async fn test_create_environment_default_is_false() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let env = create_environment(&db, "staging".into(), project.project_id)
+            .await
+            .expect("failed to create environment");
+
+        assert!(!env.is_default);
+    }
+
+    #[tokio::test]
+    async fn test_find_environments_by_project_returns_only_for_that_project() {
+        let db = create_test_db_core().await;
+        let (_, org, project1) = setup_with_project(&db).await;
+
+        // Create a second project in the same org
+        let project2 = create_project(&db, "Project Two".into(), org.id)
+            .await
+            .expect("failed to create second project");
+
+        // Add environments to each project
+        create_environment(&db, "prod".into(), project1.project_id.clone())
+            .await
+            .expect("failed to create env for project 1");
+        create_environment(&db, "staging".into(), project2.project_id.clone())
+            .await
+            .expect("failed to create env for project 2");
+
+        let envs1 = find_environments_by_project(&db, &project1.project_id)
+            .await
+            .expect("failed to find envs for project 1");
+        assert_eq!(envs1.len(), 1, "only project 1's env should be returned");
+        assert_eq!(envs1[0].name, "prod");
+
+        let envs2 = find_environments_by_project(&db, &project2.project_id)
+            .await
+            .expect("failed to find envs for project 2");
+        assert_eq!(envs2.len(), 1, "only project 2's env should be returned");
+        assert_eq!(envs2[0].name, "staging");
+    }
+
+    #[tokio::test]
+    async fn test_find_environments_by_project_empty_when_none() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let envs = find_environments_by_project(&db, &project.project_id)
+            .await
+            .expect("failed to query environments");
+        assert!(envs.is_empty(), "no environments should exist yet");
+    }
+
+    #[tokio::test]
+    async fn test_create_multiple_environments_for_same_project() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        create_environment(&db, "production".into(), project.project_id.clone())
+            .await
+            .expect("failed to create prod env");
+        create_environment(&db, "staging".into(), project.project_id.clone())
+            .await
+            .expect("failed to create staging env");
+        create_environment(&db, "development".into(), project.project_id.clone())
+            .await
+            .expect("failed to create dev env");
+
+        let envs = find_environments_by_project(&db, &project.project_id)
+            .await
+            .expect("failed to list environments");
+        assert_eq!(envs.len(), 3);
+    }
+
+    // ── full chain test ───────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_full_org_project_environment_chain() {
+        let db = create_test_db_core().await;
+
+        // 1. Create user
+        let user =
+            create_user(&db, "chain-test@example.com".into(), true)
+                .await
+                .expect("failed to create user");
+        let user_id = user.id.clone();
+
+        // 2. Create org under user
+        let org = create_organization(&db, "Chain Org".into(), user_id.clone())
+            .await
+            .expect("failed to create org");
+        let org_id = org.id.clone();
+
+        // 3. Create project under org
+        let project = create_project(&db, "Chain Project".into(), org_id.clone())
+            .await
+            .expect("failed to create project");
+        let project_id = project.project_id.clone();
+
+        // 4. Create environments under project
+        let prod =
+            create_environment(&db, "production".into(), project_id.clone())
+                .await
+                .expect("failed to create prod env");
+        let staging =
+            create_environment(&db, "staging".into(), project_id.clone())
+                .await
+                .expect("failed to create staging env");
+
+        // Verify the full chain
+        let found_org = find_organization_by_id(&db, &org_id)
+            .await
+            .expect("failed to find org")
+            .expect("org not found");
+        assert_eq!(found_org.owner_id, user_id);
+
+        let found_project = find_project_by_id(&db, &project_id)
+            .await
+            .expect("failed to find project")
+            .expect("project not found");
+        assert_eq!(found_project.organization_id, org_id);
+
+        let envs = find_environments_by_project(&db, &project_id)
+            .await
+            .expect("failed to list envs");
+        assert_eq!(envs.len(), 2);
+        assert!(envs.iter().any(|e| e.environment_id == prod.environment_id));
+        assert!(envs.iter().any(|e| e.environment_id == staging.environment_id));
+    }
+
+    // ── server tests ──────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_server() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        let server = create_server(
+            &db,
+            "prod-server".into(),
+            "10.0.0.1".into(),
+            22,
+            "root".into(),
+            "prod".into(),
+            org.id.clone(),
+        )
+        .await
+        .expect("failed to create server");
+
+        assert!(!server.server_id.is_empty());
+        assert_eq!(server.name, "prod-server");
+        assert_eq!(server.ip_address, "10.0.0.1");
+
+        let found = find_server_by_id(&db, &server.server_id)
+            .await
+            .expect("failed to find server")
+            .expect("server not found");
+
+        assert_eq!(found.server_id, server.server_id);
+    }
+
+    #[tokio::test]
+    async fn test_find_servers_by_organization() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        create_server(&db, "s1".into(), "1.2.3.4".into(), 22, "root".into(), "s1".into(), org.id.clone())
+            .await
+            .expect("failed to create server 1");
+        create_server(&db, "s2".into(), "5.6.7.8".into(), 22, "root".into(), "s2".into(), org.id.clone())
+            .await
+            .expect("failed to create server 2");
+
+        let servers = find_servers_by_organization(&db, &org.id)
+            .await
+            .expect("failed to find servers");
+        assert_eq!(servers.len(), 2);
+    }
+
+    // ── application tests ─────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_application() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+        let environment = create_environment(&db, "production".into(), project.project_id)
+            .await
+            .expect("failed to create environment");
+
+        let app = create_application(
+            &db,
+            "My App".into(),
+            "my-app".into(),
+            environment.environment_id.clone(),
+        )
+        .await
+        .expect("failed to create application");
+
+        assert!(!app.application_id.is_empty());
+        assert_eq!(app.name, "My App");
+        assert_eq!(app.app_name, "my-app");
+
+        let found = find_application_by_id(&db, &app.application_id)
+            .await
+            .expect("failed to find application")
+            .expect("application not found");
+
+        assert_eq!(found.name, "My App");
+    }
+
+    #[tokio::test]
+    async fn test_find_applications_by_environment() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+        let environment = create_environment(&db, "production".into(), project.project_id)
+            .await
+            .expect("failed to create environment");
+
+        create_application(&db, "App1".into(), "app1".into(), environment.environment_id.clone())
+            .await
+            .expect("failed to create app 1");
+        create_application(&db, "App2".into(), "app2".into(), environment.environment_id.clone())
+            .await
+            .expect("failed to create app 2");
+
+        let apps = find_applications_by_environment(&db, &environment.environment_id)
+            .await
+            .expect("failed to find applications");
+        assert_eq!(apps.len(), 2);
+    }
+
+    // ── compose tests ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_compose() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+        let environment = create_environment(&db, "production".into(), project.project_id)
+            .await
+            .expect("failed to create environment");
+
+        let compose = create_compose(
+            &db,
+            "My Stack".into(),
+            "my-stack".into(),
+            environment.environment_id.clone(),
+            "version: '3'\nservices: {}".into(),
+        )
+        .await
+        .expect("failed to create compose");
+
+        assert!(!compose.compose_id.is_empty());
+        assert_eq!(compose.name, "My Stack");
+
+        let found = find_compose_by_id(&db, &compose.compose_id)
+            .await
+            .expect("failed to find compose")
+            .expect("compose not found");
+
+        assert_eq!(found.compose_id, compose.compose_id);
+    }
+
+    // ── deployment tests ──────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_deployment() {
+        let db = create_test_db_core().await;
+
+        let deployment = create_deployment(&db, "Deploy v1".into(), "/var/log/deploy.log".into())
+            .await
+            .expect("failed to create deployment");
+
+        assert!(!deployment.deployment_id.is_empty());
+        assert_eq!(deployment.title, "Deploy v1");
+
+        let found = find_deployment_by_id(&db, &deployment.deployment_id)
+            .await
+            .expect("failed to find deployment")
+            .expect("deployment not found");
+
+        assert_eq!(found.deployment_id, deployment.deployment_id);
+    }
+
+    // ── schedule tests ────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_schedule() {
+        let db = create_test_db_core().await;
+
+        let schedule = create_schedule(
+            &db,
+            "Nightly Backup".into(),
+            "0 2 * * *".into(),
+            "echo hello".into(),
+            ShellType::Bash,
+            ScheduleType::Server,
+            "service-123".into(),
+        )
+        .await
+        .expect("failed to create schedule");
+
+        assert!(!schedule.schedule_id.is_empty());
+        assert_eq!(schedule.name, "Nightly Backup");
+        assert_eq!(schedule.cron_expression, "0 2 * * *");
+
+        let found = find_schedule_by_id(&db, &schedule.schedule_id)
+            .await
+            .expect("failed to find schedule")
+            .expect("schedule not found");
+
+        assert_eq!(found.schedule_id, schedule.schedule_id);
+    }
+
+    #[tokio::test]
+    async fn test_find_all_schedules() {
+        let db = create_test_db_core().await;
+
+        create_schedule(
+            &db, "S1".into(), "* * * * *".into(), "echo 1".into(),
+            ShellType::Sh, ScheduleType::Application, "svc1".into(),
+        )
+        .await
+        .expect("failed to create schedule 1");
+        create_schedule(
+            &db, "S2".into(), "0 * * * *".into(), "echo 2".into(),
+            ShellType::Bash, ScheduleType::Compose, "svc2".into(),
+        )
+        .await
+        .expect("failed to create schedule 2");
+
+        let all = find_all_schedules(&db)
+            .await
+            .expect("failed to list schedules");
+        assert_eq!(all.len(), 2);
+    }
+}

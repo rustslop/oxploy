@@ -51,13 +51,19 @@ impl SampleStore {
     /// Create a new `SampleStore` rooted at the given base directory.
     ///
     /// The base directory is created lazily on the first `store` call.
-    pub fn new(base_dir: PathBuf) -> Self {
+    #[must_use]
+    pub const fn new(base_dir: PathBuf) -> Self {
         Self { base_dir }
     }
 
     /// Append a monitoring sample to the application's JSONL file.
     ///
     /// Creates the app directory and file if they do not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MonitorError::Io` if the file cannot be created or written,
+    /// or `MonitorError::Json` if the sample cannot be serialized.
     #[instrument(skip(self, sample), fields(app_name, timestamp = %sample.timestamp))]
     pub fn store(&self, app_name: &str, sample: &MonitoringSample) -> Result<(), MonitorError> {
         use std::io::Write;
@@ -112,8 +118,13 @@ impl SampleStore {
     /// Rotate the monitoring data for an application, keeping only the last `max_points`.
     ///
     /// Reads all samples, drops the oldest entries exceeding `max_points`,
-    /// and rewrites the file. If the file has fewer than `max_points` entries,
-    /// this is a no-op.
+    /// and rewrites the file atomically. If the file has fewer than `max_points`
+    /// entries, this is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MonitorError::Io` if the file cannot be read or written,
+    /// or `MonitorError::Json` if samples cannot be serialized.
     #[instrument(skip(self), fields(app_name, max_points))]
     pub fn rotate(&self, app_name: &str, max_points: usize) -> Result<(), MonitorError> {
         let file_path = self.base_dir.join(app_name).join("data.jsonl");
@@ -138,13 +149,10 @@ impl SampleStore {
             .collect();
 
         // Write atomically: write to a temp file, then rename.
-        let temp_path = {
-            let file_name = file_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "data.jsonl".to_string());
-            file_path.with_file_name(format!(".{file_name}.tmp"))
-        };
+        let file_name = file_path
+            .file_name()
+            .map_or("data.jsonl".to_string(), |n| n.to_string_lossy().to_string());
+        let temp_path = file_path.with_file_name(format!(".{file_name}.tmp"));
 
         use std::io::Write;
 
@@ -166,6 +174,7 @@ impl SampleStore {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 mod tests {
     use super::*;
     use std::fs;

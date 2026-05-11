@@ -14,6 +14,7 @@ The canonical references — every one of these files is required reading before
 - `docs/test-parity-matrix.md` — Dokploy's 48 vitest files mapped to Rust test targets, plus 10 added test categories.
 - `docs/api-reference.md` — REST naming convention, 450-endpoint resource group catalog, WebSocket protocol details, RFC 9457 error format.
 - `docs/rust-conventions.md` — 15 hard rules (errors, dispatch, tracing, MSRV, lints, CI gates).
+- `docs/ui-parity.md` — **HARD RULE**: admin SPA must be visually 1:1 with Dokploy. Verification via browser agent + image vision MCP is mandatory for every UI change.
 - `docs/complete-feature-reference.md` — full feature inventory.
 
 If a question's answer might already live in `docs/`, look there first.
@@ -216,7 +217,11 @@ Every Rust module's `lib.rs` opens with `//! Maps to: dokploy/...` doc comments 
 
 ## When working on the admin SPA
 
+**Read `docs/ui-parity.md` before touching any `.svelte` file.** The admin SPA must be visually 1:1 with Dokploy's web UI: same layouts, same shadcn components, same component variants, same placement, same spacing, same iconography. The framework changes (Svelte 5 + TanStack instead of Next.js + tRPC), the surface does not. Every UI change must include `__visual_parity__/{page}/` screenshots produced by the browser agent + image vision MCP workflow.
+
 Reference for component conventions: `~/os/vibekit` (a SvelteKit app that uses the same shadcn-svelte + Tailwind v4 + TanStack stack — copy the `components.json`, `.oxlintrc.json`, `.oxfmtrc.json`, and `src/lib/components/ui/` layout). We are **not** adopting SvelteKit; the SPA is plain Vite + svelte-spa-router so it can be served as static assets by the Rust core.
+
+Reference for *what to build*: `dokploy/apps/dokploy/pages/` and `dokploy/apps/dokploy/components/`. Translate JSX to Svelte 5 runes per the table in `docs/ui-parity.md`; copy Tailwind classes verbatim.
 
 Data layer:
 - Server state: `@tanstack/svelte-query` factories under `admin/src/lib/queries/`.
@@ -224,6 +229,10 @@ Data layer:
 - Tables: `@tanstack/svelte-table` under `admin/src/lib/components/tables/`.
 
 Type-safe API client: `bun run gen:api` runs `openapi-typescript docs/openapi.json -o src/lib/api/types.ts`. Drift between core and admin breaks the admin build first — by design.
+
+Required tooling for UI work:
+- `agent-browser` skill — drives Chromium for screenshot capture at all viewport breakpoints.
+- Image vision MCP (multimodal `Read` on screenshot files) — diffs Dokploy vs Oxploy renderings.
 
 ## Tests
 
@@ -241,6 +250,7 @@ Run via `cargo nextest run --workspace`. Integration tests under `tests/` use `o
 | Test → Rust test map | `docs/test-parity-matrix.md` |
 | API contract | `docs/api-reference.md` |
 | Rust style/convention | `docs/rust-conventions.md` |
+| UI 1:1 parity rule | `docs/ui-parity.md` |
 | Feature inventory | `docs/complete-feature-reference.md` |
 | Vendored upstream (read-only) | `dokploy/` |
 | Admin component reference | `~/os/vibekit` |

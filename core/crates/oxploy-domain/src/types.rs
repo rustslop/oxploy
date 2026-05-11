@@ -1,32 +1,15 @@
 //! Core domain type enumerations.
 //!
 //! This module contains all the status, type, and category enums used across
-//! the OXploy platform, modeled after Dokploy's domain types.
+//! the Oxploy platform, modeled after Dokploy's domain types.
+//!
+//! Note: `BuildType` lives in its own module ([`crate::build_type`]) with
+//! dispatch logic, and is re-exported here for convenience.
 
 use serde::{Deserialize, Serialize};
 
-// ---------------------------------------------------------------------------
-// Build Types
-// ---------------------------------------------------------------------------
-
-/// How an application should be built from source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum BuildType {
-    /// Build using a Dockerfile found in the repository.
-    Dockerfile,
-    /// Build using Heroku buildpacks.
-    HerokuBuildpacks,
-    /// Build using Paketo buildpacks.
-    PaketoBuildpacks,
-    /// Build using Nixpacks.
-    Nixpacks,
-    /// Serve a static directory (no build step).
-    Static,
-    /// Build using Railpack.
-    Railpack,
-}
+// Re-export BuildType from its dedicated module.
+pub use crate::build_type::BuildType;
 
 // ---------------------------------------------------------------------------
 // Application / Compose Status

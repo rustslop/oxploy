@@ -5,7 +5,8 @@
 //!
 //! # Modules
 //!
-//! - [`types`] - All status/type enumerations (`BuildType`, `ApplicationStatus`, etc.)
+//! - [`types`] - All status/type enumerations (`ApplicationStatus`, etc.)
+//! - [`build_type`] - Build type enum with dispatch logic
 //! - [`id`] - ULID-based strongly-typed ID newtypes
 //! - [`env`] - Environment variable types and resolver
 //! - [`error`] - Domain error types
@@ -13,23 +14,33 @@
 //! - [`permissions`] - RBAC permission types
 //! - [`traefik`] - Traefik reverse-proxy configuration types
 //! - [`compose`] - Docker Compose parsing, suffix randomization, and validation
+//! - [`swarm`] - Docker Swarm service specification types
+//! - [`constants`] - Global platform constants
+//! - [`git_branch`] - Git branch name validation
 
 #![warn(missing_docs)]
 #![allow(clippy::doc_markdown)]
 
+pub mod build_type;
 pub mod compose;
+pub mod constants;
 pub mod env;
 pub mod error;
+pub mod git_branch;
 pub mod id;
 pub mod path;
 pub mod permissions;
+pub mod swarm;
 pub mod traefik;
 pub mod types;
 
 // Re-export the most commonly used types at crate root
+pub use build_type::BuildType;
 pub use compose::{parse_compose, serialize_compose, ComposeSpecification};
+pub use constants::CLEANUP_CRON;
 pub use env::{EnvResolver, EnvValue};
 pub use error::DomainError;
+pub use git_branch::{is_valid_branch_name, validate_branch_name};
 pub use id::*;
 pub use path::OxployPath;
 pub use permissions::{Action, Permission, PermissionSet, ResourceType};

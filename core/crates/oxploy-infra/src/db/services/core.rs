@@ -8,11 +8,12 @@ use sea_orm::*;
 use tracing::instrument;
 
 use crate::db::entities::enums::{
-    ApplicationStatus, BuildType, CertificateType, ComposeType, DeploymentStatus, ServerStatus,
-    ServerTypeEnum, SourceType, SourceTypeCompose,
+    ApplicationStatus, BuildType, CertificateType, ComposeType, DeploymentStatus, ScheduleType,
+    ServerStatus, ServerTypeEnum, ShellType, SourceType, SourceTypeCompose,
 };
 use crate::db::entities::{
-    application, compose, deployment, environment, organization, project, server,
+    application, compose, deployment, environment, organization, project, schedule, server,
+    web_server_settings,
 };
 
 // ---------------------------------------------------------------------------
@@ -168,6 +169,25 @@ pub async fn update_project(
     }
 
     active.update(db).await
+}
+
+/// Delete a project by its primary key.
+#[instrument(skip(db), fields(project_id = %project_id))]
+pub async fn delete_project(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    project::Entity::delete_by_id(project_id.to_owned())
+        .exec(db)
+        .await
+}
+
+/// List all projects (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_projects(
+    db: &DatabaseConnection,
+) -> Result<Vec<project::Model>, DbErr> {
+    project::Entity::find().all(db).await
 }
 
 // ===========================================================================
@@ -350,6 +370,36 @@ pub async fn find_applications_by_environment(
         .await
 }
 
+/// List all applications (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_applications(
+    db: &DatabaseConnection,
+) -> Result<Vec<application::Model>, DbErr> {
+    application::Entity::find().all(db).await
+}
+
+/// Update an application by primary key.
+///
+/// Takes an active model with the `application_id` set and applies it.
+#[instrument(skip(db, active))]
+pub async fn update_application(
+    db: &DatabaseConnection,
+    active: application::ActiveModel,
+) -> Result<application::Model, DbErr> {
+    active.update(db).await
+}
+
+/// Delete an application by primary key.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn delete_application(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    application::Entity::delete_by_id(application_id.to_owned())
+        .exec(db)
+        .await
+}
+
 // ===========================================================================
 // Compose
 // ===========================================================================
@@ -426,6 +476,34 @@ pub async fn find_compose_by_id(
     compose::Entity::find_by_id(compose_id.to_owned()).one(db).await
 }
 
+/// List all compose services (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_composes(
+    db: &DatabaseConnection,
+) -> Result<Vec<compose::Model>, DbErr> {
+    compose::Entity::find().all(db).await
+}
+
+/// Update a compose service by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_compose(
+    db: &DatabaseConnection,
+    active: compose::ActiveModel,
+) -> Result<compose::Model, DbErr> {
+    active.update(db).await
+}
+
+/// Delete a compose service by primary key.
+#[instrument(skip(db), fields(compose_id = %compose_id))]
+pub async fn delete_compose(
+    db: &DatabaseConnection,
+    compose_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    compose::Entity::delete_by_id(compose_id.to_owned())
+        .exec(db)
+        .await
+}
+
 // ===========================================================================
 // Deployment
 // ===========================================================================
@@ -494,6 +572,15 @@ pub async fn update_deployment_status(
     active.update(db).await
 }
 
+/// Find a deployment by its primary key.
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn find_deployment_by_id(
+    db: &DatabaseConnection,
+    deployment_id: &str,
+) -> Result<Option<deployment::Model>, DbErr> {
+    deployment::Entity::find_by_id(deployment_id.to_owned()).one(db).await
+}
+
 // ===========================================================================
 // Server
 // ===========================================================================
@@ -551,4 +638,128 @@ pub async fn find_servers_by_organization(
         .filter(server::Column::OrganizationId.eq(org_id))
         .all(db)
         .await
+}
+
+/// List all servers (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_servers(
+    db: &DatabaseConnection,
+) -> Result<Vec<server::Model>, DbErr> {
+    server::Entity::find().all(db).await
+}
+
+/// Update a server by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_server(
+    db: &DatabaseConnection,
+    active: server::ActiveModel,
+) -> Result<server::Model, DbErr> {
+    active.update(db).await
+}
+
+/// Delete a server by primary key.
+#[instrument(skip(db), fields(server_id = %server_id))]
+pub async fn delete_server(
+    db: &DatabaseConnection,
+    server_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    server::Entity::delete_by_id(server_id.to_owned())
+        .exec(db)
+        .await
+}
+
+// ===========================================================================
+// Schedule
+// ===========================================================================
+
+/// Create a new schedule.
+#[instrument(skip(db), fields(schedule_name = %name))]
+pub async fn create_schedule(
+    db: &DatabaseConnection,
+    name: String,
+    cron_expression: String,
+    command: String,
+    shell_type: ShellType,
+    schedule_type: ScheduleType,
+    service_id: String,
+) -> Result<schedule::Model, DbErr> {
+    let model = schedule::ActiveModel {
+        schedule_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(None),
+        cron_expression: Set(cron_expression),
+        app_name: Set(String::new()),
+        service_name: Set(None),
+        shell_type: Set(shell_type),
+        schedule_type: Set(schedule_type),
+        command: Set(command),
+        script: Set(None),
+        application_id: Set(None),
+        compose_id: Set(None),
+        server_id: Set(None),
+        user_id: Set(None),
+        enabled: Set(true),
+        timezone: Set(None),
+        created_at: Set(now_rfc3339()),
+    };
+    model.insert(db).await
+}
+
+/// Find a schedule by its primary key.
+#[instrument(skip(db), fields(schedule_id = %schedule_id))]
+pub async fn find_schedule_by_id(
+    db: &DatabaseConnection,
+    schedule_id: &str,
+) -> Result<Option<schedule::Model>, DbErr> {
+    schedule::Entity::find_by_id(schedule_id.to_owned()).one(db).await
+}
+
+/// List all schedules (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_schedules(
+    db: &DatabaseConnection,
+) -> Result<Vec<schedule::Model>, DbErr> {
+    schedule::Entity::find().all(db).await
+}
+
+/// Update a schedule by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_schedule(
+    db: &DatabaseConnection,
+    active: schedule::ActiveModel,
+) -> Result<schedule::Model, DbErr> {
+    active.update(db).await
+}
+
+/// Delete a schedule by primary key.
+#[instrument(skip(db), fields(schedule_id = %schedule_id))]
+pub async fn delete_schedule(
+    db: &DatabaseConnection,
+    schedule_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    schedule::Entity::delete_by_id(schedule_id.to_owned())
+        .exec(db)
+        .await
+}
+
+// ===========================================================================
+// Web Server Settings (singleton)
+// ===========================================================================
+
+/// Get the web server settings row by ID (conventionally "default").
+#[instrument(skip(db))]
+pub async fn find_web_server_settings(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<web_server_settings::Model>, DbErr> {
+    web_server_settings::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// Update web server settings.
+#[instrument(skip(db))]
+pub async fn update_web_server_settings(
+    db: &DatabaseConnection,
+    active: web_server_settings::ActiveModel,
+) -> Result<web_server_settings::Model, DbErr> {
+    active.update(db).await
 }

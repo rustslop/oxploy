@@ -10,15 +10,24 @@
 		"check": "svelte-check --tsconfig ./tsconfig.json"
 	},
 	"dependencies": {
-		"@tanstack/svelte-query": "^5",
 		"@tanstack/svelte-form": "^1",
-		"svelte-spa-router": "^5"
+		"@tanstack/svelte-query": "^5",
+		"@tanstack/zod-form-adapter": "^0.42.1",
+		"lucide-svelte": "^1.0.1",
+		"svelte-spa-router": "^5",
+		"tailwind-merge": "^3.6.0"
 	},
 	"devDependencies": {
+		"@internationalized/date": "^3.12.0",
+		"@lucide/svelte": "^1.14.0",
 		"@sveltejs/vite-plugin-svelte": "^5",
 		"@tailwindcss/vite": "^4",
+		"bits-ui": "^2.16.3",
+		"formsnap": "^2.0.1",
 		"svelte": "^5",
 		"svelte-check": "^4",
+		"sveltekit-superforms": "^2.30.0",
+		"tailwind-variants": "^3.2.2",
 		"tailwindcss": "^4",
 		"typescript": "^5",
 		"vite": "^6",

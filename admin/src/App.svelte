@@ -3,6 +3,7 @@
 	import { QueryClient, QueryClientProvider } from "@tanstack/svelte-query";
 
 	import Login from "./lib/pages/auth/Login.svelte";
+	import Register from "./lib/pages/auth/Register.svelte";
 	import Dashboard from "./lib/pages/Dashboard.svelte";
 
 	const queryClient = new QueryClient({
@@ -16,6 +17,7 @@
 
 	const routes = {
 		"/": Login,
+		"/register": Register,
 		"/dashboard": Dashboard,
 		"*": Login,
 	};

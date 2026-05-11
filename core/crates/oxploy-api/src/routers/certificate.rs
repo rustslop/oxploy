@@ -1,0 +1,64 @@
+//! Certificate management endpoints.
+
+use axum::{extract::{Path, Query, State}, Json};
+use serde::{Deserialize, Serialize};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+#[derive(Debug, Serialize)]
+pub struct CertificateResponse {
+    pub id: String,
+    pub name: String,
+    pub certificate_path: String,
+    pub auto_renew: Option<bool>,
+    pub organization_id: String,
+    pub server_id: Option<String>,
+}
+
+impl From<oxploy_infra::db::entities::certificate::Model> for CertificateResponse {
+    fn from(m: oxploy_infra::db::entities::certificate::Model) -> Self {
+        Self {
+            id: m.certificate_id,
+            name: m.name,
+            certificate_path: m.certificate_path,
+            auto_renew: m.auto_renew,
+            organization_id: m.organization_id,
+            server_id: m.server_id,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListCertificatesQuery {
+    pub organization_id: Option<String>,
+}
+
+pub async fn list_certificates(
+    State(state): State<AppState>,
+    Query(query): Query<ListCertificatesQuery>,
+) -> Result<Json<Vec<CertificateResponse>>, ApiError> {
+    let certs = if let Some(org_id) = query.organization_id {
+        oxploy_infra::db::services::infra::find_certificates_by_organization(&state.db, &org_id).await?
+    } else {
+        vec![]
+    };
+    Ok(Json(certs.into_iter().map(CertificateResponse::from).collect()))
+}
+
+pub async fn get_certificate(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<CertificateResponse>, ApiError> {
+    let cert = oxploy_infra::db::services::infra::find_certificate_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
+    Ok(Json(CertificateResponse::from(cert)))
+}
+
+pub async fn delete_certificate(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    oxploy_infra::db::services::infra::delete_certificate(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}

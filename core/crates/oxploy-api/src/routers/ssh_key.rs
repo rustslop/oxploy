@@ -1,0 +1,64 @@
+//! SSH key management endpoints.
+
+use axum::{extract::{Path, Query, State}, Json};
+use serde::{Deserialize, Serialize};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+#[derive(Debug, Serialize)]
+pub struct SshKeyResponse {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub public_key: String,
+    pub last_used_at: Option<String>,
+    pub created_at: String,
+}
+
+impl From<oxploy_infra::db::entities::ssh_key::Model> for SshKeyResponse {
+    fn from(m: oxploy_infra::db::entities::ssh_key::Model) -> Self {
+        Self {
+            id: m.ssh_key_id,
+            name: m.name,
+            description: m.description,
+            public_key: m.public_key,
+            last_used_at: m.last_used_at,
+            created_at: m.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListSshKeysQuery {
+    pub organization_id: Option<String>,
+}
+
+pub async fn list_ssh_keys(
+    State(state): State<AppState>,
+    Query(query): Query<ListSshKeysQuery>,
+) -> Result<Json<Vec<SshKeyResponse>>, ApiError> {
+    let keys = if let Some(org_id) = query.organization_id {
+        oxploy_infra::db::services::infra::find_ssh_keys_by_organization(&state.db, &org_id).await?
+    } else {
+        vec![]
+    };
+    Ok(Json(keys.into_iter().map(SshKeyResponse::from).collect()))
+}
+
+pub async fn get_ssh_key(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SshKeyResponse>, ApiError> {
+    let key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("ssh_key {id} not found")))?;
+    Ok(Json(SshKeyResponse::from(key)))
+}
+
+pub async fn delete_ssh_key(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    oxploy_infra::db::services::infra::delete_ssh_key(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}

@@ -1,0 +1,69 @@
+//! Deployment management endpoints.
+
+use axum::{extract::{Path, Query, State}, Json};
+use serde::{Deserialize, Serialize};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+#[derive(Debug, Serialize)]
+pub struct DeploymentResponse {
+    pub id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub log_path: String,
+    pub application_id: Option<String>,
+    pub compose_id: Option<String>,
+    pub server_id: Option<String>,
+    pub is_preview: Option<bool>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error_message: Option<String>,
+}
+
+impl From<oxploy_infra::db::entities::deployment::Model> for DeploymentResponse {
+    fn from(m: oxploy_infra::db::entities::deployment::Model) -> Self {
+        use oxploy_infra::db::entities::deployment::Column;
+        Self {
+            id: m.deployment_id,
+            title: m.title,
+            description: m.description,
+            status: m.status.map(|s| format!("{s:?}").to_lowercase()),
+            log_path: m.log_path,
+            application_id: m.application_id,
+            compose_id: m.compose_id,
+            server_id: m.server_id,
+            is_preview: m.is_preview_deployment,
+            created_at: m.created_at,
+            started_at: m.started_at,
+            finished_at: m.finished_at,
+            error_message: m.error_message,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListDeploymentsQuery {
+    pub application_id: Option<String>,
+    pub compose_id: Option<String>,
+}
+
+/// List deployments (returns all; client-side filtering).
+pub async fn list_deployments(
+    State(_state): State<AppState>,
+) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
+    // TODO: implement find_all_deployments in core services
+    Ok(Json(vec![]))
+}
+
+/// Get a deployment by ID.
+pub async fn get_deployment(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DeploymentResponse>, ApiError> {
+    let dep = oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
+    Ok(Json(DeploymentResponse::from(dep)))
+}

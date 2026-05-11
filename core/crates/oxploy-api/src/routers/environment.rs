@@ -1,0 +1,55 @@
+//! Environment management endpoints.
+
+use axum::{extract::{Path, State}, Json};
+use serde::{Deserialize, Serialize};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+#[derive(Debug, Serialize)]
+pub struct EnvironmentResponse {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub project_id: String,
+    pub is_default: bool,
+    pub created_at: String,
+}
+
+impl From<oxploy_infra::db::entities::environment::Model> for EnvironmentResponse {
+    fn from(m: oxploy_infra::db::entities::environment::Model) -> Self {
+        Self {
+            id: m.environment_id,
+            name: m.name,
+            description: m.description,
+            project_id: m.project_id,
+            is_default: m.is_default,
+            created_at: m.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateEnvironmentRequest {
+    pub name: String,
+    pub project_id: String,
+}
+
+pub async fn create_environment(
+    State(state): State<AppState>,
+    Json(body): Json<CreateEnvironmentRequest>,
+) -> Result<Json<EnvironmentResponse>, ApiError> {
+    let env = oxploy_infra::db::services::core::create_environment(
+        &state.db, body.name, body.project_id,
+    ).await?;
+    Ok(Json(EnvironmentResponse::from(env)))
+}
+
+pub async fn list_environments(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<EnvironmentResponse>>, ApiError> {
+    let envs = oxploy_infra::db::services::core::find_environments_by_project(
+        &state.db, &project_id,
+    ).await?;
+    Ok(Json(envs.into_iter().map(EnvironmentResponse::from).collect()))
+}

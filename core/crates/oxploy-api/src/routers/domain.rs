@@ -1,0 +1,70 @@
+//! Domain management endpoints.
+
+use axum::{extract::{Path, Query, State}, Json};
+use serde::{Deserialize, Serialize};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+#[derive(Debug, Serialize)]
+pub struct DomainResponse {
+    pub id: String,
+    pub host: String,
+    pub https: bool,
+    pub port: Option<i32>,
+    pub path: Option<String>,
+    pub service_name: Option<String>,
+    pub application_id: Option<String>,
+    pub compose_id: Option<String>,
+    pub certificate_type: String,
+}
+
+impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
+    fn from(m: oxploy_infra::db::entities::domain::Model) -> Self {
+        Self {
+            id: m.domain_id,
+            host: m.host,
+            https: m.https,
+            port: m.port,
+            path: m.path,
+            service_name: m.service_name,
+            application_id: m.application_id,
+            compose_id: m.compose_id,
+            certificate_type: format!("{:?}", m.certificate_type).to_lowercase(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListDomainsQuery {
+    pub application_id: Option<String>,
+}
+
+pub async fn list_domains(
+    State(state): State<AppState>,
+    Query(query): Query<ListDomainsQuery>,
+) -> Result<Json<Vec<DomainResponse>>, ApiError> {
+    let domains = if let Some(app_id) = query.application_id {
+        oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id).await?
+    } else {
+        vec![]
+    };
+    Ok(Json(domains.into_iter().map(DomainResponse::from).collect()))
+}
+
+pub async fn get_domain(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DomainResponse>, ApiError> {
+    let dom = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    Ok(Json(DomainResponse::from(dom)))
+}
+
+pub async fn delete_domain(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    oxploy_infra::db::services::infra::delete_domain(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}

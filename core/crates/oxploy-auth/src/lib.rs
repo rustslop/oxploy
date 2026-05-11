@@ -10,6 +10,7 @@ pub mod password;
 pub mod rbac;
 pub mod session;
 pub mod totp;
+pub mod verification;
 
 // Re-export commonly used types at crate root
 pub use api_key::{
@@ -31,3 +32,8 @@ pub use session::{
     validate_session, verify_session_token,
 };
 pub use totp::{generate_otpauth_url, generate_qr_code, generate_secret, verify_totp};
+pub use verification::{
+    VerificationKind, VerificationToken, verify_token,
+    generate_email_verification_token, generate_invitation_token, generate_password_reset_token,
+    build_verification_url, hash_token,
+};

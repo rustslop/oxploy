@@ -32,8 +32,14 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
             ip_address: m.ip_address,
             port: m.port,
             username: m.username,
-            status: serde_json::to_string(&m.server_status).unwrap_or_default(),
-            server_type: serde_json::to_string(&m.server_type).unwrap_or_default(),
+            status: serde_json::to_value(&m.server_status)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default(),
+            server_type: serde_json::to_value(&m.server_type)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default(),
             organization_id: m.organization_id,
             created_at: m.created_at.clone(),
             updated_at: m.created_at,
@@ -59,7 +65,7 @@ pub struct CreateServerRequest {
     pub username: String,
     pub ssh_key_id: Option<String>,
     pub server_type: Option<String>,
-    pub organization_id: Option<String>,
+    pub organization_id: String,
 }
 
 /// Create a new server.
@@ -75,7 +81,7 @@ pub async fn create_server(
         body.port.unwrap_or(22),
         body.username,
         body.name.clone(), // app_name defaults to name
-        body.organization_id.unwrap_or_else(|| body.name),
+        body.organization_id,
     )
     .await?;
 

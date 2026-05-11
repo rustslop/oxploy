@@ -65,7 +65,7 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/users", get(user::list_users).post(user::create_user))
         .route("/users/{id}", get(user::get_user).patch(user::update_user).delete(user::delete_user))
         // Organizations
-        .route("/organizations", post(organization::create_organization))
+        .route("/organizations", get(organization::list_organizations).post(organization::create_organization))
         .route("/organizations/{id}", get(organization::get_organization).patch(organization::update_organization))
         // Projects
         .route("/projects", get(project::list_projects).post(project::create_project))

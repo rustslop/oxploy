@@ -26,7 +26,7 @@ impl MigrationTrait for Migration {
                             .primary_key(),
                     )
                     .col(text(Project::Name).not_null())
-                    .col(text(Project::Description))
+                    .col(ColumnDef::new(Project::Description).text())
                     .col(
                         text(Project::CreatedAt)
                             .not_null()
@@ -56,7 +56,7 @@ impl MigrationTrait for Migration {
                             .primary_key(),
                     )
                     .col(text(Environment::Name).not_null())
-                    .col(text(Environment::Description))
+                    .col(ColumnDef::new(Environment::Description).text())
                     .col(
                         text(Environment::CreatedAt)
                             .not_null()

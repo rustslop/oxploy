@@ -77,6 +77,14 @@ pub async fn find_organizations_by_owner(
         .await
 }
 
+/// List all organizations.
+#[instrument(skip(db))]
+pub async fn find_all_organizations(
+    db: &DatabaseConnection,
+) -> Result<Vec<organization::Model>, DbErr> {
+    organization::Entity::find().all(db).await
+}
+
 /// Update optional fields on an existing organization.
 ///
 /// Only fields wrapped in `Some(..)` are changed; `None` means "leave as-is".
@@ -124,7 +132,21 @@ pub async fn create_project(
         env: Set(String::new()),
     };
 
-    model.insert(db).await
+    let project = model.insert(db).await?;
+
+    // Create a default "production" environment for the new project.
+    let env_model = environment::ActiveModel {
+        environment_id: Set(generate_id()),
+        name: Set("production".into()),
+        description: Set(None),
+        created_at: Set(now_rfc3339()),
+        env: Set(String::new()),
+        project_id: Set(project.project_id.clone()),
+        is_default: Set(true),
+    };
+    env_model.insert(db).await?;
+
+    Ok(project)
 }
 
 /// Find a project by its primary key (`projectId`).

@@ -61,7 +61,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(""),
                     )
-                    .col(ColumnDef::new(Alias::new("sshKeyId")).text())
+                    .col(ColumnDef::new(Server::SshKeyId).text())
                     .col(
                         ColumnDef::new(Server::MetricsConfig)
                             .json_binary()
@@ -644,6 +644,7 @@ enum Server {
     ServerStatus,
     ServerType,
     Command,
+    SshKeyId,
     MetricsConfig,
 }
 

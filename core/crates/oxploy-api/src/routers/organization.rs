@@ -74,3 +74,11 @@ pub async fn update_organization(
     ).await?;
     Ok(Json(OrganizationResponse::from(org)))
 }
+
+pub async fn list_organizations(
+    _auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OrganizationResponse>>, ApiError> {
+    let orgs = oxploy_infra::db::services::core::find_all_organizations(&state.db).await?;
+    Ok(Json(orgs.into_iter().map(OrganizationResponse::from).collect()))
+}

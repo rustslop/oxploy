@@ -35,6 +35,10 @@ rand = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
+oxploy-test-support = { path = "../oxploy-test-support" }
+serde_json = { workspace = true }
+tower = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

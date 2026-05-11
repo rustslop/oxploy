@@ -5,6 +5,7 @@ use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
 /// Gotify push notification sender.
+#[derive(Debug)]
 pub struct GotifySender {
     client: reqwest::Client,
     server_url: String,

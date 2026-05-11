@@ -5,6 +5,7 @@ use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
 /// ntfy push notification sender.
+#[derive(Debug)]
 pub struct NtfySender {
     client: reqwest::Client,
     server_url: String,

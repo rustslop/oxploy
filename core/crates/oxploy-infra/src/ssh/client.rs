@@ -45,6 +45,14 @@ pub struct SshClient {
     config: SshConfig,
 }
 
+impl std::fmt::Debug for SshClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshClient")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Result of executing a command over SSH.
 #[derive(Debug, Clone)]
 pub struct CommandOutput {

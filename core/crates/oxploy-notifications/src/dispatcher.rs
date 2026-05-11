@@ -19,6 +19,14 @@ pub struct NotificationDispatcher {
     senders: HashMap<(NotificationChannel, String), Box<dyn NotificationSender>>,
 }
 
+impl std::fmt::Debug for NotificationDispatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NotificationDispatcher")
+            .field("channels", &self.registered_channels())
+            .finish_non_exhaustive()
+    }
+}
+
 impl NotificationDispatcher {
     /// Create a new dispatcher with a default HTTP client.
     #[must_use]

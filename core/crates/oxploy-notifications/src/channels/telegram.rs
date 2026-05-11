@@ -5,6 +5,7 @@ use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
 /// Telegram Bot API sender.
+#[derive(Debug)]
 pub struct TelegramSender {
     client: reqwest::Client,
     bot_token: String,

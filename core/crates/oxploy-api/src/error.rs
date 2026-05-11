@@ -119,3 +119,9 @@ impl From<sea_orm::DbErr> for ApiError {
         ApiError::Internal(err.to_string())
     }
 }
+
+impl From<oxploy_auth::AuthError> for ApiError {
+    fn from(err: oxploy_auth::AuthError) -> Self {
+        ApiError::Internal(err.to_string())
+    }
+}

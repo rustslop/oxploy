@@ -24,6 +24,8 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 sea-orm = { workspace = true }
+sea-orm-migration = { workspace = true }
+ulid = { workspace = true }
 axum = { workspace = true }
 
 [dev-dependencies]

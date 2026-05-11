@@ -35,10 +35,14 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
 }
 
 /// Get the currently authenticated user.
-///
-/// TODO: wire to auth extractor once ready.
-pub async fn get_current_user(State(_state): State<AppState>) -> Result<Json<UserResponse>, ApiError> {
-    Err(ApiError::Unauthorized)
+pub async fn get_current_user(
+    State(state): State<AppState>,
+    auth: crate::extractors::AuthUser,
+) -> Result<Json<UserResponse>, ApiError> {
+    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    Ok(Json(UserResponse::from(user)))
 }
 
 /// List all users.

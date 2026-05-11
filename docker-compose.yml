@@ -1,0 +1,56 @@
+services:
+  oxploy:
+    build:
+      context: ./core
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://oxploy:oxploy@postgres:5432/oxploy
+      - OXPLOY_SECRET=${OXPLOY_SECRET:-changeme}
+    volumes:
+      - oxploy-data:/var/lib/oxploy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.oxploy.rule=Host(`${OXPLOY_HOST:-localhost}`)"
+      - "traefik.http.routers.oxploy.entrypoints=web"
+      - "traefik.http.services.oxploy.loadbalancer.server.port=3000"
+    expose:
+      - "3000"
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: oxploy
+      POSTGRES_PASSWORD: oxploy
+      POSTGRES_DB: oxploy
+    volumes:
+      - oxploy-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oxploy"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  traefik:
+    image: traefik:v3.0
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+
+volumes:
+  oxploy-data:
+  oxploy-pgdata:

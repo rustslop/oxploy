@@ -86,4 +86,8 @@ pub enum DomainError {
     /// A configuration value is missing.
     #[error("missing configuration: {0}")]
     MissingConfig(String),
+
+    /// An invalid Docker Compose YAML was provided.
+    #[error("invalid compose YAML: {0}")]
+    InvalidComposeYaml(String),
 }

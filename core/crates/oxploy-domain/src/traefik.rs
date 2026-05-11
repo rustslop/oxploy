@@ -57,48 +57,56 @@ impl TraefikLabels {
     }
 
     /// Set the external hostname.
+    #[must_use]
     pub fn with_host(mut self, host: String) -> Self {
         self.host = Some(host);
         self
     }
 
     /// Enable or disable HTTPS.
-    pub fn with_https(mut self, enabled: bool) -> Self {
+    #[must_use]
+    pub const fn with_https(mut self, enabled: bool) -> Self {
         self.https = enabled;
         self
     }
 
     /// Set whether to strip the URL path prefix.
-    pub fn with_strip_path(mut self, strip: bool) -> Self {
+    #[must_use]
+    pub const fn with_strip_path(mut self, strip: bool) -> Self {
         self.strip_path = strip;
         self
     }
 
     /// Set the internal path for the service.
+    #[must_use]
     pub fn with_internal_path(mut self, path: String) -> Self {
         self.internal_path = path;
         self
     }
 
     /// Set a custom Traefik entry point.
+    #[must_use]
     pub fn with_entrypoint(mut self, entrypoint: String) -> Self {
         self.custom_entrypoint = Some(entrypoint);
         self
     }
 
     /// Set the certificate type.
-    pub fn with_certificate_type(mut self, cert_type: CertificateType) -> Self {
+    #[must_use]
+    pub const fn with_certificate_type(mut self, cert_type: CertificateType) -> Self {
         self.certificate_type = cert_type;
         self
     }
 
     /// Set a custom certificate resolver name.
+    #[must_use]
     pub fn with_custom_cert_resolver(mut self, resolver: String) -> Self {
         self.custom_cert_resolver = Some(resolver);
         self
     }
 
     /// Add middleware(s) to the router.
+    #[must_use]
     pub fn with_middlewares(mut self, middlewares: Vec<String>) -> Self {
         self.middlewares = middlewares;
         self
@@ -167,19 +175,18 @@ impl TraefikLabels {
                 format!("traefik.http.middlewares.{strip_mw}.stripPrefix.prefixes"),
                 self.internal_path.clone(),
             );
-            self.append_middleware(&mut labels, &router, &strip_mw);
+            Self::append_middleware(&mut labels, &router, &strip_mw);
         }
 
         // Custom middlewares
         for mw in &self.middlewares {
-            self.append_middleware(&mut labels, &router, mw);
+            Self::append_middleware(&mut labels, &router, mw);
         }
 
         labels
     }
 
     fn append_middleware(
-        &self,
         labels: &mut HashMap<String, String>,
         router: &str,
         middleware: &str,
@@ -220,7 +227,7 @@ pub struct TraefikRouter {
 impl TraefikRouter {
     /// Create a new router with the given rule and service.
     #[must_use]
-    pub fn new(rule: String, service: String) -> Self {
+    pub const fn new(rule: String, service: String) -> Self {
         Self { entrypoints: Vec::new(), rule, service, tls: None, middlewares: Vec::new() }
     }
 }
@@ -237,7 +244,7 @@ pub struct TraefikTlsConfig {
     pub cert_resolver: Option<String>,
 }
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
@@ -252,7 +259,7 @@ pub struct TraefikService {
 impl TraefikService {
     /// Create a new service with the given load balancer.
     #[must_use]
-    pub fn new(load_balancer: TraefikLoadBalancer) -> Self {
+    pub const fn new(load_balancer: TraefikLoadBalancer) -> Self {
         Self { load_balancer }
     }
 }
@@ -271,7 +278,7 @@ pub struct TraefikLoadBalancer {
 impl TraefikLoadBalancer {
     /// Create a new load balancer with the given servers.
     #[must_use]
-    pub fn new(servers: Vec<TraefikServer>) -> Self {
+    pub const fn new(servers: Vec<TraefikServer>) -> Self {
         Self { servers, health_check: None }
     }
 }
@@ -287,7 +294,7 @@ pub struct TraefikServer {
 impl TraefikServer {
     /// Create a new server with the given URL.
     #[must_use]
-    pub fn new(url: String) -> Self {
+    pub const fn new(url: String) -> Self {
         Self { url }
     }
 }
@@ -377,7 +384,7 @@ pub struct TraefikDynamicConfig {
 impl TraefikDynamicConfig {
     /// Create a new dynamic config with the given HTTP configuration.
     #[must_use]
-    pub fn new(http: TraefikHttpConfig) -> Self {
+    pub const fn new(http: TraefikHttpConfig) -> Self {
         Self { http }
     }
 }
@@ -406,7 +413,7 @@ impl TraefikHttpConfig {
 
     /// Create a new HTTP config with the given routers, services, and middlewares.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         routers: HashMap<String, TraefikRouter>,
         services: HashMap<String, TraefikService>,
         middlewares: HashMap<String, TraefikMiddleware>,
@@ -439,7 +446,7 @@ pub fn middleware_name(app_name: &str, kind: &str) -> String {
 
 /// Determine the Traefik entrypoint based on HTTPS setting.
 #[must_use]
-pub fn entrypoint(https: bool) -> &'static str {
+pub const fn entrypoint(https: bool) -> &'static str {
     if https { "websecure" } else { "web" }
 }
 

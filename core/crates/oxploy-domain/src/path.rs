@@ -35,20 +35,20 @@ impl OxployPath {
     pub fn new(base: PathBuf) -> Result<Self, DomainError> {
         if !base.exists() {
             return Err(DomainError::InvalidPath {
-                path: base.clone(),
+                path: base,
                 reason: "base path does not exist".to_owned(),
             });
         }
         if !base.is_dir() {
             return Err(DomainError::InvalidPath {
-                path: base.clone(),
+                path: base,
                 reason: "base path is not a directory".to_owned(),
             });
         }
 
         // Canonicalize the base path to resolve any symlinks
         let canonical_base = base.canonicalize().map_err(|e| DomainError::InvalidPath {
-            path: base.clone(),
+            path: base,
             reason: format!("failed to canonicalize base path: {e}"),
         })?;
 
@@ -123,56 +123,100 @@ impl OxployPath {
     // -----------------------------------------------------------------------
 
     /// Get the Traefik configuration directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn traefik_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("traefik")
     }
 
     /// Get the Traefik dynamic configuration directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn traefik_dynamic_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("traefik/dynamic")
     }
 
     /// Get the applications directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn applications_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("applications")
     }
 
     /// Get the compose directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn compose_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("compose")
     }
 
     /// Get the SSH keys directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn ssh_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("ssh")
     }
 
     /// Get the certificates directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn certificates_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("traefik/dynamic/certificates")
     }
 
     /// Get the logs directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn logs_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("logs")
     }
 
     /// Get the monitoring data directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn monitoring_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("monitoring")
     }
 
     /// Get the registry directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn registry_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("registry")
     }
 
     /// Get the schedules directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn schedules_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("schedules")
     }
 
     /// Get the volume backups directory.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to [`Self::resolve`].
     pub fn volume_backups_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("volume-backups")
     }
@@ -194,15 +238,19 @@ mod tests {
 
     #[test]
     fn test_default_base() {
+        // Ensure dev base path exists for the test
+        let dev_path = PathBuf::from(DEV_BASE_PATH);
+        let _ = std::fs::create_dir_all(&dev_path);
         let path = OxployPath::default_base();
         assert!(path.is_ok());
     }
 
     #[test]
     fn test_sub_paths() {
+        let dev_path = PathBuf::from(DEV_BASE_PATH);
+        let _ = std::fs::create_dir_all(&dev_path);
         let path = OxployPath::default_base().unwrap();
         let apps = path.applications_path();
-        // May fail if directories don't exist, but that's expected in test
         if let Ok(apps_path) = apps {
             assert!(apps_path.to_string_lossy().contains("applications"));
         }
@@ -210,6 +258,8 @@ mod tests {
 
     #[test]
     fn test_display() {
+        let dev_path = PathBuf::from(DEV_BASE_PATH);
+        let _ = std::fs::create_dir_all(&dev_path);
         let path = OxployPath::default_base().unwrap();
         let displayed = format!("{path}");
         assert!(!displayed.is_empty());

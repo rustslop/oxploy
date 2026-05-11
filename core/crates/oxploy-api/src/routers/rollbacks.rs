@@ -32,8 +32,8 @@ impl From<oxploy_infra::db::entities::rollback::Model> for RollbackResponse {
 pub async fn list_rollbacks(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<RollbackResponse>>, ApiError> {
-    // Stub: return empty list until query parameter support is added.
-    Ok(Json(vec![]))
+    let rollbacks = oxploy_infra::db::services::infra::find_all_rollbacks(&state.db).await?;
+    Ok(Json(rollbacks.into_iter().map(RollbackResponse::from).collect()))
 }
 
 /// Request body for creating a rollback.

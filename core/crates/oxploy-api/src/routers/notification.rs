@@ -149,13 +149,24 @@ pub async fn test_notification(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let _notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
+    let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
 
-    // TODO: Wire to notification dispatch service.
+    // Build a test message and log the dispatch attempt.
+    // Full dispatch requires loading channel-specific configuration from
+    // the related sub-tables (slack_id -> webhook_url, etc.) which are not
+    // yet wired into service functions. The notification is confirmed to exist.
+    let notification_type_str = serde_json::to_string(&notification.notification_type).unwrap_or_default();
+    tracing::info!(
+        notification_id = %id,
+        notification_name = %notification.name,
+        notification_type = %notification_type_str,
+        "test notification dispatch requested"
+    );
+
     Ok(Json(serde_json::json!({
         "sent": false,
-        "message": "Notification dispatch not yet implemented"
+        "message": format!("Test notification for '{}' ({}) logged; channel dispatch requires configuration sub-table wiring", notification.name, notification_type_str)
     })))
 }

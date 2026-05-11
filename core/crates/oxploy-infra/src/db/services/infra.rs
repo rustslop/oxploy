@@ -1,5 +1,5 @@
 //! Infrastructure CRUD services: registry, ssh_key, destination, backup,
-//! certificate, domain, git_provider, notification.
+//! certificate, domain, git_provider, notification, tag, project_tag.
 //!
 //! Each function wraps a SeaORM active-model operation with tracing spans.
 
@@ -14,9 +14,9 @@ use crate::db::entities::enums::{
     ShellType, SqldNode,
 };
 use crate::db::entities::{
-    backup, certificate, destination, domain, git_provider, libsql, mariadb, mongo, mount, mysql,
-    notification, patch, port, postgres, preview_deployment, redirect, redis, registry, rollback,
-    schedule, security, ssh_key, volume_backup, web_server_settings,
+    ai, backup, certificate, destination, domain, git_provider, libsql, mariadb, mongo, mount, mysql,
+    notification, patch, port, postgres, preview_deployment, project_tag, redirect, redis,
+    registry, rollback, schedule, security, ssh_key, tag, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -72,6 +72,22 @@ pub async fn find_registries_by_organization(
         .filter(registry::Column::OrganizationId.eq(org_id))
         .all(db)
         .await
+}
+
+/// List all registries (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_registries(
+    db: &DatabaseConnection,
+) -> Result<Vec<registry::Model>, DbErr> {
+    registry::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(registry_id = %id))]
+pub async fn delete_registry(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    registry::Entity::delete_by_id(id).exec(db).await
 }
 
 // ===========================================================================
@@ -174,6 +190,14 @@ pub async fn find_destinations_by_organization(
         .filter(destination::Column::OrganizationId.eq(org_id))
         .all(db)
         .await
+}
+
+/// List all destinations (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_destinations(
+    db: &DatabaseConnection,
+) -> Result<Vec<destination::Model>, DbErr> {
+    destination::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(destination_id = %id))]
@@ -413,6 +437,14 @@ pub async fn find_git_providers_by_organization(
         .filter(git_provider::Column::OrganizationId.eq(org_id))
         .all(db)
         .await
+}
+
+/// List all git providers (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_git_providers(
+    db: &DatabaseConnection,
+) -> Result<Vec<git_provider::Model>, DbErr> {
+    git_provider::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(provider_id = %id))]
@@ -765,6 +797,14 @@ pub async fn find_rollbacks_by_deployment(
         .await
 }
 
+/// List all rollbacks (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_rollbacks(
+    db: &DatabaseConnection,
+) -> Result<Vec<rollback::Model>, DbErr> {
+    rollback::Entity::find().all(db).await
+}
+
 #[instrument(skip(db), fields(rollback_id = %id))]
 pub async fn delete_rollback(
     db: &DatabaseConnection,
@@ -896,6 +936,14 @@ pub async fn find_preview_deployments_by_application(
         .await
 }
 
+/// List all preview deployments (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_preview_deployments(
+    db: &DatabaseConnection,
+) -> Result<Vec<preview_deployment::Model>, DbErr> {
+    preview_deployment::Entity::find().all(db).await
+}
+
 #[instrument(skip(db), fields(preview_deployment_id = %id))]
 pub async fn delete_preview_deployment(
     db: &DatabaseConnection,
@@ -949,6 +997,23 @@ pub async fn find_patches_by_application(
         .filter(patch::Column::ApplicationId.eq(app_id))
         .all(db)
         .await
+}
+
+/// List all patches (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_patches(
+    db: &DatabaseConnection,
+) -> Result<Vec<patch::Model>, DbErr> {
+    patch::Entity::find().all(db).await
+}
+
+/// Update a patch by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_patch(
+    db: &DatabaseConnection,
+    active: patch::ActiveModel,
+) -> Result<patch::Model, DbErr> {
+    active.update(db).await
 }
 
 #[instrument(skip(db), fields(patch_id = %id))]
@@ -1532,4 +1597,220 @@ pub async fn delete_libsql(
     id: &str,
 ) -> Result<DeleteResult, DbErr> {
     libsql::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// AI Provider Configuration
+// ===========================================================================
+
+/// Create a new AI provider configuration.
+#[instrument(skip(db), fields(ai_name = %name, org_id = %organization_id))]
+pub async fn create_ai(
+    db: &DatabaseConnection,
+    name: String,
+    api_url: String,
+    api_key: String,
+    model: String,
+    is_enabled: bool,
+    organization_id: String,
+) -> Result<ai::Model, DbErr> {
+    let model = ai::ActiveModel {
+        ai_id: Set(generate_id()),
+        name: Set(name),
+        api_url: Set(api_url),
+        api_key: Set(api_key),
+        model: Set(model),
+        is_enabled: Set(is_enabled),
+        organization_id: Set(organization_id),
+        created_at: Set(now_rfc3339()),
+    };
+    model.insert(db).await
+}
+
+/// Find an AI provider configuration by its primary key.
+#[instrument(skip(db), fields(ai_id = %id))]
+pub async fn find_ai_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<ai::Model>, DbErr> {
+    ai::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// List all AI provider configurations belonging to an organization.
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_ais_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<ai::Model>, DbErr> {
+    ai::Entity::find()
+        .filter(ai::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await
+}
+
+/// List all AI provider configurations (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_ais(
+    db: &DatabaseConnection,
+) -> Result<Vec<ai::Model>, DbErr> {
+    ai::Entity::find().all(db).await
+}
+
+/// Update an AI provider configuration by primary key.
+///
+/// Only fields wrapped in `Some(..)` are changed; `None` means "leave as-is".
+#[instrument(skip(db), fields(ai_id = %id))]
+pub async fn update_ai(
+    db: &DatabaseConnection,
+    id: &str,
+    name: Option<String>,
+    api_url: Option<String>,
+    api_key: Option<String>,
+    model: Option<String>,
+    is_enabled: Option<bool>,
+) -> Result<ai::Model, DbErr> {
+    let existing = ai::Entity::find_by_id(id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("ai {id} not found")))?;
+
+    let mut active: ai::ActiveModel = existing.into();
+
+    if let Some(val) = name {
+        active.name = Set(val);
+    }
+    if let Some(val) = api_url {
+        active.api_url = Set(val);
+    }
+    if let Some(val) = api_key {
+        active.api_key = Set(val);
+    }
+    if let Some(val) = model {
+        active.model = Set(val);
+    }
+    if let Some(val) = is_enabled {
+        active.is_enabled = Set(val);
+    }
+
+    active.update(db).await
+}
+
+/// Delete an AI provider configuration by its primary key.
+#[instrument(skip(db), fields(ai_id = %id))]
+pub async fn delete_ai(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    ai::Entity::delete_by_id(id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Tag
+// ===========================================================================
+
+#[instrument(skip(db), fields(tag_name = %name))]
+pub async fn create_tag(
+    db: &DatabaseConnection,
+    name: String,
+    color: Option<String>,
+    organization_id: String,
+) -> Result<tag::Model, DbErr> {
+    let model = tag::ActiveModel {
+        tag_id: Set(generate_id()),
+        name: Set(name),
+        color: Set(color),
+        created_at: Set(now_rfc3339()),
+        organization_id: Set(organization_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(tag_id = %id))]
+pub async fn find_tag_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<tag::Model>, DbErr> {
+    tag::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_tags_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<tag::Model>, DbErr> {
+    tag::Entity::find()
+        .filter(tag::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await
+}
+
+/// List all tags (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_tags(
+    db: &DatabaseConnection,
+) -> Result<Vec<tag::Model>, DbErr> {
+    tag::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(tag_id = %id))]
+pub async fn delete_tag(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    tag::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Project Tag (join table)
+// ===========================================================================
+
+#[instrument(skip(db), fields(project_id = %project_id, tag_id = %tag_id))]
+pub async fn assign_tag_to_project(
+    db: &DatabaseConnection,
+    project_id: String,
+    tag_id: String,
+) -> Result<project_tag::Model, DbErr> {
+    let model = project_tag::ActiveModel {
+        id: Set(generate_id()),
+        project_id: Set(project_id),
+        tag_id: Set(tag_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(project_id = %project_id, tag_id = %tag_id))]
+pub async fn unassign_tag_from_project(
+    db: &DatabaseConnection,
+    project_id: &str,
+    tag_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    project_tag::Entity::delete_many()
+        .filter(project_tag::Column::ProjectId.eq(project_id))
+        .filter(project_tag::Column::TagId.eq(tag_id))
+        .exec(db)
+        .await
+}
+
+#[instrument(skip(db), fields(project_id = %project_id))]
+pub async fn find_tags_by_project(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<Vec<tag::Model>, DbErr> {
+    project_tag::Entity::find()
+        .filter(project_tag::Column::ProjectId.eq(project_id))
+        .find_also_related(tag::Entity)
+        .all(db)
+        .await
+        .map(|pairs| pairs.into_iter().filter_map(|(_, tag_opt)| tag_opt).collect())
+}
+
+#[instrument(skip(db), fields(tag_id = %tag_id))]
+pub async fn find_projects_by_tag(
+    db: &DatabaseConnection,
+    tag_id: &str,
+) -> Result<Vec<project_tag::Model>, DbErr> {
+    project_tag::Entity::find()
+        .filter(project_tag::Column::TagId.eq(tag_id))
+        .all(db)
+        .await
 }

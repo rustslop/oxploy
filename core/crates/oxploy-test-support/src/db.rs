@@ -507,9 +507,9 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "username"       TEXT NOT NULL,
             "password"       TEXT NOT NULL,
             "registry_url"   TEXT NOT NULL,
-            "createdAt"      TEXT NOT NULL,
+            "created_at"     TEXT NOT NULL,
             "registry_type"  TEXT NOT NULL,
-            "organizationId" TEXT NOT NULL REFERENCES "organization"("id")
+            "organization_id" TEXT NOT NULL REFERENCES "organization"("id")
         )
         "#.into(),
     ))

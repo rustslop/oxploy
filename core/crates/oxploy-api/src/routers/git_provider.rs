@@ -36,8 +36,8 @@ impl From<oxploy_infra::db::entities::git_provider::Model> for GitProviderRespon
 pub async fn list_git_providers(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<GitProviderResponse>>, ApiError> {
-    // Stub: return empty list until query parameter support is added.
-    Ok(Json(vec![]))
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    Ok(Json(providers.into_iter().map(GitProviderResponse::from).collect()))
 }
 
 /// Request body for creating a git provider.

@@ -583,6 +583,14 @@ pub async fn find_deployment_by_id(
     deployment::Entity::find_by_id(deployment_id.to_owned()).one(db).await
 }
 
+/// List all deployments (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_deployments(
+    db: &DatabaseConnection,
+) -> Result<Vec<deployment::Model>, DbErr> {
+    deployment::Entity::find().all(db).await
+}
+
 // ===========================================================================
 // Server
 // ===========================================================================

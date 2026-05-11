@@ -140,6 +140,7 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/tags", get(tag::list_tags).post(tag::create_tag))
         .route("/tags/{id}", delete(tag::delete_tag))
         .route("/tags/{id}/assign", post(tag::assign_tag))
+        .route("/tags/{id}/unassign", post(tag::unassign_tag))
         // Git Providers
         .route("/git-providers", get(git_provider::list_git_providers).post(git_provider::create_git_provider))
         .route("/git-providers/{id}", get(git_provider::get_git_provider).delete(git_provider::delete_git_provider))

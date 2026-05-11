@@ -52,10 +52,10 @@ pub struct ListDeploymentsQuery {
 
 /// List deployments (returns all; client-side filtering).
 pub async fn list_deployments(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
-    // TODO: implement find_all_deployments in core services
-    Ok(Json(vec![]))
+    let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
+    Ok(Json(deps.into_iter().map(DeploymentResponse::from).collect()))
 }
 
 /// Get a deployment by ID.

@@ -4168,6 +4168,7 @@ dependencies = [
  "oxploy-infra",
  "oxploy-jobs",
  "oxploy-monitoring",
+ "oxploy-notifications",
  "oxploy-test-support",
  "rand 0.9.4",
  "ring",

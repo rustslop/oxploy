@@ -9,6 +9,7 @@ license.workspace = true
 oxploy-domain = { path = "../oxploy-domain" }
 oxploy-auth = { path = "../oxploy-auth" }
 oxploy-infra = { path = "../oxploy-infra" }
+oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-jobs = { path = "../oxploy-jobs" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
 ring = { workspace = true }

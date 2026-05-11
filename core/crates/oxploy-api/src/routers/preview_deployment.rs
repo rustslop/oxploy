@@ -42,8 +42,8 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
 pub async fn list_preview_deployments(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<PreviewDeploymentResponse>>, ApiError> {
-    // Stub: return empty list until query parameter support is added.
-    Ok(Json(vec![]))
+    let previews = oxploy_infra::db::services::infra::find_all_preview_deployments(&state.db).await?;
+    Ok(Json(previews.into_iter().map(PreviewDeploymentResponse::from).collect()))
 }
 
 /// Request body for creating a preview deployment.

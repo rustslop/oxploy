@@ -45,8 +45,7 @@ pub async fn list_registries(
     let regs = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::infra::find_registries_by_organization(&state.db, &org_id).await?
     } else {
-        // Return empty for now; a find_all would be needed
-        vec![]
+        oxploy_infra::db::services::infra::find_all_registries(&state.db).await?
     };
     Ok(Json(regs.into_iter().map(RegistryResponse::from).collect()))
 }
@@ -94,9 +93,9 @@ pub async fn create_registry(
 }
 
 pub async fn delete_registry(
-    State(_state): State<AppState>,
-    Path(_id): Path<String>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // TODO: add delete_registry to infra services
+    oxploy_infra::db::services::infra::delete_registry(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

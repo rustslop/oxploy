@@ -33,13 +33,13 @@ impl MemberRole {
 
     /// Check if this role has at least the given level of access.
     #[must_use]
-    pub fn has_min_role(&self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Owner, _) => true,
-            (Self::Admin, Self::Admin | Self::Member) => true,
-            (Self::Member, Self::Member) => true,
-            _ => false,
-        }
+    pub const fn has_min_role(&self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Owner, _)
+                | (Self::Admin, Self::Admin | Self::Member)
+                | (Self::Member, Self::Member)
+        )
     }
 }
 
@@ -87,13 +87,13 @@ pub struct AuthContext {
 impl AuthContext {
     /// Create a new auth context with the given user, role, and permissions.
     #[must_use]
-    pub fn new(user_id: UserId, member_role: MemberRole, permissions: PermissionSet) -> Self {
+    pub const fn new(user_id: UserId, member_role: MemberRole, permissions: PermissionSet) -> Self {
         Self { user_id, organization_id: None, member_role, permissions, is_api_key: false }
     }
 
     /// Create a new auth context with organization context.
     #[must_use]
-    pub fn with_organization(
+    pub const fn with_organization(
         user_id: UserId,
         organization_id: OrganizationId,
         member_role: MemberRole,
@@ -110,7 +110,7 @@ impl AuthContext {
 
     /// Create an auth context for API key authentication.
     #[must_use]
-    pub fn api_key_context(user_id: UserId, permissions: PermissionSet) -> Self {
+    pub const fn api_key_context(user_id: UserId, permissions: PermissionSet) -> Self {
         Self {
             user_id,
             organization_id: None,
@@ -135,7 +135,7 @@ impl AuthContext {
 
     /// Check if the user has admin or higher role.
     #[must_use]
-    pub fn is_admin(&self) -> bool {
+    pub const fn is_admin(&self) -> bool {
         self.member_role.has_min_role(MemberRole::Admin)
     }
 
@@ -172,7 +172,7 @@ pub fn require_permission(
 /// # Errors
 ///
 /// Returns [`AuthError::AdminRequired`] if the user is not an admin.
-pub fn require_admin(ctx: &AuthContext) -> Result<(), AuthError> {
+pub const fn require_admin(ctx: &AuthContext) -> Result<(), AuthError> {
     if ctx.is_admin() { Ok(()) } else { Err(AuthError::AdminRequired) }
 }
 
@@ -237,6 +237,8 @@ pub fn require_all_permissions(
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
     use super::*;
 
     #[test]

@@ -99,6 +99,7 @@ pub fn generate_api_key(prefix: &str) -> Result<String, AuthError> {
 ///
 /// The hash is returned as a hex-encoded string for storage.
 /// This is a one-way function; the original key cannot be recovered.
+#[must_use]
 pub fn hash_api_key(key: &str) -> String {
     let hash = digest::digest(&digest::SHA256, key.as_bytes());
     hex::encode(hash)
@@ -107,6 +108,12 @@ pub fn hash_api_key(key: &str) -> String {
 /// Verify an API key against a stored hash.
 ///
 /// Returns `Ok(true)` if the key matches the hash, `Ok(false)` if it doesn't.
+///
+/// # Errors
+///
+/// This function does not return errors under normal conditions.
+/// The `Result` return type is kept for forward compatibility.
+#[allow(clippy::missing_errors_doc)]
 pub fn verify_api_key(key: &str, hash: &str) -> Result<bool, AuthError> {
     let computed_hash = hash_api_key(key);
 
@@ -149,7 +156,7 @@ pub fn create_api_key(
 
     let info = ApiKeyInfo {
         id: id.clone(),
-        key: key.clone(),
+        key,
         prefix: prefix_part.clone(),
         name: name.clone(),
         user_id: user_id.clone(),

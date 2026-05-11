@@ -5,6 +5,7 @@ use axum::{extract::State, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for platform settings.
@@ -34,8 +35,13 @@ pub struct UpdateSettingsRequest {
 
 /// Get platform settings.
 pub async fn get_settings(
+    auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<SettingsResponse>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::Forbidden("Admin access required".into()));
+    }
+
     let model = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await?;
 
@@ -61,9 +67,14 @@ pub async fn get_settings(
 
 /// Update platform settings.
 pub async fn update_settings(
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<UpdateSettingsRequest>,
 ) -> Result<Json<SettingsResponse>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::Forbidden("Admin access required".into()));
+    }
+
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await?
         .ok_or_else(|| ApiError::NotFound("platform settings not found (initialize first)".into()))?;

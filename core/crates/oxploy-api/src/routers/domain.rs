@@ -5,6 +5,7 @@
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -42,6 +43,7 @@ pub struct ListDomainsQuery {
 }
 
 pub async fn list_domains(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListDomainsQuery>,
 ) -> Result<Json<Vec<DomainResponse>>, ApiError> {
@@ -54,6 +56,7 @@ pub async fn list_domains(
 }
 
 pub async fn get_domain(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<DomainResponse>, ApiError> {
@@ -64,6 +67,7 @@ pub async fn get_domain(
 }
 
 pub async fn delete_domain(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

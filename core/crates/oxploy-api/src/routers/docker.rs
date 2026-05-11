@@ -3,10 +3,12 @@
 #![allow(missing_docs, clippy::missing_errors_doc)]
 use axum::{extract::{Path, State}, Json};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// List all Docker containers (including stopped).
 pub async fn list_containers(
+    _auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let client = oxploy_infra::docker::DockerClient::connect_defaults()
@@ -23,6 +25,7 @@ pub async fn list_containers(
 
 /// Inspect a Docker container by ID.
 pub async fn inspect_container(
+    _auth: AuthUser,
     State(_state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

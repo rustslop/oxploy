@@ -5,6 +5,7 @@ use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for notification resources.
@@ -35,6 +36,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
 
 /// List all notifications.
 pub async fn list_notifications(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<NotificationResponse>>, ApiError> {
     let notifications = oxploy_infra::db::services::infra::find_all_notifications(&state.db).await?;
@@ -63,6 +65,7 @@ pub struct CreateNotificationRequest {
 
 /// Create a new notification.
 pub async fn create_notification(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateNotificationRequest>,
 ) -> Result<Json<NotificationResponse>, ApiError> {
@@ -96,6 +99,7 @@ pub async fn create_notification(
 
 /// Get a notification by ID.
 pub async fn get_notification(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<NotificationResponse>, ApiError> {
@@ -118,6 +122,7 @@ pub struct UpdateNotificationRequest {
 
 /// Update a notification by ID.
 pub async fn update_notification(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateNotificationRequest>,
@@ -137,6 +142,7 @@ pub async fn update_notification(
 
 /// Delete a notification by ID.
 pub async fn delete_notification(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -146,6 +152,7 @@ pub async fn delete_notification(
 
 /// Send a test notification.
 pub async fn test_notification(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

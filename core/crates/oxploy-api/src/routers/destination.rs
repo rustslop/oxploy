@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for destination resources.
@@ -36,6 +37,7 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
 
 /// List all destinations by organization ID.
 pub async fn list_destinations(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<DestinationResponse>>, ApiError> {
     let destinations = oxploy_infra::db::services::infra::find_all_destinations(&state.db).await?;
@@ -56,6 +58,7 @@ pub struct CreateDestinationRequest {
 
 /// Create a new destination.
 pub async fn create_destination(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateDestinationRequest>,
 ) -> Result<Json<DestinationResponse>, ApiError> {
@@ -76,6 +79,7 @@ pub async fn create_destination(
 
 /// Get a destination by ID.
 pub async fn get_destination(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<DestinationResponse>, ApiError> {
@@ -87,6 +91,7 @@ pub async fn get_destination(
 
 /// Delete a destination by ID.
 pub async fn delete_destination(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -96,6 +101,7 @@ pub async fn delete_destination(
 
 /// Test a destination connection by ID.
 pub async fn test_destination(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

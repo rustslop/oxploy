@@ -5,6 +5,7 @@ use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for compose resources.
@@ -47,6 +48,7 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
 
 /// List all compose services.
 pub async fn list_composes(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ComposeResponse>>, ApiError> {
     let composes = oxploy_infra::db::services::core::find_all_composes(&state.db).await?;
@@ -68,6 +70,7 @@ pub struct CreateComposeRequest {
 
 /// Create a new compose service.
 pub async fn create_compose(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
@@ -101,6 +104,7 @@ pub async fn create_compose(
 
 /// Get a compose service by ID.
 pub async fn get_compose(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
@@ -121,6 +125,7 @@ pub struct UpdateComposeRequest {
 
 /// Update a compose service by ID.
 pub async fn update_compose(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateComposeRequest>,
@@ -149,6 +154,7 @@ pub async fn update_compose(
 
 /// Delete a compose service by ID.
 pub async fn delete_compose(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -158,6 +164,7 @@ pub async fn delete_compose(
 
 /// Deploy a compose service (create a deployment record).
 pub async fn deploy(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -180,6 +187,7 @@ pub async fn deploy(
 
 /// Stop a compose service.
 pub async fn stop(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -197,6 +205,7 @@ pub async fn stop(
 
 /// Start a compose service.
 pub async fn start(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

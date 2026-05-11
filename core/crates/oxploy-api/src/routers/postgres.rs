@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for Postgres resources.
@@ -42,6 +43,7 @@ impl From<oxploy_infra::db::entities::postgres::Model> for PostgresResponse {
 
 /// List all Postgres services.
 pub async fn list_postgres(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<PostgresResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_all_postgres(&state.db).await?;
@@ -63,6 +65,7 @@ pub struct CreatePostgresRequest {
 
 /// Create a new Postgres service.
 pub async fn create_postgres(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreatePostgresRequest>,
 ) -> Result<Json<PostgresResponse>, ApiError> {
@@ -83,6 +86,7 @@ pub async fn create_postgres(
 
 /// Get a Postgres service by ID.
 pub async fn get_postgres(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<PostgresResponse>, ApiError> {
@@ -94,6 +98,7 @@ pub async fn get_postgres(
 
 /// Delete a Postgres service by ID.
 pub async fn delete_postgres(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -103,6 +108,7 @@ pub async fn delete_postgres(
 
 /// Deploy a Postgres service.
 pub async fn deploy_postgres(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -110,6 +116,7 @@ pub async fn deploy_postgres(
 
 /// Stop a Postgres service.
 pub async fn stop_postgres(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -117,6 +124,7 @@ pub async fn stop_postgres(
 
 /// Start a Postgres service.
 pub async fn start_postgres(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -124,6 +132,7 @@ pub async fn start_postgres(
 
 /// Save environment variables for a Postgres service.
 pub async fn save_environment_postgres(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -131,6 +140,7 @@ pub async fn save_environment_postgres(
 
 /// Save connection details for a Postgres service.
 pub async fn save_connection_postgres(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -138,6 +148,7 @@ pub async fn save_connection_postgres(
 
 /// Change status of a Postgres service.
 pub async fn change_status_postgres(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -145,6 +156,7 @@ pub async fn change_status_postgres(
 
 /// Get stats for a Postgres service.
 pub async fn stats_postgres(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))

@@ -4,6 +4,7 @@
 use axum::{extract::State, Json};
 use serde::Serialize;
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// GitHub installations response.
@@ -15,6 +16,7 @@ pub struct GithubInstallationsResponse {
 
 /// List GitHub App installations.
 pub async fn list_github_installations(
+    _auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<GithubInstallationsResponse>, ApiError> {
     // Stub: full installation listing requires octocrab integration.
@@ -42,6 +44,7 @@ pub async fn github_webhook(
 
 /// Refresh a GitHub installation token.
 pub async fn refresh_github_token(
+    _auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Stub: full token refresh requires octocrab integration.

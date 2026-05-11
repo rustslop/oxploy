@@ -5,6 +5,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -35,6 +36,7 @@ pub struct CreateOrganizationRequest {
 }
 
 pub async fn create_organization(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateOrganizationRequest>,
 ) -> Result<Json<OrganizationResponse>, ApiError> {
@@ -45,6 +47,7 @@ pub async fn create_organization(
 }
 
 pub async fn get_organization(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<OrganizationResponse>, ApiError> {
@@ -61,6 +64,7 @@ pub struct UpdateOrganizationRequest {
 }
 
 pub async fn update_organization(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateOrganizationRequest>,

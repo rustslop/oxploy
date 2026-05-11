@@ -6,6 +6,7 @@ use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for server resources.
@@ -42,6 +43,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
 
 /// List all servers.
 pub async fn list_servers(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ServerResponse>>, ApiError> {
     let servers = oxploy_infra::db::services::core::find_all_servers(&state.db).await?;
@@ -62,6 +64,7 @@ pub struct CreateServerRequest {
 
 /// Create a new server.
 pub async fn create_server(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateServerRequest>,
 ) -> Result<Json<ServerResponse>, ApiError> {
@@ -89,6 +92,7 @@ pub async fn create_server(
 
 /// Get a server by ID.
 pub async fn get_server(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ServerResponse>, ApiError> {
@@ -110,6 +114,7 @@ pub struct UpdateServerRequest {
 
 /// Update a server by ID.
 pub async fn update_server(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateServerRequest>,
@@ -141,6 +146,7 @@ pub async fn update_server(
 
 /// Delete a server by ID.
 pub async fn delete_server(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -150,6 +156,7 @@ pub async fn delete_server(
 
 /// Test the SSH connection to a server.
 pub async fn test_connection(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

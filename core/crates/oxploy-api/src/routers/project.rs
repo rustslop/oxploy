@@ -5,6 +5,7 @@
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for project resources.
@@ -39,6 +40,7 @@ pub struct ListProjectsQuery {
 
 /// List projects, optionally filtered by organization.
 pub async fn list_projects(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListProjectsQuery>,
 ) -> Result<Json<Vec<ProjectResponse>>, ApiError> {
@@ -60,6 +62,7 @@ pub struct CreateProjectRequest {
 
 /// Create a new project.
 pub async fn create_project(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
@@ -88,6 +91,7 @@ pub async fn create_project(
 
 /// Get a project by ID.
 pub async fn get_project(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
@@ -106,6 +110,7 @@ pub struct UpdateProjectRequest {
 
 /// Update a project by ID.
 pub async fn update_project(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateProjectRequest>,
@@ -122,6 +127,7 @@ pub async fn update_project(
 
 /// Delete a project by ID.
 pub async fn delete_project(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

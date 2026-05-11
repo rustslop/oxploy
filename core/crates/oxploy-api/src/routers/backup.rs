@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for backup resources.
@@ -34,6 +35,7 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
 
 /// List all backups.
 pub async fn list_backups(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<BackupResponse>>, ApiError> {
     let backups = oxploy_infra::db::services::infra::find_all_backups(&state.db).await?;
@@ -57,6 +59,7 @@ pub struct CreateBackupRequest {
 
 /// Create a new backup.
 pub async fn create_backup(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateBackupRequest>,
 ) -> Result<Json<BackupResponse>, ApiError> {
@@ -91,6 +94,7 @@ pub async fn create_backup(
 
 /// Get a backup by ID.
 pub async fn get_backup(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<BackupResponse>, ApiError> {
@@ -102,6 +106,7 @@ pub async fn get_backup(
 
 /// Delete a backup by ID.
 pub async fn delete_backup(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for preview deployment resources.
@@ -40,6 +41,7 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
 
 /// List preview deployments by application ID.
 pub async fn list_preview_deployments(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<PreviewDeploymentResponse>>, ApiError> {
     let previews = oxploy_infra::db::services::infra::find_all_preview_deployments(&state.db).await?;
@@ -61,6 +63,7 @@ pub struct CreatePreviewDeploymentRequest {
 
 /// Create a new preview deployment.
 pub async fn create_preview_deployment(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreatePreviewDeploymentRequest>,
 ) -> Result<Json<PreviewDeploymentResponse>, ApiError> {
@@ -82,6 +85,7 @@ pub async fn create_preview_deployment(
 
 /// Get a preview deployment by ID.
 pub async fn get_preview_deployment(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<PreviewDeploymentResponse>, ApiError> {
@@ -93,6 +97,7 @@ pub async fn get_preview_deployment(
 
 /// Delete a preview deployment by ID.
 pub async fn delete_preview_deployment(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

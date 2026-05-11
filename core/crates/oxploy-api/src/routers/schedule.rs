@@ -5,6 +5,7 @@ use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for schedule resources.
@@ -47,6 +48,7 @@ impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
 
 /// List all schedules.
 pub async fn list_schedules(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ScheduleResponse>>, ApiError> {
     let schedules = oxploy_infra::db::services::core::find_all_schedules(&state.db).await?;
@@ -67,6 +69,7 @@ pub struct CreateScheduleRequest {
 
 /// Create a new schedule.
 pub async fn create_schedule(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateScheduleRequest>,
 ) -> Result<Json<ScheduleResponse>, ApiError> {
@@ -107,6 +110,7 @@ pub async fn create_schedule(
 
 /// Get a schedule by ID.
 pub async fn get_schedule(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ScheduleResponse>, ApiError> {
@@ -127,6 +131,7 @@ pub struct UpdateScheduleRequest {
 
 /// Update a schedule by ID.
 pub async fn update_schedule(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateScheduleRequest>,
@@ -155,6 +160,7 @@ pub async fn update_schedule(
 
 /// Delete a schedule by ID.
 pub async fn delete_schedule(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

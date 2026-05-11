@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for mount resources.
@@ -40,6 +41,7 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
 
 /// List all mounts.
 pub async fn list_mounts(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<MountResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_mounts_by_application(&state.db, "")
@@ -63,6 +65,7 @@ pub struct CreateMountRequest {
 
 /// Create a new mount.
 pub async fn create_mount(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateMountRequest>,
 ) -> Result<Json<MountResponse>, ApiError> {
@@ -102,6 +105,7 @@ pub async fn create_mount(
 
 /// Get a mount by ID.
 pub async fn get_mount(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<MountResponse>, ApiError> {
@@ -113,6 +117,7 @@ pub async fn get_mount(
 
 /// Delete a mount by ID.
 pub async fn delete_mount(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

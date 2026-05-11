@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for Redis resources.
@@ -38,6 +39,7 @@ impl From<oxploy_infra::db::entities::redis::Model> for RedisResponse {
 
 /// List all Redis services.
 pub async fn list_redis(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<RedisResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_all_redis(&state.db).await?;
@@ -57,6 +59,7 @@ pub struct CreateRedisRequest {
 
 /// Create a new Redis service.
 pub async fn create_redis(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateRedisRequest>,
 ) -> Result<Json<RedisResponse>, ApiError> {
@@ -75,6 +78,7 @@ pub async fn create_redis(
 
 /// Get a Redis service by ID.
 pub async fn get_redis(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RedisResponse>, ApiError> {
@@ -86,6 +90,7 @@ pub async fn get_redis(
 
 /// Delete a Redis service by ID.
 pub async fn delete_redis(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -95,6 +100,7 @@ pub async fn delete_redis(
 
 /// Deploy a Redis service.
 pub async fn deploy_redis(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -102,6 +108,7 @@ pub async fn deploy_redis(
 
 /// Stop a Redis service.
 pub async fn stop_redis(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -109,6 +116,7 @@ pub async fn stop_redis(
 
 /// Start a Redis service.
 pub async fn start_redis(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -116,6 +124,7 @@ pub async fn start_redis(
 
 /// Save environment variables for a Redis service.
 pub async fn save_environment_redis(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -123,6 +132,7 @@ pub async fn save_environment_redis(
 
 /// Save connection details for a Redis service.
 pub async fn save_connection_redis(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -130,6 +140,7 @@ pub async fn save_connection_redis(
 
 /// Change status of a Redis service.
 pub async fn change_status_redis(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))
@@ -137,6 +148,7 @@ pub async fn change_status_redis(
 
 /// Get stats for a Redis service.
 pub async fn stats_redis(
+    _auth: AuthUser,
     Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({"status": "ok", "message": "Not yet implemented"})))

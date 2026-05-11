@@ -5,6 +5,7 @@
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -37,6 +38,7 @@ pub struct CreateEnvironmentRequest {
 }
 
 pub async fn create_environment(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateEnvironmentRequest>,
 ) -> Result<Json<EnvironmentResponse>, ApiError> {
@@ -47,6 +49,7 @@ pub async fn create_environment(
 }
 
 pub async fn list_environments(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(project_id): Path<String>,
 ) -> Result<Json<Vec<EnvironmentResponse>>, ApiError> {

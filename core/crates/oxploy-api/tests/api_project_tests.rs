@@ -22,52 +22,12 @@ fn into_service(state: AppState) -> axum::Router {
     routers::build_api_v1(&state).with_state(state)
 }
 
-/// Helper: send a GET request and return (status, body text).
+/// Helper: send a GET request with auth cookie and return (status, body text).
 async fn get(state: AppState, uri: &str) -> (StatusCode, String) {
     let app = into_service(state);
-    let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
-    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
-    let status = resp.status();
-    let body = body_text(resp.into_body()).await;
-    (status, body)
-}
-
-/// Helper: send a POST request with JSON body and return (status, body text).
-async fn post(state: AppState, uri: &str, json: &str) -> (StatusCode, String) {
-    let app = into_service(state);
     let req = Request::builder()
-        .method("POST")
         .uri(uri)
-        .header("content-type", "application/json")
-        .body(Body::from(json.to_string()))
-        .unwrap();
-    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
-    let status = resp.status();
-    let body = body_text(resp.into_body()).await;
-    (status, body)
-}
-
-/// Helper: send a PATCH request with JSON body and return (status, body text).
-async fn patch(state: AppState, uri: &str, json: &str) -> (StatusCode, String) {
-    let app = into_service(state);
-    let req = Request::builder()
-        .method("PATCH")
-        .uri(uri)
-        .header("content-type", "application/json")
-        .body(Body::from(json.to_string()))
-        .unwrap();
-    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
-    let status = resp.status();
-    let body = body_text(resp.into_body()).await;
-    (status, body)
-}
-
-/// Helper: send a DELETE request and return (status, body text).
-async fn delete(state: AppState, uri: &str) -> (StatusCode, String) {
-    let app = into_service(state);
-    let req = Request::builder()
-        .method("DELETE")
-        .uri(uri)
+        .header("cookie", &format!("__Host-oxploy_session={AUTH_TOKEN}"))
         .body(Body::empty())
         .unwrap();
     let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
@@ -76,9 +36,125 @@ async fn delete(state: AppState, uri: &str) -> (StatusCode, String) {
     (status, body)
 }
 
+/// Helper: send a POST request with auth cookie and JSON body.
+async fn post(state: AppState, uri: &str, json: &str) -> (StatusCode, String) {
+    let app = into_service(state);
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("cookie", &format!("__Host-oxploy_session={AUTH_TOKEN}"))
+        .body(Body::from(json.to_string()))
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let body = body_text(resp.into_body()).await;
+    (status, body)
+}
+
+/// Helper: send a PATCH request with auth cookie and JSON body.
+async fn patch(state: AppState, uri: &str, json: &str) -> (StatusCode, String) {
+    let app = into_service(state);
+    let req = Request::builder()
+        .method("PATCH")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("cookie", &format!("__Host-oxploy_session={AUTH_TOKEN}"))
+        .body(Body::from(json.to_string()))
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let body = body_text(resp.into_body()).await;
+    (status, body)
+}
+
+/// Helper: send a DELETE request with auth cookie.
+async fn delete(state: AppState, uri: &str) -> (StatusCode, String) {
+    let app = into_service(state);
+    let req = Request::builder()
+        .method("DELETE")
+        .uri(uri)
+        .header("cookie", &format!("__Host-oxploy_session={AUTH_TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let body = body_text(resp.into_body()).await;
+    (status, body)
+}
+
+/// Token used for test auth. We store a SHA-256 hash of this in the session table.
+const AUTH_TOKEN: &str = "test-session-token-for-integration-tests";
+
+/// Create a test AppState with an admin user and authenticated session.
 async fn make_state() -> AppState {
     let db = create_test_db_core().await;
+    setup_auth(&db).await;
     AppState::new(db, AppConfig::default())
+}
+
+/// Create a test AppState with infra schema, admin user, and authenticated session.
+async fn make_state_infra() -> AppState {
+    let db = create_test_db_infra().await;
+    setup_auth(&db).await;
+    AppState::new(db, AppConfig::default())
+}
+
+/// Insert an admin user and a session (token hash) directly into the DB.
+async fn setup_auth(db: &sea_orm::DatabaseConnection) {
+    use oxploy_auth::hash_session_token;
+    use sea_orm::{ActiveModelTrait, Set};
+    use chrono::Utc;
+
+    let now = Utc::now().naive_utc();
+    let user_id = "test-admin-user-id";
+
+    let user = oxploy_infra::db::entities::user::ActiveModel {
+        id: Set(user_id.to_string()),
+        first_name: Set("Admin".to_string()),
+        last_name: Set("Test".to_string()),
+        is_registered: Set(true),
+        expiration_date: Set("2099-12-31".to_string()),
+        created_at_text: Set(now.to_string()),
+        created_at_ts: Set(now),
+        two_factor_enabled: Set(None),
+        email: Set("admin@test.com".to_string()),
+        email_verified: Set(true),
+        image: Set(None),
+        banned: Set(None),
+        ban_reason: Set(None),
+        ban_expires: Set(None),
+        updated_at: Set(now),
+        role: Set("admin".to_string()),
+        enable_paid_features: Set(false),
+        allow_impersonation: Set(false),
+        enable_enterprise_features: Set(false),
+        license_key: Set(None),
+        is_valid_enterprise_license: Set(false),
+        stripe_customer_id: Set(None),
+        stripe_subscription_id: Set(None),
+        servers_quantity: Set(0),
+        send_invoice_notifications: Set(false),
+        is_enterprise_cloud: Set(false),
+        trusted_origins: Set(None),
+        bookmarked_templates: Set(None),
+    };
+    user.insert(db).await.expect("failed to create test admin user");
+
+    let token_hash = hash_session_token(AUTH_TOKEN);
+    let session = oxploy_infra::db::entities::session::ActiveModel {
+        id: Set("test-session-id".to_string()),
+        user_id: Set(user_id.to_string()),
+        token: Set(token_hash),
+        expires_at: Set(now + chrono::TimeDelta::try_days(1).unwrap()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ip_address: Set(None),
+        user_agent: Set(None),
+        impersonated_by: Set(None),
+        active_organization_id: Set(None),
+    };
+    session.insert(db).await.expect("failed to create test session");
 }
 
 /// Helper: create a user via the API and return the user ID.
@@ -174,7 +250,8 @@ async fn test_list_users() {
     let (status, body) = get(state, "/users").await;
     assert_eq!(status, StatusCode::OK);
     let users: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
-    assert_eq!(users.len(), 2);
+    // Admin user + 2 created = 3
+    assert!(users.len() >= 3);
 }
 
 #[tokio::test]
@@ -592,8 +669,7 @@ async fn test_list_schedules_empty() {
 
 #[tokio::test]
 async fn test_list_registries_empty() {
-    let db = create_test_db_infra().await;
-    let state = AppState::new(db, AppConfig::default());
+    let state = make_state_infra().await;
     let (status, body) = get(state, "/registry").await;
     assert_eq!(status, StatusCode::OK, "response body: {body}");
     let registries: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();

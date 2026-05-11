@@ -9,6 +9,7 @@ use serde::Deserialize;
 use tracing::instrument;
 
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for tag resources.
@@ -42,6 +43,7 @@ pub struct ListTagsQuery {
 /// List all tags, optionally filtered by organization.
 #[instrument(skip(state))]
 pub async fn list_tags(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Query(params): Query<ListTagsQuery>,
 ) -> Result<Json<Vec<TagResponse>>, ApiError> {
@@ -64,6 +66,7 @@ pub struct CreateTagRequest {
 /// Create a new tag.
 #[instrument(skip(state))]
 pub async fn create_tag(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateTagRequest>,
 ) -> Result<Json<TagResponse>, ApiError> {
@@ -80,6 +83,7 @@ pub async fn create_tag(
 /// Delete a tag by ID.
 #[instrument(skip(state))]
 pub async fn delete_tag(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -96,6 +100,7 @@ pub struct AssignTagRequest {
 /// Assign a tag to a project.
 #[instrument(skip(state))]
 pub async fn assign_tag(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<AssignTagRequest>,
@@ -119,6 +124,7 @@ pub struct UnassignTagRequest {
 /// Unassign a tag from a project.
 #[instrument(skip(state))]
 pub async fn unassign_tag(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UnassignTagRequest>,

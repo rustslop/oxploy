@@ -6,6 +6,7 @@ use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response for application resources.
@@ -51,6 +52,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
 
 /// List all applications.
 pub async fn list_applications(
+    _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ApplicationResponse>>, ApiError> {
     let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
@@ -72,6 +74,7 @@ pub struct CreateApplicationRequest {
 
 /// Create a new application.
 pub async fn create_application(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
@@ -105,6 +108,7 @@ pub async fn create_application(
 
 /// Get an application by ID.
 pub async fn get_application(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
@@ -129,6 +133,7 @@ pub struct UpdateApplicationRequest {
 
 /// Update an application by ID.
 pub async fn update_application(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateApplicationRequest>,
@@ -160,6 +165,7 @@ pub async fn update_application(
 
 /// Delete an application by ID.
 pub async fn delete_application(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -169,6 +175,7 @@ pub async fn delete_application(
 
 /// Deploy an application (create a deployment record).
 pub async fn deploy(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -192,6 +199,7 @@ pub async fn deploy(
 
 /// Stop an application (update status to idle).
 pub async fn stop(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -209,6 +217,7 @@ pub async fn stop(
 
 /// Start an application (update status to running).
 pub async fn start(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -226,6 +235,7 @@ pub async fn start(
 
 /// Redeploy an application (create a new deployment record).
 pub async fn redeploy(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -248,6 +258,7 @@ pub async fn redeploy(
 
 /// Reload an application (soft restart via deployment).
 pub async fn reload(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -266,6 +277,7 @@ pub struct SaveEnvironmentRequest {
 
 /// Save environment variables for an application.
 pub async fn save_environment(
+    _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveEnvironmentRequest>,

@@ -29,6 +29,9 @@ tower_governor = { workspace = true }
 ulid = { workspace = true }
 sea-orm = { workspace = true }
 futures = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
+chrono = { workspace = true }
 
 [dev-dependencies]
 

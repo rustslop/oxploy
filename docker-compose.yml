@@ -11,13 +11,14 @@ services:
       - OXPLOY_SECRET=${OXPLOY_SECRET:-changeme}
     volumes:
       - oxploy-data:/var/lib/oxploy
+      - /var/run/docker.sock:/var/run/docker.sock
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.oxploy.rule=Host(`${OXPLOY_HOST:-localhost}`)"
       - "traefik.http.routers.oxploy.entrypoints=web"
       - "traefik.http.services.oxploy.loadbalancer.server.port=3000"
-    expose:
-      - "3000"
+    ports:
+      - "3000:3000"
     restart: unless-stopped
 
   postgres:

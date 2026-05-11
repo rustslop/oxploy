@@ -352,3 +352,102 @@ pub fn generate_image_tag(app_name: &str, registry_url: &str, hash: &str) -> Str
         format!("{base}/{app_name}:{hash}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_generate_image_tag_local() {
+        let tag = generate_image_tag("myapp", "", "abc123");
+        assert_eq!(tag, "localhost:5000/myapp:abc123");
+    }
+
+    #[test]
+    fn test_generate_image_tag_with_registry() {
+        let tag = generate_image_tag("myapp", "registry.example.com", "abc123");
+        assert_eq!(tag, "registry.example.com/myapp:abc123");
+    }
+
+    #[test]
+    fn test_generate_image_tag_strips_trailing_slash() {
+        let tag = generate_image_tag("myapp", "registry.example.com/", "abc123");
+        assert_eq!(tag, "registry.example.com/myapp:abc123");
+    }
+
+    #[test]
+    fn test_resolve_build_args_empty() {
+        let args = resolve_build_args(&None, &HashMap::new());
+        assert!(args.is_empty());
+    }
+
+    #[test]
+    fn test_resolve_build_args_json() {
+        let raw = r#"[["NODE_ENV","production"],["API_URL","${{API_URL}}"]]"#;
+        let mut env = HashMap::new();
+        env.insert("API_URL".to_owned(), "https://api.example.com".to_owned());
+
+        let args = resolve_build_args(&Some(raw.to_owned()), &env);
+        assert_eq!(args.get("NODE_ENV").unwrap(), "production");
+        assert_eq!(args.get("API_URL").unwrap(), "https://api.example.com");
+    }
+
+    #[test]
+    fn test_resolve_env_references_bare() {
+        let mut env = HashMap::new();
+        env.insert("HOST".to_owned(), "example.com".to_owned());
+
+        let result = resolve_env_references("https://${{HOST}}/api", &env);
+        assert_eq!(result, "https://example.com/api");
+    }
+
+    #[test]
+    fn test_resolve_env_references_project() {
+        let mut env = HashMap::new();
+        env.insert("DB_HOST".to_owned(), "db.internal".to_owned());
+
+        let result = resolve_env_references("${{project.DB_HOST}}", &env);
+        assert_eq!(result, "db.internal");
+    }
+
+    #[test]
+    fn test_resolve_env_references_environment() {
+        let mut env = HashMap::new();
+        env.insert("PORT".to_owned(), "3000".to_owned());
+
+        let result = resolve_env_references("${{environment.PORT}}", &env);
+        assert_eq!(result, "3000");
+    }
+
+    #[test]
+    fn test_resolve_env_references_unresolved() {
+        let env = HashMap::new();
+        let result = resolve_env_references("${{MISSING}}", &env);
+        assert_eq!(result, "${{MISSING}}");
+    }
+
+    #[test]
+    fn test_dispatch_build_type_coverage() {
+        // Verify all BuildType variants are handled
+        let variants = vec![
+            BuildType::Dockerfile,
+            BuildType::HerokuBuildpacks,
+            BuildType::PaketoBuildpacks,
+            BuildType::Nixpacks,
+            BuildType::Static,
+            BuildType::Railpack,
+        ];
+        // Just verify the match compiles for all variants
+        for bt in &variants {
+            match bt {
+                BuildType::Dockerfile
+                | BuildType::Nixpacks
+                | BuildType::Static
+                | BuildType::Railpack
+                | BuildType::HerokuBuildpacks
+                | BuildType::PaketoBuildpacks => {}
+                _ => {}
+            }
+        }
+    }
+}

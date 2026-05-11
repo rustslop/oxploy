@@ -1,7 +1,5 @@
 //! Dockerfile template generation.
 
-use crate::{TemplateError, TemplateResult};
-
 /// Generate a Dockerfile for a Node.js application.
 pub fn node_dockerfile(node_version: &str, build_cmd: &str, start_cmd: &str, port: u16) -> String {
     format!(

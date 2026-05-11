@@ -1,8 +1,7 @@
 //! Oxploy CLI entry point.
 
 use clap::{Parser, Subcommand};
-use oxploy_api::state::{AppConfig, AppState};
-use sea_orm::Database;
+use oxploy_api::state::AppConfig;
 
 mod serve;
 

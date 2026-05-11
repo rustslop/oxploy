@@ -22,7 +22,7 @@ pub struct ServeArgs {
     pub data_dir: String,
 }
 
-/// Start the HTTP server.
+/// Start the HTTP server with graceful shutdown.
 pub async fn run(args: ServeArgs) -> Result<()> {
     let config = AppConfig {
         bind_addr: args.bind.clone(),
@@ -30,16 +30,64 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         data_dir: args.data_dir.clone(),
     };
 
-    tracing::info!("Connecting to database at {}", args.database_url);
+    tracing::info!(
+        database_url = %mask_db_url(&args.database_url),
+        "Connecting to database"
+    );
     let db = Database::connect(&args.database_url).await?;
+    tracing::info!("Database connected");
 
     let state = AppState::new(db, config);
     let app = oxploy_api::app(state).into_make_service();
 
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
-    tracing::info!("Oxploy server listening on {}", args.bind);
+    tracing::info!(bind = %args.bind, "Oxploy server listening");
 
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
 
+    tracing::info!("Server shut down gracefully");
     Ok(())
+}
+
+/// Wait for Ctrl+C or SIGTERM.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => tracing::info!("received Ctrl+C"),
+        () = terminate => tracing::info!("received SIGTERM"),
+    }
+}
+
+/// Mask password in database URL for logging.
+fn mask_db_url(url: &str) -> String {
+    if let Some(at_pos) = url.find("://") {
+        let rest = &url[at_pos + 3..];
+        if let Some(at_sign) = rest.find('@') {
+            let credentials = &rest[..at_sign];
+            if let Some(colon) = credentials.find(':') {
+                let prefix = &url[..at_pos + 3 + colon + 1];
+                let suffix = &url[at_pos + 3 + at_sign..];
+                return format!("{prefix}****{suffix}");
+            }
+        }
+    }
+    url.to_string()
 }

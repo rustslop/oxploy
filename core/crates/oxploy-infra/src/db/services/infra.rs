@@ -226,6 +226,14 @@ pub async fn find_backup_by_id(
     backup::Entity::find_by_id(id).one(db).await
 }
 
+/// List all backups (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_backups(
+    db: &DatabaseConnection,
+) -> Result<Vec<backup::Model>, DbErr> {
+    backup::Entity::find().all(db).await
+}
+
 #[instrument(skip(db), fields(dest_id = %dest_id))]
 pub async fn find_backups_by_destination(
     db: &DatabaseConnection,
@@ -457,6 +465,23 @@ pub async fn find_notification_by_id(
     id: &str,
 ) -> Result<Option<notification::Model>, DbErr> {
     notification::Entity::find_by_id(id).one(db).await
+}
+
+/// List all notifications (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_notifications(
+    db: &DatabaseConnection,
+) -> Result<Vec<notification::Model>, DbErr> {
+    notification::Entity::find().all(db).await
+}
+
+/// Update a notification by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_notification(
+    db: &DatabaseConnection,
+    active: notification::ActiveModel,
+) -> Result<notification::Model, DbErr> {
+    active.update(db).await
 }
 
 #[instrument(skip(db), fields(org_id = %org_id))]

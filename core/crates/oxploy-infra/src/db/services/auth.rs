@@ -112,6 +112,17 @@ pub async fn update_user(
     updates.update(db).await
 }
 
+/// List all users.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the database query fails.
+pub async fn find_all_users(
+    db: &DatabaseConnection,
+) -> Result<Vec<user::Model>, DbErr> {
+    user::Entity::find().all(db).await
+}
+
 /// Delete a user by primary key.
 ///
 /// # Errors

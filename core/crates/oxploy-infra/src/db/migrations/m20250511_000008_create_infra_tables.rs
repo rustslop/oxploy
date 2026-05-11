@@ -20,7 +20,7 @@ impl MigrationTrait for Migration {
                     .table(Registry::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Registry::RegistryId)
+                        ColumnDef::new(Alias::new("registryId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -71,7 +71,7 @@ impl MigrationTrait for Migration {
                     .table(SshKey::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(SshKey::SshKeyId)
+                        ColumnDef::new(Alias::new("sshKeyId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -108,7 +108,7 @@ impl MigrationTrait for Migration {
                     .table(Destination::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Destination::DestinationId)
+                        ColumnDef::new(Alias::new("destinationId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -154,7 +154,7 @@ impl MigrationTrait for Migration {
                     .table(Backup::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Backup::BackupId)
+                        ColumnDef::new(Alias::new("backupId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -171,7 +171,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Backup::Prefix).text().not_null())
                     .col(ColumnDef::new(Backup::ServiceName).text())
                     .col(
-                        ColumnDef::new(Backup::DestinationId)
+                        ColumnDef::new(Alias::new("destinationId"))
                             .text()
                             .not_null(),
                     )
@@ -187,13 +187,13 @@ impl MigrationTrait for Migration {
                             .custom(Alias::new("database_type"))
                             .not_null(),
                     )
-                    .col(ColumnDef::new(Backup::ComposeId).text())
-                    .col(ColumnDef::new(Backup::PostgresId).text())
-                    .col(ColumnDef::new(Backup::MariadbId).text())
-                    .col(ColumnDef::new(Backup::MysqlId).text())
-                    .col(ColumnDef::new(Backup::MongoId).text())
-                    .col(ColumnDef::new(Backup::LibsqlId).text())
-                    .col(ColumnDef::new(Backup::UserId).text())
+                    .col(ColumnDef::new(Alias::new("composeId")).text())
+                    .col(ColumnDef::new(Alias::new("postgresId")).text())
+                    .col(ColumnDef::new(Alias::new("mariadbId")).text())
+                    .col(ColumnDef::new(Alias::new("mysqlId")).text())
+                    .col(ColumnDef::new(Alias::new("mongoId")).text())
+                    .col(ColumnDef::new(Alias::new("libsqlId")).text())
+                    .col(ColumnDef::new(Alias::new("userId")).text())
                     .col(
                         ColumnDef::new(Backup::Metadata)
                             .json_binary(),
@@ -209,7 +209,7 @@ impl MigrationTrait for Migration {
                     .table(VolumeBackup::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(VolumeBackup::VolumeBackupId)
+                        ColumnDef::new(Alias::new("volumeBackupId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -242,14 +242,14 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(VolumeBackup::KeepLatestCount).integer())
                     .col(ColumnDef::new(VolumeBackup::Enabled).boolean())
-                    .col(ColumnDef::new(VolumeBackup::ApplicationId).text())
-                    .col(ColumnDef::new(VolumeBackup::PostgresId).text())
-                    .col(ColumnDef::new(VolumeBackup::MariadbId).text())
-                    .col(ColumnDef::new(VolumeBackup::MongoId).text())
-                    .col(ColumnDef::new(VolumeBackup::MysqlId).text())
-                    .col(ColumnDef::new(VolumeBackup::RedisId).text())
-                    .col(ColumnDef::new(VolumeBackup::LibsqlId).text())
-                    .col(ColumnDef::new(VolumeBackup::ComposeId).text())
+                    .col(ColumnDef::new(Alias::new("applicationId")).text())
+                    .col(ColumnDef::new(Alias::new("postgresId")).text())
+                    .col(ColumnDef::new(Alias::new("mariadbId")).text())
+                    .col(ColumnDef::new(Alias::new("mongoId")).text())
+                    .col(ColumnDef::new(Alias::new("mysqlId")).text())
+                    .col(ColumnDef::new(Alias::new("redisId")).text())
+                    .col(ColumnDef::new(Alias::new("libsqlId")).text())
+                    .col(ColumnDef::new(Alias::new("composeId")).text())
                     .col(
                         ColumnDef::new(VolumeBackup::CreatedAt)
                             .text()
@@ -257,7 +257,7 @@ impl MigrationTrait for Migration {
                             .default(Expr::current_timestamp()),
                     )
                     .col(
-                        ColumnDef::new(VolumeBackup::DestinationId)
+                        ColumnDef::new(Alias::new("destinationId"))
                             .text()
                             .not_null(),
                     )
@@ -272,7 +272,7 @@ impl MigrationTrait for Migration {
                     .table(Mount::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Mount::MountId)
+                        ColumnDef::new(Alias::new("mountId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -297,14 +297,14 @@ impl MigrationTrait for Migration {
                             .text()
                             .not_null(),
                     )
-                    .col(ColumnDef::new(Mount::ApplicationId).text())
-                    .col(ColumnDef::new(Mount::ComposeId).text())
-                    .col(ColumnDef::new(Mount::LibsqlId).text())
-                    .col(ColumnDef::new(Mount::MariadbId).text())
-                    .col(ColumnDef::new(Mount::MongoId).text())
-                    .col(ColumnDef::new(Mount::MysqlId).text())
-                    .col(ColumnDef::new(Mount::PostgresId).text())
-                    .col(ColumnDef::new(Mount::RedisId).text())
+                    .col(ColumnDef::new(Alias::new("applicationId")).text())
+                    .col(ColumnDef::new(Alias::new("composeId")).text())
+                    .col(ColumnDef::new(Alias::new("libsqlId")).text())
+                    .col(ColumnDef::new(Alias::new("mariadbId")).text())
+                    .col(ColumnDef::new(Alias::new("mongoId")).text())
+                    .col(ColumnDef::new(Alias::new("mysqlId")).text())
+                    .col(ColumnDef::new(Alias::new("postgresId")).text())
+                    .col(ColumnDef::new(Alias::new("redisId")).text())
                     .to_owned(),
             )
             .await?;
@@ -340,7 +340,6 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Registry {
     Table,
-    RegistryId,
     RegistryName,
     ImagePrefix,
     Username,
@@ -354,7 +353,6 @@ enum Registry {
 #[derive(DeriveIden)]
 enum SshKey {
     Table,
-    SshKeyId,
     PrivateKey,
     PublicKey,
     Name,
@@ -367,7 +365,6 @@ enum SshKey {
 #[derive(DeriveIden)]
 enum Destination {
     Table,
-    DestinationId,
     Name,
     Provider,
     AccessKey,
@@ -383,31 +380,21 @@ enum Destination {
 #[derive(DeriveIden)]
 enum Backup {
     Table,
-    BackupId,
     AppName,
     Schedule,
     Enabled,
     Database,
     Prefix,
     ServiceName,
-    DestinationId,
     KeepLatestCount,
     BackupType,
     DatabaseType,
-    ComposeId,
-    PostgresId,
-    MariadbId,
-    MysqlId,
-    MongoId,
-    LibsqlId,
-    UserId,
     Metadata,
 }
 
 #[derive(DeriveIden)]
 enum VolumeBackup {
     Table,
-    VolumeBackupId,
     Name,
     VolumeName,
     Prefix,
@@ -418,22 +405,12 @@ enum VolumeBackup {
     CronExpression,
     KeepLatestCount,
     Enabled,
-    ApplicationId,
-    PostgresId,
-    MariadbId,
-    MongoId,
-    MysqlId,
-    RedisId,
-    LibsqlId,
-    ComposeId,
     CreatedAt,
-    DestinationId,
 }
 
 #[derive(DeriveIden)]
 enum Mount {
     Table,
-    MountId,
     Type,
     HostPath,
     VolumeName,
@@ -441,12 +418,4 @@ enum Mount {
     Content,
     ServiceType,
     MountPath,
-    ApplicationId,
-    ComposeId,
-    LibsqlId,
-    MariadbId,
-    MongoId,
-    MysqlId,
-    PostgresId,
-    RedisId,
 }

@@ -5,7 +5,7 @@
 //!          dokploy/packages/server/src/db/schema/session.ts (session table),
 //!          dokploy/packages/server/src/db/schema/sso.ts (sso_provider table).
 
-#![allow(clippy::doc_markdown, clippy::too_many_lines, clippy::wildcard_imports)]
+#![allow(clippy::doc_markdown, clippy::too_many_lines, clippy::wildcard_imports, dead_code)]
 
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::*;
@@ -23,69 +23,67 @@ impl MigrationTrait for Migration {
                     .table(User::Table)
                     .if_not_exists()
                     .col(text(User::Id).primary_key())
-                    .col(text(User::FirstName).not_null().default(""))
-                    .col(text(User::LastName).not_null().default(""))
-                    .col(boolean(User::IsRegistered).not_null().default(false))
+                    .col(text(Alias::new("firstName")).not_null().default(""))
+                    .col(text(Alias::new("lastName")).not_null().default(""))
                     .col(
-                        text(User::ExpirationDate)
+                        boolean(Alias::new("isRegistered")).not_null().default(false),
+                    )
+                    .col(
+                        text(Alias::new("expirationDate"))
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(text(User::CreatedAtText).not_null())
+                    .col(text(Alias::new("createdAt")).not_null())
                     .col(
-                        timestamp(User::CreatedAtTs)
+                        timestamp(Alias::new("created_at"))
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(boolean(User::TwoFactorEnabled))
+                    .col(ColumnDef::new(Alias::new("two_factor_enabled")).boolean())
                     .col(text(User::Email).not_null().unique_key())
-                    .col(boolean(User::EmailVerified).not_null())
-                    .col(text(User::Image))
-                    .col(boolean(User::Banned))
-                    .col(text(User::BanReason))
-                    .col(timestamp(User::BanExpires))
-                    .col(timestamp(User::UpdatedAt).not_null())
+                    .col(boolean(Alias::new("email_verified")).not_null())
+                    .col(ColumnDef::new(User::Image).text())
+                    .col(ColumnDef::new(User::Banned).boolean())
+                    .col(ColumnDef::new(Alias::new("ban_reason")).text())
+                    .col(ColumnDef::new(Alias::new("ban_expires")).timestamp())
+                    .col(timestamp(Alias::new("updated_at")).not_null())
                     .col(text(User::Role).not_null().default("user"))
-                    .col(boolean(User::EnablePaidFeatures).not_null().default(false))
                     .col(
-                        boolean(User::AllowImpersonation)
+                        boolean(Alias::new("enablePaidFeatures")).not_null().default(false),
+                    )
+                    .col(
+                        boolean(Alias::new("allowImpersonation"))
                             .not_null()
                             .default(false),
                     )
                     .col(
-                        boolean(User::EnableEnterpriseFeatures)
+                        boolean(Alias::new("enableEnterpriseFeatures"))
                             .not_null()
                             .default(false),
                     )
-                    .col(text(User::LicenseKey))
+                    .col(ColumnDef::new(Alias::new("licenseKey")).text())
                     .col(
-                        boolean(User::IsValidEnterpriseLicense)
+                        boolean(Alias::new("isValidEnterpriseLicense"))
                             .not_null()
                             .default(false),
                     )
-                    .col(text(User::StripeCustomerId))
-                    .col(text(User::StripeSubscriptionId))
+                    .col(ColumnDef::new(Alias::new("stripeCustomerId")).text())
+                    .col(ColumnDef::new(Alias::new("stripeSubscriptionId")).text())
                     .col(
-                        integer(User::ServersQuantity).not_null().default(0),
+                        integer(Alias::new("serversQuantity")).not_null().default(0),
                     )
                     .col(
-                        boolean(User::SendInvoiceNotifications)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(User::IsEnterpriseCloud)
+                        boolean(Alias::new("sendInvoiceNotifications"))
                             .not_null()
                             .default(false),
                     )
                     .col(
-                        ColumnDef::new(Alias::new("trustedOrigins"))
-                            .array(ColumnType::String(StringLen::None)),
+                        boolean(Alias::new("isEnterpriseCloud"))
+                            .not_null()
+                            .default(false),
                     )
-                    .col(
-                        ColumnDef::new(Alias::new("bookmarkedTemplates"))
-                            .array(ColumnType::String(StringLen::None)),
-                    )
+                    .col(ColumnDef::new(Alias::new("trustedOrigins")).json())
+                    .col(ColumnDef::new(Alias::new("bookmarkedTemplates")).json())
                     .to_owned(),
             )
             .await?;
@@ -106,24 +104,24 @@ impl MigrationTrait for Migration {
                             .to(User::Table, User::Id)
                             .on_delete(ForeignKeyAction::Cascade),
                     )
-                    .col(text(Account::AccessToken))
-                    .col(text(Account::RefreshToken))
-                    .col(text(Account::IdToken))
-                    .col(timestamp(Account::AccessTokenExpiresAt))
-                    .col(timestamp(Account::RefreshTokenExpiresAt))
-                    .col(text(Account::Scope))
-                    .col(text(Account::Password))
+                    .col(ColumnDef::new(Account::AccessToken).text())
+                    .col(ColumnDef::new(Account::RefreshToken).text())
+                    .col(ColumnDef::new(Account::IdToken).text())
+                    .col(ColumnDef::new(Account::AccessTokenExpiresAt).timestamp())
+                    .col(ColumnDef::new(Account::RefreshTokenExpiresAt).timestamp())
+                    .col(ColumnDef::new(Account::Scope).text())
+                    .col(ColumnDef::new(Account::Password).text())
                     .col(
-                        boolean(Account::Is2FAEnabled)
+                        boolean(Alias::new("is2FAEnabled"))
                             .not_null()
                             .default(false),
                     )
                     .col(timestamp(Account::CreatedAt).not_null())
                     .col(timestamp(Account::UpdatedAt).not_null())
-                    .col(text(Account::ResetPasswordToken))
-                    .col(text(Account::ResetPasswordExpiresAt))
-                    .col(text(Account::ConfirmationToken))
-                    .col(text(Account::ConfirmationExpiresAt))
+                    .col(ColumnDef::new(Alias::new("resetPasswordToken")).text())
+                    .col(ColumnDef::new(Alias::new("resetPasswordExpiresAt")).text())
+                    .col(ColumnDef::new(Alias::new("confirmationToken")).text())
+                    .col(ColumnDef::new(Alias::new("confirmationExpiresAt")).text())
                     .to_owned(),
             )
             .await?;
@@ -175,8 +173,8 @@ impl MigrationTrait for Migration {
                     .col(text(Session::Token).not_null().unique_key())
                     .col(timestamp(Session::CreatedAt).not_null())
                     .col(timestamp(Session::UpdatedAt).not_null())
-                    .col(text(Session::IpAddress))
-                    .col(text(Session::UserAgent))
+                    .col(ColumnDef::new(Session::IpAddress).text())
+                    .col(ColumnDef::new(Session::UserAgent).text())
                     .col(text(Session::UserId).not_null())
                     .foreign_key(
                         ForeignKey::create()
@@ -184,8 +182,8 @@ impl MigrationTrait for Migration {
                             .to(User::Table, User::Id)
                             .on_delete(ForeignKeyAction::Cascade),
                     )
-                    .col(text(Session::ImpersonatedBy))
-                    .col(text(Session::ActiveOrganizationId))
+                    .col(ColumnDef::new(Session::ImpersonatedBy).text())
+                    .col(ColumnDef::new(Session::ActiveOrganizationId).text())
                     .to_owned(),
             )
             .await?;

@@ -19,7 +19,7 @@ impl MigrationTrait for Migration {
                     .table(Server::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Server::ServerId)
+                        ColumnDef::new(Alias::new("serverId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -61,7 +61,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(""),
                     )
-                    .col(ColumnDef::new(Server::SshKeyId).text())
+                    .col(ColumnDef::new(Alias::new("sshKeyId")).text())
                     .col(
                         ColumnDef::new(Server::MetricsConfig)
                             .json_binary()
@@ -79,7 +79,7 @@ impl MigrationTrait for Migration {
                     .table(Postgres::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Postgres::PostgresId)
+                        ColumnDef::new(Alias::new("postgresId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -160,8 +160,8 @@ impl MigrationTrait for Migration {
                             .default(1),
                     )
                     .col(ColumnDef::new(Postgres::CreatedAt).text().not_null())
-                    .col(ColumnDef::new(Postgres::EnvironmentId).text().not_null())
-                    .col(ColumnDef::new(Postgres::ServerId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
                     .col(
                         ColumnDef::new(Postgres::DatabaseName)
@@ -190,7 +190,7 @@ impl MigrationTrait for Migration {
                     .table(Mysql::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Mysql::MysqlId)
+                        ColumnDef::new(Alias::new("mysqlId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -241,8 +241,8 @@ impl MigrationTrait for Migration {
                             .default(1),
                     )
                     .col(ColumnDef::new(Mysql::CreatedAt).text().not_null())
-                    .col(ColumnDef::new(Mysql::EnvironmentId).text().not_null())
-                    .col(ColumnDef::new(Mysql::ServerId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
                     .col(
                         ColumnDef::new(Mysql::DatabaseName)
@@ -261,7 +261,7 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(Mysql::ExternalPort).integer())
                     .col(
-                        ColumnDef::new(Mysql::RootPassword)
+                        ColumnDef::new(Alias::new("rootPassword"))
                             .text()
                             .not_null(),
                     )
@@ -276,7 +276,7 @@ impl MigrationTrait for Migration {
                     .table(Mariadb::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Mariadb::MariadbId)
+                        ColumnDef::new(Alias::new("mariadbId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -327,8 +327,8 @@ impl MigrationTrait for Migration {
                             .default(1),
                     )
                     .col(ColumnDef::new(Mariadb::CreatedAt).text().not_null())
-                    .col(ColumnDef::new(Mariadb::EnvironmentId).text().not_null())
-                    .col(ColumnDef::new(Mariadb::ServerId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
                     .col(
                         ColumnDef::new(Mariadb::DatabaseName)
@@ -347,7 +347,7 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(Mariadb::ExternalPort).integer())
                     .col(
-                        ColumnDef::new(Mariadb::RootPassword)
+                        ColumnDef::new(Alias::new("rootPassword"))
                             .text()
                             .not_null(),
                     )
@@ -362,7 +362,7 @@ impl MigrationTrait for Migration {
                     .table(Mongo::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Mongo::MongoId)
+                        ColumnDef::new(Alias::new("mongoId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -413,8 +413,8 @@ impl MigrationTrait for Migration {
                             .default(1),
                     )
                     .col(ColumnDef::new(Mongo::CreatedAt).text().not_null())
-                    .col(ColumnDef::new(Mongo::EnvironmentId).text().not_null())
-                    .col(ColumnDef::new(Mongo::ServerId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
                     .col(
                         ColumnDef::new(Mongo::DatabaseUser)
@@ -443,7 +443,7 @@ impl MigrationTrait for Migration {
                     .table(Redis::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Redis::RedisId)
+                        ColumnDef::new(Alias::new("redisId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -494,11 +494,11 @@ impl MigrationTrait for Migration {
                             .default(1),
                     )
                     .col(ColumnDef::new(Redis::CreatedAt).text().not_null())
-                    .col(ColumnDef::new(Redis::EnvironmentId).text().not_null())
-                    .col(ColumnDef::new(Redis::ServerId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
                     .col(
-                        ColumnDef::new(Redis::Password)
+                        ColumnDef::new(Alias::new("password"))
                             .text()
                             .not_null(),
                     )
@@ -514,7 +514,7 @@ impl MigrationTrait for Migration {
                     .table(Libsql::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Libsql::LibsqlId)
+                        ColumnDef::new(Alias::new("libsqlId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -565,8 +565,8 @@ impl MigrationTrait for Migration {
                             .default(1),
                     )
                     .col(ColumnDef::new(Libsql::CreatedAt).text().not_null())
-                    .col(ColumnDef::new(Libsql::EnvironmentId).text().not_null())
-                    .col(ColumnDef::new(Libsql::ServerId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
                     .col(
                         ColumnDef::new(Libsql::DatabaseUser)
@@ -632,7 +632,6 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Server {
     Table,
-    ServerId,
     Name,
     Description,
     IpAddress,
@@ -645,14 +644,12 @@ enum Server {
     ServerStatus,
     ServerType,
     Command,
-    SshKeyId,
     MetricsConfig,
 }
 
 #[derive(DeriveIden)]
 enum Postgres {
     Table,
-    PostgresId,
     Name,
     AppName,
     Description,
@@ -678,8 +675,6 @@ enum Postgres {
     UlimitsSwarm,
     Replicas,
     CreatedAt,
-    EnvironmentId,
-    ServerId,
     DatabaseName,
     DatabaseUser,
     DatabasePassword,
@@ -689,7 +684,6 @@ enum Postgres {
 #[derive(DeriveIden)]
 enum Mysql {
     Table,
-    MysqlId,
     Name,
     AppName,
     Description,
@@ -715,19 +709,15 @@ enum Mysql {
     UlimitsSwarm,
     Replicas,
     CreatedAt,
-    EnvironmentId,
-    ServerId,
     DatabaseName,
     DatabaseUser,
     DatabasePassword,
     ExternalPort,
-    RootPassword,
 }
 
 #[derive(DeriveIden)]
 enum Mariadb {
     Table,
-    MariadbId,
     Name,
     AppName,
     Description,
@@ -753,19 +743,15 @@ enum Mariadb {
     UlimitsSwarm,
     Replicas,
     CreatedAt,
-    EnvironmentId,
-    ServerId,
     DatabaseName,
     DatabaseUser,
     DatabasePassword,
     ExternalPort,
-    RootPassword,
 }
 
 #[derive(DeriveIden)]
 enum Mongo {
     Table,
-    MongoId,
     Name,
     AppName,
     Description,
@@ -791,8 +777,6 @@ enum Mongo {
     UlimitsSwarm,
     Replicas,
     CreatedAt,
-    EnvironmentId,
-    ServerId,
     DatabaseUser,
     DatabasePassword,
     ExternalPort,
@@ -802,7 +786,6 @@ enum Mongo {
 #[derive(DeriveIden)]
 enum Redis {
     Table,
-    RedisId,
     Name,
     AppName,
     Description,
@@ -828,16 +811,12 @@ enum Redis {
     UlimitsSwarm,
     Replicas,
     CreatedAt,
-    EnvironmentId,
-    ServerId,
-    Password,
     ExternalPort,
 }
 
 #[derive(DeriveIden)]
 enum Libsql {
     Table,
-    LibsqlId,
     Name,
     AppName,
     Description,
@@ -863,8 +842,6 @@ enum Libsql {
     UlimitsSwarm,
     Replicas,
     CreatedAt,
-    EnvironmentId,
-    ServerId,
     DatabaseUser,
     DatabasePassword,
     SqldNode,

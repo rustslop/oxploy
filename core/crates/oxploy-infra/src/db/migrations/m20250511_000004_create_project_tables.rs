@@ -67,7 +67,7 @@ impl MigrationTrait for Migration {
                     .foreign_key(
                         ForeignKey::create()
                             .from(Environment::Table, Environment::ProjectId)
-                            .to(Project::Table, Project::ProjectId)
+                            .to(Project::Table, Alias::new("projectId"))
                             .on_delete(ForeignKeyAction::Cascade),
                     )
                     .col(

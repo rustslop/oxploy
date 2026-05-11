@@ -21,7 +21,7 @@ impl MigrationTrait for Migration {
                     .table(Schedule::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Schedule::ScheduleId)
+                        ColumnDef::new(Alias::new("scheduleId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -49,10 +49,10 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(Schedule::Command).text().not_null())
                     .col(ColumnDef::new(Schedule::Script).text())
-                    .col(ColumnDef::new(Schedule::ApplicationId).text())
-                    .col(ColumnDef::new(Schedule::ComposeId).text())
-                    .col(ColumnDef::new(Schedule::ServerId).text())
-                    .col(ColumnDef::new(Schedule::UserId).text())
+                    .col(ColumnDef::new(Alias::new("applicationId")).text())
+                    .col(ColumnDef::new(Alias::new("composeId")).text())
+                    .col(ColumnDef::new(Alias::new("serverId")).text())
+                    .col(ColumnDef::new(Alias::new("userId")).text())
                     .col(
                         ColumnDef::new(Schedule::Enabled)
                             .boolean()
@@ -77,7 +77,7 @@ impl MigrationTrait for Migration {
                     .table(Patch::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Patch::PatchId)
+                        ColumnDef::new(Alias::new("patchId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -103,8 +103,8 @@ impl MigrationTrait for Migration {
                             .default(Expr::current_timestamp()),
                     )
                     .col(ColumnDef::new(Patch::UpdatedAt).text())
-                    .col(ColumnDef::new(Patch::ApplicationId).text())
-                    .col(ColumnDef::new(Patch::ComposeId).text())
+                    .col(ColumnDef::new(Alias::new("applicationId")).text())
+                    .col(ColumnDef::new(Alias::new("composeId")).text())
                     .to_owned(),
             )
             .await?;
@@ -116,7 +116,7 @@ impl MigrationTrait for Migration {
                     .name("patch_filePath_applicationId_key")
                     .table(Patch::Table)
                     .col(Patch::FilePath)
-                    .col(Patch::ApplicationId)
+                    .col(Alias::new("applicationId"))
                     .unique()
                     .to_owned(),
             )
@@ -129,7 +129,7 @@ impl MigrationTrait for Migration {
                     .name("patch_filePath_composeId_key")
                     .table(Patch::Table)
                     .col(Patch::FilePath)
-                    .col(Patch::ComposeId)
+                    .col(Alias::new("composeId"))
                     .unique()
                     .to_owned(),
             )
@@ -142,12 +142,12 @@ impl MigrationTrait for Migration {
                     .table(Rollback::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Rollback::RollbackId)
+                        ColumnDef::new(Alias::new("rollbackId"))
                             .text()
                             .not_null()
                             .primary_key(),
                     )
-                    .col(ColumnDef::new(Rollback::DeploymentId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("deploymentId")).text().not_null())
                     .col(ColumnDef::new(Rollback::Version).integer().auto_increment())
                     .col(ColumnDef::new(Rollback::Image).text())
                     .col(
@@ -176,8 +176,8 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .primary_key(),
                     )
-                    .col(ColumnDef::new(AuditLog::OrganizationId).text())
-                    .col(ColumnDef::new(AuditLog::UserId).text())
+                    .col(ColumnDef::new(Alias::new("organizationId")).text())
+                    .col(ColumnDef::new(Alias::new("userId")).text())
                     .col(
                         ColumnDef::new(AuditLog::UserEmail)
                             .text()
@@ -213,7 +213,7 @@ impl MigrationTrait for Migration {
                 Index::create()
                     .name("auditLog_organizationId_idx")
                     .table(AuditLog::Table)
-                    .col(AuditLog::OrganizationId)
+                    .col(Alias::new("organizationId"))
                     .to_owned(),
             )
             .await?;
@@ -223,7 +223,7 @@ impl MigrationTrait for Migration {
                 Index::create()
                     .name("auditLog_userId_idx")
                     .table(AuditLog::Table)
-                    .col(AuditLog::UserId)
+                    .col(Alias::new("userId"))
                     .to_owned(),
             )
             .await?;
@@ -245,7 +245,7 @@ impl MigrationTrait for Migration {
                     .table(Ai::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Ai::AiId)
+                        ColumnDef::new(Alias::new("aiId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -260,7 +260,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(true),
                     )
-                    .col(ColumnDef::new(Ai::OrganizationId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("organizationId")).text().not_null())
                     .col(
                         ColumnDef::new(Ai::CreatedAt)
                             .text()
@@ -278,7 +278,7 @@ impl MigrationTrait for Migration {
                     .table(Tag::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Tag::TagId)
+                        ColumnDef::new(Alias::new("tagId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -291,7 +291,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(ColumnDef::new(Tag::OrganizationId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("organizationId")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -302,7 +302,7 @@ impl MigrationTrait for Migration {
                 Index::create()
                     .name("tag_organizationId_name_key")
                     .table(Tag::Table)
-                    .col(Tag::OrganizationId)
+                    .col(Alias::new("organizationId"))
                     .col(Tag::Name)
                     .unique()
                     .to_owned(),
@@ -321,8 +321,8 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .primary_key(),
                     )
-                    .col(ColumnDef::new(ProjectTag::ProjectId).text().not_null())
-                    .col(ColumnDef::new(ProjectTag::TagId).text().not_null())
+                    .col(ColumnDef::new(Alias::new("projectId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("tagId")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -333,8 +333,8 @@ impl MigrationTrait for Migration {
                 Index::create()
                     .name("project_tag_projectId_tagId_key")
                     .table(ProjectTag::Table)
-                    .col(ProjectTag::ProjectId)
-                    .col(ProjectTag::TagId)
+                    .col(Alias::new("projectId"))
+                    .col(Alias::new("tagId"))
                     .unique()
                     .to_owned(),
             )
@@ -513,7 +513,6 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Schedule {
     Table,
-    ScheduleId,
     Name,
     Description,
     CronExpression,
@@ -523,10 +522,6 @@ enum Schedule {
     ScheduleType,
     Command,
     Script,
-    ApplicationId,
-    ComposeId,
-    ServerId,
-    UserId,
     Enabled,
     Timezone,
     CreatedAt,
@@ -535,22 +530,17 @@ enum Schedule {
 #[derive(DeriveIden)]
 enum Patch {
     Table,
-    PatchId,
     Type,
     FilePath,
     Enabled,
     Content,
     CreatedAt,
     UpdatedAt,
-    ApplicationId,
-    ComposeId,
 }
 
 #[derive(DeriveIden)]
 enum Rollback {
     Table,
-    RollbackId,
-    DeploymentId,
     Version,
     Image,
     CreatedAt,
@@ -561,8 +551,6 @@ enum Rollback {
 enum AuditLog {
     Table,
     Id,
-    OrganizationId,
-    UserId,
     UserEmail,
     UserRole,
     Action,
@@ -576,32 +564,26 @@ enum AuditLog {
 #[derive(DeriveIden)]
 enum Ai {
     Table,
-    AiId,
     Name,
     ApiUrl,
     ApiKey,
     Model,
     IsEnabled,
-    OrganizationId,
     CreatedAt,
 }
 
 #[derive(DeriveIden)]
 enum Tag {
     Table,
-    TagId,
     Name,
     Color,
     CreatedAt,
-    OrganizationId,
 }
 
 #[derive(DeriveIden)]
 enum ProjectTag {
     Table,
     Id,
-    ProjectId,
-    TagId,
 }
 
 #[derive(DeriveIden)]

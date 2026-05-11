@@ -21,7 +21,7 @@ impl MigrationTrait for Migration {
                     .table(Slack::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Slack::SlackId)
+                        ColumnDef::new(Alias::new("slackId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -43,7 +43,7 @@ impl MigrationTrait for Migration {
                     .table(Telegram::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Telegram::TelegramId)
+                        ColumnDef::new(Alias::new("telegramId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -66,7 +66,7 @@ impl MigrationTrait for Migration {
                     .table(Discord::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Discord::DiscordId)
+                        ColumnDef::new(Alias::new("discordId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -88,7 +88,7 @@ impl MigrationTrait for Migration {
                     .table(Email::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Email::EmailId)
+                        ColumnDef::new(Alias::new("emailId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -118,7 +118,7 @@ impl MigrationTrait for Migration {
                     .table(Resend::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Resend::ResendId)
+                        ColumnDef::new(Alias::new("resendId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -141,7 +141,7 @@ impl MigrationTrait for Migration {
                     .table(Gotify::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Gotify::GotifyId)
+                        ColumnDef::new(Alias::new("gotifyId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -170,7 +170,7 @@ impl MigrationTrait for Migration {
                     .table(Ntfy::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Ntfy::NtfyId)
+                        ColumnDef::new(Alias::new("ntfyId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -195,7 +195,7 @@ impl MigrationTrait for Migration {
                     .table(Mattermost::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Mattermost::MattermostId)
+                        ColumnDef::new(Alias::new("mattermostId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -218,7 +218,7 @@ impl MigrationTrait for Migration {
                     .table(Custom::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Custom::CustomId)
+                        ColumnDef::new(Alias::new("customId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -239,7 +239,7 @@ impl MigrationTrait for Migration {
                     .table(Lark::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Lark::LarkId)
+                        ColumnDef::new(Alias::new("larkId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -260,7 +260,7 @@ impl MigrationTrait for Migration {
                     .table(Pushover::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Pushover::PushoverId)
+                        ColumnDef::new(Alias::new("pushoverId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -286,7 +286,7 @@ impl MigrationTrait for Migration {
                     .table(Teams::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Teams::TeamsId)
+                        ColumnDef::new(Alias::new("teamsId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -307,7 +307,7 @@ impl MigrationTrait for Migration {
                     .table(Notification::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Notification::NotificationId)
+                        ColumnDef::new(Alias::new("notificationId"))
                             .text()
                             .not_null()
                             .primary_key(),
@@ -372,20 +372,20 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(ColumnDef::new(Notification::SlackId).text())
-                    .col(ColumnDef::new(Notification::TelegramId).text())
-                    .col(ColumnDef::new(Notification::DiscordId).text())
-                    .col(ColumnDef::new(Notification::EmailId).text())
-                    .col(ColumnDef::new(Notification::ResendId).text())
-                    .col(ColumnDef::new(Notification::GotifyId).text())
-                    .col(ColumnDef::new(Notification::NtfyId).text())
-                    .col(ColumnDef::new(Notification::MattermostId).text())
-                    .col(ColumnDef::new(Notification::CustomId).text())
-                    .col(ColumnDef::new(Notification::LarkId).text())
-                    .col(ColumnDef::new(Notification::PushoverId).text())
-                    .col(ColumnDef::new(Notification::TeamsId).text())
+                    .col(ColumnDef::new(Alias::new("slackId")).text())
+                    .col(ColumnDef::new(Alias::new("telegramId")).text())
+                    .col(ColumnDef::new(Alias::new("discordId")).text())
+                    .col(ColumnDef::new(Alias::new("emailId")).text())
+                    .col(ColumnDef::new(Alias::new("resendId")).text())
+                    .col(ColumnDef::new(Alias::new("gotifyId")).text())
+                    .col(ColumnDef::new(Alias::new("ntfyId")).text())
+                    .col(ColumnDef::new(Alias::new("mattermostId")).text())
+                    .col(ColumnDef::new(Alias::new("customId")).text())
+                    .col(ColumnDef::new(Alias::new("larkId")).text())
+                    .col(ColumnDef::new(Alias::new("pushoverId")).text())
+                    .col(ColumnDef::new(Alias::new("teamsId")).text())
                     .col(
-                        ColumnDef::new(Notification::OrganizationId)
+                        ColumnDef::new(Alias::new("organizationId"))
                             .text()
                             .not_null(),
                     )
@@ -445,7 +445,6 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Slack {
     Table,
-    SlackId,
     WebhookUrl,
     Channel,
 }
@@ -453,7 +452,6 @@ enum Slack {
 #[derive(DeriveIden)]
 enum Telegram {
     Table,
-    TelegramId,
     BotToken,
     ChatId,
     MessageThreadId,
@@ -462,7 +460,6 @@ enum Telegram {
 #[derive(DeriveIden)]
 enum Discord {
     Table,
-    DiscordId,
     WebhookUrl,
     Decoration,
 }
@@ -470,7 +467,6 @@ enum Discord {
 #[derive(DeriveIden)]
 enum Email {
     Table,
-    EmailId,
     SmtpServer,
     SmtpPort,
     Username,
@@ -482,7 +478,6 @@ enum Email {
 #[derive(DeriveIden)]
 enum Resend {
     Table,
-    ResendId,
     ApiKey,
     FromAddress,
     ToAddresses,
@@ -491,7 +486,6 @@ enum Resend {
 #[derive(DeriveIden)]
 enum Gotify {
     Table,
-    GotifyId,
     ServerUrl,
     AppToken,
     Priority,
@@ -501,7 +495,6 @@ enum Gotify {
 #[derive(DeriveIden)]
 enum Ntfy {
     Table,
-    NtfyId,
     ServerUrl,
     Topic,
     AccessToken,
@@ -511,7 +504,6 @@ enum Ntfy {
 #[derive(DeriveIden)]
 enum Mattermost {
     Table,
-    MattermostId,
     WebhookUrl,
     Channel,
     Username,
@@ -520,7 +512,6 @@ enum Mattermost {
 #[derive(DeriveIden)]
 enum Custom {
     Table,
-    CustomId,
     Endpoint,
     Headers,
 }
@@ -528,14 +519,12 @@ enum Custom {
 #[derive(DeriveIden)]
 enum Lark {
     Table,
-    LarkId,
     WebhookUrl,
 }
 
 #[derive(DeriveIden)]
 enum Pushover {
     Table,
-    PushoverId,
     UserKey,
     ApiToken,
     Priority,
@@ -546,14 +535,12 @@ enum Pushover {
 #[derive(DeriveIden)]
 enum Teams {
     Table,
-    TeamsId,
     WebhookUrl,
 }
 
 #[derive(DeriveIden)]
 enum Notification {
     Table,
-    NotificationId,
     Name,
     AppDeploy,
     AppBuildError,
@@ -565,17 +552,4 @@ enum Notification {
     ServerThreshold,
     NotificationType,
     CreatedAt,
-    SlackId,
-    TelegramId,
-    DiscordId,
-    EmailId,
-    ResendId,
-    GotifyId,
-    NtfyId,
-    MattermostId,
-    CustomId,
-    LarkId,
-    PushoverId,
-    TeamsId,
-    OrganizationId,
 }

@@ -2,28 +2,50 @@
 
 #![allow(clippy::needless_pass_by_value)]
 
+pub mod admin;
+pub mod ai;
 pub mod application;
 pub mod auth;
 pub mod backup;
 pub mod certificate;
+pub mod cluster;
 pub mod compose;
 pub mod deployment;
+pub mod destination;
 pub mod docker;
 pub mod domain;
 pub mod environment;
+pub mod git_provider;
+pub mod github;
 pub mod health;
+pub mod libsql;
+pub mod mariadb;
 pub mod monitoring;
+pub mod mongo;
+pub mod mount;
 pub mod notification;
 pub mod organization;
+pub mod patch;
+pub mod port;
+pub mod postgres;
+pub mod preview_deployment;
 pub mod project;
+pub mod redirects;
+pub mod redis;
 pub mod registry;
+pub mod rollbacks;
 pub mod schedule;
+pub mod security;
 pub mod server;
 pub mod settings;
 pub mod ssh_key;
+pub mod swarm;
+pub mod tag;
 pub mod user;
+pub mod volume_backups;
+pub mod mysql;
 
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use crate::state::AppState;
 use crate::ws;
@@ -101,6 +123,119 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))
+        // Admin
+        .route("/admin/setup", post(admin::admin_setup))
+        // AI
+        .route("/ai", get(ai::list_ai).post(ai::create_ai))
+        .route("/ai/{id}", get(ai::get_ai).patch(ai::update_ai).delete(ai::delete_ai))
+        // Cluster
+        .route("/cluster/status", get(cluster::cluster_status))
+        .route("/cluster/join", post(cluster::join_cluster))
+        .route("/cluster/leave", post(cluster::leave_cluster))
+        // Swarm
+        .route("/swarm/services", get(swarm::list_swarm_services))
+        .route("/swarm/nodes", get(swarm::list_swarm_nodes))
+        .route("/swarm/deploy", post(swarm::deploy_swarm_service))
+        // Tags
+        .route("/tags", get(tag::list_tags).post(tag::create_tag))
+        .route("/tags/{id}", delete(tag::delete_tag))
+        .route("/tags/{id}/assign", post(tag::assign_tag))
+        // Git Providers
+        .route("/git-providers", get(git_provider::list_git_providers).post(git_provider::create_git_provider))
+        .route("/git-providers/{id}", get(git_provider::get_git_provider).delete(git_provider::delete_git_provider))
+        // GitHub
+        .route("/github/installations", get(github::list_github_installations))
+        .route("/github/webhook", post(github::github_webhook))
+        .route("/github/refresh-token", post(github::refresh_github_token))
+        // Destinations
+        .route("/destinations", get(destination::list_destinations).post(destination::create_destination))
+        .route("/destinations/{id}", get(destination::get_destination).delete(destination::delete_destination))
+        .route("/destinations/{id}/test", post(destination::test_destination))
+        // Patches
+        .route("/patches", get(patch::list_patches).post(patch::create_patch))
+        .route("/patches/{id}", get(patch::get_patch).patch(patch::update_patch).delete(patch::delete_patch))
+        // Rollbacks
+        .route("/rollbacks", get(rollbacks::list_rollbacks).post(rollbacks::create_rollback))
+        .route("/rollbacks/{id}", get(rollbacks::get_rollback).delete(rollbacks::delete_rollback))
+        .route("/rollbacks/{id}/restore", post(rollbacks::restore_rollback))
+        // Preview Deployments
+        .route("/preview-deployments", get(preview_deployment::list_preview_deployments).post(preview_deployment::create_preview_deployment))
+        .route("/preview-deployments/{id}", get(preview_deployment::get_preview_deployment).delete(preview_deployment::delete_preview_deployment))
+        // Postgres
+        .route("/postgres", get(postgres::list_postgres).post(postgres::create_postgres))
+        .route("/postgres/{id}", get(postgres::get_postgres).delete(postgres::delete_postgres))
+        .route("/postgres/{id}/deploy", post(postgres::deploy_postgres))
+        .route("/postgres/{id}/stop", post(postgres::stop_postgres))
+        .route("/postgres/{id}/start", post(postgres::start_postgres))
+        .route("/postgres/{id}/save-environment", post(postgres::save_environment_postgres))
+        .route("/postgres/{id}/save-connection", post(postgres::save_connection_postgres))
+        .route("/postgres/{id}/change-status", post(postgres::change_status_postgres))
+        .route("/postgres/{id}/stats", get(postgres::stats_postgres))
+        // MySQL
+        .route("/mysql", get(mysql::list_mysql).post(mysql::create_mysql))
+        .route("/mysql/{id}", get(mysql::get_mysql).delete(mysql::delete_mysql))
+        .route("/mysql/{id}/deploy", post(mysql::deploy_mysql))
+        .route("/mysql/{id}/stop", post(mysql::stop_mysql))
+        .route("/mysql/{id}/start", post(mysql::start_mysql))
+        .route("/mysql/{id}/save-environment", post(mysql::save_environment_mysql))
+        .route("/mysql/{id}/save-connection", post(mysql::save_connection_mysql))
+        .route("/mysql/{id}/change-status", post(mysql::change_status_mysql))
+        .route("/mysql/{id}/stats", get(mysql::stats_mysql))
+        // MariaDB
+        .route("/mariadb", get(mariadb::list_mariadb).post(mariadb::create_mariadb))
+        .route("/mariadb/{id}", get(mariadb::get_mariadb).delete(mariadb::delete_mariadb))
+        .route("/mariadb/{id}/deploy", post(mariadb::deploy_mariadb))
+        .route("/mariadb/{id}/stop", post(mariadb::stop_mariadb))
+        .route("/mariadb/{id}/start", post(mariadb::start_mariadb))
+        .route("/mariadb/{id}/save-environment", post(mariadb::save_environment_mariadb))
+        .route("/mariadb/{id}/save-connection", post(mariadb::save_connection_mariadb))
+        .route("/mariadb/{id}/change-status", post(mariadb::change_status_mariadb))
+        .route("/mariadb/{id}/stats", get(mariadb::stats_mariadb))
+        // MongoDB
+        .route("/mongo", get(mongo::list_mongo).post(mongo::create_mongo))
+        .route("/mongo/{id}", get(mongo::get_mongo).delete(mongo::delete_mongo))
+        .route("/mongo/{id}/deploy", post(mongo::deploy_mongo))
+        .route("/mongo/{id}/stop", post(mongo::stop_mongo))
+        .route("/mongo/{id}/start", post(mongo::start_mongo))
+        .route("/mongo/{id}/save-environment", post(mongo::save_environment_mongo))
+        .route("/mongo/{id}/save-connection", post(mongo::save_connection_mongo))
+        .route("/mongo/{id}/change-status", post(mongo::change_status_mongo))
+        .route("/mongo/{id}/stats", get(mongo::stats_mongo))
+        // Redis
+        .route("/redis", get(redis::list_redis).post(redis::create_redis))
+        .route("/redis/{id}", get(redis::get_redis).delete(redis::delete_redis))
+        .route("/redis/{id}/deploy", post(redis::deploy_redis))
+        .route("/redis/{id}/stop", post(redis::stop_redis))
+        .route("/redis/{id}/start", post(redis::start_redis))
+        .route("/redis/{id}/save-environment", post(redis::save_environment_redis))
+        .route("/redis/{id}/save-connection", post(redis::save_connection_redis))
+        .route("/redis/{id}/change-status", post(redis::change_status_redis))
+        .route("/redis/{id}/stats", get(redis::stats_redis))
+        // LibSQL
+        .route("/libsql", get(libsql::list_libsql).post(libsql::create_libsql))
+        .route("/libsql/{id}", get(libsql::get_libsql).delete(libsql::delete_libsql))
+        .route("/libsql/{id}/deploy", post(libsql::deploy_libsql))
+        .route("/libsql/{id}/stop", post(libsql::stop_libsql))
+        .route("/libsql/{id}/start", post(libsql::start_libsql))
+        .route("/libsql/{id}/save-environment", post(libsql::save_environment_libsql))
+        .route("/libsql/{id}/save-connection", post(libsql::save_connection_libsql))
+        .route("/libsql/{id}/change-status", post(libsql::change_status_libsql))
+        .route("/libsql/{id}/stats", get(libsql::stats_libsql))
+        // Mounts
+        .route("/mounts", get(mount::list_mounts).post(mount::create_mount))
+        .route("/mounts/{id}", get(mount::get_mount).delete(mount::delete_mount))
+        // Ports
+        .route("/ports", get(port::list_ports).post(port::create_port))
+        .route("/ports/{id}", get(port::get_port).delete(port::delete_port))
+        // Security
+        .route("/security", get(security::list_security).post(security::create_security))
+        .route("/security/{id}", get(security::get_security).delete(security::delete_security))
+        // Redirects
+        .route("/redirects", get(redirects::list_redirects).post(redirects::create_redirect))
+        .route("/redirects/{id}", get(redirects::get_redirect).delete(redirects::delete_redirect))
+        // Volume Backups
+        .route("/volume-backups", get(volume_backups::list_volume_backups).post(volume_backups::create_volume_backup))
+        .route("/volume-backups/{id}", get(volume_backups::get_volume_backup).delete(volume_backups::delete_volume_backup))
         .with_state(state.clone())
 }
 

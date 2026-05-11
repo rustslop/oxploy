@@ -1,0 +1,87 @@
+//! URL redirect rule endpoints.
+
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+use axum::{extract::{Path, State}, Json};
+use serde::{Deserialize, Serialize};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+/// Response for redirect resources.
+#[derive(Debug, Serialize)]
+pub struct RedirectResponse {
+    pub id: String,
+    pub regex: String,
+    pub replacement: String,
+    pub permanent: bool,
+    pub unique_config_key: Option<i32>,
+    pub created_at: String,
+    pub application_id: String,
+}
+
+impl From<oxploy_infra::db::entities::redirect::Model> for RedirectResponse {
+    fn from(m: oxploy_infra::db::entities::redirect::Model) -> Self {
+        Self {
+            id: m.redirect_id,
+            regex: m.regex,
+            replacement: m.replacement,
+            permanent: m.permanent,
+            unique_config_key: m.unique_config_key,
+            created_at: m.created_at,
+            application_id: m.application_id,
+        }
+    }
+}
+
+/// List all redirects.
+pub async fn list_redirects(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<RedirectResponse>>, ApiError> {
+    let items = oxploy_infra::db::services::infra::find_redirects_by_application(&state.db, "")
+        .await?;
+    Ok(Json(items.into_iter().map(RedirectResponse::from).collect()))
+}
+
+/// Request body for creating a redirect.
+#[derive(Debug, Deserialize)]
+pub struct CreateRedirectRequest {
+    pub regex: String,
+    pub replacement: String,
+    pub permanent: Option<bool>,
+    pub application_id: String,
+}
+
+/// Create a new redirect.
+pub async fn create_redirect(
+    State(state): State<AppState>,
+    Json(body): Json<CreateRedirectRequest>,
+) -> Result<Json<RedirectResponse>, ApiError> {
+    let item = oxploy_infra::db::services::infra::create_redirect(
+        &state.db,
+        body.regex,
+        body.replacement,
+        body.permanent.unwrap_or(false),
+        body.application_id,
+    )
+    .await?;
+    Ok(Json(RedirectResponse::from(item)))
+}
+
+/// Get a redirect by ID.
+pub async fn get_redirect(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<RedirectResponse>, ApiError> {
+    let item = oxploy_infra::db::services::infra::find_redirect_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
+    Ok(Json(RedirectResponse::from(item)))
+}
+
+/// Delete a redirect by ID.
+pub async fn delete_redirect(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    oxploy_infra::db::services::infra::delete_redirect(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}

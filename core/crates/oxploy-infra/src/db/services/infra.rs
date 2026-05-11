@@ -7,7 +7,7 @@ use sea_orm::*;
 use tracing::instrument;
 
 use crate::db::entities::enums::{
-    BackupType, CertificateType, DatabaseType, DomainType, GitProviderType, NotificationType,
+    BackupType, CertificateType, DatabaseType, GitProviderType, NotificationType,
     RegistryType,
 };
 use crate::db::entities::{

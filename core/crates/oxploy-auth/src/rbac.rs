@@ -1,0 +1,406 @@
+//! Role-Based Access Control (RBAC) for authorization checks.
+//!
+//! Provides the [`AuthContext`] struct that carries user identity and permissions
+//! through request handling, along with functions for enforcing permission checks.
+
+use oxploy_domain::id::{OrganizationId, UserId};
+use oxploy_domain::permissions::{Action, PermissionSet, ResourceType};
+
+use crate::error::AuthError;
+
+/// Organization member roles, from least to most privileged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberRole {
+    /// Regular member with limited permissions.
+    Member,
+    /// Admin with broad but not complete permissions.
+    Admin,
+    /// Owner with full permissions.
+    Owner,
+}
+
+impl MemberRole {
+    /// Get the permission set associated with this role.
+    #[must_use]
+    pub fn permission_set(&self) -> PermissionSet {
+        match self {
+            Self::Owner => PermissionSet::owner_role(),
+            Self::Admin => PermissionSet::admin_role(),
+            Self::Member => PermissionSet::member_role(),
+        }
+    }
+
+    /// Check if this role has at least the given level of access.
+    #[must_use]
+    pub fn has_min_role(&self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Owner, _) => true,
+            (Self::Admin, Self::Admin | Self::Member) => true,
+            (Self::Member, Self::Member) => true,
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Display for MemberRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Member => write!(f, "member"),
+            Self::Admin => write!(f, "admin"),
+            Self::Owner => write!(f, "owner"),
+        }
+    }
+}
+
+impl std::str::FromStr for MemberRole {
+    type Err = AuthError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "member" => Ok(Self::Member),
+            "admin" => Ok(Self::Admin),
+            "owner" => Ok(Self::Owner),
+            _ => Err(AuthError::Internal(format!("unknown role: {s}"))),
+        }
+    }
+}
+
+/// Authentication and authorization context for the current request.
+///
+/// Carries the authenticated user's identity, their role within an
+/// organization, and the resolved permissions for that role.
+#[derive(Debug, Clone)]
+pub struct AuthContext {
+    /// The authenticated user's ID.
+    pub user_id: UserId,
+    /// The organization the user is acting within.
+    pub organization_id: Option<OrganizationId>,
+    /// The user's role within the current organization.
+    pub member_role: MemberRole,
+    /// The resolved permissions for this user's role.
+    pub permissions: PermissionSet,
+    /// Whether this is an API key authentication (vs session).
+    pub is_api_key: bool,
+}
+
+impl AuthContext {
+    /// Create a new auth context with the given user, role, and permissions.
+    #[must_use]
+    pub fn new(user_id: UserId, member_role: MemberRole, permissions: PermissionSet) -> Self {
+        Self { user_id, organization_id: None, member_role, permissions, is_api_key: false }
+    }
+
+    /// Create a new auth context with organization context.
+    #[must_use]
+    pub fn with_organization(
+        user_id: UserId,
+        organization_id: OrganizationId,
+        member_role: MemberRole,
+        permissions: PermissionSet,
+    ) -> Self {
+        Self {
+            user_id,
+            organization_id: Some(organization_id),
+            member_role,
+            permissions,
+            is_api_key: false,
+        }
+    }
+
+    /// Create an auth context for API key authentication.
+    #[must_use]
+    pub fn api_key_context(user_id: UserId, permissions: PermissionSet) -> Self {
+        Self {
+            user_id,
+            organization_id: None,
+            member_role: MemberRole::Member,
+            permissions,
+            is_api_key: true,
+        }
+    }
+
+    /// Create an auth context from a member role, automatically resolving permissions.
+    #[must_use]
+    pub fn from_role(user_id: UserId, member_role: MemberRole) -> Self {
+        let permissions = member_role.permission_set();
+        Self { user_id, organization_id: None, member_role, permissions, is_api_key: false }
+    }
+
+    /// Check if the user has a specific permission.
+    #[must_use]
+    pub fn has_permission(&self, action: Action, resource_type: ResourceType) -> bool {
+        self.permissions.allows(action, resource_type)
+    }
+
+    /// Check if the user has admin or higher role.
+    #[must_use]
+    pub fn is_admin(&self) -> bool {
+        self.member_role.has_min_role(MemberRole::Admin)
+    }
+
+    /// Check if the user is the owner.
+    #[must_use]
+    pub fn is_owner(&self) -> bool {
+        self.member_role == MemberRole::Owner
+    }
+}
+
+/// Require a specific permission for the given action and resource.
+///
+/// Returns `Ok(())` if the permission is granted, or an error if not.
+///
+/// # Errors
+///
+/// Returns [`AuthError::PermissionDenied`] if the permission is not granted.
+pub fn require_permission(
+    ctx: &AuthContext,
+    action: Action,
+    resource_type: ResourceType,
+) -> Result<(), AuthError> {
+    if ctx.has_permission(action, resource_type) {
+        Ok(())
+    } else {
+        Err(AuthError::permission_denied(action.to_string(), resource_type.to_string()))
+    }
+}
+
+/// Require that the authenticated user has admin-level access.
+///
+/// Returns `Ok(())` if the user is an admin or owner.
+///
+/// # Errors
+///
+/// Returns [`AuthError::AdminRequired`] if the user is not an admin.
+pub fn require_admin(ctx: &AuthContext) -> Result<(), AuthError> {
+    if ctx.is_admin() { Ok(()) } else { Err(AuthError::AdminRequired) }
+}
+
+/// Require that the authenticated user is the organization owner.
+///
+/// Returns `Ok(())` if the user is an owner.
+///
+/// # Errors
+///
+/// Returns [`AuthError::OwnerRequired`] if the user is not the owner.
+pub fn require_owner(ctx: &AuthContext) -> Result<(), AuthError> {
+    if ctx.is_owner() { Ok(()) } else { Err(AuthError::OwnerRequired) }
+}
+
+/// Check if any of the given permissions are satisfied.
+///
+/// Returns `Ok(())` if at least one permission is granted.
+///
+/// # Errors
+///
+/// Returns [`AuthError::PermissionDenied`] if none of the permissions are granted.
+pub fn require_any_permission(
+    ctx: &AuthContext,
+    checks: &[(Action, ResourceType)],
+) -> Result<(), AuthError> {
+    let granted =
+        checks.iter().any(|&(action, resource_type)| ctx.has_permission(action, resource_type));
+
+    if granted {
+        Ok(())
+    } else if let Some(&(action, resource_type)) = checks.first() {
+        Err(AuthError::permission_denied(action.to_string(), resource_type.to_string()))
+    } else {
+        Err(AuthError::PermissionDenied {
+            action: "none".to_owned(),
+            resource_type: "none".to_owned(),
+        })
+    }
+}
+
+/// Check that all given permissions are satisfied.
+///
+/// Returns `Ok(())` if all permissions are granted.
+///
+/// # Errors
+///
+/// Returns [`AuthError::PermissionDenied`] if any permission is not granted.
+pub fn require_all_permissions(
+    ctx: &AuthContext,
+    checks: &[(Action, ResourceType)],
+) -> Result<(), AuthError> {
+    for &(action, resource_type) in checks {
+        if !ctx.has_permission(action, resource_type) {
+            return Err(AuthError::permission_denied(
+                action.to_string(),
+                resource_type.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_member_role_hierarchy() {
+        let owner = MemberRole::Owner;
+        let admin = MemberRole::Admin;
+        let member = MemberRole::Member;
+
+        assert!(owner.has_min_role(MemberRole::Owner));
+        assert!(owner.has_min_role(MemberRole::Admin));
+        assert!(owner.has_min_role(MemberRole::Member));
+
+        assert!(admin.has_min_role(MemberRole::Admin));
+        assert!(admin.has_min_role(MemberRole::Member));
+        assert!(!admin.has_min_role(MemberRole::Owner));
+
+        assert!(member.has_min_role(MemberRole::Member));
+        assert!(!member.has_min_role(MemberRole::Admin));
+        assert!(!member.has_min_role(MemberRole::Owner));
+    }
+
+    #[test]
+    fn test_member_role_from_str() {
+        assert_eq!(MemberRole::from_str("owner").map_err(|e| e.to_string()), Ok(MemberRole::Owner));
+        assert_eq!(MemberRole::from_str("admin").map_err(|e| e.to_string()), Ok(MemberRole::Admin));
+        assert_eq!(
+            MemberRole::from_str("member").map_err(|e| e.to_string()),
+            Ok(MemberRole::Member)
+        );
+        assert!(MemberRole::from_str("unknown").is_err());
+    }
+
+    #[test]
+    fn test_auth_context_owner() {
+        let user_id = UserId::new();
+        let ctx = AuthContext::from_role(user_id.clone(), MemberRole::Owner);
+
+        assert!(ctx.is_owner());
+        assert!(ctx.is_admin());
+        assert!(ctx.has_permission(Action::Delete, ResourceType::User));
+    }
+
+    #[test]
+    fn test_auth_context_admin() {
+        let user_id = UserId::new();
+        let ctx = AuthContext::from_role(user_id, MemberRole::Admin);
+
+        assert!(!ctx.is_owner());
+        assert!(ctx.is_admin());
+        // Admin can read users but not delete them
+        assert!(ctx.has_permission(Action::Read, ResourceType::User));
+        assert!(!ctx.has_permission(Action::Delete, ResourceType::User));
+    }
+
+    #[test]
+    fn test_auth_context_member() {
+        let user_id = UserId::new();
+        let ctx = AuthContext::from_role(user_id, MemberRole::Member);
+
+        assert!(!ctx.is_owner());
+        assert!(!ctx.is_admin());
+        // Member can read applications and create/update them
+        assert!(ctx.has_permission(Action::Read, ResourceType::Application));
+        assert!(ctx.has_permission(Action::Create, ResourceType::Application));
+        assert!(ctx.has_permission(Action::Update, ResourceType::Application));
+        // Member cannot delete applications
+        assert!(!ctx.has_permission(Action::Delete, ResourceType::Application));
+    }
+
+    #[test]
+    fn test_require_permission_ok() {
+        let ctx = AuthContext::from_role(UserId::new(), MemberRole::Owner);
+        let result = require_permission(&ctx, Action::Create, ResourceType::Application);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_require_permission_denied() {
+        let ctx = AuthContext::from_role(UserId::new(), MemberRole::Member);
+        let result = require_permission(&ctx, Action::Delete, ResourceType::User);
+        assert!(result.is_err());
+        assert!(matches!(result.unwrap_err(), AuthError::PermissionDenied { .. }));
+    }
+
+    #[test]
+    fn test_require_admin() {
+        let owner_ctx = AuthContext::from_role(UserId::new(), MemberRole::Owner);
+        let admin_ctx = AuthContext::from_role(UserId::new(), MemberRole::Admin);
+        let member_ctx = AuthContext::from_role(UserId::new(), MemberRole::Member);
+
+        assert!(require_admin(&owner_ctx).is_ok());
+        assert!(require_admin(&admin_ctx).is_ok());
+        assert!(require_admin(&member_ctx).is_err());
+    }
+
+    #[test]
+    fn test_require_owner() {
+        let owner_ctx = AuthContext::from_role(UserId::new(), MemberRole::Owner);
+        let admin_ctx = AuthContext::from_role(UserId::new(), MemberRole::Admin);
+
+        assert!(require_owner(&owner_ctx).is_ok());
+        assert!(require_owner(&admin_ctx).is_err());
+    }
+
+    #[test]
+    fn test_require_any_permission() {
+        let ctx = AuthContext::from_role(UserId::new(), MemberRole::Member);
+
+        // Member can read applications
+        let result = require_any_permission(
+            &ctx,
+            &[(Action::Delete, ResourceType::User), (Action::Read, ResourceType::Application)],
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_require_all_permissions() {
+        let ctx = AuthContext::from_role(UserId::new(), MemberRole::Owner);
+
+        let result = require_all_permissions(
+            &ctx,
+            &[
+                (Action::Create, ResourceType::Application),
+                (Action::Delete, ResourceType::Application),
+                (Action::Admin, ResourceType::Settings),
+            ],
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_require_all_permissions_denied() {
+        let ctx = AuthContext::from_role(UserId::new(), MemberRole::Member);
+
+        let result = require_all_permissions(
+            &ctx,
+            &[(Action::Read, ResourceType::Application), (Action::Delete, ResourceType::User)],
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_with_organization() {
+        let user_id = UserId::new();
+        let org_id = OrganizationId::new();
+        let ctx = AuthContext::with_organization(
+            user_id,
+            org_id.clone(),
+            MemberRole::Admin,
+            PermissionSet::admin_role(),
+        );
+
+        assert_eq!(ctx.organization_id, Some(org_id));
+        assert!(ctx.is_admin());
+    }
+
+    #[test]
+    fn test_api_key_context() {
+        let user_id = UserId::new();
+        let perms = PermissionSet::member_role();
+        let ctx = AuthContext::api_key_context(user_id.clone(), perms);
+
+        assert!(ctx.is_api_key);
+        assert_eq!(ctx.member_role, MemberRole::Member);
+    }
+}

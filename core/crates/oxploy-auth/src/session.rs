@@ -1,0 +1,366 @@
+//! Session management for user authentication.
+//!
+//! Provides session creation, validation, and storage abstraction.
+//! Sessions are identified by a cryptographically random token and have
+//! configurable expiration times.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Mutex;
+
+use oxploy_domain::id::{SessionId, UserId};
+use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
+
+use crate::error::AuthError;
+
+/// Default session duration: 7 days.
+pub const DEFAULT_SESSION_DURATION: Duration = Duration::days(7);
+
+/// Maximum session duration: 30 days.
+pub const MAX_SESSION_DURATION: Duration = Duration::days(30);
+
+/// Length of the session token in bytes (before base64 encoding).
+const SESSION_TOKEN_BYTES: usize = 32;
+
+/// A user session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    /// Unique session identifier.
+    pub id: SessionId,
+    /// The user this session belongs to.
+    pub user_id: UserId,
+    /// Cryptographically random session token.
+    pub token: String,
+    /// When the session was created.
+    pub created_at: OffsetDateTime,
+    /// When the session expires.
+    pub expires_at: OffsetDateTime,
+    /// Client IP address (if available).
+    pub ip: Option<String>,
+    /// Client user-agent string (if available).
+    pub user_agent: Option<String>,
+    /// Whether the session has been explicitly invalidated.
+    pub is_revoked: bool,
+}
+
+impl Session {
+    /// Create a new session with the given parameters.
+    #[must_use]
+    pub fn new(
+        user_id: UserId,
+        token: String,
+        ip: Option<String>,
+        user_agent: Option<String>,
+    ) -> Self {
+        let now = OffsetDateTime::now_utc();
+        Self {
+            id: SessionId::new(),
+            user_id,
+            token,
+            created_at: now,
+            expires_at: now + DEFAULT_SESSION_DURATION,
+            ip,
+            user_agent,
+            is_revoked: false,
+        }
+    }
+
+    /// Create a new session with a custom duration.
+    #[must_use]
+    pub fn with_duration(
+        user_id: UserId,
+        token: String,
+        duration: Duration,
+        ip: Option<String>,
+        user_agent: Option<String>,
+    ) -> Self {
+        let now = OffsetDateTime::now_utc();
+        Self {
+            id: SessionId::new(),
+            user_id,
+            token,
+            created_at: now,
+            expires_at: now + duration,
+            ip,
+            user_agent,
+            is_revoked: false,
+        }
+    }
+
+    /// Check if the session is still valid (not expired and not revoked).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.is_revoked && self.expires_at > OffsetDateTime::now_utc()
+    }
+
+    /// Check if the session has expired.
+    #[must_use]
+    pub fn is_expired(&self) -> bool {
+        self.expires_at <= OffsetDateTime::now_utc()
+    }
+
+    /// Revoke the session.
+    pub fn revoke(&mut self) {
+        self.is_revoked = true;
+    }
+}
+
+impl fmt::Display for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Session({}, user={}, expires={})", self.id, self.user_id, self.expires_at)
+    }
+}
+
+/// Generate a cryptographically secure random session token.
+///
+/// The token is a base64-encoded random byte string suitable for use
+/// as a session cookie value or bearer token.
+///
+/// # Errors
+///
+/// Returns [`AuthError::Internal`] if the random number generator fails.
+pub fn generate_session_token() -> Result<String, AuthError> {
+    use base64::Engine;
+    use rand::RngCore;
+
+    let mut bytes = vec![0u8; SESSION_TOKEN_BYTES];
+    rand::rng().fill_bytes(&mut bytes);
+
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes);
+    Ok(token)
+}
+
+/// Trait for session storage backends.
+///
+/// Implementations can use in-memory maps, databases, Redis, etc.
+#[allow(async_fn_in_trait)]
+pub trait SessionStore {
+    /// Store a new session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session cannot be stored.
+    async fn create(&self, session: &Session) -> Result<(), AuthError>;
+
+    /// Retrieve a session by its token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::SessionNotFound`] if no session with the
+    /// given token exists, or a storage error on failure.
+    async fn get_by_token(&self, token: &str) -> Result<Session, AuthError>;
+
+    /// Retrieve a session by its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::SessionNotFound`] if no session with the
+    /// given ID exists, or a storage error on failure.
+    async fn get_by_id(&self, id: &SessionId) -> Result<Session, AuthError>;
+
+    /// Delete a session by its token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session cannot be deleted.
+    async fn delete(&self, token: &str) -> Result<(), AuthError>;
+
+    /// Delete all sessions for a given user.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sessions cannot be deleted.
+    async fn delete_for_user(&self, user_id: &UserId) -> Result<(), AuthError>;
+
+    /// Remove all expired sessions from the store.
+    ///
+    /// Returns the number of sessions that were cleaned up.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the cleanup operation fails.
+    async fn cleanup_expired(&self) -> Result<usize, AuthError>;
+
+    /// Count the number of active sessions for a given user.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the count cannot be obtained.
+    async fn count_for_user(&self, user_id: &UserId) -> Result<usize, AuthError>;
+}
+
+/// Validate a session token against a store.
+///
+/// Returns the valid session if the token is valid and the session
+/// has not expired or been revoked.
+///
+/// # Errors
+///
+/// - [`AuthError::SessionNotFound`] if no session matches the token.
+/// - [`AuthError::SessionExpired`] if the session exists but has expired.
+/// - [`AuthError::InvalidToken`] if the session has been revoked.
+pub async fn validate_session(
+    store: &impl SessionStore,
+    token: &str,
+) -> Result<Session, AuthError> {
+    let session = store.get_by_token(token).await?;
+
+    if session.is_revoked {
+        return Err(AuthError::InvalidToken);
+    }
+
+    if session.is_expired() {
+        return Err(AuthError::SessionExpired);
+    }
+
+    Ok(session)
+}
+
+/// An in-memory session store for testing and development.
+#[derive(Debug)]
+pub struct InMemorySessionStore {
+    sessions: Mutex<HashMap<String, Session>>,
+}
+
+impl Default for InMemorySessionStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InMemorySessionStore {
+    /// Create a new empty in-memory session store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { sessions: Mutex::new(HashMap::new()) }
+    }
+}
+
+impl SessionStore for InMemorySessionStore {
+    async fn create(&self, session: &Session) -> Result<(), AuthError> {
+        let mut sessions =
+            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
+        sessions.insert(session.token.clone(), session.clone());
+        Ok(())
+    }
+
+    async fn get_by_token(&self, token: &str) -> Result<Session, AuthError> {
+        let sessions =
+            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
+        sessions.get(token).cloned().ok_or(AuthError::SessionNotFound)
+    }
+
+    async fn get_by_id(&self, id: &SessionId) -> Result<Session, AuthError> {
+        let sessions =
+            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
+        sessions.values().find(|s| s.id == *id).cloned().ok_or(AuthError::SessionNotFound)
+    }
+
+    async fn delete(&self, token: &str) -> Result<(), AuthError> {
+        let mut sessions =
+            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
+        sessions.remove(token);
+        Ok(())
+    }
+
+    async fn delete_for_user(&self, user_id: &UserId) -> Result<(), AuthError> {
+        let mut sessions =
+            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
+        sessions.retain(|_, s| s.user_id != *user_id);
+        Ok(())
+    }
+
+    async fn cleanup_expired(&self) -> Result<usize, AuthError> {
+        let mut sessions =
+            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
+        let before = sessions.len();
+        sessions.retain(|_, s| !s.is_expired());
+        Ok(before - sessions.len())
+    }
+
+    async fn count_for_user(&self, user_id: &UserId) -> Result<usize, AuthError> {
+        let sessions =
+            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
+        Ok(sessions.values().filter(|s| s.user_id == *user_id && s.is_valid()).count())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_generate_session_token() {
+        let token = generate_session_token().map_err(|e| e.to_string());
+        assert!(token.is_ok());
+        let token = token.unwrap();
+        assert!(!token.is_empty());
+        assert_eq!(token.len(), 43); // base64 of 32 bytes without padding
+    }
+
+    #[tokio::test]
+    async fn test_tokens_are_unique() {
+        let t1 = generate_session_token().unwrap();
+        let t2 = generate_session_token().unwrap();
+        assert_ne!(t1, t2);
+    }
+
+    #[tokio::test]
+    async fn test_session_validity() {
+        let user_id = UserId::new();
+        let token = generate_session_token().unwrap();
+        let session = Session::new(user_id.clone(), token, None, None);
+
+        assert!(session.is_valid());
+        assert!(!session.is_expired());
+    }
+
+    #[tokio::test]
+    async fn test_session_revocation() {
+        let user_id = UserId::new();
+        let token = generate_session_token().unwrap();
+        let mut session = Session::new(user_id, token, None, None);
+
+        assert!(session.is_valid());
+        session.revoke();
+        assert!(!session.is_valid());
+        assert!(session.is_revoked);
+    }
+
+    #[tokio::test]
+    async fn test_in_memory_store_crud() {
+        let store = InMemorySessionStore::new();
+        let user_id = UserId::new();
+        let token = generate_session_token().unwrap();
+        let session = Session::new(user_id.clone(), token.clone(), Some("127.0.0.1".into()), None);
+
+        store.create(&session).await.unwrap();
+
+        let retrieved = store.get_by_token(&token).await.unwrap();
+        assert_eq!(retrieved.id, session.id);
+        assert_eq!(retrieved.user_id, user_id);
+        assert_eq!(retrieved.ip.as_deref(), Some("127.0.0.1"));
+
+        store.delete(&token).await.unwrap();
+        let result = store.get_by_token(&token).await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_validate_session() {
+        let store = InMemorySessionStore::new();
+        let user_id = UserId::new();
+        let token = generate_session_token().unwrap();
+        let session = Session::new(user_id, token.clone(), None, None);
+
+        store.create(&session).await.unwrap();
+
+        let valid = validate_session(&store, &token).await;
+        assert!(valid.is_ok());
+
+        store.delete(&token).await.unwrap();
+        let not_found = validate_session(&store, &token).await;
+        assert!(not_found.is_err());
+    }
+}

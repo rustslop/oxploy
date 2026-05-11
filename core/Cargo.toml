@@ -67,7 +67,7 @@ apalis-postgres = "0.7"
 
 # Auth & crypto
 argon2 = "0.5"
-totp-rs = "5"
+totp-rs = { version = "5", default-features = false, features = ["gen_secret", "otpauth"] }
 aes-gcm = "0.10"
 rand = "0.9"
 ring = "0.17"

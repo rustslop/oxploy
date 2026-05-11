@@ -1,0 +1,178 @@
+<script lang="ts">
+	import { router, push } from "svelte-spa-router";
+	import { LogOut, User } from "lucide-svelte";
+	import Logo from "$lib/components/shared/Logo.svelte";
+	import SidebarNav from "$lib/components/shared/SidebarNav.svelte";
+	import {
+		SidebarProvider,
+		Sidebar,
+		SidebarContent,
+		SidebarFooter,
+		SidebarHeader,
+		SidebarInset,
+		SidebarMenu,
+		SidebarMenuButton,
+		SidebarMenuItem,
+		SidebarRail,
+		SidebarTrigger,
+	} from "$lib/components/ui/sidebar";
+	import {
+		Breadcrumb,
+		BreadcrumbItem,
+		BreadcrumbLink,
+		BreadcrumbList,
+	} from "$lib/components/ui/breadcrumb";
+	import {
+		DropdownMenu,
+		DropdownMenuContent,
+		DropdownMenuItem,
+		DropdownMenuLabel,
+		DropdownMenuSeparator,
+		DropdownMenuTrigger,
+	} from "$lib/components/ui/dropdown-menu";
+	import { Separator } from "$lib/components/ui/separator";
+
+	let { children }: { children: import("svelte").Snippet } = $props();
+
+	const allNavItems = [
+		{ title: "Home", url: "/dashboard" },
+		{ title: "Projects", url: "/dashboard/projects" },
+		{ title: "Deployments", url: "/dashboard/deployments" },
+		{ title: "Docker", url: "/dashboard/docker" },
+		{ title: "Monitoring", url: "/dashboard/monitoring" },
+		{ title: "Profile", url: "/dashboard/settings/profile" },
+		{ title: "Servers", url: "/dashboard/settings/servers" },
+		{ title: "Users", url: "/dashboard/settings/users" },
+		{ title: "SSH Keys", url: "/dashboard/settings/ssh-keys" },
+		{ title: "Git Providers", url: "/dashboard/settings/git-providers" },
+		{ title: "Registry", url: "/dashboard/settings/registry" },
+		{ title: "Notifications", url: "/dashboard/settings/notifications" },
+		{ title: "Certificates", url: "/dashboard/settings/certificates" },
+	];
+
+	function findActiveLabel(path: string): string {
+		for (const item of allNavItems) {
+			if (path === item.url) return item.title;
+		}
+
+		let bestMatch = allNavItems[0];
+		let bestLength = 0;
+
+		for (const item of allNavItems) {
+			if (path.startsWith(item.url + "/") && item.url.length > bestLength) {
+				bestMatch = item;
+				bestLength = item.url.length;
+			}
+		}
+
+		return bestMatch.title;
+	}
+
+	function handleLogout() {
+		push("/");
+	}
+</script>
+
+<SidebarProvider
+	style="--sidebar-width: 19.5rem; --sidebar-width-mobile: 19.5rem;"
+>
+	<Sidebar collapsible="icon" variant="floating">
+		<SidebarHeader>
+			<SidebarMenu>
+				<SidebarMenuItem>
+					<SidebarMenuButton size="lg" class="group-data-[collapsible=icon]:!p-0" onclick={() => push("/dashboard")}>
+						<div class="flex aspect-square size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+							<Logo class="size-4" />
+						</div>
+						<div class="grid flex-1 text-left text-sm leading-tight">
+							<span class="truncate font-semibold">Oxploy</span>
+							<span class="truncate text-xs text-muted-foreground">Deployment Platform</span>
+						</div>
+					</SidebarMenuButton>
+				</SidebarMenuItem>
+			</SidebarMenu>
+		</SidebarHeader>
+
+		<SidebarContent>
+			<SidebarNav currentPath={router.location} />
+		</SidebarContent>
+
+		<SidebarFooter>
+			<SidebarMenu>
+				<SidebarMenuItem>
+					<DropdownMenu>
+						<DropdownMenuTrigger>
+							<SidebarMenuButton size="lg">
+								<div class="flex aspect-square size-8 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+									<User class="size-4" />
+								</div>
+								<div class="grid flex-1 text-left text-sm leading-tight">
+									<span class="truncate font-semibold">admin</span>
+									<span class="truncate text-xs text-muted-foreground">admin@oxploy.com</span>
+								</div>
+							</SidebarMenuButton>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent
+							class="w-[--reka-popper-anchor-width] min-w-56 rounded-lg"
+							side="bottom"
+							align="end"
+							sideOffset={4}
+						>
+							<DropdownMenuLabel class="p-0 font-normal">
+								<div class="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
+									<div class="flex aspect-square size-8 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+										<User class="size-4" />
+									</div>
+									<div class="grid flex-1 text-left text-sm leading-tight">
+										<span class="truncate font-semibold">admin</span>
+										<span class="truncate text-xs text-muted-foreground">admin@oxploy.com</span>
+									</div>
+								</div>
+							</DropdownMenuLabel>
+							<DropdownMenuSeparator />
+							<DropdownMenuItem onclick={() => push("/dashboard/settings/profile")}>
+								Profile
+							</DropdownMenuItem>
+							<DropdownMenuSeparator />
+							<DropdownMenuItem variant="destructive" onclick={handleLogout}>
+								<LogOut class="mr-2 size-4" />
+								Log out
+							</DropdownMenuItem>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				</SidebarMenuItem>
+				<SidebarMenuItem>
+					<div class="px-3 text-xs text-muted-foreground text-center group-data-[collapsible=icon]:hidden">
+						Version 0.1.0
+					</div>
+				</SidebarMenuItem>
+			</SidebarMenu>
+		</SidebarFooter>
+
+		<SidebarRail />
+	</Sidebar>
+
+	<SidebarInset>
+		<header class="flex h-16 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12">
+			<div class="flex items-center justify-between w-full px-4">
+				<div class="flex items-center gap-2">
+					<SidebarTrigger class="-ml-1" />
+					<Separator orientation="vertical" class="mr-2 h-4" />
+					<Breadcrumb>
+						<BreadcrumbList>
+							<BreadcrumbItem class="block">
+								<BreadcrumbLink href="/dashboard" onclick={(e) => { e.preventDefault(); push("/dashboard"); }}>
+									{findActiveLabel(router.location)}
+								</BreadcrumbLink>
+							</BreadcrumbItem>
+						</BreadcrumbList>
+					</Breadcrumb>
+				</div>
+			</div>
+		</header>
+
+		<div class="flex flex-col w-full p-4 pt-0">
+			{@render children()}
+		</div>
+	</SidebarInset>
+</SidebarProvider>

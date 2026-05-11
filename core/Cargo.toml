@@ -202,6 +202,13 @@ url = "2"
 # Regex
 regex = "1"
 
+# UUID
+uuid = { version = "1", features = ["v4"] }
+
+# Crypto helpers (HMAC-SHA256 for JWT signing)
+hmac = "0.12"
+sha2 = "0.10"
+
 # Glob
 globset = "0.4"
 

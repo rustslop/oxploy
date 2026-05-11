@@ -24,7 +24,8 @@ Every doc serves a different question. Read in this order if new to the project:
 4. **`docs/test-parity-matrix.md`** — every one of Dokploy's 48 vitest files mapped to a Rust test target, plus 10 added test categories.
 5. **`docs/api-reference.md`** — REST conventions, resource group catalog (450 endpoints across 43 groups), WebSocket protocol details, error format.
 6. **`docs/rust-conventions.md`** — 15 hard rules for Rust code (errors, dispatch, tracing, MSRV, CI gates, lints).
-7. **`docs/complete-feature-reference.md`** — exhaustive feature inventory tied back to Dokploy file paths and Rust targets.
+7. **`docs/ui-parity.md`** — hard rule that the admin SPA is visually 1:1 with Dokploy. Browser-agent + image-vision MCP verification workflow.
+8. **`docs/complete-feature-reference.md`** — exhaustive feature inventory tied back to Dokploy file paths and Rust targets.
 
 ## Planned Quick Start (post-implementation)
 

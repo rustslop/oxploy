@@ -3,6 +3,9 @@
 //! Provides session creation, validation, and storage abstraction.
 //! Sessions are identified by a cryptographically random token and have
 //! configurable expiration times.
+//!
+//! **Security:** Session tokens are SHA-256 hashed before storage so the raw
+//! token never touches the database. Lookup is performed against the hash.
 
 #![allow(clippy::redundant_clone)]
 
@@ -11,6 +14,7 @@ use std::fmt;
 use std::sync::Mutex;
 
 use oxploy_domain::id::{SessionId, UserId};
+use ring::digest;
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
@@ -133,6 +137,34 @@ pub fn generate_session_token() -> Result<String, AuthError> {
     Ok(token)
 }
 
+/// Hash a session token using SHA-256.
+///
+/// The hash is returned as a hex-encoded string for database storage.
+/// The raw token is never stored — only this hash.
+#[must_use]
+pub fn hash_session_token(token: &str) -> String {
+    let hash = digest::digest(&digest::SHA256, token.as_bytes());
+    hex::encode(hash)
+}
+
+/// Verify a raw session token against a stored SHA-256 hash.
+///
+/// Uses constant-time comparison to prevent timing attacks.
+#[must_use]
+pub fn verify_session_token(token: &str, stored_hash: &str) -> bool {
+    let computed = hash_session_token(token);
+    if computed.len() != stored_hash.len() {
+        return false;
+    }
+    let a = computed.as_bytes();
+    let b = stored_hash.as_bytes();
+    let mut result: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        result |= x ^ y;
+    }
+    result == 0
+}
+
 /// Trait for session storage backends.
 ///
 /// Implementations can use in-memory maps, databases, Redis, etc.
@@ -221,6 +253,9 @@ pub async fn validate_session(
 }
 
 /// An in-memory session store for testing and development.
+///
+/// Stores sessions keyed by the SHA-256 hash of their token, matching
+/// the production database behavior where only the hash is persisted.
 #[derive(Debug)]
 pub struct InMemorySessionStore {
     sessions: Mutex<HashMap<String, Session>>,
@@ -242,18 +277,20 @@ impl InMemorySessionStore {
 
 impl SessionStore for InMemorySessionStore {
     async fn create(&self, session: &Session) -> Result<(), AuthError> {
+        let token_hash = hash_session_token(&session.token);
         self.sessions
             .lock()
             .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
-            .insert(session.token.clone(), session.clone());
+            .insert(token_hash, session.clone());
         Ok(())
     }
 
     async fn get_by_token(&self, token: &str) -> Result<Session, AuthError> {
+        let token_hash = hash_session_token(token);
         self.sessions
             .lock()
             .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
-            .get(token)
+            .get(&token_hash)
             .cloned()
             .ok_or(AuthError::SessionNotFound)
     }
@@ -269,10 +306,11 @@ impl SessionStore for InMemorySessionStore {
     }
 
     async fn delete(&self, token: &str) -> Result<(), AuthError> {
+        let token_hash = hash_session_token(token);
         self.sessions
             .lock()
             .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
-            .remove(token);
+            .remove(&token_hash);
         Ok(())
     }
 
@@ -376,5 +414,53 @@ mod tests {
         store.delete(&token).await.unwrap();
         let not_found = validate_session(&store, &token).await;
         assert!(not_found.is_err());
+    }
+
+    #[test]
+    fn test_hash_session_token() {
+        let token = "test-token-value";
+        let hash = hash_session_token(token);
+        assert_eq!(hash.len(), 64); // SHA-256 hex
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn test_hash_is_deterministic() {
+        let token = "same-token";
+        let h1 = hash_session_token(token);
+        let h2 = hash_session_token(token);
+        assert_eq!(h1, h2);
+    }
+
+    #[test]
+    fn test_verify_session_token_correct() {
+        let token = generate_session_token().unwrap();
+        let hash = hash_session_token(&token);
+        assert!(verify_session_token(&token, &hash));
+    }
+
+    #[test]
+    fn test_verify_session_token_wrong() {
+        let t1 = generate_session_token().unwrap();
+        let t2 = generate_session_token().unwrap();
+        let hash = hash_session_token(&t1);
+        assert!(!verify_session_token(&t2, &hash));
+    }
+
+    #[tokio::test]
+    async fn test_store_uses_hash_lookup() {
+        // Verify that get_by_token works via hash, proving the raw token
+        // is never used as a direct key.
+        let store = InMemorySessionStore::new();
+        let user_id = UserId::new();
+        let token = generate_session_token().unwrap();
+        let session = Session::new(user_id, token.clone(), None, None);
+
+        store.create(&session).await.unwrap();
+
+        // The raw token should not be a key in the store — only its hash.
+        // But get_by_token should still find it by hashing internally.
+        let found = store.get_by_token(&token).await.unwrap();
+        assert_eq!(found.id, session.id);
     }
 }

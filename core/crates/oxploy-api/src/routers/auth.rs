@@ -12,7 +12,7 @@ use sea_orm::Set;
 
 use oxploy_auth::{
     create_clear_cookie, create_session_cookie, generate_session_token, generate_secret,
-    generate_qr_code, hash_password, verify_password, verify_totp,
+    generate_qr_code, hash_password, hash_session_token, verify_password, verify_totp,
 };
 use oxploy_infra::db::entities::user;
 use oxploy_infra::db::services::auth as auth_service;
@@ -275,7 +275,9 @@ async fn create_session_and_cookie(
     let expires_at = chrono::Utc::now().naive_utc()
         + chrono::TimeDelta::try_days(3).unwrap_or_default();
 
-    auth_service::create_session(&state.db, user_id, token.clone(), expires_at).await?;
+    // Hash the token before storing — only the hash goes to the DB.
+    let token_hash = hash_session_token(&token);
+    auth_service::create_session(&state.db, user_id, token_hash, expires_at).await?;
 
     let cookie = create_session_cookie(&token, true);
     let mut headers = HeaderMap::new();

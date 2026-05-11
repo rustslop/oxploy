@@ -5,7 +5,7 @@
 //!
 //! # Modules
 //!
-//! - [`types`] - All status/type enumerations (`BuildType`, `AppStatus`, etc.)
+//! - [`types`] - All status/type enumerations (`BuildType`, `ApplicationStatus`, etc.)
 //! - [`id`] - ULID-based strongly-typed ID newtypes
 //! - [`env`] - Environment variable types and resolver
 //! - [`error`] - Domain error types

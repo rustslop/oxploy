@@ -9,7 +9,7 @@
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, COOKIE, SEC_WEBSOCKET_PROTOCOL};
 use axum::http::request::Parts;
-use oxploy_auth::{extract_session_token};
+use oxploy_auth::{extract_session_token, hash_session_token};
 use oxploy_infra::db::services::auth as auth_service;
 
 use crate::error::ApiError;
@@ -175,8 +175,9 @@ async fn try_session_cookie(
         return Ok(None);
     };
 
-    // Look up session by token
-    let Some(session) = auth_service::find_session_by_token(db, token).await? else {
+    // Hash the token before DB lookup — the DB stores only the SHA-256 hash.
+    let token_hash = hash_session_token(token);
+    let Some(session) = auth_service::find_session_by_token(db, &token_hash).await? else {
         return Ok(None);
     };
 

@@ -36,7 +36,7 @@ pub enum BuildType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
-pub enum AppStatus {
+pub enum ApplicationStatus {
     /// The service is idle / not currently deploying.
     Idle,
     /// A deployment is in progress.
@@ -58,7 +58,7 @@ pub enum ComposeType {
     Stack,
 }
 
-/// Status of a compose deployment lifecycle (reuses `AppStatus` conceptually).
+/// Status of a compose deployment lifecycle (reuses `ApplicationStatus` conceptually).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]

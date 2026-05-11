@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-oxploy-infra = { path = "../oxploy-infra" }
+oxploy-infra = { path = "../oxploy-infra", features = ["test-sqlite"] }
 oxploy-api = { path = "../oxploy-api" }
 sea-orm = { workspace = true }
 testcontainers = { workspace = true }
@@ -21,6 +21,7 @@ tower = { workspace = true }
 http = { workspace = true }
 
 [dev-dependencies]
+chrono = { workspace = true }
 
 [lints]
 workspace = true

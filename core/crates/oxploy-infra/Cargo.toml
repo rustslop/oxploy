@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+test-sqlite = ["sea-orm/sqlx-sqlite"]
+
 [dependencies]
 oxploy-domain = { path = "../oxploy-domain" }
 sea-orm = { workspace = true }
@@ -32,6 +36,7 @@ ssh-key = "0.6"
 tar = "0.4"
 
 [dev-dependencies]
+oxploy-test-support = { path = "../oxploy-test-support" }
 rstest = { workspace = true }
 insta = { workspace = true }
 

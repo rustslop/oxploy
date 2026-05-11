@@ -400,3 +400,534 @@ pub async fn delete_account(
 ) -> Result<DeleteResult, DbErr> {
     account::Entity::delete_by_id(id).exec(db).await
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(all(test, feature = "test-sqlite"))]
+mod tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+
+    /// Helper: create an in-memory SQLite database with auth schema.
+    async fn setup_db() -> DatabaseConnection {
+        sea_orm::Database::connect("sqlite::memory:")
+            .await
+            .expect("failed to connect to test DB")
+    }
+
+    /// Execute a raw SQL statement against the database.
+    async fn exec_sql(db: &DatabaseConnection, sql: &str) {
+        use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        db.execute(Statement::from_string::<&str>(DatabaseBackend::Sqlite, sql))
+            .await
+            .expect("failed to execute SQL");
+    }
+
+    /// Create all auth tables.
+    async fn create_auth_tables(db: &DatabaseConnection) {
+        exec_sql(db, "PRAGMA foreign_keys = ON").await;
+        exec_sql(
+            db,
+            r#"
+            CREATE TABLE IF NOT EXISTS "user" (
+                "id"          TEXT PRIMARY KEY,
+                "firstName"   TEXT NOT NULL DEFAULT '',
+                "lastName"    TEXT NOT NULL DEFAULT '',
+                "isRegistered" INTEGER NOT NULL DEFAULT 0,
+                "expirationDate" TEXT NOT NULL DEFAULT '',
+                "createdAt"   TEXT NOT NULL,
+                "created_at"  TEXT NOT NULL,
+                "two_factor_enabled" INTEGER,
+                "email"       TEXT NOT NULL UNIQUE,
+                "email_verified" INTEGER NOT NULL DEFAULT 0,
+                "image"       TEXT,
+                "banned"      INTEGER,
+                "ban_reason"  TEXT,
+                "ban_expires" TEXT,
+                "updated_at"  TEXT NOT NULL,
+                "role"        TEXT NOT NULL DEFAULT 'user',
+                "enablePaidFeatures" INTEGER NOT NULL DEFAULT 0,
+                "allowImpersonation" INTEGER NOT NULL DEFAULT 0,
+                "enableEnterpriseFeatures" INTEGER NOT NULL DEFAULT 0,
+                "licenseKey"  TEXT,
+                "isValidEnterpriseLicense" INTEGER NOT NULL DEFAULT 0,
+                "stripeCustomerId" TEXT,
+                "stripeSubscriptionId" TEXT,
+                "serversQuantity" INTEGER NOT NULL DEFAULT 0,
+                "sendInvoiceNotifications" INTEGER NOT NULL DEFAULT 0,
+                "isEnterpriseCloud" INTEGER NOT NULL DEFAULT 0,
+                "trustedOrigins" TEXT,
+                "bookmarkedTemplates" TEXT
+            )
+            "#,
+        )
+        .await;
+        exec_sql(
+            db,
+            r#"
+            CREATE TABLE IF NOT EXISTS "session" (
+                "id"          TEXT PRIMARY KEY,
+                "expires_at"  TEXT NOT NULL,
+                "token"       TEXT NOT NULL UNIQUE,
+                "created_at"  TEXT NOT NULL,
+                "updated_at"  TEXT NOT NULL,
+                "ip_address"  TEXT,
+                "user_agent"  TEXT,
+                "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+                "impersonated_by" TEXT,
+                "active_organization_id" TEXT
+            )
+            "#,
+        )
+        .await;
+        exec_sql(
+            db,
+            r#"
+            CREATE TABLE IF NOT EXISTS "apikey" (
+                "id"          TEXT PRIMARY KEY,
+                "name"        TEXT,
+                "start"       TEXT,
+                "prefix"      TEXT,
+                "key"         TEXT NOT NULL,
+                "config_id"   TEXT NOT NULL DEFAULT 'default',
+                "reference_id" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+                "refill_interval" INTEGER,
+                "refill_amount" INTEGER,
+                "last_refill_at" TEXT,
+                "enabled"     INTEGER,
+                "rate_limit_enabled" INTEGER,
+                "rate_limit_time_window" INTEGER,
+                "rate_limit_max" INTEGER,
+                "request_count" INTEGER,
+                "remaining"   INTEGER,
+                "last_request" TEXT,
+                "expires_at"  TEXT,
+                "created_at"  TEXT NOT NULL,
+                "updated_at"  TEXT NOT NULL,
+                "permissions" TEXT,
+                "metadata"    TEXT
+            )
+            "#,
+        )
+        .await;
+        exec_sql(
+            db,
+            r#"
+            CREATE TABLE IF NOT EXISTS "two_factor" (
+                "id"          TEXT PRIMARY KEY,
+                "secret"      TEXT NOT NULL,
+                "backup_codes" TEXT NOT NULL,
+                "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE
+            )
+            "#,
+        )
+        .await;
+        exec_sql(
+            db,
+            r#"
+            CREATE TABLE IF NOT EXISTS "account" (
+                "id"          TEXT PRIMARY KEY,
+                "account_id"  TEXT NOT NULL,
+                "provider_id" TEXT NOT NULL,
+                "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+                "access_token" TEXT,
+                "refresh_token" TEXT,
+                "id_token"    TEXT,
+                "access_token_expires_at" TEXT,
+                "refresh_token_expires_at" TEXT,
+                "scope"       TEXT,
+                "password"    TEXT,
+                "is2FAEnabled" INTEGER NOT NULL DEFAULT 0,
+                "created_at"  TEXT NOT NULL,
+                "updated_at"  TEXT NOT NULL,
+                "resetPasswordToken" TEXT,
+                "resetPasswordExpiresAt" TEXT,
+                "confirmationToken" TEXT,
+                "confirmationExpiresAt" TEXT
+            )
+            "#,
+        )
+        .await;
+    }
+
+    // ── user tests ────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_user_and_find_by_id() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "alice@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        assert!(!user.id.is_empty());
+        assert_eq!(user.email, "alice@example.com");
+        assert_eq!(user.role, "user");
+        assert!(user.is_registered);
+        assert!(!user.email_verified);
+        assert!(!user.enable_paid_features);
+
+        let found = find_user_by_id(&db, &user.id)
+            .await
+            .expect("failed to find user")
+            .expect("user not found");
+
+        assert_eq!(found.id, user.id);
+        assert_eq!(found.email, user.email);
+    }
+
+    #[tokio::test]
+    async fn test_create_admin_user() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "admin@example.com".into(), true)
+            .await
+            .expect("failed to create admin user");
+
+        assert_eq!(user.role, "admin");
+    }
+
+    #[tokio::test]
+    async fn test_find_user_by_email() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "bob@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let found = find_user_by_email(&db, "bob@example.com")
+            .await
+            .expect("failed to find user by email")
+            .expect("user not found by email");
+
+        assert_eq!(found.id, user.id);
+        assert_eq!(found.email, "bob@example.com");
+    }
+
+    #[tokio::test]
+    async fn test_find_user_by_email_not_found() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let found = find_user_by_email(&db, "nonexistent@example.com")
+            .await
+            .expect("failed to query");
+
+        assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_find_all_users() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        create_user(&db, "user1@example.com".into(), false)
+            .await
+            .expect("failed to create user 1");
+        create_user(&db, "user2@example.com".into(), true)
+            .await
+            .expect("failed to create user 2");
+
+        let users = find_all_users(&db).await.expect("failed to list users");
+        assert_eq!(users.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_delete_user() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "delete-me@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let result = delete_user(&db, &user.id)
+            .await
+            .expect("failed to delete user");
+
+        assert_eq!(result.rows_affected, 1);
+
+        let found = find_user_by_id(&db, &user.id)
+            .await
+            .expect("failed to query");
+        assert!(found.is_none());
+    }
+
+    // ── session tests ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_session_and_find_by_token() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        // Create a user first (session references user).
+        let user = create_user(&db, "session-user@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let expires_at = Utc::now() + Duration::days(7);
+        let session = create_session(
+            &db,
+            user.id.clone(),
+            "test-token-abc123".into(),
+            expires_at.naive_utc(),
+        )
+        .await
+        .expect("failed to create session");
+
+        assert!(!session.id.is_empty());
+        assert_eq!(session.token, "test-token-abc123");
+        assert_eq!(session.user_id, user.id);
+
+        let found = find_session_by_token(&db, "test-token-abc123")
+            .await
+            .expect("failed to find session")
+            .expect("session not found");
+
+        assert_eq!(found.id, session.id);
+        assert_eq!(found.token, "test-token-abc123");
+    }
+
+    #[tokio::test]
+    async fn test_find_session_by_token_not_found() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let found = find_session_by_token(&db, "no-such-token")
+            .await
+            .expect("failed to query");
+        assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_delete_session() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "del-session@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let session = create_session(
+            &db,
+            user.id,
+            "delete-this-token".into(),
+            (Utc::now() + Duration::days(1)).naive_utc(),
+        )
+        .await
+        .expect("failed to create session");
+
+        let result = delete_session(&db, &session.id)
+            .await
+            .expect("failed to delete session");
+
+        assert_eq!(result.rows_affected, 1);
+    }
+
+    // ── api key tests ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_api_key_and_find_by_prefix() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "apikey-user@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let key = create_api_key(
+            &db,
+            "my-key".into(),
+            "hashed-key-value".into(),
+            "oai_abc".into(),
+            user.id.clone(),
+        )
+        .await
+        .expect("failed to create api key");
+
+        assert!(!key.id.is_empty());
+        assert_eq!(key.name.as_deref(), Some("my-key"));
+        assert_eq!(key.prefix.as_deref(), Some("oai_abc"));
+        assert_eq!(key.reference_id, user.id);
+
+        let found = find_api_key_by_prefix(&db, "oai_abc")
+            .await
+            .expect("failed to find api key")
+            .expect("api key not found");
+
+        assert_eq!(found.id, key.id);
+        assert_eq!(found.prefix.as_deref(), Some("oai_abc"));
+    }
+
+    #[tokio::test]
+    async fn test_find_api_key_by_prefix_not_found() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let found = find_api_key_by_prefix(&db, "no_such_prefix")
+            .await
+            .expect("failed to query");
+        assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_delete_api_key() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "del-key@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let key = create_api_key(
+            &db,
+            "temp-key".into(),
+            "hash".into(),
+            "tmp_".into(),
+            user.id,
+        )
+        .await
+        .expect("failed to create key");
+
+        let result = delete_api_key(&db, &key.id)
+            .await
+            .expect("failed to delete api key");
+        assert_eq!(result.rows_affected, 1);
+    }
+
+    // ── two-factor tests ──────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_two_factor_and_find_by_user() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "2fa-user@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let record = create_two_factor(
+            &db,
+            user.id.clone(),
+            "JBSWY3DPEHPK3PXP".into(),
+            "code1,code2,code3".into(),
+        )
+        .await
+        .expect("failed to create 2fa record");
+
+        assert!(!record.id.is_empty());
+        assert_eq!(record.secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(record.user_id, user.id);
+
+        let found = find_two_factor_by_user(&db, &user.id)
+            .await
+            .expect("failed to find 2fa")
+            .expect("2fa not found");
+
+        assert_eq!(found.id, record.id);
+        assert_eq!(found.secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[tokio::test]
+    async fn test_find_two_factor_by_user_not_found() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let found = find_two_factor_by_user(&db, "nonexistent-user")
+            .await
+            .expect("failed to query");
+        assert!(found.is_none());
+    }
+
+    // ── account tests ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_account_and_find_by_id() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "account-user@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let account = create_account(
+            &db,
+            user.id.clone(),
+            "credentials".into(),
+            "acct_123".into(),
+            Some("argon2id$hash".into()),
+        )
+        .await
+        .expect("failed to create account");
+
+        assert!(!account.id.is_empty());
+        assert_eq!(account.provider_id, "credentials");
+        assert_eq!(account.user_id, user.id);
+        assert_eq!(account.password.as_deref(), Some("argon2id$hash"));
+
+        let found = find_account_by_id(&db, &account.id)
+            .await
+            .expect("failed to find account")
+            .expect("account not found");
+
+        assert_eq!(found.id, account.id);
+    }
+
+    #[tokio::test]
+    async fn test_find_credentials_account_by_user() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "creds-user@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        create_account(
+            &db,
+            user.id.clone(),
+            "credentials".into(),
+            "acct_456".into(),
+            Some("hashed_pw".into()),
+        )
+        .await
+        .expect("failed to create credentials account");
+
+        let found = find_credentials_account_by_user(&db, &user.id)
+            .await
+            .expect("failed to find credentials account")
+            .expect("credentials account not found");
+
+        assert_eq!(found.provider_id, "credentials");
+        assert_eq!(found.password.as_deref(), Some("hashed_pw"));
+    }
+
+    #[tokio::test]
+    async fn test_delete_account() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "del-account@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let account = create_account(
+            &db,
+            user.id,
+            "credentials".into(),
+            "acct_del".into(),
+            None,
+        )
+        .await
+        .expect("failed to create account");
+
+        let result = delete_account(&db, &account.id)
+            .await
+            .expect("failed to delete account");
+        assert_eq!(result.rows_affected, 1);
+    }
+}

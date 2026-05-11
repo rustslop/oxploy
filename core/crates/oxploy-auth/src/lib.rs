@@ -27,6 +27,7 @@ pub use rbac::{
     require_owner, require_permission,
 };
 pub use session::{
-    InMemorySessionStore, Session, SessionStore, generate_session_token, validate_session,
+    InMemorySessionStore, Session, SessionStore, generate_session_token, hash_session_token,
+    validate_session, verify_session_token,
 };
 pub use totp::{generate_otpauth_url, generate_qr_code, generate_secret, verify_totp};

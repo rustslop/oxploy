@@ -9,11 +9,14 @@ use sea_orm::*;
 use tracing::instrument;
 
 use crate::db::entities::enums::{
-    BackupType, CertificateType, DatabaseType, GitProviderType, NotificationType,
-    RegistryType,
+    ApplicationStatus, BackupType, CertificateType, DatabaseType, GitProviderType, MountType,
+    NotificationType, ProtocolType, PublishModeType, RegistryType, ScheduleType, ServiceType,
+    ShellType,
 };
 use crate::db::entities::{
-    backup, certificate, destination, domain, git_provider, notification, registry, ssh_key,
+    backup, certificate, destination, domain, git_provider, mount, notification, patch, port,
+    preview_deployment, redirect, registry, rollback, schedule, security, ssh_key,
+    volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -503,4 +506,580 @@ pub async fn delete_notification(
     id: &str,
 ) -> Result<DeleteResult, DbErr> {
     notification::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Mount
+// ===========================================================================
+
+#[instrument(skip(db), fields(service_type = ?service_type))]
+pub async fn create_mount(
+    db: &DatabaseConnection,
+    mount_type: MountType,
+    service_type: ServiceType,
+    mount_path: String,
+    application_id: Option<String>,
+    compose_id: Option<String>,
+    host_path: Option<String>,
+    volume_name: Option<String>,
+    file_path: Option<String>,
+    content: Option<String>,
+) -> Result<mount::Model, DbErr> {
+    let model = mount::ActiveModel {
+        mount_id: Set(generate_id()),
+        mount_type: Set(mount_type),
+        host_path: Set(host_path),
+        volume_name: Set(volume_name),
+        file_path: Set(file_path),
+        content: Set(content),
+        service_type: Set(service_type),
+        mount_path: Set(mount_path),
+        application_id: Set(application_id),
+        compose_id: Set(compose_id),
+        libsql_id: Set(None),
+        mariadb_id: Set(None),
+        mongo_id: Set(None),
+        mysql_id: Set(None),
+        postgres_id: Set(None),
+        redis_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mount_id = %id))]
+pub async fn find_mount_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<mount::Model>, DbErr> {
+    mount::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_mounts_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<mount::Model>, DbErr> {
+    mount::Entity::find()
+        .filter(mount::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(mount_id = %id))]
+pub async fn delete_mount(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    mount::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Port
+// ===========================================================================
+
+#[instrument(skip(db), fields(app_id = %application_id))]
+pub async fn create_port(
+    db: &DatabaseConnection,
+    published_port: i32,
+    target_port: i32,
+    protocol: ProtocolType,
+    publish_mode: PublishModeType,
+    application_id: String,
+) -> Result<port::Model, DbErr> {
+    let model = port::ActiveModel {
+        port_id: Set(generate_id()),
+        published_port: Set(published_port),
+        publish_mode: Set(publish_mode),
+        target_port: Set(target_port),
+        protocol: Set(protocol),
+        application_id: Set(application_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(port_id = %id))]
+pub async fn find_port_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<port::Model>, DbErr> {
+    port::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_ports_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<port::Model>, DbErr> {
+    port::Entity::find()
+        .filter(port::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(port_id = %id))]
+pub async fn delete_port(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    port::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Security (basic auth)
+// ===========================================================================
+
+#[instrument(skip(db, password), fields(app_id = %application_id))]
+pub async fn create_security(
+    db: &DatabaseConnection,
+    username: String,
+    password: String,
+    application_id: String,
+) -> Result<security::Model, DbErr> {
+    let model = security::ActiveModel {
+        security_id: Set(generate_id()),
+        username: Set(username),
+        password: Set(password),
+        created_at: Set(now_rfc3339()),
+        application_id: Set(application_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(security_id = %id))]
+pub async fn find_security_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<security::Model>, DbErr> {
+    security::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_securities_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<security::Model>, DbErr> {
+    security::Entity::find()
+        .filter(security::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(security_id = %id))]
+pub async fn delete_security(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    security::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Redirect
+// ===========================================================================
+
+#[instrument(skip(db), fields(app_id = %application_id))]
+pub async fn create_redirect(
+    db: &DatabaseConnection,
+    regex: String,
+    replacement: String,
+    permanent: bool,
+    application_id: String,
+) -> Result<redirect::Model, DbErr> {
+    let model = redirect::ActiveModel {
+        redirect_id: Set(generate_id()),
+        regex: Set(regex),
+        replacement: Set(replacement),
+        permanent: Set(permanent),
+        unique_config_key: Set(None),
+        created_at: Set(now_rfc3339()),
+        application_id: Set(application_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(redirect_id = %id))]
+pub async fn find_redirect_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<redirect::Model>, DbErr> {
+    redirect::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_redirects_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<redirect::Model>, DbErr> {
+    redirect::Entity::find()
+        .filter(redirect::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(redirect_id = %id))]
+pub async fn delete_redirect(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    redirect::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Rollback
+// ===========================================================================
+
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn create_rollback(
+    db: &DatabaseConnection,
+    deployment_id: String,
+    version: Option<i32>,
+    image: Option<String>,
+    full_context: Option<serde_json::Value>,
+) -> Result<rollback::Model, DbErr> {
+    let model = rollback::ActiveModel {
+        rollback_id: Set(generate_id()),
+        deployment_id: Set(deployment_id),
+        version: Set(version),
+        image: Set(image),
+        created_at: Set(now_rfc3339()),
+        full_context: Set(full_context),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(rollback_id = %id))]
+pub async fn find_rollback_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<rollback::Model>, DbErr> {
+    rollback::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn find_rollbacks_by_deployment(
+    db: &DatabaseConnection,
+    deployment_id: &str,
+) -> Result<Vec<rollback::Model>, DbErr> {
+    rollback::Entity::find()
+        .filter(rollback::Column::DeploymentId.eq(deployment_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(rollback_id = %id))]
+pub async fn delete_rollback(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    rollback::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Volume Backup
+// ===========================================================================
+
+#[instrument(skip(db), fields(vol_name = %volume_name))]
+pub async fn create_volume_backup(
+    db: &DatabaseConnection,
+    name: String,
+    volume_name: String,
+    prefix: String,
+    service_type: ServiceType,
+    app_name: String,
+    cron_expression: String,
+    turn_off: bool,
+    destination_id: String,
+    application_id: Option<String>,
+) -> Result<volume_backup::Model, DbErr> {
+    let model = volume_backup::ActiveModel {
+        volume_backup_id: Set(generate_id()),
+        name: Set(name),
+        volume_name: Set(volume_name),
+        prefix: Set(prefix),
+        service_type: Set(service_type),
+        app_name: Set(app_name),
+        service_name: Set(None),
+        turn_off: Set(turn_off),
+        cron_expression: Set(cron_expression),
+        keep_latest_count: Set(None),
+        enabled: Set(Some(true)),
+        application_id: Set(application_id),
+        postgres_id: Set(None),
+        mariadb_id: Set(None),
+        mongo_id: Set(None),
+        mysql_id: Set(None),
+        redis_id: Set(None),
+        libsql_id: Set(None),
+        compose_id: Set(None),
+        created_at: Set(now_rfc3339()),
+        destination_id: Set(destination_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(volume_backup_id = %id))]
+pub async fn find_volume_backup_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<volume_backup::Model>, DbErr> {
+    volume_backup::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_volume_backups_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<volume_backup::Model>, DbErr> {
+    volume_backup::Entity::find()
+        .filter(volume_backup::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(volume_backup_id = %id))]
+pub async fn delete_volume_backup(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    volume_backup::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Preview Deployment
+// ===========================================================================
+
+#[instrument(skip(db), fields(branch = %branch))]
+pub async fn create_preview_deployment(
+    db: &DatabaseConnection,
+    branch: String,
+    pull_request_id: String,
+    pull_request_number: String,
+    pull_request_url: String,
+    pull_request_title: String,
+    pull_request_comment_id: String,
+    app_name: String,
+    application_id: String,
+) -> Result<preview_deployment::Model, DbErr> {
+    let model = preview_deployment::ActiveModel {
+        preview_deployment_id: Set(generate_id()),
+        branch: Set(branch),
+        pull_request_id: Set(pull_request_id),
+        pull_request_number: Set(pull_request_number),
+        pull_request_url: Set(pull_request_url),
+        pull_request_title: Set(pull_request_title),
+        pull_request_comment_id: Set(pull_request_comment_id),
+        preview_status: Set(ApplicationStatus::Idle),
+        app_name: Set(app_name),
+        application_id: Set(application_id),
+        domain_id: Set(None),
+        created_at: Set(now_rfc3339()),
+        expires_at: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(preview_deployment_id = %id))]
+pub async fn find_preview_deployment_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<preview_deployment::Model>, DbErr> {
+    preview_deployment::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_preview_deployments_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<preview_deployment::Model>, DbErr> {
+    preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(preview_deployment_id = %id))]
+pub async fn delete_preview_deployment(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    preview_deployment::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Patch
+// ===========================================================================
+
+#[instrument(skip(db), fields(file_path = %file_path))]
+pub async fn create_patch(
+    db: &DatabaseConnection,
+    patch_type: crate::db::entities::enums::PatchType,
+    file_path: String,
+    content: String,
+    enabled: bool,
+    application_id: Option<String>,
+    compose_id: Option<String>,
+) -> Result<patch::Model, DbErr> {
+    let model = patch::ActiveModel {
+        patch_id: Set(generate_id()),
+        patch_type: Set(patch_type),
+        file_path: Set(file_path),
+        enabled: Set(enabled),
+        content: Set(content),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(None),
+        application_id: Set(application_id),
+        compose_id: Set(compose_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(patch_id = %id))]
+pub async fn find_patch_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<patch::Model>, DbErr> {
+    patch::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_patches_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<patch::Model>, DbErr> {
+    patch::Entity::find()
+        .filter(patch::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(patch_id = %id))]
+pub async fn delete_patch(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    patch::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Schedule
+// ===========================================================================
+
+#[instrument(skip(db), fields(schedule_name = %name))]
+pub async fn create_schedule(
+    db: &DatabaseConnection,
+    name: String,
+    cron_expression: String,
+    app_name: String,
+    shell_type: ShellType,
+    schedule_type: ScheduleType,
+    command: String,
+    enabled: bool,
+    application_id: Option<String>,
+    compose_id: Option<String>,
+    server_id: Option<String>,
+) -> Result<schedule::Model, DbErr> {
+    let model = schedule::ActiveModel {
+        schedule_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(None),
+        cron_expression: Set(cron_expression),
+        app_name: Set(app_name),
+        service_name: Set(None),
+        shell_type: Set(shell_type),
+        schedule_type: Set(schedule_type),
+        command: Set(command),
+        script: Set(None),
+        application_id: Set(application_id),
+        compose_id: Set(compose_id),
+        server_id: Set(server_id),
+        user_id: Set(None),
+        enabled: Set(enabled),
+        timezone: Set(None),
+        created_at: Set(now_rfc3339()),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(schedule_id = %id))]
+pub async fn find_schedule_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<schedule::Model>, DbErr> {
+    schedule::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_schedules_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<schedule::Model>, DbErr> {
+    schedule::Entity::find()
+        .filter(schedule::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(schedule_id = %id))]
+pub async fn delete_schedule(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    schedule::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Web Server Settings (Traefik global config)
+// ===========================================================================
+
+#[instrument(skip(db))]
+pub async fn create_web_server_settings(
+    db: &DatabaseConnection,
+    certificate_type: CertificateType,
+    https: bool,
+    enable_docker_cleanup: bool,
+    cleanup_cache_applications: bool,
+    cleanup_cache_on_previews: bool,
+    cleanup_cache_on_compose: bool,
+) -> Result<web_server_settings::Model, DbErr> {
+    let model = web_server_settings::ActiveModel {
+        id: Set(generate_id()),
+        server_ip: Set(None),
+        certificate_type: Set(certificate_type),
+        https: Set(https),
+        host: Set(None),
+        lets_encrypt_email: Set(None),
+        ssh_private_key: Set(None),
+        enable_docker_cleanup: Set(enable_docker_cleanup),
+        log_cleanup_cron: Set(None),
+        metrics_config: Set(None),
+        whitelabeling_config: Set(None),
+        cleanup_cache_applications: Set(cleanup_cache_applications),
+        cleanup_cache_on_previews: Set(cleanup_cache_on_previews),
+        cleanup_cache_on_compose: Set(cleanup_cache_on_compose),
+        created_at: Set(None),
+        updated_at: Set(chrono::Utc::now().naive_utc()),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(settings_id = %id))]
+pub async fn find_web_server_settings_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<web_server_settings::Model>, DbErr> {
+    web_server_settings::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_web_server_settings(
+    db: &DatabaseConnection,
+) -> Result<Vec<web_server_settings::Model>, DbErr> {
+    web_server_settings::Entity::find().all(db).await
+}
+
+#[instrument(skip(db, active))]
+pub async fn update_web_server_settings(
+    db: &DatabaseConnection,
+    active: web_server_settings::ActiveModel,
+) -> Result<web_server_settings::Model, DbErr> {
+    active.update(db).await
 }

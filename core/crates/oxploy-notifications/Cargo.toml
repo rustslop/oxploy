@@ -20,6 +20,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 async-trait = { workspace = true }
 
 [dev-dependencies]
+wiremock = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros"] }
 
 [lints]
 workspace = true

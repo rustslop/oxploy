@@ -1,0 +1,532 @@
+//! Core domain type enumerations.
+//!
+//! This module contains all the status, type, and category enums used across
+//! the OXploy platform, modeled after Dokploy's domain types.
+
+use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------
+// Build Types
+// ---------------------------------------------------------------------------
+
+/// How an application should be built from source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum BuildType {
+    /// Build using a Dockerfile found in the repository.
+    Dockerfile,
+    /// Build using Heroku buildpacks.
+    HerokuBuildpacks,
+    /// Build using Paketo buildpacks.
+    PaketoBuildpacks,
+    /// Build using Nixpacks.
+    Nixpacks,
+    /// Serve a static directory (no build step).
+    Static,
+    /// Build using Railpack.
+    Railpack,
+}
+
+// ---------------------------------------------------------------------------
+// Application / Compose Status
+// ---------------------------------------------------------------------------
+
+/// Status of an application or compose deployment lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AppStatus {
+    /// The service is idle / not currently deploying.
+    Idle,
+    /// A deployment is in progress.
+    Running,
+    /// The last deployment completed successfully.
+    Done,
+    /// The last deployment failed.
+    Error,
+}
+
+/// Type of compose file orchestration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ComposeType {
+    /// Standard `docker-compose` deployment.
+    DockerCompose,
+    /// Docker Swarm stack deployment.
+    Stack,
+}
+
+/// Status of a compose deployment lifecycle (reuses `AppStatus` conceptually).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ComposeStatus {
+    /// The compose service is idle.
+    Idle,
+    /// A compose deployment is in progress.
+    Running,
+    /// The last compose deployment completed.
+    Done,
+    /// The last compose deployment failed.
+    Error,
+}
+
+// ---------------------------------------------------------------------------
+// Deployment Status
+// ---------------------------------------------------------------------------
+
+/// Status of an individual deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DeploymentStatus {
+    /// The deployment is currently running.
+    Running,
+    /// The deployment completed successfully.
+    Done,
+    /// The deployment failed.
+    Error,
+    /// The deployment was cancelled.
+    Cancelled,
+}
+
+// ---------------------------------------------------------------------------
+// Server Status & Type
+// ---------------------------------------------------------------------------
+
+/// Whether a remote server is reachable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ServerStatus {
+    /// The server is reachable and healthy.
+    Active,
+    /// The server is unreachable or disabled.
+    Inactive,
+}
+
+/// The role of a remote server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ServerType {
+    /// A deploy target server.
+    Deploy,
+    /// A dedicated build server.
+    Build,
+}
+
+// ---------------------------------------------------------------------------
+// Source Types (Application)
+// ---------------------------------------------------------------------------
+
+/// Where the application source code comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SourceType {
+    /// Pre-built Docker image.
+    Docker,
+    /// Generic Git repository.
+    Git,
+    /// GitHub repository.
+    Github,
+    /// GitLab repository.
+    Gitlab,
+    /// Bitbucket repository.
+    Bitbucket,
+    /// Gitea repository.
+    Gitea,
+    /// Drop-based deployment (file upload).
+    Drop,
+}
+
+/// Where the compose file source comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ComposeSourceType {
+    /// Generic Git repository.
+    Git,
+    /// GitHub repository.
+    Github,
+    /// GitLab repository.
+    Gitlab,
+    /// Bitbucket repository.
+    Bitbucket,
+    /// Gitea repository.
+    Gitea,
+    /// Raw compose file content.
+    Raw,
+}
+
+// ---------------------------------------------------------------------------
+// Trigger Types
+// ---------------------------------------------------------------------------
+
+/// What event triggers a deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TriggerType {
+    /// Deploy on push to the configured branch.
+    Push,
+    /// Deploy on tag creation.
+    Tag,
+}
+
+// ---------------------------------------------------------------------------
+// Certificate Types
+// ---------------------------------------------------------------------------
+
+/// How a TLS certificate is obtained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CertificateType {
+    /// Let's Encrypt automatic certificate.
+    Letsencrypt,
+    /// No TLS (plain HTTP).
+    None,
+    /// Custom user-provided certificate.
+    Custom,
+}
+
+// ---------------------------------------------------------------------------
+// Domain Types
+// ---------------------------------------------------------------------------
+
+/// What kind of entity a domain is attached to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DomainType {
+    /// Domain belongs to a compose service.
+    Compose,
+    /// Domain belongs to an application.
+    Application,
+    /// Domain belongs to a preview deployment.
+    Preview,
+}
+
+// ---------------------------------------------------------------------------
+// Mount Types
+// ---------------------------------------------------------------------------
+
+/// How a volume / mount is attached to a service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MountType {
+    /// Bind mount from the host filesystem.
+    Bind,
+    /// Docker named volume.
+    Volume,
+    /// In-memory file mount (config file injected into container).
+    File,
+}
+
+// ---------------------------------------------------------------------------
+// Service Types (used for mounts)
+// ---------------------------------------------------------------------------
+
+/// The kind of service a mount belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ServiceType {
+    /// An application service.
+    Application,
+    /// A PostgreSQL database service.
+    Postgres,
+    /// A MySQL database service.
+    Mysql,
+    /// A MariaDB database service.
+    Mariadb,
+    /// A MongoDB database service.
+    Mongo,
+    /// A Redis cache service.
+    Redis,
+    /// A compose service.
+    Compose,
+    /// A LibSQL database service.
+    Libsql,
+}
+
+// ---------------------------------------------------------------------------
+// Port Configuration
+// ---------------------------------------------------------------------------
+
+/// Network protocol for a published port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ProtocolType {
+    /// TCP protocol.
+    Tcp,
+    /// UDP protocol.
+    Udp,
+}
+
+/// How a port is published in Swarm mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PublishModeType {
+    /// Ingress routing mesh.
+    Ingress,
+    /// Direct host port mapping.
+    Host,
+}
+
+// ---------------------------------------------------------------------------
+// Schedule Types
+// ---------------------------------------------------------------------------
+
+/// Shell used to execute scheduled commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ShellType {
+    /// Bourne Again Shell.
+    Bash,
+    /// POSIX shell.
+    Sh,
+}
+
+/// What kind of service a schedule targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ScheduleType {
+    /// Application schedule.
+    Application,
+    /// Compose schedule.
+    Compose,
+    /// Remote server schedule.
+    Server,
+    /// Dokploy server schedule.
+    DokployServer,
+}
+
+// ---------------------------------------------------------------------------
+// Git Provider Types
+// ---------------------------------------------------------------------------
+
+/// Supported Git hosting providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum GitProviderType {
+    /// GitHub.
+    Github,
+    /// GitLab.
+    Gitlab,
+    /// Bitbucket.
+    Bitbucket,
+    /// Gitea.
+    Gitea,
+}
+
+// ---------------------------------------------------------------------------
+// Member / Organization Roles
+// ---------------------------------------------------------------------------
+
+/// Role of an organization member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MemberRole {
+    /// Full owner of the organization.
+    Owner,
+    /// Administrator with most permissions.
+    Admin,
+    /// Regular member with limited permissions.
+    Member,
+}
+
+// ---------------------------------------------------------------------------
+// Audit Log Types
+// ---------------------------------------------------------------------------
+
+/// Actions that can be recorded in the audit log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AuditAction {
+    /// A resource was created.
+    Create,
+    /// A resource was updated.
+    Update,
+    /// A resource was deleted.
+    Delete,
+    /// A deployment was triggered.
+    Deploy,
+    /// A deployment was cancelled.
+    Cancel,
+    /// A previous deployment was re-deployed.
+    Redeploy,
+    /// A user logged in.
+    Login,
+    /// A user logged out.
+    Logout,
+    /// A backup was restored.
+    Restore,
+    /// A schedule was run.
+    Run,
+    /// A service was started.
+    Start,
+    /// A service was stopped.
+    Stop,
+    /// A service was reloaded.
+    Reload,
+    /// A service was rebuilt.
+    Rebuild,
+    /// A resource was moved.
+    Move,
+}
+
+/// Resource types that can appear in audit logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AuditResourceType {
+    /// A project.
+    Project,
+    /// A service.
+    Service,
+    /// An environment.
+    Environment,
+    /// A deployment.
+    Deployment,
+    /// A user.
+    User,
+    /// A custom role.
+    CustomRole,
+    /// A domain.
+    Domain,
+    /// A certificate.
+    Certificate,
+    /// A container registry.
+    Registry,
+    /// A remote server.
+    Server,
+    /// An SSH key.
+    SshKey,
+    /// A Git provider.
+    GitProvider,
+    /// A backup destination.
+    Destination,
+    /// A notification.
+    Notification,
+    /// Platform settings.
+    Settings,
+    /// A session.
+    Session,
+    /// A published port.
+    Port,
+    /// A redirect rule.
+    Redirect,
+    /// A security (basic auth) entry.
+    Security,
+    /// A cron schedule.
+    Schedule,
+    /// A backup.
+    Backup,
+    /// A volume backup.
+    VolumeBackup,
+    /// A Docker resource.
+    Docker,
+    /// A Swarm resource.
+    Swarm,
+    /// A preview deployment.
+    PreviewDeployment,
+    /// An organization.
+    Organization,
+    /// A cluster.
+    Cluster,
+    /// A volume mount.
+    Mount,
+    /// An application.
+    Application,
+    /// A compose service.
+    Compose,
+}
+
+// ---------------------------------------------------------------------------
+// Webhook Event Types
+// ---------------------------------------------------------------------------
+
+/// Types of webhook events from Git providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum WebhookEventType {
+    /// A push to a branch.
+    Push,
+    /// A tag creation.
+    Tag,
+    /// A pull request event.
+    PullRequest,
+}
+
+// ---------------------------------------------------------------------------
+// Notification Types
+// ---------------------------------------------------------------------------
+
+/// Notification delivery channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NotificationType {
+    /// Email notification.
+    Email,
+    /// Slack webhook notification.
+    Slack,
+    /// Discord webhook notification.
+    Discord,
+    /// Telegram notification.
+    Telegram,
+    /// Webhook notification.
+    Webhook,
+    /// Gotify notification.
+    Gotify,
+    /// Ntfy notification.
+    Ntfy,
+    /// SendGrid notification.
+    Sendgrid,
+}
+
+/// Deployment state transitions that trigger notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NotificationEvent {
+    /// Deployment started.
+    DeploymentStarted,
+    /// Deployment completed successfully.
+    DeploymentCompleted,
+    /// Deployment failed.
+    DeploymentFailed,
+}
+
+// ---------------------------------------------------------------------------
+// Backup Types
+// ---------------------------------------------------------------------------
+
+/// Status of a backup operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum BackupStatus {
+    /// Backup is in progress.
+    Running,
+    /// Backup completed successfully.
+    Completed,
+    /// Backup failed.
+    Failed,
+    /// Backup was cancelled.
+    Cancelled,
+}

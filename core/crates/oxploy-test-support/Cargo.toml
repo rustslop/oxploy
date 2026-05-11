@@ -1,0 +1,22 @@
+[package]
+name = "oxploy-test-support"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oxploy-infra = { path = "../oxploy-infra" }
+oxploy-api = { path = "../oxploy-api" }
+sea-orm = { workspace = true }
+testcontainers = { workspace = true }
+testcontainers-modules = { workspace = true }
+wiremock = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+tempfile = { workspace = true }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

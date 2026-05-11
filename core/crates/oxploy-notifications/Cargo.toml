@@ -1,0 +1,22 @@
+[package]
+name = "oxploy-notifications"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oxploy-domain = { path = "../oxploy-domain" }
+oxploy-infra = { path = "../oxploy-infra" }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+lettre = { workspace = true }
+minijinja = { workspace = true }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

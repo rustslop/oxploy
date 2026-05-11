@@ -1,0 +1,1 @@
+{"rustc":12610991425282158916,"features":"[\"serde\"]","declared_features":"[\"serde\"]","target":12164945070175213125,"profile":6488592898597434973,"path":5451482011023395941,"deps":[],"local":[{"CheckDepInfo":{"dep_info":"debug/.fingerprint/web-time-eec49db2c3de5321/dep-lib-web_time","checksum":false}}],"rustflags":[],"config":2069994364910194474,"compile_kind":0}

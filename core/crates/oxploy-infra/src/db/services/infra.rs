@@ -14,9 +14,9 @@ use crate::db::entities::enums::{
     ShellType,
 };
 use crate::db::entities::{
-    backup, certificate, destination, domain, git_provider, mount, notification, patch, port,
-    preview_deployment, redirect, registry, rollback, schedule, security, ssh_key,
-    volume_backup, web_server_settings,
+    backup, certificate, destination, domain, git_provider, mount,
+    notification, patch, port, preview_deployment, redirect, registry, rollback,
+    schedule, security, ssh_key, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {

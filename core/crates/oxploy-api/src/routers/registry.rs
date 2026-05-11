@@ -1,0 +1,100 @@
+//! Registry management endpoints.
+
+use axum::{extract::{Path, Query, State}, Json};
+use serde::{Deserialize, Serialize};
+use crate::error::ApiError;
+use crate::state::AppState;
+
+#[derive(Debug, Serialize)]
+pub struct RegistryResponse {
+    pub id: String,
+    pub registry_name: String,
+    pub image_prefix: Option<String>,
+    pub username: String,
+    pub registry_url: String,
+    pub registry_type: String,
+    pub organization_id: String,
+}
+
+impl From<oxploy_infra::db::entities::registry::Model> for RegistryResponse {
+    fn from(m: oxploy_infra::db::entities::registry::Model) -> Self {
+        Self {
+            id: m.registry_id,
+            registry_name: m.registry_name,
+            image_prefix: m.image_prefix,
+            username: m.username,
+            registry_url: m.registry_url,
+            registry_type: format!("{:?}", m.registry_type).to_lowercase()
+                .replace("selfhosted", "self-hosted"),
+            organization_id: m.organization_id,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListRegistryQuery {
+    pub organization_id: Option<String>,
+}
+
+pub async fn list_registries(
+    State(state): State<AppState>,
+    Query(query): Query<ListRegistryQuery>,
+) -> Result<Json<Vec<RegistryResponse>>, ApiError> {
+    let regs = if let Some(org_id) = query.organization_id {
+        oxploy_infra::db::services::infra::find_registries_by_organization(&state.db, &org_id).await?
+    } else {
+        // Return empty for now; a find_all would be needed
+        vec![]
+    };
+    Ok(Json(regs.into_iter().map(RegistryResponse::from).collect()))
+}
+
+pub async fn get_registry(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<RegistryResponse>, ApiError> {
+    let reg = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
+    Ok(Json(RegistryResponse::from(reg)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateRegistryRequest {
+    pub registry_name: String,
+    pub image_prefix: Option<String>,
+    pub username: String,
+    pub password: String,
+    pub registry_url: String,
+    pub registry_type: String,
+    pub organization_id: String,
+}
+
+pub async fn create_registry(
+    State(state): State<AppState>,
+    Json(body): Json<CreateRegistryRequest>,
+) -> Result<Json<RegistryResponse>, ApiError> {
+    use oxploy_infra::db::entities::enums::RegistryType;
+    let rt = match body.registry_type.to_lowercase().as_str() {
+        "cloud" => RegistryType::Cloud,
+        _ => RegistryType::SelfHosted,
+    };
+    let reg = oxploy_infra::db::services::infra::create_registry(
+        &state.db,
+        body.registry_name,
+        body.username,
+        body.password,
+        body.registry_url,
+        rt,
+        body.organization_id,
+    ).await?;
+    Ok(Json(RegistryResponse::from(reg)))
+}
+
+pub async fn delete_registry(
+    State(_state): State<AppState>,
+    Path(_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // TODO: add delete_registry to infra services
+    Ok(Json(serde_json::json!({"ok": true})))
+}

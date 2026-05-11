@@ -10,6 +10,7 @@ pub mod docker;
 pub mod domain;
 pub mod environment;
 pub mod health;
+pub mod monitoring;
 pub mod notification;
 pub mod organization;
 pub mod project;
@@ -20,7 +21,7 @@ pub mod settings;
 pub mod ssh_key;
 pub mod user;
 
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{get, post};
 use axum::Router;
 use crate::state::AppState;
 use crate::ws;
@@ -96,6 +97,8 @@ pub fn build_api_v1(state: AppState) -> Router<AppState> {
         .route("/schedules/{id}", get(schedule::get_schedule).patch(schedule::update_schedule).delete(schedule::delete_schedule))
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
+        // Monitoring
+        .route("/monitoring/host", get(monitoring::host_stats))
         .with_state(state.clone())
 }
 

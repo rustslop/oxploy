@@ -1,6 +1,6 @@
 //! Deployment management endpoints.
 
-use axum::{extract::{Path, Query, State}, Json};
+use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -24,7 +24,6 @@ pub struct DeploymentResponse {
 
 impl From<oxploy_infra::db::entities::deployment::Model> for DeploymentResponse {
     fn from(m: oxploy_infra::db::entities::deployment::Model) -> Self {
-        use oxploy_infra::db::entities::deployment::Column;
         Self {
             id: m.deployment_id,
             title: m.title,

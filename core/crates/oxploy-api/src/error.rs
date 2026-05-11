@@ -1,0 +1,121 @@
+//! API error types with RFC 9457 Problem JSON responses.
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Serialize;
+use std::collections::HashMap;
+
+/// Unified API error type.
+#[derive(Debug)]
+pub enum ApiError {
+    /// 400 Bad Request.
+    BadRequest(String),
+    /// 401 Unauthorized.
+    Unauthorized,
+    /// 403 Forbidden.
+    Forbidden(String),
+    /// 404 Not Found.
+    NotFound(String),
+    /// 409 Conflict.
+    Conflict(String),
+    /// 422 Validation Error.
+    Validation {
+        /// Field-level errors.
+        fields: HashMap<String, Vec<String>>,
+    },
+    /// 429 Rate Limited.
+    RateLimited,
+    /// 500 Internal Server Error.
+    Internal(String),
+    /// 502 Bad Gateway (upstream error).
+    Upstream(String),
+    /// 503 Service Unavailable.
+    Unavailable(String),
+}
+
+/// RFC 9457 Problem JSON.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProblemJson {
+    r#type: String,
+    title: String,
+    status: u16,
+    detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errors: Option<HashMap<String, Vec<String>>>,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, title, detail, code) = match &self {
+            ApiError::BadRequest(d) => {
+                (StatusCode::BAD_REQUEST, "Bad Request", d.as_str(), "BAD_REQUEST")
+            }
+            ApiError::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized",
+                "Missing or invalid authentication",
+                "UNAUTHORIZED",
+            ),
+            ApiError::Forbidden(d) => {
+                (StatusCode::FORBIDDEN, "Forbidden", d.as_str(), "FORBIDDEN")
+            }
+            ApiError::NotFound(d) => {
+                (StatusCode::NOT_FOUND, "Not Found", d.as_str(), "NOT_FOUND")
+            }
+            ApiError::Conflict(d) => {
+                (StatusCode::CONFLICT, "Conflict", d.as_str(), "CONFLICT")
+            }
+            ApiError::Validation { .. } => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Validation Error",
+                "Request validation failed",
+                "VALIDATION_ERROR",
+            ),
+            ApiError::RateLimited => {
+                (StatusCode::TOO_MANY_REQUESTS, "Rate Limited", "Too many requests", "RATE_LIMITED")
+            }
+            ApiError::Internal(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Error",
+                "An unexpected error occurred",
+                "INTERNAL_ERROR",
+            ),
+            ApiError::Upstream(d) => {
+                (StatusCode::BAD_GATEWAY, "Upstream Error", d.as_str(), "UPSTREAM_ERROR")
+            }
+            ApiError::Unavailable(d) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Service Unavailable",
+                d.as_str(),
+                "SERVICE_UNAVAILABLE",
+            ),
+        };
+
+        let problem = ProblemJson {
+            r#type: format!(
+                "https://docs.oxploy.dev/errors/{}",
+                code.to_lowercase().replace('_', "-")
+            ),
+            title: title.to_string(),
+            status: status.as_u16(),
+            detail: detail.to_string(),
+            instance: None,
+            errors: match &self {
+                ApiError::Validation { fields } => Some(fields.clone()),
+                _ => None,
+            },
+        };
+
+        (status, Json(problem)).into_response()
+    }
+}
+
+impl From<sea_orm::DbErr> for ApiError {
+    fn from(err: sea_orm::DbErr) -> Self {
+        ApiError::Internal(err.to_string())
+    }
+}

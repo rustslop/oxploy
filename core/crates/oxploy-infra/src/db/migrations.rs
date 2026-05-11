@@ -1,9 +1,6 @@
 //! Database migration stubs.
-//!
-//! Full migration SQL will be generated from the Dokploy schema reference.
-//! Each table gets its own migration file in the `migrations/` directory.
+//! Migrations are managed by sea-orm-cli and stored separately.
 
-/// Placeholder — returns the init SQL for creating the core tables.
-pub fn init_sql() -> &'static str {
-    "SELECT 1"
-}
+/// Placeholder migration module.
+/// Run `sea-orm-cli generate entity` to regenerate entities from a live database.
+pub struct Migrations;

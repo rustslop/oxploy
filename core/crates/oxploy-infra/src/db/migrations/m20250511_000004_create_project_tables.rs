@@ -115,6 +115,7 @@ enum Project {
 #[derive(DeriveIden)]
 enum Environment {
     Table,
+    #[allow(dead_code)]
     EnvironmentId,
     Name,
     Description,

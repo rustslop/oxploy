@@ -9,11 +9,12 @@
 //! Auth: session cookie or `Sec-WebSocket-Protocol: bearer.{api_key}`
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::IntoResponse;
-use futures::{StreamExt};
+use futures::StreamExt;
 use tokio::sync::RwLock;
 use tracing::instrument;
 
@@ -57,6 +58,7 @@ async fn stream_deployment_logs(
 
     // Stream the log file using tokio::fs
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
     let mut offset: u64 = 0;
 
     loop {
@@ -78,6 +80,11 @@ async fn stream_deployment_logs(
                     Err(_) => {
                         // Log file might not exist yet, keep trying
                     }
+                }
+            }
+            _ = ping_interval.tick() => {
+                if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                    break;
                 }
             }
             msg = socket.recv() => {

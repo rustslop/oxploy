@@ -30,16 +30,10 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Application::Description).text())
                     .col(ColumnDef::new(Application::Env).text())
                     .col(ColumnDef::new(Application::PreviewEnv).text())
-                    .col(
-                        ColumnDef::new(Application::WatchPaths)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Application::WatchPaths).json())
                     .col(ColumnDef::new(Application::PreviewBuildArgs).text())
                     .col(ColumnDef::new(Application::PreviewBuildSecrets).text())
-                    .col(
-                        ColumnDef::new(Application::PreviewLabels)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Application::PreviewLabels).json())
                     .col(ColumnDef::new(Application::PreviewWildcard).text())
                     .col(
                         ColumnDef::new(Application::PreviewPort)
@@ -93,10 +87,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Application::Enabled).boolean())
                     .col(ColumnDef::new(Application::Subtitle).text())
                     .col(ColumnDef::new(Application::Command).text())
-                    .col(
-                        ColumnDef::new(Application::Args)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Application::Args).json())
                     .col(ColumnDef::new(Application::Icon).text())
                     .col(ColumnDef::new(Application::RefreshToken).text())
                     .col(

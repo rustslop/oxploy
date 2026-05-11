@@ -243,9 +243,11 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
 /// Build the WebSocket router.
 pub fn build_ws_router(state: AppState) -> Router<AppState> {
     Router::new()
+        .route("/ws/terminal", get(ws::terminal_ws))
         .route("/ws/listen-deployment/{id}", get(ws::deployment_logs_ws))
         .route("/ws/docker-container-logs/{id}", get(ws::container_logs_ws))
         .route("/ws/docker-container-terminal/{id}", get(ws::container_terminal_ws))
         .route("/ws/listen-docker-stats-monitoring/{id}", get(ws::container_stats_ws))
+        .route("/ws/drawer-logs", get(ws::drawer_logs_ws))
         .with_state(state)
 }

@@ -31,7 +31,7 @@ thiserror = { workspace = true }
 ulid = { workspace = true }
 chrono = { workspace = true }
 futures-core = "0.3"
-futures-util = "0.3"
+futures-util = { workspace = true }
 ssh-key = "0.6"
 tar = "0.4"
 

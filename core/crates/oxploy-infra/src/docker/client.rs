@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use bollard::container::LogOutput;
+use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
 use bollard::models::{
     ContainerCreateBody, NetworkCreateRequest, ServiceSpec, VolumeCreateRequest,
 };
@@ -146,6 +147,75 @@ impl DockerClient {
     {
         let options = StatsOptions { stream: false, ..Default::default() };
         self.docker.stats(id, Some(options))
+    }
+
+    // ---------------------------------------------------------------------------
+    // Container exec (interactive terminal)
+    // ---------------------------------------------------------------------------
+
+    /// Create an exec instance inside a container for interactive terminal use.
+    ///
+    /// Returns the exec ID that can be used with [`start_exec_tty`].
+    #[instrument(skip(self))]
+    pub async fn create_exec(
+        &self,
+        container_id: &str,
+        cmd: &[&str],
+    ) -> Result<String, InfraError> {
+        let config = CreateExecOptions {
+            attach_stdin: Some(true),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(true),
+            cmd: Some(cmd.iter().map(|s| (*s).to_string()).collect()),
+            ..Default::default()
+        };
+        let response = self
+            .docker
+            .create_exec(container_id, config)
+            .await
+            .map_err(InfraError::Docker)?;
+        Ok(response.id)
+    }
+
+    /// Start an exec instance with TTY enabled, returning a bidirectional
+    /// handle for input/output.
+    ///
+    /// Returns `StartExecResults::Attached` containing:
+    /// - `output`: a stream of `LogOutput` frames (stdout/stderr)
+    /// - `input`: an `AsyncWrite` handle for sending stdin data
+    #[instrument(skip(self))]
+    pub async fn start_exec_tty(
+        &self,
+        exec_id: &str,
+    ) -> Result<StartExecResults, InfraError> {
+        let config = StartExecOptions {
+            tty: true,
+            detach: false,
+            output_capacity: None,
+        };
+        let result = self
+            .docker
+            .start_exec(exec_id, Some(config))
+            .await
+            .map_err(InfraError::Docker)?;
+        Ok(result)
+    }
+
+    /// Resize the TTY for a running exec instance.
+    #[instrument(skip(self))]
+    pub async fn resize_exec(
+        &self,
+        exec_id: &str,
+        width: u16,
+        height: u16,
+    ) -> Result<(), InfraError> {
+        use bollard::exec::ResizeExecOptions;
+        let options = ResizeExecOptions { height, width };
+        self.docker
+            .resize_exec(exec_id, options)
+            .await
+            .map_err(InfraError::Docker)
     }
 
     // ---------------------------------------------------------------------------

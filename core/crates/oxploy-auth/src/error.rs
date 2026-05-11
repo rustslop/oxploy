@@ -129,3 +129,69 @@ impl AuthError {
         Self::PermissionDenied { action: action.into(), resource_type: resource_type.into() }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_display_messages() {
+        assert_eq!(AuthError::InvalidCredentials.to_string(), "invalid credentials");
+        assert_eq!(AuthError::SessionExpired.to_string(), "session expired");
+        assert_eq!(AuthError::InvalidToken.to_string(), "invalid token");
+        assert_eq!(AuthError::Unauthenticated.to_string(), "authentication required");
+        assert_eq!(AuthError::AdminRequired.to_string(), "admin access required");
+        assert_eq!(AuthError::OwnerRequired.to_string(), "owner access required");
+        assert_eq!(AuthError::RateLimitExceeded.to_string(), "rate limit exceeded");
+        assert_eq!(AuthError::AccountLocked.to_string(), "account is locked");
+        assert_eq!(AuthError::AccountDisabled.to_string(), "account is disabled");
+    }
+
+    #[test]
+    fn permission_denied_helper() {
+        let err = AuthError::permission_denied("write", "application");
+        match &err {
+            AuthError::PermissionDenied { action, resource_type } => {
+                assert_eq!(action, "write");
+                assert_eq!(resource_type, "application");
+            }
+            other => panic!("expected PermissionDenied, got {other:?}"),
+        }
+        assert!(err.to_string().contains("write"));
+        assert!(err.to_string().contains("application"));
+    }
+
+    #[test]
+    fn password_hashing_error_message() {
+        let err = AuthError::PasswordHashing { reason: "out of memory".into() };
+        assert!(err.to_string().contains("out of memory"));
+    }
+
+    #[test]
+    fn encryption_error_message() {
+        let err = AuthError::Encryption { reason: "bad key length".into() };
+        assert!(err.to_string().contains("bad key length"));
+    }
+
+    #[test]
+    fn totp_error_messages() {
+        let secret_err = AuthError::TotpSecretGeneration { reason: "rng failed".into() };
+        assert!(secret_err.to_string().contains("rng failed"));
+
+        let qr_err = AuthError::QrCodeGeneration { reason: "too long".into() };
+        assert!(qr_err.to_string().contains("too long"));
+
+        assert_eq!(AuthError::InvalidTotpCode.to_string(), "invalid totp code");
+        assert_eq!(AuthError::TotpRequired.to_string(), "two-factor authentication required");
+    }
+
+    #[test]
+    fn api_key_error_messages() {
+        assert_eq!(AuthError::InvalidApiKeyToken.to_string(), "invalid api key token");
+        assert_eq!(AuthError::ApiKeyExpired.to_string(), "api key expired");
+
+        let key_err = AuthError::ApiKeyGeneration { reason: "rng failed".into() };
+        assert!(key_err.to_string().contains("rng failed"));
+    }
+}

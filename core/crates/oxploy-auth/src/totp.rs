@@ -31,9 +31,9 @@ pub fn generate_secret() -> Result<String, AuthError> {
     }
 }
 
-/// Generate a QR code PNG image for the TOTP secret.
+/// Generate a QR code SVG image for the TOTP secret.
 ///
-/// Returns the raw PNG bytes suitable for serving as an image response.
+/// Returns the raw SVG bytes suitable for serving as an image response.
 /// The QR code contains an `otpauth://` URI that authenticator apps can scan.
 ///
 /// # Arguments

@@ -4409,6 +4409,7 @@ dependencies = [
  "oxploy-api",
  "oxploy-infra",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
  "tempfile",

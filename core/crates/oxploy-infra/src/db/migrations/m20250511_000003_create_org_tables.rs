@@ -24,10 +24,10 @@ impl MigrationTrait for Migration {
                     .if_not_exists()
                     .col(text(Organization::Id).primary_key())
                     .col(text(Organization::Name).not_null())
-                    .col(text(Organization::Slug).unique_key())
-                    .col(text(Organization::Logo))
+                    .col(ColumnDef::new(Organization::Slug).text().unique_key())
+                    .col(ColumnDef::new(Organization::Logo).text())
                     .col(timestamp(Organization::CreatedAt).not_null())
-                    .col(text(Organization::Metadata))
+                    .col(ColumnDef::new(Organization::Metadata).text())
                     .col(text(Organization::OwnerId).not_null())
                     .foreign_key(
                         ForeignKey::create()
@@ -63,7 +63,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(timestamp(OrganizationRole::UpdatedAt))
+                    .col(ColumnDef::new(OrganizationRole::UpdatedAt).timestamp())
                     .to_owned(),
             )
             .await?;
@@ -112,7 +112,7 @@ impl MigrationTrait for Migration {
                     )
                     .col(text(Member::Role).not_null())
                     .col(timestamp(Member::CreatedAt).not_null())
-                    .col(text(Member::TeamId))
+                    .col(ColumnDef::new(Member::TeamId).text())
                     .col(
                         boolean(Member::IsDefault)
                             .not_null()
@@ -212,7 +212,7 @@ impl MigrationTrait for Migration {
                             .on_delete(ForeignKeyAction::Cascade),
                     )
                     .col(text(Invitation::Email).not_null())
-                    .col(text(Invitation::Role))
+                    .col(ColumnDef::new(Invitation::Role).text())
                     .col(text(Invitation::Status).not_null())
                     .col(timestamp(Invitation::ExpiresAt).not_null())
                     .col(text(Invitation::InviterId).not_null())
@@ -222,7 +222,7 @@ impl MigrationTrait for Migration {
                             .to(User::Table, User::Id)
                             .on_delete(ForeignKeyAction::Cascade),
                     )
-                    .col(text(Invitation::TeamId))
+                    .col(ColumnDef::new(Invitation::TeamId).text())
                     .col(
                         timestamp(Invitation::CreatedAt)
                             .not_null()

@@ -78,11 +78,29 @@ pub async fn create_application(
     State(state): State<AppState>,
     Json(body): Json<CreateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
+    // Find the default environment for the project.
+    let envs = oxploy_infra::db::services::core::find_environments_by_project(
+        &state.db,
+        &body.project_id,
+    )
+    .await?;
+    let environment_id = envs
+        .iter()
+        .find(|e| e.is_default)
+        .or_else(|| envs.first())
+        .map(|e| e.environment_id.clone())
+        .ok_or_else(|| {
+            ApiError::Internal(format!(
+                "no environment found for project {}",
+                body.project_id
+            ))
+        })?;
+
     let app = oxploy_infra::db::services::core::create_application(
         &state.db,
         body.name.clone(),
         body.name, // app_name
-        body.project_id,
+        environment_id,
     )
     .await?;
 

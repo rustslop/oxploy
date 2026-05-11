@@ -1,6 +1,40 @@
-//! Database migration stubs.
-//! Migrations are managed by sea-orm-cli and stored separately.
+//! Database migrations for Oxploy.
+//!
+//! All migrations are append-only (per project convention rule 10).
+//! Uses `sea_orm_migration` for schema management.
 
-/// Placeholder migration module.
-/// Run `sea-orm-cli generate entity` to regenerate entities from a live database.
-pub struct Migrations;
+pub use sea_orm_migration::prelude::*;
+
+mod m20250511_000001_create_enums;
+mod m20250511_000002_create_auth_tables;
+mod m20250511_000003_create_org_tables;
+mod m20250511_000004_create_project_tables;
+mod m20250511_000005_create_service_tables;
+mod m20250511_000006_create_database_service_tables;
+mod m20250511_000007_create_git_provider_tables;
+mod m20250511_000008_create_infra_tables;
+mod m20250511_000009_create_networking_tables;
+mod m20250511_000010_create_notification_tables;
+mod m20250511_000011_create_misc_tables;
+
+/// Ordered list of all migrations.
+pub struct Migrator;
+
+#[async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![
+            Box::new(m20250511_000001_create_enums::Migration),
+            Box::new(m20250511_000002_create_auth_tables::Migration),
+            Box::new(m20250511_000003_create_org_tables::Migration),
+            Box::new(m20250511_000004_create_project_tables::Migration),
+            Box::new(m20250511_000005_create_service_tables::Migration),
+            Box::new(m20250511_000006_create_database_service_tables::Migration),
+            Box::new(m20250511_000007_create_git_provider_tables::Migration),
+            Box::new(m20250511_000008_create_infra_tables::Migration),
+            Box::new(m20250511_000009_create_networking_tables::Migration),
+            Box::new(m20250511_000010_create_notification_tables::Migration),
+            Box::new(m20250511_000011_create_misc_tables::Migration),
+        ]
+    }
+}

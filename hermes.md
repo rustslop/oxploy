@@ -49,7 +49,7 @@ ZAI is an OpenAI-compatible provider. It uses standard Hermes tool infrastructur
 ## Subagent Delegation Rules
 
 ### Hard Limits
-- **Maximum 3 concurrent subagents** per delegate_task call (configured in `~/.hermes/config.yaml`)
+- **Maximum 2-3 (MAximum 3) concurrent subagents** per delegate_task call (configured in `~/.hermes/config.yaml`)
 - **Max spawn depth: 1** — subagents cannot spawn further subagents
 - **Orchestrator mode: enabled** but effectively acts as leaf (depth=1)
 - **Child timeout: 600 seconds** (10 minutes)
@@ -79,6 +79,18 @@ ZAI is an OpenAI-compatible provider. It uses standard Hermes tool infrastructur
 For tasks exceeding 3 parallel workstreams, split into batches:
 - Batch 1: First 3 independent subtasks
 - Batch 2: Next set (can use results from batch 1)
+
+### Model Fallback on Subagent Failure
+Delegation defaults to **GLM-5-Turbo** (cheaper, faster). When it fails, escalate to the main **glm-5.1** model — but only for the failing task, and only after two attempts.
+
+**Rules:**
+1. **First failure with GLM-5-Turbo:** retry the same subagent task with GLM-5-Turbo (transient errors, bad tool output, etc. are often one-off).
+2. **Second failure with GLM-5-Turbo on the same task:** retry that task with **glm-5.1** (the main model). Do not keep hammering Turbo.
+3. **Once the failing task completes (on glm-5.1 or otherwise):** reset to **GLM-5-Turbo** as the default for the *next* subagent task. Do not stay pinned to glm-5.1 globally — each new task starts fresh on Turbo.
+4. Track failure counts **per-task**, not globally. A new delegate_task call starts with a clean slate on GLM-5-Turbo.
+5. If glm-5.1 also fails twice on the same task, stop delegating and handle the work in the main agent loop (or surface the blocker to the user).
+
+**Why:** GLM-5-Turbo is the cost/latency-optimized path; glm-5.1 is the capability fallback. Switching only on repeated failure keeps us on the cheap path by default while preventing infinite retry loops on tasks Turbo can't handle.
 
 ---
 

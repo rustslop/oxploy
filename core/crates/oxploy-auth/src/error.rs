@@ -113,6 +113,13 @@ pub enum AuthError {
     /// An internal authentication error occurred.
     #[error("internal auth error: {0}")]
     Internal(String),
+
+    /// An encryption/decryption error occurred.
+    #[error("encryption error: {reason}")]
+    Encryption {
+        /// Why the operation failed.
+        reason: String,
+    },
 }
 
 impl AuthError {

@@ -101,7 +101,7 @@ impl Session {
     }
 
     /// Revoke the session.
-    pub fn revoke(&mut self) {
+    pub const fn revoke(&mut self) {
         self.is_revoked = true;
     }
 }
@@ -200,6 +200,7 @@ pub trait SessionStore {
 /// - [`AuthError::SessionNotFound`] if no session matches the token.
 /// - [`AuthError::SessionExpired`] if the session exists but has expired.
 /// - [`AuthError::InvalidToken`] if the session has been revoked.
+#[allow(clippy::future_not_send)]
 pub async fn validate_session(
     store: &impl SessionStore,
     token: &str,
@@ -239,35 +240,45 @@ impl InMemorySessionStore {
 
 impl SessionStore for InMemorySessionStore {
     async fn create(&self, session: &Session) -> Result<(), AuthError> {
-        let mut sessions =
-            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
-        sessions.insert(session.token.clone(), session.clone());
+        self.sessions
+            .lock()
+            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
+            .insert(session.token.clone(), session.clone());
         Ok(())
     }
 
     async fn get_by_token(&self, token: &str) -> Result<Session, AuthError> {
-        let sessions =
-            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
-        sessions.get(token).cloned().ok_or(AuthError::SessionNotFound)
+        self.sessions
+            .lock()
+            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
+            .get(token)
+            .cloned()
+            .ok_or(AuthError::SessionNotFound)
     }
 
     async fn get_by_id(&self, id: &SessionId) -> Result<Session, AuthError> {
-        let sessions =
-            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
-        sessions.values().find(|s| s.id == *id).cloned().ok_or(AuthError::SessionNotFound)
+        self.sessions
+            .lock()
+            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
+            .values()
+            .find(|s| s.id == *id)
+            .cloned()
+            .ok_or(AuthError::SessionNotFound)
     }
 
     async fn delete(&self, token: &str) -> Result<(), AuthError> {
-        let mut sessions =
-            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
-        sessions.remove(token);
+        self.sessions
+            .lock()
+            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
+            .remove(token);
         Ok(())
     }
 
     async fn delete_for_user(&self, user_id: &UserId) -> Result<(), AuthError> {
-        let mut sessions =
-            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
-        sessions.retain(|_, s| s.user_id != *user_id);
+        self.sessions
+            .lock()
+            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
+            .retain(|_, s| s.user_id != *user_id);
         Ok(())
     }
 

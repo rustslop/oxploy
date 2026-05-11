@@ -4,6 +4,8 @@
 //! secure password storage. All errors are handled gracefully without
 //! panicking.
 
+#![allow(clippy::redundant_closure)]
+
 use argon2::{
     Argon2,
     password_hash::{
@@ -73,6 +75,7 @@ pub fn verify_password(password: &str, hash: &str) -> Result<bool, AuthError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

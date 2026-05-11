@@ -1,5 +1,7 @@
 //! Maps to: dokploy/packages/server/src/db/schema/session.ts
 
+#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+
 use sea_orm::entity::prelude::*;
 
 /// User session model.

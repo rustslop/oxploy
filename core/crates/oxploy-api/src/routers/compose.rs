@@ -1,4 +1,6 @@
 //! Compose management endpoints.
+
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements, clippy::double_ended_iterator_last)]
 use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};

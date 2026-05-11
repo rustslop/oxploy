@@ -3,6 +3,8 @@
 //! Creates the required directory layout for Traefik's file provider and
 //! writes the default dynamic and static configuration files.
 
+#![allow(clippy::missing_errors_doc, clippy::doc_markdown, clippy::cognitive_complexity, clippy::missing_const_for_fn, clippy::if_not_else, clippy::default_trait_access)]
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -326,7 +328,9 @@ pub async fn setup_traefik(base_path: &Path) -> Result<(), TraefikError> {
 
     // 2. Write main traefik.yml if it does not exist.
     let main_config_path = base_path.join("traefik.yml");
-    if !config_exists(&main_config_path) {
+    if config_exists(&main_config_path) {
+        info!("main config already exists: {}", main_config_path.display());
+    } else {
         // Guard against a directory occupying the config path.
         if main_config_path.is_dir() {
             warn!("removing directory at {} (expected file)", main_config_path.display());
@@ -336,34 +340,22 @@ pub async fn setup_traefik(base_path: &Path) -> Result<(), TraefikError> {
         let yaml = serde_yaml::to_string(&main_config)?;
         write_raw_config(&main_config_path, yaml.as_bytes())?;
         info!("wrote main config: {}", main_config_path.display());
-    } else {
-        info!("main config already exists: {}", main_config_path.display());
     }
 
     // 3. Write default middlewares if they don't exist.
     let dynamic_dir = base_path.join("dynamic");
     let middlewares_path = dynamic_dir.join("middlewares.yml");
-    if !config_exists(&middlewares_path) {
+    if config_exists(&middlewares_path) {
+        info!("middlewares already exist: {}", middlewares_path.display());
+    } else {
         let yaml = default_middlewares_yaml();
         write_raw_config(&middlewares_path, yaml.as_bytes())?;
         info!("wrote default middlewares: {}", middlewares_path.display());
-    } else {
-        info!("middlewares already exist: {}", middlewares_path.display());
     }
 
     // 4. Ensure acme.json exists with restrictive permissions.
     let acme_path = dynamic_dir.join("acme.json");
-    if !config_exists(&acme_path) {
-        tokio::fs::write(&acme_path, "{}").await?;
-        // chmod 600: owner read/write only.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let perms = std::fs::Permissions::from_mode(0o600);
-            tokio::fs::set_permissions(&acme_path, perms).await?;
-        }
-        info!("created acme.json: {}", acme_path.display());
-    } else {
+    if config_exists(&acme_path) {
         info!("acme.json already exists: {}", acme_path.display());
         // Ensure permissions are correct even if file already existed.
         #[cfg(unix)]
@@ -374,6 +366,16 @@ pub async fn setup_traefik(base_path: &Path) -> Result<(), TraefikError> {
                 warn!("could not set permissions on acme.json: {e}");
             }
         }
+    } else {
+        tokio::fs::write(&acme_path, "{}").await?;
+        // chmod 600: owner read/write only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o600);
+            tokio::fs::set_permissions(&acme_path, perms).await?;
+        }
+        info!("created acme.json: {}", acme_path.display());
     }
 
     info!("Traefik setup complete");
@@ -431,6 +433,7 @@ pub fn setup_traefik_sync(base_path: &Path) -> Result<(), TraefikError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

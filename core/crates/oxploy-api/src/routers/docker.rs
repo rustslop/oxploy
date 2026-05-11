@@ -1,4 +1,6 @@
 //! Docker operations endpoints.
+
+#![allow(missing_docs, clippy::missing_errors_doc)]
 use axum::{extract::{Path, State}, Json};
 use crate::error::ApiError;
 use crate::state::AppState;

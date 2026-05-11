@@ -9,6 +9,8 @@
 //! 3. Upload the dump to S3 via [`S3Service`]
 //! 4. Rotate old backups (keep latest N based on `keep_latest_count`)
 
+#![allow(clippy::cast_sign_loss)]
+
 use chrono::Utc;
 use sea_orm::DatabaseConnection;
 use tracing::{info, instrument, warn};

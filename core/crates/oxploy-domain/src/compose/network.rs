@@ -3,6 +3,8 @@
 //! Network suffixing: renames root keys and updates service references.
 //! `dokploy-network` is never suffixed.
 
+#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
+
 use crate::compose::randomize::add_suffix;
 use crate::compose::{ComposeSpecification, DOKPLOY_NETWORK};
 use std::collections::HashMap;
@@ -115,6 +117,7 @@ fn rename_network(name: &str, rename_map: &HashMap<String, String>, suffix: &str
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;

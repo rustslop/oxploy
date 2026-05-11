@@ -6,6 +6,8 @@
 //! Each `BuildType` variant maps to a concrete build function. The dispatch is
 //! done via a `match` on the closed enum -- no `Box<dyn>` trait objects.
 
+#![allow(clippy::option_if_let_else)]
+
 use std::collections::HashMap;
 
 use futures::StreamExt;

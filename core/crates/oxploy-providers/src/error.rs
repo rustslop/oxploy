@@ -1,5 +1,7 @@
 //! Error types for the providers layer.
 
+#![allow(clippy::redundant_closure)]
+
 /// Errors that can occur when interacting with external providers.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

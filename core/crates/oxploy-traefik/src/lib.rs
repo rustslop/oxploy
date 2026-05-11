@@ -12,6 +12,8 @@
 //! - [`setup`] - Traefik directory initialization and default configs
 //! - [`labels`] - Docker / Compose label generation from domain types
 
+#![allow(clippy::doc_markdown)]
+
 #![warn(missing_docs)]
 
 pub mod error;

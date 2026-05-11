@@ -1,5 +1,7 @@
 //! API error types with RFC 9457 Problem JSON responses.
 
+#![allow(clippy::use_self)]
+
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;

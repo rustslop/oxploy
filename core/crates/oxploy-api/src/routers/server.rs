@@ -1,5 +1,7 @@
 //! Server management endpoints.
 
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::option_map_or_none, clippy::unnecessary_lazy_evaluations)]
+
 use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};

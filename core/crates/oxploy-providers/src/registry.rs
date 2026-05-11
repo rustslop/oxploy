@@ -1,5 +1,7 @@
 //! Docker registry client.
 
+#![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::cast_possible_truncation)]
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ProviderError, reqwest_to_provider_error};

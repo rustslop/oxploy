@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Integration tests for API routers.
 //!
 //! Tests the full HTTP stack: router construction, request handling,
@@ -17,7 +18,7 @@ async fn body_text(body: Body) -> String {
 
 /// Build a `Router<()>` suitable for `tower::ServiceExt::oneshot`.
 fn into_service(state: AppState) -> axum::Router {
-    routers::build_api_v1(state.clone()).with_state(state)
+    routers::build_api_v1(&state).with_state(state)
 }
 
 /// Helper: send a GET request and return (status, body text).

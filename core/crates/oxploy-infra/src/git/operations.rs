@@ -1,5 +1,7 @@
 //! Git operations backed by git2 0.20.
 
+#![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::doc_markdown, clippy::result_large_err, clippy::unnecessary_wraps, clippy::uninlined_format_args, clippy::iter_on_single_items)]
+
 use std::path::Path;
 
 use git2::{BranchType, Cred, FetchOptions, PushOptions, RemoteCallbacks, Repository, Signature};

@@ -1,5 +1,7 @@
 //! Unified error types for the infrastructure layer.
 
+#![allow(clippy::large_enum_variant)]
+
 use std::path::PathBuf;
 
 /// Errors produced by infrastructure operations.

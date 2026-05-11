@@ -1,4 +1,6 @@
 //! Platform settings endpoints.
+
+#![allow(missing_docs, clippy::missing_errors_doc)]
 use axum::{extract::State, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};

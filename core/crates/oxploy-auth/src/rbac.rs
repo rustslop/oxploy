@@ -3,6 +3,8 @@
 //! Provides the [`AuthContext`] struct that carries user identity and permissions
 //! through request handling, along with functions for enforcing permission checks.
 
+#![allow(clippy::redundant_clone)]
+
 use oxploy_domain::id::{OrganizationId, UserId};
 use oxploy_domain::permissions::{Action, PermissionSet, ResourceType};
 
@@ -236,6 +238,7 @@ pub fn require_all_permissions(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use std::str::FromStr;
 

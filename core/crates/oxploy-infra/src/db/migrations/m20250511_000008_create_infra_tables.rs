@@ -3,6 +3,8 @@
 //! Creates infrastructure tables for registries, SSH keys, backup destinations,
 //! database/compose backups, volume backups, and service mounts.
 
+#![allow(clippy::doc_markdown, clippy::too_many_lines, clippy::wildcard_imports)]
+
 use sea_orm_migration::prelude::*;
 
 #[derive(DeriveMigrationName)]

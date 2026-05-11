@@ -1,5 +1,7 @@
 //! Discord webhook notification sender.
 
+#![allow(clippy::unnecessary_literal_bound, clippy::format_push_string)]
+
 use crate::channels::NotificationSender;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;

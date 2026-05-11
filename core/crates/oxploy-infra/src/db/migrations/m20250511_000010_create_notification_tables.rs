@@ -4,6 +4,8 @@
 //! Creates all notification provider tables and the unified notification
 //! configuration table.
 
+#![allow(clippy::doc_markdown, clippy::too_many_lines, clippy::wildcard_imports)]
+
 use sea_orm_migration::prelude::*;
 
 #[derive(DeriveMigrationName)]

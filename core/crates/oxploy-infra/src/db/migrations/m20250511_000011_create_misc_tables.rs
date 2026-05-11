@@ -4,6 +4,8 @@
 //! Creates miscellaneous tables for cron schedules, file patches, rollback
 //! snapshots, audit logging, AI configuration, tagging, and global settings.
 
+#![allow(clippy::doc_markdown, clippy::too_many_lines, clippy::wildcard_imports)]
+
 use sea_orm_migration::prelude::*;
 
 #[derive(DeriveMigrationName)]

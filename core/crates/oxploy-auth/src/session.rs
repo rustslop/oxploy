@@ -4,6 +4,8 @@
 //! Sessions are identified by a cryptographically random token and have
 //! configurable expiration times.
 
+#![allow(clippy::redundant_clone)]
+
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
@@ -298,6 +300,7 @@ impl SessionStore for InMemorySessionStore {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

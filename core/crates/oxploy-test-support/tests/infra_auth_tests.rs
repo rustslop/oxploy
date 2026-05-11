@@ -3,6 +3,14 @@
 //! Uses the shared `create_test_db_auth()` helper from `oxploy_test_support`
 //! so that table-creation DDL is not duplicated across test files.
 
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::items_after_statements,
+    unused_variables,
+)]
+
 use chrono::{TimeDelta, Utc};
 use oxploy_infra::db::services::auth::*;
 use sea_orm::Set;

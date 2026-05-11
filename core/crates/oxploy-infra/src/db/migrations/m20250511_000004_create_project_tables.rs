@@ -3,6 +3,8 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Project.ts (project table),
 //!          dokploy/packages/server/src/db/schema/Environment.ts (environment table).
 
+#![allow(clippy::doc_markdown, clippy::too_many_lines, clippy::wildcard_imports)]
+
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::*;
 

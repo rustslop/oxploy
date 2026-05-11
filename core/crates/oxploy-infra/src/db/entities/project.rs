@@ -1,24 +1,24 @@
-//! Project entity.
+//! Maps to: dokploy/packages/server/src/db/schema/Project.ts
 
 use sea_orm::entity::prelude::*;
 
 /// Project grouping model.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "projects")]
+#[sea_orm(table_name = "project")]
 pub struct Model {
-    /// Unique project ID (ULID).
-    #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
+    /// Unique project ID (nanoid).
+    #[sea_orm(primary_key, auto_increment = false, column_name = "projectId")]
+    pub project_id: String,
     /// Project name.
     pub name: String,
     /// Project description.
     pub description: Option<String>,
+    /// Creation timestamp (stored as text in Dokploy).
+    pub created_at: String,
     /// Organization this project belongs to.
     pub organization_id: String,
-    /// Creation timestamp.
-    pub created_at: DateTime,
-    /// Last update timestamp.
-    pub updated_at: DateTime,
+    /// Environment variables (JSON string).
+    pub env: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -29,6 +29,12 @@ pub enum Relation {
         to = "super::organization::Column::Id"
     )]
     Organization,
+}
+
+impl Related<super::organization::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Organization.def()
+    }
 }
 
 impl ActiveModelBehavior for ActiveModel {}

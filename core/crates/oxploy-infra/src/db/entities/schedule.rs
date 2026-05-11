@@ -1,35 +1,63 @@
-//! Schedule entity.
+//! Maps to: dokploy/packages/server/src/db/schema/Schedule.ts
 
 use sea_orm::entity::prelude::*;
 
+use super::enums::{ScheduleType, ShellType};
+
 /// Cron schedule for automated tasks.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "schedules")]
+#[sea_orm(table_name = "schedule")]
 pub struct Model {
-    /// Unique schedule ID (ULID).
-    #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
-    /// Schedule name.
+    #[sea_orm(primary_key, auto_increment = false, column_name = "scheduleId")]
+    pub schedule_id: String,
     pub name: String,
-    /// Cron expression.
+    pub description: Option<String>,
     pub cron_expression: String,
-    /// Command to execute.
-    pub command: Option<String>,
-    /// Shell type (bash or sh).
-    pub shell_type: String,
-    /// Target service type.
-    pub schedule_type: String,
-    /// Target service ID.
-    pub service_id: String,
-    /// Whether schedule is enabled.
+    pub app_name: String,
+    pub service_name: Option<String>,
+    pub shell_type: ShellType,
+    pub schedule_type: ScheduleType,
+    pub command: String,
+    pub script: Option<String>,
+    #[sea_orm(column_name = "applicationId")]
+    pub application_id: Option<String>,
+    #[sea_orm(column_name = "composeId")]
+    pub compose_id: Option<String>,
+    #[sea_orm(column_name = "serverId")]
+    pub server_id: Option<String>,
+    #[sea_orm(column_name = "userId")]
+    pub user_id: Option<String>,
     pub enabled: bool,
-    /// Creation timestamp.
-    pub created_at: DateTime,
-    /// Last update timestamp.
-    pub updated_at: DateTime,
+    pub timezone: Option<String>,
+    pub created_at: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+pub enum Relation {
+    #[sea_orm(
+        belongs_to = "super::application::Entity",
+        from = "Column::ApplicationId",
+        to = "super::application::Column::ApplicationId"
+    )]
+    Application,
+    #[sea_orm(
+        belongs_to = "super::compose::Entity",
+        from = "Column::ComposeId",
+        to = "super::compose::Column::ComposeId"
+    )]
+    Compose,
+    #[sea_orm(
+        belongs_to = "super::server::Entity",
+        from = "Column::ServerId",
+        to = "super::server::Column::ServerId"
+    )]
+    Server,
+    #[sea_orm(
+        belongs_to = "super::user::Entity",
+        from = "Column::UserId",
+        to = "super::user::Column::Id"
+    )]
+    User,
+}
 
 impl ActiveModelBehavior for ActiveModel {}

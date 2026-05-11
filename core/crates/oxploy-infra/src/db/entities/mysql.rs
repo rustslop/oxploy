@@ -1,0 +1,67 @@
+//! Maps to: dokploy/packages/server/src/db/schema/Mysql.ts
+
+use sea_orm::entity::prelude::*;
+
+use super::enums::ApplicationStatus;
+
+/// Managed MySQL service.
+#[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+#[sea_orm(table_name = "mysql")]
+pub struct Model {
+    #[sea_orm(primary_key, auto_increment = false, column_name = "mysqlId")]
+    pub mysql_id: String,
+    pub name: String,
+    #[sea_orm(unique)]
+    pub app_name: String,
+    pub database_name: String,
+    pub database_user: String,
+    pub database_password: String,
+    #[sea_orm(column_name = "rootPassword")]
+    pub database_root_password: String,
+    pub description: Option<String>,
+    pub docker_image: String,
+    pub command: Option<String>,
+    pub args: Option<Json>,
+    pub env: Option<String>,
+    pub memory_reservation: Option<String>,
+    pub external_port: Option<i32>,
+    pub memory_limit: Option<String>,
+    pub cpu_reservation: Option<String>,
+    pub cpu_limit: Option<String>,
+    pub application_status: ApplicationStatus,
+    pub health_check_swarm: Option<Json>,
+    pub restart_policy_swarm: Option<Json>,
+    pub placement_swarm: Option<Json>,
+    pub update_config_swarm: Option<Json>,
+    pub rollback_config_swarm: Option<Json>,
+    pub mode_swarm: Option<Json>,
+    pub labels_swarm: Option<Json>,
+    pub network_swarm: Option<Json>,
+    pub stop_grace_period_swarm: Option<i64>,
+    pub endpoint_spec_swarm: Option<Json>,
+    pub ulimits_swarm: Option<Json>,
+    pub replicas: i32,
+    pub created_at: String,
+    #[sea_orm(column_name = "environmentId")]
+    pub environment_id: String,
+    #[sea_orm(column_name = "serverId")]
+    pub server_id: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {
+    #[sea_orm(
+        belongs_to = "super::environment::Entity",
+        from = "Column::EnvironmentId",
+        to = "super::environment::Column::EnvironmentId"
+    )]
+    Environment,
+    #[sea_orm(
+        belongs_to = "super::server::Entity",
+        from = "Column::ServerId",
+        to = "super::server::Column::ServerId"
+    )]
+    Server,
+}
+
+impl ActiveModelBehavior for ActiveModel {}

@@ -1,50 +1,71 @@
-//! Server entity.
+//! Maps to: dokploy/packages/server/src/db/schema/Server.ts
 
 use sea_orm::entity::prelude::*;
+use super::enums::{ServerStatus, ServerTypeEnum};
 
 /// Remote server model.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "servers")]
+#[sea_orm(table_name = "server")]
 pub struct Model {
-    /// Unique server ID (ULID).
-    #[sea_orm(primary_key, auto_increment = false)]
-    pub id: String,
+    /// Unique server ID.
+    #[sea_orm(primary_key, auto_increment = false, column_name = "serverId")]
+    pub server_id: String,
     /// Human-readable server name.
     pub name: String,
+    /// Server description.
+    pub description: Option<String>,
     /// Server IP address or hostname.
     pub ip_address: String,
     /// SSH port.
     pub port: i32,
     /// SSH username.
     pub username: String,
-    /// Associated SSH key ID.
-    pub ssh_key_id: Option<String>,
-    /// Server status.
-    pub status: String,
-    /// Server role (deploy or build).
-    pub server_type: String,
+    /// Application name on the server.
+    pub app_name: String,
+    /// Whether automatic Docker cleanup is enabled.
+    pub enable_docker_cleanup: bool,
+    /// Creation timestamp (stored as text in Dokploy).
+    pub created_at: String,
     /// Organization this server belongs to.
     pub organization_id: String,
-    /// Creation timestamp.
-    pub created_at: DateTime,
-    /// Last update timestamp.
-    pub updated_at: DateTime,
+    /// Server status (active/inactive).
+    pub server_status: ServerStatus,
+    /// Server type (deploy/build).
+    pub server_type: ServerTypeEnum,
+    /// SSH command.
+    pub command: String,
+    /// Associated SSH key ID.
+    pub ssh_key_id: Option<String>,
+    /// Metrics configuration (JSON object).
+    pub metrics_config: Json,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
-    #[sea_orm(
-        belongs_to = "super::ssh_key::Entity",
-        from = "Column::SshKeyId",
-        to = "super::ssh_key::Column::Id"
-    )]
-    SshKey,
     #[sea_orm(
         belongs_to = "super::organization::Entity",
         from = "Column::OrganizationId",
         to = "super::organization::Column::Id"
     )]
     Organization,
+    #[sea_orm(
+        belongs_to = "super::ssh_key::Entity",
+        from = "Column::SshKeyId",
+        to = "super::ssh_key::Column::SshKeyId"
+    )]
+    SshKey,
+}
+
+impl Related<super::organization::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Organization.def()
+    }
+}
+
+impl Related<super::ssh_key::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::SshKey.def()
+    }
 }
 
 impl ActiveModelBehavior for ActiveModel {}

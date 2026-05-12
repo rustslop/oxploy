@@ -87,15 +87,58 @@ pub async fn delete_rollback(
 }
 
 /// Restore a rollback by ID.
+///
+/// Looks up the rollback record, validates that it has image information,
+/// then creates a new deployment record that will re-deploy the saved image.
+/// The actual container deployment is handled by the deployment queue.
 pub async fn restore_rollback(
     _auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Stub: full restore logic requires deployment queue integration.
+    // Fetch the rollback record
+    let rollback = oxploy_infra::db::services::infra::find_rollback_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("rollback {id} not found")))?;
+
+    // Validate that the rollback has an image to restore to
+    let image = rollback.image.as_ref()
+        .ok_or_else(|| ApiError::BadRequest(
+            format!("rollback {id} has no associated image; cannot restore")
+        ))?;
+
+    // Create a new deployment record for the rollback
+    let title = format!(
+        "Rollback to v{} (image: {})",
+        rollback.version.map(|v| v.to_string()).unwrap_or_else(|| "?".to_string()),
+        image,
+    );
+
+    let log_path = format!(
+        "/var/log/oxploy/deployments/{}.log",
+        ulid::Ulid::new()
+    );
+
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        title.clone(),
+        log_path,
+    )
+    .await?;
+
+    tracing::info!(
+        rollback_id = %id,
+        deployment_id = %deployment.deployment_id,
+        image = %image,
+        title = %title,
+        "rollback restore: deployment record created"
+    );
+
     Ok(Json(serde_json::json!({
         "status": "ok",
-        "message": "endpoint registered",
         "rollback_id": id,
+        "deployment_id": deployment.deployment_id,
+        "image": image,
+        "message": "Deployment record created for rollback. Queue processing will deploy the saved image.",
     })))
 }

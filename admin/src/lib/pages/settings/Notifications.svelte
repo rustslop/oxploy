@@ -1,14 +1,11 @@
 <script lang="ts">
-	import { createQuery } from "@tanstack/svelte-query";
+	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Plus, Bell, MessageSquare, Send, Megaphone } from "lucide-svelte";
 	import { notificationsApi, type Notification } from "$lib/api/client";
 
-	const notifications = createQuery(() => ({
-		queryKey: ["notifications"],
-		queryFn: () => notificationsApi.list(),
-	}));
+	const notifications = useQuery(() => notificationsApi.list());
 
 	const typeIcon: Record<string, typeof Bell> = {
 		slack: MessageSquare,
@@ -52,7 +49,7 @@
 				</div>
 			{:else}
 				<div class="flex flex-col gap-3">
-					{#each notifications.data as notif (notif.notificationId)}
+					{#each notifications.data as notif (notif.id)}
 						<div class="rounded-xl border bg-transparent hover:bg-border/50 transition-colors p-5 flex items-center justify-between">
 							<div class="flex items-center gap-4">
 								<div class="size-10 rounded-lg bg-muted flex items-center justify-center">

@@ -17,7 +17,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /build/target/release/oxploy /usr/local/bin/oxploy
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY --from=builder /build/entrypoint.sh /usr/local/bin/entrypoint.sh
+
+# Create admin SPA directory (will be populated via volume mount or CI)
+RUN mkdir -p /usr/local/share/oxploy/admin
 
 EXPOSE 3000
 

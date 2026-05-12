@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { createQuery } from "@tanstack/svelte-query";
+	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Rocket, Filter, Clock, AlertCircle, CheckCircle2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -43,10 +43,7 @@
 		error: AlertCircle,
 	};
 
-	const deployments = createQuery(() => ({
-		queryKey: ["deployments"],
-		queryFn: () => deploymentsApi.list(),
-	}));
+	const deployments = useQuery(() => deploymentsApi.list());
 
 	let filteredDeployments = $derived.by(() => {
 		const data = deployments.data;
@@ -173,7 +170,7 @@
 					</div>
 
 					<!-- Table rows -->
-					{#each filteredDeployments as deployment (deployment.deploymentId)}
+					{#each filteredDeployments as deployment (deployment.id)}
 						{@const status = deployment.status ?? "idle"}
 						{@const StatusIcon = statusIcon[status]}
 						<div class="grid grid-cols-[auto_1fr_1fr_120px_140px_100px] gap-4 px-5 py-3.5 items-center border-b last:border-b-0 hover:bg-muted/40 transition-colors">
@@ -193,7 +190,7 @@
 
 							<!-- Application (compose or app id) -->
 							<span class="text-sm text-muted-foreground truncate hidden sm:block">
-								{deployment.applicationId ?? deployment.composeId ?? "-"}
+								{deployment.application_id ?? deployment.compose_id ?? "-"}
 							</span>
 
 							<!-- Status badge -->

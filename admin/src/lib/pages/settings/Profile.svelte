@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { createQuery, createMutation as useMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { createMutation as useMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -15,15 +16,12 @@
 	let confirmPassword = $state("");
 	const queryClient = useQueryClient();
 
-	const user = createQuery(() => ({
-		queryKey: ["user", "me"],
-		queryFn: () => usersApi.me(),
-	}));
+	const user = useQuery(() => usersApi.me());
 
 	$effect(() => {
 		if (user.data) {
-			firstName = user.data.firstName ?? "";
-			lastName = user.data.lastName ?? "";
+			firstName = user.data.first_name ?? "";
+			lastName = user.data.last_name ?? "";
 			email = user.data.email ?? "";
 		}
 	});

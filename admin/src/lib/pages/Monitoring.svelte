@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { createQuery } from "@tanstack/svelte-query";
+	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Cpu, MemoryStick, HardDrive, Clock, Box, AlertCircle } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -8,17 +8,9 @@
 
 	const REFRESH_INTERVAL = 10_000;
 
-	const stats = createQuery(() => ({
-		queryKey: ["monitoring", "host"],
-		queryFn: () => monitoringApi.hostStats(),
-		refetchInterval: REFRESH_INTERVAL,
-	}));
+	const stats = useQuery(() => monitoringApi.hostStats(), REFRESH_INTERVAL);
 
-	const containers = createQuery(() => ({
-		queryKey: ["monitoring", "containers"],
-		queryFn: () => monitoringApi.containerStats(),
-		refetchInterval: REFRESH_INTERVAL,
-	}));
+	const containers = useQuery(() => monitoringApi.containerStats(), REFRESH_INTERVAL);
 
 	function formatUptime(seconds: number): string {
 		const days = Math.floor(seconds / 86400);
@@ -174,7 +166,7 @@
 								</tr>
 							</thead>
 							<tbody class="divide-y">
-								{#each containers.data as c (c.containerId)}
+								{#each containers.data as c (c.Id)}
 									<tr class="hover:bg-muted/40 transition-colors">
 										<td class="px-5 py-3 font-medium">{c.name}</td>
 										<td class="px-5 py-3 text-right tabular-nums">{c.cpuPercent.toFixed(2)}%</td>

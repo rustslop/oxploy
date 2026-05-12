@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { createQuery } from "@tanstack/svelte-query";
+	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -8,15 +8,12 @@
 
 	let search = $state("");
 
-	const users = createQuery(() => ({
-		queryKey: ["users"],
-		queryFn: () => usersApi.list(),
-	}));
+	const users = useQuery(() => usersApi.list());
 
 	let filtered = $derived(
 		(users.data ?? []).filter((u: User) =>
 			u.email.toLowerCase().includes(search.toLowerCase()) ||
-			(u.firstName + " " + u.lastName).toLowerCase().includes(search.toLowerCase()),
+			(u.first_name + " " + u.last_name).toLowerCase().includes(search.toLowerCase()),
 		),
 	);
 
@@ -73,10 +70,10 @@
 									<td class="px-5 py-3">
 										<div class="flex items-center gap-3">
 											<div class="size-8 rounded-full bg-muted flex items-center justify-center text-xs font-medium">
-												{(user.firstName?.[0] ?? "").toUpperCase()}{(user.lastName?.[0] ?? "").toUpperCase()}
+												{(user.first_name?.[0] ?? "").toUpperCase()}{(user.last_name?.[0] ?? "").toUpperCase()}
 											</div>
 											<div class="flex flex-col min-w-0">
-												<span class="font-medium truncate">{user.firstName} {user.lastName}</span>
+												<span class="font-medium truncate">{user.first_name} {user.last_name}</span>
 												<span class="text-xs text-muted-foreground">{user.email}</span>
 											</div>
 										</div>
@@ -98,7 +95,7 @@
 											<span class="text-xs text-muted-foreground">Disabled</span>
 										{/if}
 									</td>
-									<td class="px-5 py-3 text-muted-foreground">{formatDate(user.createdAt)}</td>
+									<td class="px-5 py-3 text-muted-foreground">{formatDate(user.created_at)}</td>
 								</tr>
 							{/each}
 						</tbody>

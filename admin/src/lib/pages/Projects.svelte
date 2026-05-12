@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { push } from "svelte-spa-router";
-	import { createQuery, createMutation as useMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { createMutation as useMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Plus, Search, MoreVertical, Pencil, Trash2, BookOpen } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -33,10 +34,7 @@
 	let deletingProject: Project | null = $state(null);
 	const queryClient = useQueryClient();
 
-	const projects = createQuery(() => ({
-		queryKey: ["projects"],
-		queryFn: () => projectsApi.list(),
-	}));
+	const projects = useQuery(() => projectsApi.list());
 
 	const createMut = useMutation(() => ({
 		mutationFn: (body: { name: string; description?: string }) =>
@@ -98,7 +96,7 @@
 	function handleEdit() {
 		if (!editingProject || !newName.trim()) return;
 		updateMut.mutate({
-			id: editingProject.projectId,
+			id: editingProject.id,
 			body: {
 				name: newName.trim(),
 				description: newDescription.trim(),
@@ -108,7 +106,7 @@
 
 	function handleDelete() {
 		if (!deletingProject) return;
-		deleteMut.mutate(deletingProject.projectId);
+		deleteMut.mutate(deletingProject.id);
 	}
 
 	function openEdit(project: Project) {
@@ -140,8 +138,8 @@
 						/>
 					</div>
 					<Dialog bind:open={createOpen}>
-						<DialogTrigger asChild let:builder>
-							<Button {...builder}>
+						<DialogTrigger asChild>
+							<Button>
 								<Plus class="size-4" />
 								New Project
 							</Button>
@@ -172,8 +170,8 @@
 								</div>
 							</div>
 							<DialogFooter>
-								<DialogClose asChild let:builder>
-									<Button variant="outline" {...builder}>Cancel</Button>
+								<DialogClose asChild>
+									<Button variant="outline">Cancel</Button>
 								</DialogClose>
 								<Button
 									onclick={handleCreate}
@@ -216,13 +214,13 @@
 			{:else}
 				<!-- Project cards -->
 				<div class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-5">
-					{#each filtered as project (project.projectId)}
+					{#each filtered as project (project.id)}
 						<div
 							class="rounded-xl border bg-transparent hover:bg-border/50 transition-colors p-5 flex flex-col gap-4 cursor-pointer min-h-[160px]"
 							role="button"
 							tabindex="0"
-							onclick={() => push(`/dashboard/project/${project.projectId}`)}
-							onkeydown={(e) => e.key === "Enter" && push(`/dashboard/project/${project.projectId}`)}
+							onclick={() => push(`/dashboard/project/${project.id}`)}
+							onkeydown={(e) => e.key === "Enter" && push(`/dashboard/project/${project.id}`)}
 						>
 							<div class="flex items-start justify-between">
 								<div class="flex items-center gap-3">
@@ -237,12 +235,11 @@
 									</div>
 								</div>
 								<DropdownMenu>
-									<DropdownMenuTrigger asChild let:builder>
+									<DropdownMenuTrigger asChild>
 										<Button
 											variant="ghost"
 											size="icon"
 											class="size-8 -mt-1 -mr-2"
-											{...builder}
 											onclick|stopPropagation={() => {}}
 										>
 											<MoreVertical class="size-4" />
@@ -267,7 +264,7 @@
 							</div>
 
 							<div class="mt-auto flex items-center justify-between text-xs text-muted-foreground">
-								<span>{formatDate(project.createdAt)}</span>
+								<span>{formatDate(project.created_at)}</span>
 							</div>
 						</div>
 					{/each}
@@ -297,8 +294,8 @@
 			</div>
 		</div>
 		<DialogFooter>
-			<DialogClose asChild let:builder>
-				<Button variant="outline" {...builder}>Cancel</Button>
+			<DialogClose asChild>
+				<Button variant="outline">Cancel</Button>
 			</DialogClose>
 			<Button
 				onclick={handleEdit}
@@ -320,8 +317,8 @@
 			</DialogDescription>
 		</DialogHeader>
 		<DialogFooter>
-			<DialogClose asChild let:builder>
-				<Button variant="outline" {...builder}>Cancel</Button>
+			<DialogClose asChild>
+				<Button variant="outline">Cancel</Button>
 			</DialogClose>
 			<Button
 				variant="destructive"

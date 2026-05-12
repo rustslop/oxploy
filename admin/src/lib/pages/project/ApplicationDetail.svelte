@@ -204,7 +204,7 @@
 				size="sm"
 				variant="outline"
 				onclick={() => $deployMut.mutate()}
-				disabled="{$deployMut.isPending || app?.application_status === 'running'}"
+				disabled={$deployMut.isPending || app?.application_status === 'running'}
 			>
 				<Play class="mr-1 size-3" />
 				Deploy
@@ -214,15 +214,15 @@
 					<Button size="sm" variant="outline">Actions</Button>
 				</DropdownMenuTrigger>
 				<DropdownMenuContent align="end">
-					<DropdownMenuItem onclick={() => $startMut.mutate()} disabled="{$startMut.isPending}">
+					<DropdownMenuItem onclick={() => $startMut.mutate()} disabled={$startMut.isPending}>
 						<Play class="mr-2 size-4" />
 						Start
 					</DropdownMenuItem>
-					<DropdownMenuItem onclick={() => $stopMut.mutate()} disabled="{$stopMut.isPending}">
+					<DropdownMenuItem onclick={() => $stopMut.mutate()} disabled={$stopMut.isPending}>
 						<Square class="mr-2 size-4" />
 						Stop
 					</DropdownMenuItem>
-					<DropdownMenuItem onclick={() => $redeployMut.mutate()} disabled="{$redeployMut.isPending}">
+					<DropdownMenuItem onclick={() => $redeployMut.mutate()} disabled={$redeployMut.isPending}>
 						<RotateCcw class="mr-2 size-4" />
 						Redeploy
 					</DropdownMenuItem>
@@ -326,7 +326,7 @@
 					<Button
 						size="sm"
 						onclick={() => $saveEnvMut.mutate()}
-						disabled="{$saveEnvMut.isPending}"
+						disabled={$saveEnvMut.isPending}
 					>
 						<Save class="mr-2 size-4" />
 						{$saveEnvMut.isPending ? "Saving..." : "Save"}
@@ -363,8 +363,8 @@
 								variant="outline"
 								size="icon"
 								class="size-8"
-								onclick="{addEnvVar}"
-								disabled="{!envVarKey.trim()}"
+								onclick={addEnvVar}
+								disabled={!envVarKey.trim()}
 							>
 								<Plus class="size-4" />
 							</Button>
@@ -486,7 +486,7 @@
 			<Button
 				variant="destructive"
 				onclick={() => $deleteMut.mutate()}
-				disabled="{$deleteMut.isPending}"
+				disabled={$deleteMut.isPending}
 			>
 				{$deleteMut.isPending ? "Deleting..." : "Delete Application"}
 			</Button>

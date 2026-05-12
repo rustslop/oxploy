@@ -319,7 +319,7 @@
 								<span class="text-xs text-muted-foreground">{statusLabel(service.status)}</span>
 							</span>
 							<DropdownMenu>
-								<DropdownMenuTrigger onclick|stopPropagation>
+								<DropdownMenuTrigger onclick={(e) => e.stopPropagation()}>
 									<Button
 										variant="ghost"
 										size="icon"
@@ -399,7 +399,7 @@
 					}
 					$createAppMut.mutate();
 				}}
-				disabled="{$createAppMut.isPending}"
+				disabled={$createAppMut.isPending}
 			>
 				{$createAppMut.isPending ? "Creating..." : "Create Application"}
 			</Button>
@@ -450,7 +450,7 @@
 					if (!newComposeName.trim()) return;
 					$createComposeMut.mutate();
 				}}
-				disabled="{$createComposeMut.isPending}"
+				disabled={$createComposeMut.isPending}
 			>
 				{$createComposeMut.isPending ? "Creating..." : "Create Compose"}
 			</Button>

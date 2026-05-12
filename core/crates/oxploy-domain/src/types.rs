@@ -521,3 +521,58 @@ pub enum BackupStatus {
     /// Backup was cancelled.
     Cancelled,
 }
+
+// ---------------------------------------------------------------------------
+// Database Service Types
+// ---------------------------------------------------------------------------
+
+/// Supported managed database types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DatabaseType {
+    Postgres,
+    Mariadb,
+    Mysql,
+    Mongo,
+    #[serde(rename = "web-server")]
+    WebServer,
+    Libsql,
+}
+
+/// Backup target type — whether backing up a database or a compose stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum BackupType {
+    Database,
+    Compose,
+}
+
+/// File patch operation type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PatchType {
+    Create,
+    Update,
+    Delete,
+}
+
+/// Container registry hosting type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RegistryType {
+    #[serde(rename = "selfHosted")]
+    SelfHosted,
+    Cloud,
+}
+
+/// LibSQL/sqld node role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SqldNode {
+    Primary,
+    Replica,
+}

@@ -4,6 +4,7 @@
 
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
+use crate::pagination::PaginatedResponse;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -49,14 +50,18 @@ impl From<oxploy_infra::db::entities::deployment::Model> for DeploymentResponse 
 pub struct ListDeploymentsQuery {
     pub application_id: Option<String>,
     pub compose_id: Option<String>,
+    #[serde(default)]
+    pub page: Option<usize>,
+    #[serde(default)]
+    pub per_page: Option<usize>,
 }
 
-/// List deployments, optionally filtered by application or compose.
+/// List deployments, optionally filtered by application or compose, with pagination.
 pub async fn list_deployments(
     _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListDeploymentsQuery>,
-) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<DeploymentResponse>>, ApiError> {
     let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
     let filtered: Vec<_> = deps
         .into_iter()
@@ -71,7 +76,12 @@ pub async fn list_deployments(
         })
         .map(DeploymentResponse::from)
         .collect();
-    Ok(Json(filtered))
+    let total = filtered.len();
+    let params = crate::pagination::PaginationParams {
+        page: query.page.unwrap_or(1).max(1),
+        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
+    };
+    Ok(Json(PaginatedResponse::from_slice(filtered, &params, total)))
 }
 
 /// Get a deployment by ID.

@@ -5,6 +5,8 @@
 use axum::{extract::{Path, Query, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
+use garde::Validate;
+use crate::pagination::PaginatedResponse;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -55,32 +57,50 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
 #[derive(Debug, Deserialize)]
 pub struct ListApplicationsQuery {
     pub environment_id: Option<String>,
+    #[serde(default)]
+    pub page: Option<usize>,
+    #[serde(default)]
+    pub per_page: Option<usize>,
 }
 
-/// List applications, optionally filtered by environment.
+/// List applications, optionally filtered by environment, with pagination.
 pub async fn list_applications(
     _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListApplicationsQuery>,
-) -> Result<Json<Vec<ApplicationResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<ApplicationResponse>>, ApiError> {
     let apps = if let Some(env_id) = query.environment_id {
         oxploy_infra::db::services::core::find_applications_by_environment(&state.db, &env_id).await?
     } else {
         oxploy_infra::db::services::core::find_all_applications(&state.db).await?
     };
-    Ok(Json(apps.into_iter().map(ApplicationResponse::from).collect()))
+    let total = apps.len();
+    let mapped: Vec<ApplicationResponse> = apps.into_iter().map(ApplicationResponse::from).collect();
+    let params = crate::pagination::PaginationParams {
+        page: query.page.unwrap_or(1).max(1),
+        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
+    };
+    Ok(Json(PaginatedResponse::from_slice(mapped, &params, total)))
 }
 
 /// Request body for creating an application.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateApplicationRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: String,
+    #[garde(length(max = 500))]
     pub description: Option<String>,
+    #[garde(length(min = 1))]
     pub project_id: String,
+    #[garde(skip)]
     pub server_id: Option<String>,
+    #[garde(skip)]
     pub build_type: Option<String>,
+    #[garde(skip)]
     pub source_type: Option<String>,
+    #[garde(skip)]
     pub repo_url: Option<String>,
+    #[garde(skip)]
     pub branch: Option<String>,
 }
 
@@ -90,6 +110,7 @@ pub async fn create_application(
     State(state): State<AppState>,
     Json(body): Json<CreateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
+    body.validate()?;
     // Find the default environment for the project.
     let envs = oxploy_infra::db::services::core::find_environments_by_project(
         &state.db,
@@ -149,15 +170,23 @@ pub async fn get_application(
 }
 
 /// Request body for updating an application.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdateApplicationRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
+    #[garde(length(max = 500))]
     pub description: Option<String>,
+    #[garde(skip)]
     pub server_id: Option<String>,
+    #[garde(skip)]
     pub build_type: Option<String>,
+    #[garde(skip)]
     pub source_type: Option<String>,
+    #[garde(skip)]
     pub repo_url: Option<String>,
+    #[garde(skip)]
     pub branch: Option<String>,
+    #[garde(skip)]
     pub env_vars: Option<serde_json::Value>,
 }
 
@@ -168,6 +197,7 @@ pub async fn update_application(
     Path(id): Path<String>,
     Json(body): Json<UpdateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
+    body.validate()?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;

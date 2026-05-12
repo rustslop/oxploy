@@ -5,6 +5,7 @@
 use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
+use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -57,14 +58,21 @@ pub async fn list_servers(
 }
 
 /// Request body for creating a server.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateServerRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: String,
+    #[garde(length(min = 1, max = 255))]
     pub ip_address: String,
+    #[garde(range(min = 1, max = 65535))]
     pub port: Option<i32>,
+    #[garde(length(min = 1, max = 100))]
     pub username: String,
+    #[garde(skip)]
     pub ssh_key_id: Option<String>,
+    #[garde(skip)]
     pub server_type: Option<String>,
+    #[garde(length(min = 1))]
     pub organization_id: String,
 }
 
@@ -74,6 +82,7 @@ pub async fn create_server(
     State(state): State<AppState>,
     Json(body): Json<CreateServerRequest>,
 ) -> Result<Json<ServerResponse>, ApiError> {
+    body.validate()?;
     let server = oxploy_infra::db::services::core::create_server(
         &state.db,
         body.name.clone(),

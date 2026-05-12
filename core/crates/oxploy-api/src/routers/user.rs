@@ -5,6 +5,7 @@
 use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
+use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -58,11 +59,15 @@ pub async fn list_users(
 }
 
 /// Request body for creating a user.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateUserRequest {
+    #[garde(email, length(min = 1, max = 255))]
     pub email: String,
+    #[garde(length(min = 8, max = 128))]
     pub password: String,
+    #[garde(length(max = 100))]
     pub first_name: Option<String>,
+    #[garde(length(max = 100))]
     pub last_name: Option<String>,
 }
 
@@ -71,6 +76,7 @@ pub async fn create_user(
     State(state): State<AppState>,
     Json(body): Json<CreateUserRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
+    body.validate()?;
     let user = oxploy_infra::db::services::auth::create_user(
         &state.db,
         body.email,
@@ -111,11 +117,15 @@ pub async fn get_user(
 }
 
 /// Request body for updating a user.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdateUserRequest {
+    #[garde(email)]
     pub email: Option<String>,
+    #[garde(length(max = 100))]
     pub first_name: Option<String>,
+    #[garde(length(max = 100))]
     pub last_name: Option<String>,
+    #[garde(length(min = 8, max = 128))]
     pub password: Option<String>,
 }
 
@@ -125,6 +135,7 @@ pub async fn update_user(
     Path(id): Path<String>,
     Json(body): Json<UpdateUserRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
+    body.validate()?;
     let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -154,10 +165,13 @@ pub async fn delete_user(
 }
 
 /// Request body for updating the current user's profile.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdateProfileRequest {
+    #[garde(length(max = 100))]
     pub first_name: Option<String>,
+    #[garde(length(max = 100))]
     pub last_name: Option<String>,
+    #[garde(email)]
     pub email: Option<String>,
 }
 
@@ -167,6 +181,7 @@ pub async fn update_profile(
     auth: AuthUser,
     Json(body): Json<UpdateProfileRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
+    body.validate()?;
     let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id)
         .await?
         .ok_or(ApiError::Unauthorized)?;
@@ -188,9 +203,11 @@ pub async fn update_profile(
 }
 
 /// Request body for changing the current user's password.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct ChangePasswordRequest {
+    #[garde(length(min = 1))]
     pub current_password: String,
+    #[garde(length(min = 8, max = 128))]
     pub new_password: String,
 }
 
@@ -200,6 +217,7 @@ pub async fn change_password(
     auth: AuthUser,
     Json(body): Json<ChangePasswordRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
     let account =
         oxploy_infra::db::services::auth::find_credentials_account_by_user(&state.db, &auth.user_id)
             .await?

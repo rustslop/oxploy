@@ -10,6 +10,17 @@ export default defineConfig({
 			$lib: resolve(__dirname, "src/lib"),
 		},
 	},
+	build: {
+		outDir: "dist",
+		emptyOutDir: true,
+		assetsDir: "assets",
+		sourcemap: false,
+		rollupOptions: {
+			output: {
+				manualChunks: undefined,
+			},
+		},
+	},
 	server: {
 		port: 5173,
 		proxy: {

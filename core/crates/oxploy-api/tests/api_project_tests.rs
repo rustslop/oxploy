@@ -227,7 +227,7 @@ async fn test_create_and_get_user() {
     let (status, body) = post(
         state.clone(),
         "/users",
-        r#"{"email":"alice@example.com","password":"hunter2"}"#,
+        r#"{"email":"alice@example.com","password":"hunter22"}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
@@ -244,8 +244,8 @@ async fn test_create_and_get_user() {
 #[tokio::test]
 async fn test_list_users() {
     let state = make_state().await;
-    post(state.clone(), "/users", r#"{"email":"a@b.com","password":"pw"}"#).await;
-    post(state.clone(), "/users", r#"{"email":"c@d.com","password":"pw"}"#).await;
+    post(state.clone(), "/users", r#"{"email":"a@b.com","password":"password123"}"#).await;
+    post(state.clone(), "/users", r#"{"email":"c@d.com","password":"password123"}"#).await;
 
     let (status, body) = get(state, "/users").await;
     assert_eq!(status, StatusCode::OK);
@@ -260,7 +260,7 @@ async fn test_update_user() {
     let (_, body) = post(
         state.clone(),
         "/users",
-        r#"{"email":"up@example.com","password":"pw"}"#,
+        r#"{"email":"up@example.com","password":"password123"}"#,
     )
     .await;
     let user_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
@@ -286,7 +286,7 @@ async fn test_delete_user() {
     let (_, body) = post(
         state.clone(),
         "/users",
-        r#"{"email":"del@example.com","password":"pw"}"#,
+        r#"{"email":"del@example.com","password":"password123"}"#,
     )
     .await;
     let user_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
@@ -343,7 +343,8 @@ async fn test_list_projects_empty() {
     let state = make_state().await;
     let (status, body) = get(state, "/projects").await;
     assert_eq!(status, StatusCode::OK);
-    let projects: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let projects = resp["data"].as_array().unwrap();
     assert!(projects.is_empty());
 }
 
@@ -464,7 +465,8 @@ async fn test_list_applications_empty() {
     let state = make_state().await;
     let (status, body) = get(state, "/applications").await;
     assert_eq!(status, StatusCode::OK);
-    let apps: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let apps = resp["data"].as_array().unwrap();
     assert!(apps.is_empty());
 }
 
@@ -641,7 +643,8 @@ async fn test_list_deployments() {
     let state = make_state().await;
     let (status, body) = get(state, "/deployments").await;
     assert_eq!(status, StatusCode::OK);
-    let deployments: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let deployments = resp["data"].as_array().unwrap();
     assert!(deployments.is_empty());
 }
 
@@ -681,9 +684,6 @@ async fn test_list_registries_empty() {
 async fn test_list_domains_empty() {
     let state = make_state_infra().await;
     let (status, body) = get(state, "/domains").await;
-    if status != StatusCode::OK {
-        eprintln!("status: {status}, body: {body}");
-    }
     assert_eq!(status, StatusCode::OK);
     let domains: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
     assert!(domains.is_empty());

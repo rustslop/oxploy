@@ -4,6 +4,7 @@
 
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
+use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -63,14 +64,21 @@ pub async fn get_registry(
     Ok(Json(RegistryResponse::from(reg)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateRegistryRequest {
+    #[garde(length(min = 1, max = 100))]
     pub registry_name: String,
+    #[garde(skip)]
     pub image_prefix: Option<String>,
+    #[garde(length(min = 1, max = 100))]
     pub username: String,
+    #[garde(length(min = 1))]
     pub password: String,
+    #[garde(url)]
     pub registry_url: String,
+    #[garde(length(min = 1))]
     pub registry_type: String,
+    #[garde(length(min = 1))]
     pub organization_id: String,
 }
 
@@ -79,6 +87,7 @@ pub async fn create_registry(
     State(state): State<AppState>,
     Json(body): Json<CreateRegistryRequest>,
 ) -> Result<Json<RegistryResponse>, ApiError> {
+    body.validate()?;
     use oxploy_infra::db::entities::enums::RegistryType;
     let rt = match body.registry_type.to_lowercase().as_str() {
         "cloud" => RegistryType::Cloud,

@@ -8,6 +8,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use base64::Engine;
 use serde::Deserialize;
+use garde::Validate;
 use sea_orm::Set;
 
 use oxploy_auth::{
@@ -22,11 +23,13 @@ use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Login request body.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct LoginRequest {
     /// User email.
+    #[garde(email, length(min = 1, max = 255))]
     pub email: String,
     /// User password.
+    #[garde(length(min = 1))]
     pub password: String,
 }
 
@@ -42,6 +45,7 @@ pub async fn login(
     State(state): State<AppState>,
     Json(body): Json<LoginRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    body.validate()?;
     let user_model = auth_service::find_user_by_email(&state.db, &body.email)
         .await?
         .ok_or(ApiError::Unauthorized)?;
@@ -73,15 +77,19 @@ pub async fn login(
 }
 
 /// Registration request body.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct RegisterRequest {
     /// User email.
+    #[garde(email, length(min = 1, max = 255))]
     pub email: String,
     /// User password.
+    #[garde(length(min = 8, max = 128))]
     pub password: String,
     /// First name.
+    #[garde(length(max = 100))]
     pub first_name: Option<String>,
     /// Last name.
+    #[garde(length(max = 100))]
     pub last_name: Option<String>,
 }
 
@@ -90,6 +98,7 @@ pub async fn register(
     State(state): State<AppState>,
     Json(body): Json<RegisterRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    body.validate()?;
     // Check if user already exists
     if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
         return Err(ApiError::Conflict("Email already registered".into()));
@@ -129,9 +138,10 @@ pub async fn logout(
 }
 
 /// 2FA enrollment request.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct Enroll2faRequest {
     /// User password for verification.
+    #[garde(length(min = 1))]
     pub password: String,
 }
 
@@ -152,6 +162,7 @@ pub async fn enroll_2fa(
     auth: AuthUser,
     Json(body): Json<Enroll2faRequest>,
 ) -> Result<Json<Enroll2faResponse>, ApiError> {
+    body.validate()?;
     let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id)
         .await?
         .ok_or(ApiError::Unauthorized)?;
@@ -196,9 +207,10 @@ pub async fn enroll_2fa(
 }
 
 /// Verify 2FA code and enable TOTP.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct Verify2faRequest {
     /// TOTP code.
+    #[garde(length(min = 6, max = 8))]
     pub code: String,
 }
 
@@ -208,6 +220,7 @@ pub async fn verify_2fa(
     auth: AuthUser,
     Json(body): Json<Verify2faRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
     let tf = auth_service::find_two_factor_by_user(&state.db, &auth.user_id)
         .await?
         .ok_or(ApiError::Unauthorized)?;
@@ -229,11 +242,13 @@ pub async fn verify_2fa(
 }
 
 /// 2FA challenge (during login).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct Challenge2faRequest {
     /// TOTP code or recovery code.
+    #[garde(length(min = 1))]
     pub code: String,
     /// User email (identifies which user to verify).
+    #[garde(email)]
     pub email: String,
 }
 
@@ -242,6 +257,7 @@ pub async fn challenge_2fa(
     State(state): State<AppState>,
     Json(body): Json<Challenge2faRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    body.validate()?;
     let user_model = auth_service::find_user_by_email(&state.db, &body.email)
         .await?
         .ok_or(ApiError::Unauthorized)?;
@@ -271,9 +287,10 @@ pub async fn challenge_2fa(
 }
 
 /// Disable 2FA request.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct Disable2faRequest {
     /// User password for verification.
+    #[garde(length(min = 1))]
     pub password: String,
 }
 
@@ -283,6 +300,7 @@ pub async fn disable_2fa(
     auth: AuthUser,
     Json(body): Json<Disable2faRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
     let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id)
         .await?
         .ok_or(ApiError::Unauthorized)?;

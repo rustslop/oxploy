@@ -22,7 +22,7 @@ const SALT_LENGTH: usize = 16;
 
 /// Argon2id parameters following OWASP recommendations.
 ///
-/// - m=19456 MiB (19 MiB)
+/// - m=19456 KiB (19 MiB)
 /// - t=2 iterations
 /// - p=1 parallelism
 fn argon2_config() -> Argon2<'static> {

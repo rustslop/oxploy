@@ -8,6 +8,17 @@
 //! - [`types`] - All status/type enumerations (`ApplicationStatus`, etc.)
 //! - [`build_type`] - Build type enum with dispatch logic
 //! - [`id`] - ULID-based strongly-typed ID newtypes
+
+#![deny(unsafe_code)]
+//!
+//! Core domain types, IDs, environment handling, Traefik configuration,
+//! Docker Compose parsing/randomization, and permission definitions.
+//!
+//! # Modules
+//!
+//! - [`types`] - All status/type enumerations (`ApplicationStatus`, etc.)
+//! - [`build_type`] - Build type enum with dispatch logic
+//! - [`id`] - ULID-based strongly-typed ID newtypes
 //! - [`env`] - Environment variable types and resolver
 //! - [`error`] - Domain error types
 //! - [`path`] - Safe filesystem path types

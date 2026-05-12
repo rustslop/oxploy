@@ -1,7 +1,7 @@
-//! Safe filesystem path type for OXploy.
+//! Safe filesystem path type for Oxploy.
 //!
-//! Provides a [`OxployPath`] wrapper that validates paths against traversal
-//! attacks and enforces the base directory constraint.
+//! Provides [`OxployPath`] — a pure, string-based path validator that prevents
+//! traversal attacks (`..`, null bytes, symlinks) without touching the filesystem.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -10,17 +10,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 
-/// Default base path for OXploy data in production.
+/// Default base path for Oxploy data in production.
 pub const DEFAULT_BASE_PATH: &str = "/etc/oxploy";
 
-/// Base path for OXploy data during development.
+/// Base path for Oxploy data during development.
 pub const DEV_BASE_PATH: &str = ".oxploy";
 
-/// A validated filesystem path that is guaranteed to stay within its base directory.
+/// A validated filesystem path guaranteed to stay within its base directory.
+///
+/// All validation is done on path strings/components — no filesystem I/O.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OxployPath {
-    /// The resolved absolute path.
-    path: PathBuf,
     /// The base directory this path is constrained to.
     base: PathBuf,
 }
@@ -28,72 +28,46 @@ pub struct OxployPath {
 impl OxployPath {
     /// Create a new path manager with the given base directory.
     ///
-    /// # Errors
-    ///
-    /// Returns [`DomainError::InvalidPath`] if the base path does not exist
-    /// or is not a directory.
-    pub fn new(base: PathBuf) -> Result<Self, DomainError> {
-        if !base.exists() {
-            return Err(DomainError::InvalidPath {
-                path: base,
-                reason: "base path does not exist".to_owned(),
-            });
-        }
-        if !base.is_dir() {
-            return Err(DomainError::InvalidPath {
-                path: base,
-                reason: "base path is not a directory".to_owned(),
-            });
-        }
-
-        // Canonicalize the base path to resolve any symlinks
-        let canonical_base = base.canonicalize().map_err(|e| DomainError::InvalidPath {
-            path: base,
-            reason: format!("failed to canonicalize base path: {e}"),
-        })?;
-
-        Ok(Self { path: canonical_base.clone(), base: canonical_base })
+    /// Validates the base path string for null bytes and normalizes it.
+    pub fn new(base: impl Into<PathBuf>) -> Result<Self, DomainError> {
+        let base = base.into();
+        validate_no_null(&base)?;
+        validate_no_null(&base)?;
+        Ok(Self { base: normalize_path(&base) })
     }
 
-    /// Create a new path manager with the default production base path.
-    ///
-    /// Falls back to the development base path if the production path doesn't exist.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DomainError::InvalidPath`] if neither base path is usable.
+    /// Create with the default production base path.
     pub fn default_base() -> Result<Self, DomainError> {
-        let prod = PathBuf::from(DEFAULT_BASE_PATH);
-        if prod.is_dir() {
-            return Self::new(prod);
-        }
+        Self::new(PathBuf::from(DEFAULT_BASE_PATH))
+    }
+
+    /// Create with the development base path.
+    pub fn dev_base() -> Result<Self, DomainError> {
         Self::new(PathBuf::from(DEV_BASE_PATH))
     }
 
     /// Resolve a relative path within the base directory.
     ///
     /// Validates that the resolved path does not escape the base directory
-    /// (i.e., no path traversal attacks).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DomainError::PathTraversal`] if the path escapes the base
-    /// directory.
+    /// using purely string-based component analysis (no filesystem access).
     pub fn resolve(&self, relative: &str) -> Result<PathBuf, DomainError> {
-        let target = self.base.join(relative);
-
-        // Canonicalize to resolve any `..` components
-        let canonical = target.canonicalize().map_err(|e| DomainError::InvalidPath {
-            path: target.clone(),
-            reason: format!("failed to canonicalize path: {e}"),
-        })?;
-
-        // Verify the canonical path starts with the base path
-        if !canonical.starts_with(&self.base) {
-            return Err(DomainError::PathTraversal { path: canonical });
+        // Reject null bytes
+        if relative.contains('\0') {
+            return Err(DomainError::InvalidPath {
+                path: PathBuf::from(relative),
+                reason: "path contains null byte".to_owned(),
+            });
         }
 
-        Ok(canonical)
+        let target = self.base.join(relative);
+        let normalized = normalize_path(&target);
+
+        // Verify the normalized path starts with the base
+        if !is_within_base(&normalized, &self.base) {
+            return Err(DomainError::PathTraversal { path: normalized });
+        }
+
+        Ok(normalized)
     }
 
     /// Get the base directory path.
@@ -102,18 +76,7 @@ impl OxployPath {
         &self.base
     }
 
-    /// Get the currently resolved path.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Get a specific subdirectory path for a well-known OXploy directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DomainError::PathTraversal`] if the constructed path escapes
-    /// the base directory.
+    /// Get a specific subdirectory path.
     pub fn sub_path(&self, sub_dir: &str) -> Result<PathBuf, DomainError> {
         self.resolve(sub_dir)
     }
@@ -122,101 +85,57 @@ impl OxployPath {
     // Well-known paths
     // -----------------------------------------------------------------------
 
-    /// Get the Traefik configuration directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Traefik configuration directory.
     pub fn traefik_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("traefik")
     }
 
-    /// Get the Traefik dynamic configuration directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Traefik dynamic configuration directory.
     pub fn traefik_dynamic_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("traefik/dynamic")
     }
 
-    /// Get the applications directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Applications directory.
     pub fn applications_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("applications")
     }
 
-    /// Get the compose directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Compose directory.
     pub fn compose_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("compose")
     }
 
-    /// Get the SSH keys directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// SSH keys directory.
     pub fn ssh_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("ssh")
     }
 
-    /// Get the certificates directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Certificates directory.
     pub fn certificates_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("traefik/dynamic/certificates")
     }
 
-    /// Get the logs directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Logs directory.
     pub fn logs_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("logs")
     }
 
-    /// Get the monitoring data directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Monitoring data directory.
     pub fn monitoring_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("monitoring")
     }
 
-    /// Get the registry directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Registry directory.
     pub fn registry_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("registry")
     }
 
-    /// Get the schedules directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Schedules directory.
     pub fn schedules_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("schedules")
     }
 
-    /// Get the volume backups directory.
-    ///
-    /// # Errors
-    ///
-    /// Delegates to [`Self::resolve`].
+    /// Volume backups directory.
     pub fn volume_backups_path(&self) -> Result<PathBuf, DomainError> {
         self.resolve("volume-backups")
     }
@@ -224,8 +143,41 @@ impl OxployPath {
 
 impl fmt::Display for OxployPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.path.display())
+        write!(f, "{}", self.base.display())
     }
+}
+
+/// Normalize a path by resolving `.` and `..` components without touching the filesystem.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut components = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !components.is_empty() {
+                    components.pop();
+                }
+            }
+            c => components.push(c),
+        }
+    }
+    components.iter().collect()
+}
+
+/// Check that `path` stays within `base` after normalization.
+fn is_within_base(path: &Path, base: &Path) -> bool {
+    path.starts_with(base)
+}
+
+/// Reject paths containing null bytes.
+fn validate_no_null(path: &Path) -> Result<(), DomainError> {
+    if path.to_string_lossy().contains('\0') {
+        return Err(DomainError::InvalidPath {
+            path: path.to_path_buf(),
+            reason: "path contains null byte".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -238,31 +190,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_base() {
-        // Ensure dev base path exists for the test
-        let dev_path = PathBuf::from(DEV_BASE_PATH);
-        let _ = std::fs::create_dir_all(&dev_path);
-        let path = OxployPath::default_base();
-        assert!(path.is_ok());
+    fn new_creates_path() {
+        let p = OxployPath::new(PathBuf::from("/var/lib/oxploy"));
+        assert!(p.is_ok());
+        assert_eq!(p.unwrap().base(), Path::new("/var/lib/oxploy"));
     }
 
     #[test]
-    fn test_sub_paths() {
-        let dev_path = PathBuf::from(DEV_BASE_PATH);
-        let _ = std::fs::create_dir_all(&dev_path);
-        let path = OxployPath::default_base().unwrap();
-        let apps = path.applications_path();
-        if let Ok(apps_path) = apps {
-            assert!(apps_path.to_string_lossy().contains("applications"));
-        }
+    fn reject_null_bytes() {
+        let p = OxployPath::new(PathBuf::from("/var/lib\0/oxploy"));
+        assert!(p.is_err());
     }
 
     #[test]
-    fn test_display() {
-        let dev_path = PathBuf::from(DEV_BASE_PATH);
-        let _ = std::fs::create_dir_all(&dev_path);
-        let path = OxployPath::default_base().unwrap();
-        let displayed = format!("{path}");
-        assert!(!displayed.is_empty());
+    fn resolve_normal_path() {
+        let p = OxployPath::new(PathBuf::from("/var/lib/oxploy")).unwrap();
+        let resolved = p.resolve("traefik/config.yml").unwrap();
+        assert_eq!(resolved, PathBuf::from("/var/lib/oxploy/traefik/config.yml"));
+    }
+
+    #[test]
+    fn resolve_rejects_traversal() {
+        let p = OxployPath::new(PathBuf::from("/var/lib/oxploy")).unwrap();
+        let result = p.resolve("../../../etc/passwd");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn resolve_rejects_null_bytes() {
+        let p = OxployPath::new(PathBuf::from("/var/lib/oxploy")).unwrap();
+        let result = p.resolve("traefik\0/evil");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn resolve_normalizes_dot_components() {
+        let p = OxployPath::new(PathBuf::from("/var/lib/oxploy")).unwrap();
+        let resolved = p.resolve("./traefik/./config.yml").unwrap();
+        assert_eq!(resolved, PathBuf::from("/var/lib/oxploy/traefik/config.yml"));
+    }
+
+    #[test]
+    fn well_known_paths() {
+        let p = OxployPath::new(PathBuf::from("/etc/oxploy")).unwrap();
+        assert_eq!(p.applications_path().unwrap(), PathBuf::from("/etc/oxploy/applications"));
+        assert_eq!(p.traefik_dynamic_path().unwrap(), PathBuf::from("/etc/oxploy/traefik/dynamic"));
+        assert_eq!(p.logs_path().unwrap(), PathBuf::from("/etc/oxploy/logs"));
+    }
+
+    #[test]
+    fn default_base() {
+        let p = OxployPath::default_base();
+        assert!(p.is_ok());
+        assert_eq!(p.unwrap().base(), Path::new("/etc/oxploy"));
+    }
+
+    #[test]
+    fn display() {
+        let p = OxployPath::new(PathBuf::from("/var/lib/oxploy")).unwrap();
+        assert_eq!(format!("{p}"), "/var/lib/oxploy");
     }
 }

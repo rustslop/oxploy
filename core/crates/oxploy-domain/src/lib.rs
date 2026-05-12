@@ -57,7 +57,7 @@ pub use error::DomainError;
 pub use git_branch::{is_valid_branch_name, validate_branch_name};
 pub use id::*;
 pub use path::OxployPath;
-pub use permissions::{Action, Permission, PermissionSet, ResourceType};
+pub use permissions::{Action, Permission, PermissionSet, ResourceAccess, ResourceType};
 pub use types::*;
 pub use entity::{
     Application, ComposeProject, Deployment, Server, Project, Environment,

@@ -12,6 +12,7 @@ pub mod oauth;
 pub mod password;
 pub mod rbac;
 pub mod recovery;
+pub mod reset;
 pub mod session;
 pub mod totp;
 pub mod verification;
@@ -34,6 +35,7 @@ pub use rbac::{
     require_owner, require_permission, resolve_permissions,
 };
 pub use recovery::{RecoveryCodeSet, generate_recovery_codes, verify_recovery_code};
+pub use reset::{ResetConfirmation, ResetRequest, confirm_reset, request_reset};
 pub use session::{
     InMemorySessionStore, Session, SessionStore, generate_session_token, hash_session_token,
     validate_session, verify_session_token,

@@ -489,6 +489,28 @@ impl PermissionSet {
 }
 
 // ---------------------------------------------------------------------------
+// ResourceAccess — fine-grained scoping of permissions to specific entities
+// ---------------------------------------------------------------------------
+
+/// Tracks which specific projects, environments, and services a user can access.
+///
+/// Used alongside [`PermissionSet`] to enforce scope-limited access — a member
+/// may have `Read` permission on `Application`, but only for the services listed
+/// in `accessed_services`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResourceAccess {
+    /// Projects the principal can access.
+    #[serde(default)]
+    pub accessed_projects: Vec<crate::id::ProjectId>,
+    /// Environments the principal can access.
+    #[serde(default)]
+    pub accessed_environments: Vec<crate::id::EnvironmentId>,
+    /// Services (applications/compose) the principal can access.
+    #[serde(default)]
+    pub accessed_services: Vec<crate::id::ApplicationId>,
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -612,5 +634,27 @@ mod tests {
         let set = PermissionSet::new();
         assert_eq!(set.len(), 0);
         assert!(set.is_empty());
+    }
+
+    #[test]
+    fn resource_access_default_is_empty() {
+        let access = ResourceAccess::default();
+        assert!(access.accessed_projects.is_empty());
+        assert!(access.accessed_environments.is_empty());
+        assert!(access.accessed_services.is_empty());
+    }
+
+    #[test]
+    fn resource_access_serde_roundtrip() {
+        let access = ResourceAccess {
+            accessed_projects: vec![crate::id::ProjectId::new()],
+            accessed_environments: vec![crate::id::EnvironmentId::new()],
+            accessed_services: vec![crate::id::ApplicationId::new()],
+        };
+        let json = serde_json::to_string(&access).unwrap();
+        let back: ResourceAccess = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.accessed_projects.len(), 1);
+        assert_eq!(back.accessed_environments.len(), 1);
+        assert_eq!(back.accessed_services.len(), 1);
     }
 }

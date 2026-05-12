@@ -591,3 +591,56 @@ pub enum SqldNode {
     /// Read replica node.
     Replica,
 }
+
+// ---------------------------------------------------------------------------
+// Deploy Pipeline
+// ---------------------------------------------------------------------------
+
+/// Phase of a deployment pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DeployPhase {
+    /// Queued and waiting for a worker slot.
+    Queued,
+    /// Cloning the git repository.
+    Cloning,
+    /// Building the container image.
+    Building,
+    /// Pushing the image to the registry.
+    Pushing,
+    /// Deploying as a Docker/Swarm service.
+    Deploying,
+    /// Setting up Traefik routing.
+    Routing,
+    /// Deployment completed successfully.
+    Done,
+    /// Deployment failed.
+    Failed,
+}
+
+/// Log severity level for deploy log entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum LogLevel {
+    /// Informational progress message.
+    Info,
+    /// Warning message (non-fatal issue).
+    Warn,
+    /// Error message (fatal issue).
+    Error,
+}
+
+/// A structured log entry emitted during a deployment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeployLogEntry {
+    /// Timestamp (ISO 8601).
+    pub timestamp: String,
+    /// Current deploy phase.
+    pub phase: DeployPhase,
+    /// Log severity.
+    pub level: LogLevel,
+    /// Human-readable message.
+    pub message: String,
+}

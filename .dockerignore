@@ -1,0 +1,33 @@
+# Rust build artifacts
+core/target/
+target/
+
+# Node/build artifacts
+admin/node_modules/
+admin/dist/
+website/node_modules/
+website/dist/
+
+# Vendored upstream (read-only reference)
+dokploy/
+
+# Git
+.git/
+.gitignore
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+*.log
+*.png
+*.jpg
+*.jpeg
+.claude/

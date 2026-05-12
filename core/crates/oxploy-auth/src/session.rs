@@ -21,10 +21,12 @@ use time::{Duration, OffsetDateTime};
 use crate::error::AuthError;
 
 /// Maximum session duration from domain spec (3 days).
+#[allow(clippy::cast_possible_wrap)]
 pub const DEFAULT_SESSION_DURATION: Duration =
     Duration::seconds(oxploy_domain::constants::SESSION_DURATION_SECS as i64);
 
 /// Rolling refresh window from domain spec (24 hours).
+#[allow(clippy::cast_possible_wrap)]
 pub const SESSION_REFRESH_WINDOW: Duration =
     Duration::seconds(oxploy_domain::constants::SESSION_REFRESH_WINDOW_SECS as i64);
 

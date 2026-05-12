@@ -228,7 +228,7 @@ impl<'a> EnvResolver<'a> {
     /// Supports `${{project.VAR}}`, `${{environment.VAR}}`, `${{VAR}}`,
     /// plus legacy `$VAR` / `${VAR}` resolved from the merged scope.
     #[must_use]
-    #[allow(clippy::expect_used)]
+    #[allow(clippy::similar_names, clippy::expect_used)]
     pub fn with_scopes(scopes: EnvScopes) -> Self {
         let scoped = Regex::new(r"\$\{\{([a-z]+)\.([A-Za-z_][A-Za-z0-9_]*)\}\}|\$\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
             .expect("scoped env regex is a valid constant");
@@ -266,6 +266,10 @@ impl<'a> EnvResolver<'a> {
             let mut replacements: Vec<(usize, usize, String, String)> = Vec::new();
 
             for cap in self.patterns.scoped.captures_iter(&result) {
+                let full = match cap.get(0) {
+                    Some(m) => (m.start(), m.end()),
+                    None => continue,
+                };
                 if let (Some(scope), Some(name)) = (cap.get(1), cap.get(2)) {
                     let lookup_key = format!("scoped:{}:{}", scope.as_str(), name.as_str());
                     if global_seen.contains(&lookup_key) {
@@ -274,22 +278,22 @@ impl<'a> EnvResolver<'a> {
                         });
                     }
                     replacements.push((
-                        cap.get(0).unwrap().start(),
-                        cap.get(0).unwrap().end(),
+                        full.0,
+                        full.1,
                         lookup_key,
                         format!("{}.{}", scope.as_str(), name.as_str()),
                     ));
                 } else if let Some(name) = cap.get(3) {
                     let var = name.as_str();
-                    let lookup_key = format!("fallback:{}", var);
+                    let lookup_key = format!("fallback:{var}");
                     if global_seen.contains(&lookup_key) {
                         return Err(DomainError::CircularEnvReference {
                             name: var.to_owned(),
                         });
                     }
                     replacements.push((
-                        cap.get(0).unwrap().start(),
-                        cap.get(0).unwrap().end(),
+                        full.0,
+                        full.1,
                         lookup_key,
                         var.to_owned(),
                     ));
@@ -311,19 +315,23 @@ impl<'a> EnvResolver<'a> {
             let mut legacy_replacements: Vec<(usize, usize, String, String)> = Vec::new();
 
             for cap in self.patterns.legacy.captures_iter(&result) {
+                let full = match cap.get(0) {
+                    Some(m) => (m.start(), m.end()),
+                    None => continue,
+                };
                 let var_name = cap
                     .get(1)
                     .or_else(|| cap.get(2))
                     .map(|m| m.as_str())
                     .unwrap_or_default()
                     .to_owned();
-                let lookup_key = format!("legacy:{}", var_name);
+                let lookup_key = format!("legacy:{var_name}");
                 if global_seen.contains(&lookup_key) {
                     return Err(DomainError::CircularEnvReference { name: var_name });
                 }
                 legacy_replacements.push((
-                    cap.get(0).unwrap().start(),
-                    cap.get(0).unwrap().end(),
+                    full.0,
+                    full.1,
                     lookup_key,
                     var_name,
                 ));
@@ -590,12 +598,12 @@ mod tests {
     fn test_resolve_map() {
         let mut env = HashMap::new();
         env.insert("HOST".to_owned(), "localhost".to_owned());
-        let resolver = EnvResolver::new(&env);
+        let env_resolver = EnvResolver::new(&env);
         let input = HashMap::from([
             ("URL".into(), "$HOST:3000".into()),
             ("NAME".into(), "static".into()),
         ]);
-        let resolved = resolver.resolve_map(&input).unwrap();
+        let resolved = env_resolver.resolve_map(&input).unwrap();
         assert_eq!(resolved.get("URL").unwrap(), "localhost:3000");
         assert_eq!(resolved.get("NAME").unwrap(), "static");
     }

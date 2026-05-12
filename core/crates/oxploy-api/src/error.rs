@@ -125,8 +125,35 @@ impl From<sea_orm::DbErr> for ApiError {
 
 impl From<oxploy_auth::AuthError> for ApiError {
     fn from(err: oxploy_auth::AuthError) -> Self {
-        tracing::error!(error = %err, "auth error");
-        ApiError::Internal(err.to_string())
+        use oxploy_auth::AuthError;
+        match &err {
+            AuthError::InvalidCredentials
+            | AuthError::SessionExpired
+            | AuthError::SessionNotFound
+            | AuthError::InvalidTotpCode
+            | AuthError::InvalidApiKeyToken
+            | AuthError::ApiKeyExpired
+            | AuthError::InvalidToken
+            | AuthError::Unauthenticated
+            | AuthError::TotpRequired => {
+                tracing::warn!(error = %err, "auth rejected");
+                ApiError::Unauthorized
+            }
+            AuthError::AdminRequired | AuthError::OwnerRequired => {
+                tracing::warn!(error = %err, "auth forbidden");
+                ApiError::Forbidden(err.to_string())
+            }
+            AuthError::PermissionDenied { .. } => {
+                tracing::warn!(error = %err, "permission denied");
+                ApiError::Forbidden(err.to_string())
+            }
+            AuthError::RateLimitExceeded => ApiError::RateLimited,
+            AuthError::AccountLocked => ApiError::Forbidden(err.to_string()),
+            _ => {
+                tracing::error!(error = %err, "auth error");
+                ApiError::Internal(err.to_string())
+            }
+        }
     }
 }
 

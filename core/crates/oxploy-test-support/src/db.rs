@@ -571,5 +571,34 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
     .await
     .expect("failed to create notification table");
 
+    // ── domain ──────────────────────────────────────────────────────
+    db.execute(Statement::from_string::<&str>(
+        DatabaseBackend::Sqlite,
+        r#"
+        CREATE TABLE IF NOT EXISTS "domain" (
+            "domainId"              TEXT PRIMARY KEY,
+            "host"                  TEXT NOT NULL,
+            "https"                 INTEGER NOT NULL DEFAULT 0,
+            "port"                  INTEGER DEFAULT 3000,
+            "customEntrypoint"      TEXT,
+            "path"                  TEXT DEFAULT '/',
+            "serviceName"           TEXT,
+            "domainType"            TEXT DEFAULT 'application',
+            "uniqueConfigKey"       INTEGER,
+            "createdAt"             TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            "composeId"             TEXT,
+            "customCertResolver"    TEXT,
+            "applicationId"         TEXT,
+            "previewDeploymentId"   TEXT,
+            "certificateType"       TEXT NOT NULL DEFAULT 'none',
+            "internalPath"          TEXT DEFAULT '/',
+            "stripPath"             INTEGER NOT NULL DEFAULT 0,
+            "middlewares"           TEXT DEFAULT '[]'
+        )
+        "#.into(),
+    ))
+    .await
+    .expect("failed to create domain table");
+
     db
 }

@@ -50,7 +50,7 @@ pub async fn list_domains(
     let domains = if let Some(app_id) = query.application_id {
         oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id).await?
     } else {
-        vec![]
+        oxploy_infra::db::services::infra::find_all_domains(&state.db).await?
     };
     Ok(Json(domains.into_iter().map(DomainResponse::from).collect()))
 }

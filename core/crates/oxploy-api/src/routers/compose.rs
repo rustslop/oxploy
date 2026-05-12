@@ -241,7 +241,7 @@ pub async fn deploy(
     })))
 }
 
-/// Stop a compose service.
+/// Stop a compose service (docker stack rm or docker compose down).
 pub async fn stop(
     _auth: AuthUser,
     State(state): State<AppState>,
@@ -251,6 +251,22 @@ pub async fn stop(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
+    let app_name = &existing.app_name;
+    let compose_type = format!("{:?}", existing.compose_type).to_lowercase();
+
+    // Stop via docker CLI
+    if compose_type == "stack" {
+        let _ = tokio::process::Command::new("docker")
+            .args(["stack", "rm", app_name])
+            .output()
+            .await;
+    } else {
+        let _ = tokio::process::Command::new("docker")
+            .args(["compose", "-p", app_name, "down"])
+            .output()
+            .await;
+    }
+
     use oxploy_infra::db::entities::enums::ApplicationStatus;
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     active.compose_status = Set(ApplicationStatus::Idle);
@@ -259,20 +275,12 @@ pub async fn stop(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
-/// Start a compose service.
+/// Start a compose service (re-deploy from stored compose file).
 pub async fn start(
     _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
-
-    use oxploy_infra::db::entities::enums::ApplicationStatus;
-    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
-    active.compose_status = Set(ApplicationStatus::Running);
-    oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-
-    Ok(Json(serde_json::json!({"ok": true})))
+    // Starting a stopped compose is effectively a redeploy
+    deploy(_auth, State(state), Path(id)).await
 }

@@ -1,8 +1,8 @@
 //! Notification management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 use axum::{extract::{Path, State}, Json};
-use sea_orm::Set;
+use sea_orm::{EntityTrait, Set};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -152,11 +152,7 @@ pub async fn delete_notification(
 
 /// Send a test notification.
 ///
-/// Attempts to dispatch a test message to the notification channel using
-/// the `oxploy_notifications` dispatcher. Since channel-specific configuration
-/// (webhook URLs, bot tokens, etc.) is stored in sub-tables that are not yet
-/// wired, this handler uses a best-effort approach: it constructs a test
-/// message and attempts to send it using any configuration that is available.
+/// Test a notification channel by sending a test message.
 pub async fn test_notification(
     _auth: AuthUser,
     State(state): State<AppState>,
@@ -166,98 +162,140 @@ pub async fn test_notification(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
 
-    let notification_type_str = serde_json::to_string(&notification.notification_type).unwrap_or_default();
+    let notification_type_str = format!("{:?}", notification.notification_type).to_lowercase();
 
-    // Attempt to dispatch a test notification using the oxploy_notifications dispatcher.
-    // The dispatcher needs channel-specific senders to be registered with
-    // webhook URLs, bot tokens, etc. from the notification sub-tables.
-    // Since those sub-tables are not yet wired to the service layer, we
-    // report which channels would be used once wiring is complete.
-
-    // Try to register a sender based on the notification type
-    // and any configuration available from the notification record.
-    let dispatch_result = match notification.notification_type {
-        oxploy_infra::db::entities::enums::NotificationType::Discord => {
-            // Discord uses a webhook URL. The discord_id field holds the sub-table FK.
-            // Without sub-table wiring, we cannot get the webhook URL.
-            tracing::warn!(
-                notification_id = %id,
-                "Discord notification test: webhook URL requires sub-table wiring"
-            );
-            Err("Discord webhook URL not configured (sub-table wiring required)".to_string())
-        }
-        oxploy_infra::db::entities::enums::NotificationType::Telegram => {
-            tracing::warn!(
-                notification_id = %id,
-                "Telegram notification test: bot token/chat_id require sub-table wiring"
-            );
-            Err("Telegram bot token/chat_id not configured (sub-table wiring required)".to_string())
-        }
-        oxploy_infra::db::entities::enums::NotificationType::Slack => {
-            tracing::warn!(
-                notification_id = %id,
-                "Slack notification test: webhook URL requires sub-table wiring"
-            );
-            Err("Slack webhook URL not configured (sub-table wiring required)".to_string())
-        }
-        oxploy_infra::db::entities::enums::NotificationType::Gotify => {
-            tracing::warn!(
-                notification_id = %id,
-                "Gotify notification test: server URL/app token require sub-table wiring"
-            );
-            Err("Gotify server URL/app token not configured (sub-table wiring required)".to_string())
-        }
-        oxploy_infra::db::entities::enums::NotificationType::Ntfy => {
-            tracing::warn!(
-                notification_id = %id,
-                "Ntfy notification test: server URL/topic require sub-table wiring"
-            );
-            Err("Ntfy server URL/topic not configured (sub-table wiring required)".to_string())
-        }
-        oxploy_infra::db::entities::enums::NotificationType::Email => {
-            tracing::warn!(
-                notification_id = %id,
-                "Email notification test: SMTP configuration requires sub-table wiring"
-            );
-            Err("Email SMTP configuration not configured (sub-table wiring required)".to_string())
-        }
-        _ => {
-            tracing::warn!(
-                notification_id = %id,
-                notification_type = %notification_type_str,
-                "Notification type does not have a test dispatch implementation yet"
-            );
-            Err(format!("Test dispatch not implemented for {notification_type_str}"))
-        }
+    use oxploy_infra::db::entities::{discord, email_notification, enums, gotify, ntfy, slack, telegram};
+    use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
+    let mut dispatcher = oxploy_notifications::dispatcher::NotificationDispatcher::new();
+    let message = NotificationMessage {
+        title: "Test Notification".into(),
+        body: format!("This is a test notification from Oxploy for channel '{notification_type_str}'."),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: None,
+        fields: std::collections::BTreeMap::new(),
     };
 
-    match dispatch_result {
-        Err(msg) => {
-            tracing::info!(
-                notification_id = %id,
-                notification_name = %notification.name,
-                reason = %msg,
-                "test notification acknowledged but not dispatched"
-            );
-            Ok(Json(serde_json::json!({
-                "sent": false,
-                "message": msg,
-                "notification_id": id,
-                "notification_type": notification_type_str,
-            })))
+    let register_result: Result<(), String> = match notification.notification_type {
+        enums::NotificationType::Slack => {
+            let Some(fk) = notification.slack_id.as_deref() else {
+                return Ok(Json(serde_json::json!({"sent": false, "message": "Slack not linked", "notification_id": id, "notification_type": notification_type_str})));
+            };
+            let slack: slack::Model = match slack::Entity::find_by_id(fk).one(&state.db).await {
+                Ok(Some(s)) => s,
+                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Slack config not found", "notification_id": id, "notification_type": notification_type_str}))),
+                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+            };
+            dispatcher.register_slack(&notification.name, &slack.webhook_url, None::<String>)
+                .map_err(|e| e.to_string())
         }
+        enums::NotificationType::Discord => {
+            let Some(fk) = notification.discord_id.as_deref() else {
+                return Ok(Json(serde_json::json!({"sent": false, "message": "Discord not linked", "notification_id": id, "notification_type": notification_type_str})));
+            };
+            let discord: discord::Model = match discord::Entity::find_by_id(fk).one(&state.db).await {
+                Ok(Some(s)) => s,
+                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Discord config not found", "notification_id": id, "notification_type": notification_type_str}))),
+                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+            };
+            dispatcher.register_discord(&notification.name, &discord.webhook_url)
+                .map_err(|e| e.to_string())
+        }
+        enums::NotificationType::Telegram => {
+            let Some(fk) = notification.telegram_id.as_deref() else {
+                return Ok(Json(serde_json::json!({"sent": false, "message": "Telegram not linked", "notification_id": id, "notification_type": notification_type_str})));
+            };
+            let tg: telegram::Model = match telegram::Entity::find_by_id(fk).one(&state.db).await {
+                Ok(Some(s)) => s,
+                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Telegram config not found", "notification_id": id, "notification_type": notification_type_str}))),
+                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+            };
+            dispatcher.register_telegram(&notification.name, &tg.bot_token, &tg.chat_id, None::<String>)
+                .map_err(|e| e.to_string())
+        }
+        enums::NotificationType::Gotify => {
+            let Some(fk) = notification.gotify_id.as_deref() else {
+                return Ok(Json(serde_json::json!({"sent": false, "message": "Gotify not linked", "notification_id": id, "notification_type": notification_type_str})));
+            };
+            let gotify: gotify::Model = match gotify::Entity::find_by_id(fk).one(&state.db).await {
+                Ok(Some(s)) => s,
+                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Gotify config not found", "notification_id": id, "notification_type": notification_type_str}))),
+                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+            };
+            dispatcher.register_gotify(&notification.name, &gotify.server_url, &gotify.app_token, 5)
+                .map_err(|e| e.to_string())
+        }
+        enums::NotificationType::Ntfy => {
+            let Some(fk) = notification.ntfy_id.as_deref() else {
+                return Ok(Json(serde_json::json!({"sent": false, "message": "Ntfy not linked", "notification_id": id, "notification_type": notification_type_str})));
+            };
+            let ntfy_model: ntfy::Model = match ntfy::Entity::find_by_id(fk).one(&state.db).await {
+                Ok(Some(s)) => s,
+                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Ntfy config not found", "notification_id": id, "notification_type": notification_type_str}))),
+                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+            };
+            dispatcher.register_ntfy(&notification.name, &ntfy_model.server_url, &ntfy_model.topic, ntfy_model.access_token.as_deref(), ntfy_model.priority)
+                .map_err(|e| e.to_string())
+        }
+        enums::NotificationType::Email => {
+            let Some(fk) = notification.email_id.as_deref() else {
+                return Ok(Json(serde_json::json!({"sent": false, "message": "Email not linked", "notification_id": id, "notification_type": notification_type_str})));
+            };
+            let email: email_notification::Model = match email_notification::Entity::find_by_id(fk).one(&state.db).await {
+                Ok(Some(s)) => s,
+                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Email config not found", "notification_id": id, "notification_type": notification_type_str}))),
+                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+            };
+            let config = oxploy_notifications::channels::EmailConfig {
+                smtp_server: email.smtp_server,
+                smtp_port: email.smtp_port as u16,
+                username: email.username,
+                password: email.password,
+                from_address: email.from_address,
+                to_addresses: if let serde_json::Value::Array(arr) = &email.to_addresses {
+                    arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()
+                } else if let Some(s) = email.to_addresses.as_str() {
+                    s.split(',').map(|s| s.trim().to_string()).collect()
+                } else {
+                    vec![]
+                },
+            };
+            dispatcher.register_email(&notification.name, config)
+                .map_err(|e| e.to_string())
+        }
+        _ => Err(format!("Test not implemented for {notification_type_str}")),
+    };
+
+    match register_result {
+        Err(msg) => Ok(Json(serde_json::json!({
+            "sent": false,
+            "message": msg,
+            "notification_id": id,
+            "notification_type": notification_type_str,
+        }))),
         Ok(()) => {
-            tracing::info!(
-                notification_id = %id,
-                notification_name = %notification.name,
-                "test notification dispatched successfully"
-            );
-            Ok(Json(serde_json::json!({
-                "sent": true,
-                "message": "Test notification sent successfully",
-                "notification_id": id,
-                "notification_type": notification_type_str,
-            })))
+            let channel = match notification.notification_type {
+                enums::NotificationType::Slack => NotificationChannel::Slack,
+                enums::NotificationType::Discord => NotificationChannel::Discord,
+                enums::NotificationType::Telegram => NotificationChannel::Telegram,
+                enums::NotificationType::Gotify => NotificationChannel::Gotify,
+                enums::NotificationType::Ntfy => NotificationChannel::Ntfy,
+                enums::NotificationType::Email => NotificationChannel::Email,
+                _ => NotificationChannel::Webhook,
+            };
+            match dispatcher.send_to(channel, &notification.name, &message).await {
+                Ok(()) => Ok(Json(serde_json::json!({
+                    "sent": true,
+                    "message": "Test notification sent successfully",
+                    "notification_id": id,
+                    "notification_type": notification_type_str,
+                }))),
+                Err(e) => Ok(Json(serde_json::json!({
+                    "sent": false,
+                    "message": e.to_string(),
+                    "notification_id": id,
+                    "notification_type": notification_type_str,
+                }))),
+            }
         }
     }
 }

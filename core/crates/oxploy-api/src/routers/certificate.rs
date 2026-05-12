@@ -44,7 +44,7 @@ pub async fn list_certificates(
     let certs = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::infra::find_certificates_by_organization(&state.db, &org_id).await?
     } else {
-        vec![]
+        oxploy_infra::db::services::infra::find_all_certificates(&state.db).await?
     };
     Ok(Json(certs.into_iter().map(CertificateResponse::from).collect()))
 }

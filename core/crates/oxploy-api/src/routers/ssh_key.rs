@@ -44,7 +44,7 @@ pub async fn list_ssh_keys(
     let keys = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::infra::find_ssh_keys_by_organization(&state.db, &org_id).await?
     } else {
-        vec![]
+        oxploy_infra::db::services::infra::find_all_ssh_keys(&state.db).await?
     };
     Ok(Json(keys.into_iter().map(SshKeyResponse::from).collect()))
 }

@@ -66,3 +66,54 @@ pub struct OAuthUserInfo {
     /// Avatar URL.
     pub avatar_url: Option<String>,
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oauth_provider_serde_roundtrip() {
+        let provider = OAuthProvider::Github;
+        let json = serde_json::to_string(&provider).unwrap();
+        assert_eq!(json, "\"github\"");
+        let back: OAuthProvider = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, OAuthProvider::Github);
+    }
+
+    #[test]
+    fn oauth_config_serde_roundtrip() {
+        let config = OAuthConfig {
+            provider: OAuthProvider::Google,
+            client_id: "cid".into(),
+            client_secret: "csecret".into(),
+            redirect_uri: "https://example.com/callback".into(),
+            authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            token_url: "https://oauth2.googleapis.com/token".into(),
+            userinfo_url: Some("https://openidconnect.googleapis.com/v1/userinfo".into()),
+            scopes: vec!["openid".into(), "email".into()],
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let back: OAuthConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.provider, OAuthProvider::Google);
+        assert_eq!(back.client_id, "cid");
+        assert_eq!(back.scopes.len(), 2);
+    }
+
+    #[test]
+    fn oauth_token_response_deserialize() {
+        let json = r#"{"access_token":"at","refresh_token":"rt","token_type":"Bearer","expires_in":3600}"#;
+        let resp: OAuthTokenResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(resp.access_token, "at");
+        assert_eq!(resp.refresh_token, Some("rt".into()));
+    }
+
+    #[test]
+    fn oauth_user_info_deserialize() {
+        let json = r#"{"provider_id":"123","email":"user@example.com","name":"Test User","avatar_url":null}"#;
+        let info: OAuthUserInfo = serde_json::from_str(json).unwrap();
+        assert_eq!(info.provider_id, "123");
+        assert_eq!(info.email, Some("user@example.com".into()));
+        assert!(info.avatar_url.is_none());
+    }
+}

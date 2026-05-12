@@ -1,7 +1,9 @@
 //! Schedule management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::expect_used, clippy::unwrap_used)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use garde::Validate;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
@@ -50,20 +52,30 @@ impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
 pub async fn list_schedules(
     _auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<ScheduleResponse>>, ApiError> {
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<ScheduleResponse>>, ApiError> {
     let schedules = oxploy_infra::db::services::core::find_all_schedules(&state.db).await?;
-    Ok(Json(schedules.into_iter().map(ScheduleResponse::from).collect()))
+    let items: Vec<ScheduleResponse> = schedules.into_iter().map(ScheduleResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a schedule.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateScheduleRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(length(min = 1, max = 255))]
     pub cron_expression: String,
+    #[garde(length(max = 1000))]
     pub command: Option<String>,
+    #[garde(skip)]
     pub shell_type: Option<String>,
+    #[garde(length(min = 1, max = 255))]
     pub schedule_type: String,
+    #[garde(skip)]
     pub service_id: String,
+    #[garde(skip)]
     pub enabled: Option<bool>,
 }
 
@@ -73,6 +85,7 @@ pub async fn create_schedule(
     State(state): State<AppState>,
     Json(body): Json<CreateScheduleRequest>,
 ) -> Result<Json<ScheduleResponse>, ApiError> {
+    body.validate()?;
     use oxploy_infra::db::entities::enums::{ScheduleType, ShellType};
 
     let shell_type = match body.shell_type.as_deref() {
@@ -121,11 +134,15 @@ pub async fn get_schedule(
 }
 
 /// Request body for updating a schedule.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdateScheduleRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
+    #[garde(length(min = 1, max = 255))]
     pub cron_expression: Option<String>,
+    #[garde(length(max = 1000))]
     pub command: Option<String>,
+    #[garde(skip)]
     pub enabled: Option<bool>,
 }
 
@@ -136,6 +153,7 @@ pub async fn update_schedule(
     Path(id): Path<String>,
     Json(body): Json<UpdateScheduleRequest>,
 ) -> Result<Json<ScheduleResponse>, ApiError> {
+    body.validate()?;
     let existing = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;

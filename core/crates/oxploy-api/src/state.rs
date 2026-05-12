@@ -4,6 +4,8 @@ use oxploy_infra::docker::DockerClient;
 use sea_orm::DatabaseConnection;
 use std::sync::Arc;
 
+use crate::ws::DeploymentEventBus;
+
 /// Application configuration.
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -37,6 +39,8 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     /// Docker client connected to the local daemon.
     pub docker: DockerClient,
+    /// Pub/sub bus for real-time deployment events.
+    pub event_bus: Arc<DeploymentEventBus>,
 }
 
 impl AppState {
@@ -46,19 +50,11 @@ impl AppState {
             db,
             config: Arc::new(config),
             docker,
+            event_bus: Arc::new(DeploymentEventBus::new()),
         }
     }
 
     /// Create an application state for tests.
-    ///
-    /// Connects to the Docker daemon using platform defaults. Panics if Docker
-    /// is not available (tests that require Docker should run inside a CI
-    /// environment with Docker-in-Docker or testcontainers).
-    /// Create an application state for tests.
-    ///
-    /// Connects to the Docker daemon using platform defaults. Panics if Docker
-    /// is not available (tests that require Docker should run inside a CI
-    /// environment with Docker-in-Docker or testcontainers).
     #[allow(clippy::expect_used)]
     pub fn new_test(db: DatabaseConnection) -> Self {
         let config = AppConfig::default();

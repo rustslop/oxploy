@@ -32,7 +32,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
 use futures_util::StreamExt;
 use serde::Deserialize;
-use tokio::sync::RwLock;
+use tokio::sync::{mpsc, RwLock};
 use tracing::instrument;
 
 use crate::state::AppState;
@@ -503,8 +503,10 @@ pub async fn deployment_logs_ws(
 
 /// Stream deployment log lines to the connected client.
 ///
-/// Reads the deployment log file from disk and sends new content as it is
-/// appended. Uses file offset tracking to avoid re-sending old data.
+/// Combines file-tailed logs with real-time events from the
+/// [`DeploymentEventBus`]. File polling acts as a reliable fallback;
+/// the event bus provides instant status transitions (building, running,
+/// done, error).
 async fn stream_deployment_logs(
     mut socket: WebSocket,
     state: AppState,
@@ -531,12 +533,21 @@ async fn stream_deployment_logs(
         }
     };
 
+    let mut event_rx = state.event_bus.subscribe().await;
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
     let mut offset: u64 = 0;
 
     loop {
         tokio::select! {
+            // Real-time events from the deploy pipeline
+            event = event_rx.recv() => {
+                if let Some(msg) = event {
+                    if socket.send(Message::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
             _ = interval.tick() => {
                 match tokio::fs::read_to_string(&log_path).await {
                     Ok(content) => {
@@ -734,7 +745,7 @@ async fn stream_drawer_logs(mut socket: WebSocket, _state: AppState, path: Strin
 /// connected admin clients.
 #[derive(Debug, Default)]
 pub struct DeploymentEventBus {
-    subscribers: Arc<RwLock<Vec<tokio::sync::mpsc::Sender<String>>>>,
+    subscribers: Arc<RwLock<Vec<mpsc::Sender<String>>>>,
 }
 
 impl DeploymentEventBus {
@@ -745,8 +756,8 @@ impl DeploymentEventBus {
     }
 
     /// Subscribe to deployment events, returns a receiver.
-    pub async fn subscribe(&self) -> tokio::sync::mpsc::Receiver<String> {
-        let (tx, rx) = tokio::sync::mpsc::channel(256);
+    pub async fn subscribe(&self) -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel(256);
         self.subscribers.write().await.push(tx);
         rx
     }

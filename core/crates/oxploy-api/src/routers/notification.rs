@@ -1,7 +1,8 @@
 //! Notification management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use sea_orm::{EntityTrait, Set};
 use serde::{Deserialize, Serialize};
 use garde::Validate;
@@ -39,9 +40,12 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
 pub async fn list_notifications(
     _auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<NotificationResponse>>, ApiError> {
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<NotificationResponse>>, ApiError> {
     let notifications = oxploy_infra::db::services::infra::find_all_notifications(&state.db).await?;
-    Ok(Json(notifications.into_iter().map(NotificationResponse::from).collect()))
+    let items: Vec<NotificationResponse> = notifications.into_iter().map(NotificationResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a notification.

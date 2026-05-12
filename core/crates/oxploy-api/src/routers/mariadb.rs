@@ -1,10 +1,12 @@
 //! MariaDB database service endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_infra::db::entities::enums::ApplicationStatus;
@@ -46,23 +48,33 @@ impl From<oxploy_infra::db::entities::mariadb::Model> for MariadbResponse {
 /// List all MariaDB services.
 pub async fn list_mariadb(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<MariadbResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<MariadbResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_all_mariadb(&state.db).await?;
-    Ok(Json(items.into_iter().map(MariadbResponse::from).collect()))
+    let items: Vec<MariadbResponse> = items.into_iter().map(MariadbResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a MariaDB service.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateMariadbRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(length(min = 1, max = 255))]
     pub app_name: String,
+    #[garde(length(min = 1, max = 255))]
     pub database_name: String,
+    #[garde(length(min = 1, max = 255))]
     pub database_user: String,
+    #[garde(length(min = 1, max = 255))]
     pub database_password: String,
+    #[garde(length(min = 1, max = 255))]
     pub database_root_password: String,
+    #[garde(length(max = 1000))]
     pub description: Option<String>,
+    #[garde(skip)]
     pub docker_image: Option<String>,
+    #[garde(length(min = 1, max = 255))]
     pub environment_id: String,
 }
 
@@ -72,6 +84,7 @@ pub async fn create_mariadb(
     State(state): State<AppState>,
     Json(body): Json<CreateMariadbRequest>,
 ) -> Result<Json<MariadbResponse>, ApiError> {
+    body.validate()?;
     let docker_image = body.docker_image.unwrap_or_else(|| "mariadb:11".to_string());
     let item = oxploy_infra::db::services::infra::create_mariadb(
         &state.db,

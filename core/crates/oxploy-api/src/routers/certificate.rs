@@ -6,6 +6,7 @@ use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -34,19 +35,33 @@ impl From<oxploy_infra::db::entities::certificate::Model> for CertificateRespons
 #[derive(Debug, Deserialize)]
 pub struct ListCertificatesQuery {
     pub organization_id: Option<String>,
+    pub page: Option<usize>,
+    pub per_page: Option<usize>,
+}
+
+impl ListCertificatesQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
 }
 
 pub async fn list_certificates(
     _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListCertificatesQuery>,
-) -> Result<Json<Vec<CertificateResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<CertificateResponse>>, ApiError> {
+    let params = query.pagination();
     let certs = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::infra::find_certificates_by_organization(&state.db, &org_id).await?
     } else {
         oxploy_infra::db::services::infra::find_all_certificates(&state.db).await?
     };
-    Ok(Json(certs.into_iter().map(CertificateResponse::from).collect()))
+    let items: Vec<CertificateResponse> = certs.into_iter().map(CertificateResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 pub async fn get_certificate(

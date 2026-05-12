@@ -3,6 +3,7 @@
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
 use axum::{extract::{Path, Query, State}, Json};
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use serde::{Deserialize, Serialize};
 use garde::Validate;
 use crate::error::ApiError;
@@ -38,19 +39,29 @@ impl From<oxploy_infra::db::entities::registry::Model> for RegistryResponse {
 #[derive(Debug, Deserialize)]
 pub struct ListRegistryQuery {
     pub organization_id: Option<String>,
+    #[serde(default)]
+    pub page: Option<usize>,
+    #[serde(default)]
+    pub per_page: Option<usize>,
 }
 
 pub async fn list_registries(
     _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListRegistryQuery>,
-) -> Result<Json<Vec<RegistryResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<RegistryResponse>>, ApiError> {
     let regs = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::infra::find_registries_by_organization(&state.db, &org_id).await?
     } else {
         oxploy_infra::db::services::infra::find_all_registries(&state.db).await?
     };
-    Ok(Json(regs.into_iter().map(RegistryResponse::from).collect()))
+    let items: Vec<RegistryResponse> = regs.into_iter().map(RegistryResponse::from).collect();
+    let total = items.len();
+    let params = PaginationParams {
+        page: query.page.unwrap_or(1).max(1),
+        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
+    };
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 pub async fn get_registry(

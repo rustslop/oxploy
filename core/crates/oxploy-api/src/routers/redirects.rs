@@ -1,9 +1,11 @@
 //! URL redirect rule endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -36,19 +38,24 @@ impl From<oxploy_infra::db::entities::redirect::Model> for RedirectResponse {
 /// List all redirects.
 pub async fn list_redirects(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<RedirectResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<RedirectResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_redirects_by_application(&state.db, "")
         .await?;
-    Ok(Json(items.into_iter().map(RedirectResponse::from).collect()))
+    let items: Vec<RedirectResponse> = items.into_iter().map(RedirectResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a redirect.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateRedirectRequest {
+    #[garde(length(min = 1, max = 1000))]
     pub regex: String,
+    #[garde(length(min = 1, max = 1000))]
     pub replacement: String,
+    #[garde(skip)]
     pub permanent: Option<bool>,
+    #[garde(length(min = 1, max = 255))]
     pub application_id: String,
 }
 
@@ -58,6 +65,7 @@ pub async fn create_redirect(
     State(state): State<AppState>,
     Json(body): Json<CreateRedirectRequest>,
 ) -> Result<Json<RedirectResponse>, ApiError> {
+    body.validate()?;
     let item = oxploy_infra::db::services::infra::create_redirect(
         &state.db,
         body.regex,

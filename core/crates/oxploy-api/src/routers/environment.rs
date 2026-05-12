@@ -2,7 +2,9 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -31,9 +33,11 @@ impl From<oxploy_infra::db::entities::environment::Model> for EnvironmentRespons
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateEnvironmentRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(skip)]
     pub project_id: String,
 }
 
@@ -42,6 +46,7 @@ pub async fn create_environment(
     State(state): State<AppState>,
     Json(body): Json<CreateEnvironmentRequest>,
 ) -> Result<Json<EnvironmentResponse>, ApiError> {
+    body.validate()?;
     let env = oxploy_infra::db::services::core::create_environment(
         &state.db, body.name, body.project_id,
     ).await?;
@@ -52,9 +57,12 @@ pub async fn list_environments(
     _auth: AuthUser,
     State(state): State<AppState>,
     Path(project_id): Path<String>,
-) -> Result<Json<Vec<EnvironmentResponse>>, ApiError> {
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<EnvironmentResponse>>, ApiError> {
     let envs = oxploy_infra::db::services::core::find_environments_by_project(
         &state.db, &project_id,
     ).await?;
-    Ok(Json(envs.into_iter().map(EnvironmentResponse::from).collect()))
+    let items: Vec<EnvironmentResponse> = envs.into_iter().map(EnvironmentResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }

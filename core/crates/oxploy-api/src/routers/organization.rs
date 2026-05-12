@@ -2,7 +2,9 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -29,9 +31,11 @@ impl From<oxploy_infra::db::entities::organization::Model> for OrganizationRespo
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateOrganizationRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(skip)]
     pub owner_id: String,
 }
 
@@ -40,6 +44,7 @@ pub async fn create_organization(
     State(state): State<AppState>,
     Json(body): Json<CreateOrganizationRequest>,
 ) -> Result<Json<OrganizationResponse>, ApiError> {
+    body.validate()?;
     let org = oxploy_infra::db::services::core::create_organization(
         &state.db, body.name, body.owner_id,
     ).await?;
@@ -57,9 +62,11 @@ pub async fn get_organization(
     Ok(Json(OrganizationResponse::from(org)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdateOrganizationRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
+    #[garde(length(max = 255))]
     pub slug: Option<String>,
 }
 
@@ -69,6 +76,7 @@ pub async fn update_organization(
     Path(id): Path<String>,
     Json(body): Json<UpdateOrganizationRequest>,
 ) -> Result<Json<OrganizationResponse>, ApiError> {
+    body.validate()?;
     let org = oxploy_infra::db::services::core::update_organization(
         &state.db, &id, body.name, body.slug,
     ).await?;
@@ -78,7 +86,10 @@ pub async fn update_organization(
 pub async fn list_organizations(
     _auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<OrganizationResponse>>, ApiError> {
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<OrganizationResponse>>, ApiError> {
     let orgs = oxploy_infra::db::services::core::find_all_organizations(&state.db).await?;
-    Ok(Json(orgs.into_iter().map(OrganizationResponse::from).collect()))
+    let items: Vec<OrganizationResponse> = orgs.into_iter().map(OrganizationResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }

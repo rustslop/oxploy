@@ -1,9 +1,11 @@
 //! Volume/file mount configuration endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -42,24 +44,34 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
 /// List all mounts.
 pub async fn list_mounts(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<MountResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<MountResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_mounts_by_application(&state.db, "")
         .await?;
-    Ok(Json(items.into_iter().map(MountResponse::from).collect()))
+    let items: Vec<MountResponse> = items.into_iter().map(MountResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a mount.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateMountRequest {
+    #[garde(length(min = 1, max = 255))]
     pub mount_type: String,
+    #[garde(length(min = 1, max = 255))]
     pub service_type: String,
+    #[garde(length(min = 1, max = 500))]
     pub mount_path: String,
+    #[garde(skip)]
     pub application_id: Option<String>,
+    #[garde(skip)]
     pub compose_id: Option<String>,
+    #[garde(length(max = 500))]
     pub host_path: Option<String>,
+    #[garde(length(max = 255))]
     pub volume_name: Option<String>,
+    #[garde(length(max = 500))]
     pub file_path: Option<String>,
+    #[garde(skip)]
     pub content: Option<String>,
 }
 
@@ -69,6 +81,7 @@ pub async fn create_mount(
     State(state): State<AppState>,
     Json(body): Json<CreateMountRequest>,
 ) -> Result<Json<MountResponse>, ApiError> {
+    body.validate()?;
     use oxploy_infra::db::entities::enums::{MountType, ServiceType};
 
     let mount_type = match body.mount_type.as_str() {

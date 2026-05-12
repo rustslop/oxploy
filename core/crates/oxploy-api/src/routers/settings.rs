@@ -2,6 +2,7 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 use axum::{extract::State, Json};
+use garde::Validate;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
@@ -20,16 +21,25 @@ pub struct SettingsResponse {
 }
 
 /// Request body for updating platform settings.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdateSettingsRequest {
+    #[garde(skip)]
     pub registry_url: Option<String>,
+    #[garde(skip)]
     pub docker_socket: Option<String>,
+    #[garde(skip)]
     pub data_dir: Option<String>,
+    #[garde(skip)]
     pub traefik_dashboard: Option<bool>,
+    #[garde(skip)]
     pub server_ip: Option<String>,
+    #[garde(url)]
     pub host: Option<String>,
+    #[garde(skip)]
     pub https: Option<bool>,
+    #[garde(email)]
     pub lets_encrypt_email: Option<String>,
+    #[garde(skip)]
     pub enable_docker_cleanup: Option<bool>,
 }
 
@@ -75,6 +85,8 @@ pub async fn update_settings(
     if !auth.is_admin {
         return Err(ApiError::Forbidden("Admin access required".into()));
     }
+
+    body.validate()?;
 
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await?

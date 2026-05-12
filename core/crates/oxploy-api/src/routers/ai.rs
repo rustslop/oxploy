@@ -1,9 +1,12 @@
 //! AI provider configuration endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
-use axum::{extract::{Path, State}, Json};
+use axum::extract::{Path, Query, State};
+use axum::Json;
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_infra::db::services::infra as svc;
@@ -37,20 +40,28 @@ impl From<oxploy_infra::db::entities::ai::Model> for AiResponse {
 /// List all AI provider configurations.
 pub async fn list_ai(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<AiResponse>>, ApiError> {
-    let ais = svc::find_all_ais(&state.db).await?;
-    Ok(Json(ais.into_iter().map(AiResponse::from).collect()))
+) -> Result<Json<PaginatedResponse<AiResponse>>, ApiError> {
+    let ais: Vec<AiResponse> = svc::find_all_ais(&state.db).await?.into_iter().map(AiResponse::from).collect();
+    let total = ais.len();
+    Ok(Json(PaginatedResponse::from_slice(ais, &params, total)))
 }
 
 /// Request body for creating an AI configuration.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateAiRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(length(min = 1, max = 1000))]
     pub api_url: String,
+    #[garde(length(min = 1, max = 255))]
     pub api_key: String,
+    #[garde(length(min = 1, max = 255))]
     pub model: String,
+    #[garde(skip)]
     pub is_enabled: Option<bool>,
+    #[garde(skip)]
     pub organization_id: String,
 }
 
@@ -60,6 +71,7 @@ pub async fn create_ai(
     State(state): State<AppState>,
     Json(body): Json<CreateAiRequest>,
 ) -> Result<Json<AiResponse>, ApiError> {
+    body.validate()?;
     let created = svc::create_ai(
         &state.db,
         body.name,
@@ -86,12 +98,17 @@ pub async fn get_ai(
 }
 
 /// Request body for updating an AI configuration.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdateAiRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
+    #[garde(length(max = 1000))]
     pub api_url: Option<String>,
+    #[garde(length(max = 255))]
     pub api_key: Option<String>,
+    #[garde(length(min = 1, max = 255))]
     pub model: Option<String>,
+    #[garde(skip)]
     pub is_enabled: Option<bool>,
 }
 
@@ -102,6 +119,7 @@ pub async fn update_ai(
     Path(id): Path<String>,
     Json(body): Json<UpdateAiRequest>,
 ) -> Result<Json<AiResponse>, ApiError> {
+    body.validate()?;
     let updated = svc::update_ai(
         &state.db,
         &id,

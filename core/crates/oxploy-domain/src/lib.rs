@@ -63,7 +63,8 @@ pub use entity::{
     Application, ComposeProject, Deployment, Server, Project, Environment,
     Domain, Certificate, Registry, DatabaseService, RedisService, Notification,
     Backup, Schedule, GitProvider, User, Organization, SshKey, AuditLog,
-    Rollback, PreviewDeployment,
+    Rollback, PreviewDeployment, Redirect, Security, Destination, Mount, Port,
+    UserSession, WebServerSettings, SsoProvider, Tag, Patch, VolumeBackup, OrganizationMember,
 };
 pub use validate::{
     validate_hostname, validate_app_name, validate_port, validate_cron,

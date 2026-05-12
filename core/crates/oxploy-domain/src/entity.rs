@@ -12,13 +12,15 @@ use crate::id::{
     ApplicationId, ProjectId, EnvironmentId, ServerId, RegistryId, GithubId, GitlabId, GiteaId,
     BitbucketId, ComposeId, DeploymentId, PreviewDeploymentId, SshKeyId, OrganizationId, DomainId,
     CertificateId, DatabaseId, RedisId, NotificationId, BackupId, DestinationId, ScheduleId,
-    GitProviderId, UserId, AuditLogId, RollbackId,
+    GitProviderId, UserId, AuditLogId, RollbackId, RedirectId, SecurityId, MountId, PortId,
+    SessionId, WebServerSettingsId, SsoProviderId, TagId, PatchId, VolumeBackupId, MemberId,
 };
 use crate::types::{
     SourceType, BuildType, ApplicationStatus, ComposeStatus, ComposeType, ComposeSourceType,
     DeploymentStatus, ServerStatus, ServerType, DomainType, CertificateType, RegistryType,
     DatabaseType, NotificationType, BackupStatus, BackupType, ServiceType, ScheduleType, ShellType,
-    GitProviderType, AuditAction, AuditResourceType,
+    GitProviderType, AuditAction, AuditResourceType, MountType, ProtocolType, PublishModeType,
+    PatchType, MemberRole,
 };
 
 // ---------------------------------------------------------------------------
@@ -405,6 +407,240 @@ pub struct PreviewDeployment {
     pub status: DeploymentStatus,
     pub domain_id: Option<DomainId>,
     pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Redirect
+// ---------------------------------------------------------------------------
+
+/// A URL redirect rule for an application.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Redirect {
+    pub id: RedirectId,
+    pub regex: String,
+    pub replacement: String,
+    pub permanent: bool,
+    pub application_id: ApplicationId,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Security (Basic Auth)
+// ---------------------------------------------------------------------------
+
+/// A basic-auth credential for an application.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Security {
+    pub id: SecurityId,
+    pub username: String,
+    pub password: String,
+    pub application_id: ApplicationId,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Destination (Backup Storage)
+// ---------------------------------------------------------------------------
+
+/// An object-storage destination for backups.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Destination {
+    pub id: DestinationId,
+    pub name: String,
+    pub provider: Option<String>,
+    pub access_key: String,
+    pub secret_access_key: String,
+    pub bucket: String,
+    pub region: String,
+    pub endpoint: String,
+    pub additional_flags: Option<Vec<String>>,
+    pub organization_id: OrganizationId,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Mount
+// ---------------------------------------------------------------------------
+
+/// A volume/bind/file mount for a service.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Mount {
+    pub id: MountId,
+    pub mount_type: MountType,
+    pub host_path: Option<String>,
+    pub volume_name: Option<String>,
+    pub file_path: Option<String>,
+    pub content: Option<String>,
+    pub service_type: ServiceType,
+    pub mount_path: String,
+    pub application_id: Option<ApplicationId>,
+    pub compose_id: Option<ComposeId>,
+    pub database_id: Option<DatabaseId>,
+    pub redis_id: Option<RedisId>,
+}
+
+// ---------------------------------------------------------------------------
+// Port
+// ---------------------------------------------------------------------------
+
+/// A published port mapping for an application.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Port {
+    pub id: PortId,
+    pub published_port: i32,
+    pub publish_mode: PublishModeType,
+    pub target_port: i32,
+    pub protocol: ProtocolType,
+    pub application_id: ApplicationId,
+}
+
+// ---------------------------------------------------------------------------
+// Session (DB-persisted)
+// ---------------------------------------------------------------------------
+
+/// A persisted user session record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserSession {
+    pub id: SessionId,
+    pub user_id: UserId,
+    pub token: String,
+    pub expires_at: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub ip_address: Option<String>,
+    pub user_agent: Option<String>,
+    pub impersonated_by: Option<UserId>,
+    pub active_organization_id: Option<OrganizationId>,
+}
+
+// ---------------------------------------------------------------------------
+// WebServerSettings
+// ---------------------------------------------------------------------------
+
+/// Platform-wide web server and Traefik configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebServerSettings {
+    pub id: WebServerSettingsId,
+    pub server_ip: Option<String>,
+    pub certificate_type: CertificateType,
+    pub https: bool,
+    pub host: Option<String>,
+    pub lets_encrypt_email: Option<String>,
+    pub ssh_private_key: Option<String>,
+    pub enable_docker_cleanup: bool,
+    pub log_cleanup_cron: Option<String>,
+    pub cleanup_cache_applications: bool,
+    pub cleanup_cache_on_previews: bool,
+    pub cleanup_cache_on_compose: bool,
+    pub created_at: Option<String>,
+    pub updated_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// SSO Provider
+// ---------------------------------------------------------------------------
+
+/// A Single Sign-On provider configuration (OIDC or SAML).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SsoProvider {
+    pub id: SsoProviderId,
+    pub issuer: String,
+    pub oidc_config: Option<String>,
+    pub saml_config: Option<String>,
+    pub provider_id: String,
+    pub user_id: Option<UserId>,
+    pub organization_id: Option<OrganizationId>,
+    pub domain: String,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Tag
+// ---------------------------------------------------------------------------
+
+/// A label for organizing projects.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tag {
+    pub id: TagId,
+    pub name: String,
+    pub color: Option<String>,
+    pub organization_id: OrganizationId,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Patch
+// ---------------------------------------------------------------------------
+
+/// A file patch applied during deployment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Patch {
+    pub id: PatchId,
+    pub patch_type: PatchType,
+    pub file_path: String,
+    pub enabled: bool,
+    pub content: String,
+    pub application_id: Option<ApplicationId>,
+    pub compose_id: Option<ComposeId>,
+    pub created_at: String,
+    pub updated_at: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// VolumeBackup
+// ---------------------------------------------------------------------------
+
+/// A scheduled volume backup configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VolumeBackup {
+    pub id: VolumeBackupId,
+    pub name: String,
+    pub volume_name: String,
+    pub prefix: String,
+    pub service_type: ServiceType,
+    pub app_name: String,
+    pub service_name: Option<String>,
+    pub turn_off: bool,
+    pub cron_expression: String,
+    pub keep_latest_count: Option<i32>,
+    pub enabled: Option<bool>,
+    pub application_id: Option<ApplicationId>,
+    pub database_id: Option<DatabaseId>,
+    pub redis_id: Option<RedisId>,
+    pub compose_id: Option<ComposeId>,
+    pub destination_id: DestinationId,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// OrganizationMember
+// ---------------------------------------------------------------------------
+
+/// An organization membership linking a user to an org with a role.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationMember {
+    pub id: MemberId,
+    pub organization_id: OrganizationId,
+    pub user_id: UserId,
+    pub role: MemberRole,
+    pub created_at: String,
+    pub is_default: bool,
+    pub can_create_projects: bool,
+    pub can_access_to_ssh_keys: bool,
+    pub can_create_services: bool,
+    pub can_delete_projects: bool,
+    pub can_delete_services: bool,
+    pub can_access_to_docker: bool,
+    pub can_access_to_api: bool,
+    pub can_access_to_git_providers: bool,
+    pub can_access_to_traefik_files: bool,
+    pub can_delete_environments: bool,
+    pub can_create_environments: bool,
+    pub accessed_projects: Vec<ProjectId>,
+    pub accessed_environments: Vec<EnvironmentId>,
+    pub accessed_services: Vec<ApplicationId>,
+    pub accessed_git_providers: Vec<GitProviderId>,
+    pub accessed_servers: Vec<ServerId>,
 }
 
 // ---------------------------------------------------------------------------

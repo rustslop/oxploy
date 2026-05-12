@@ -98,12 +98,80 @@ impl DockerClient {
         env: HashMap<String, String>,
         labels: HashMap<String, String>,
     ) -> Result<String, InfraError> {
+        self.create_and_start_full(name, image, env, labels, vec![], vec![], None, None, vec![])
+            .await
+    }
+
+    /// Create and start a container with full configuration.
+    #[allow(clippy::too_many_arguments)]
+    #[instrument(skip(self, env, labels, binds, port_bindings, cmd))]
+    pub async fn create_and_start_full(
+        &self,
+        name: &str,
+        image: &str,
+        env: HashMap<String, String>,
+        labels: HashMap<String, String>,
+        binds: Vec<String>,
+        port_bindings: Vec<(u16, u16, &str)>,
+        network: Option<&str>,
+        restart_policy: Option<&str>,
+        cmd: Vec<String>,
+    ) -> Result<String, InfraError> {
         let env_vec: Vec<String> = env.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+
+        let port_bindings_map = if port_bindings.is_empty() {
+            None
+        } else {
+            let mut map = HashMap::new();
+            for (host_port, container_port, proto) in &port_bindings {
+                let key = format!("{container_port}/{proto}");
+                map.insert(
+                    key,
+                    Some(vec![bollard::service::PortBinding {
+                        host_ip: Some("0.0.0.0".to_owned()),
+                        host_port: Some(host_port.to_string()),
+                    }]),
+                );
+            }
+            Some(map)
+        };
+
+        let exposed_ports_vec = if port_bindings.is_empty() {
+            None
+        } else {
+            let mut v = Vec::new();
+            for (_host_port, container_port, proto) in &port_bindings {
+                v.push(format!("{container_port}/{proto}"));
+            }
+            Some(v)
+        };
+
+        let restart = restart_policy.and_then(|p| match p {
+            "always" => Some(bollard::service::RestartPolicyNameEnum::ALWAYS),
+            "unless-stopped" => Some(bollard::service::RestartPolicyNameEnum::UNLESS_STOPPED),
+            "on-failure" => Some(bollard::service::RestartPolicyNameEnum::ON_FAILURE),
+            "no" => Some(bollard::service::RestartPolicyNameEnum::NO),
+            _ => None,
+        });
+
+        let host_config = bollard::service::HostConfig {
+            binds: if binds.is_empty() { None } else { Some(binds) },
+            port_bindings: port_bindings_map,
+            network_mode: network.map(|n| n.to_owned()),
+            restart_policy: restart.map(|name| bollard::service::RestartPolicy {
+                name: Some(name),
+                maximum_retry_count: Some(0),
+            }),
+            ..Default::default()
+        };
 
         let body = ContainerCreateBody {
             image: Some(image.to_string()),
             env: Some(env_vec),
             labels: Some(labels),
+            exposed_ports: exposed_ports_vec,
+            host_config: Some(host_config),
+            cmd: if cmd.is_empty() { None } else { Some(cmd) },
             ..Default::default()
         };
 

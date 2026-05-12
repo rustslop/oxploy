@@ -16,6 +16,7 @@ oxploy-infra = { path = "../oxploy-infra" }
 oxploy-api = { path = "../oxploy-api" }
 oxploy-jobs = { path = "../oxploy-jobs" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
+oxploy-traefik = { path = "../oxploy-traefik" }
 clap = { workspace = true }
 figment = { workspace = true }
 tokio = { workspace = true }

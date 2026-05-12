@@ -633,7 +633,7 @@ pub enum LogLevel {
 }
 
 /// A structured log entry emitted during a deployment.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeployLogEntry {
     /// Timestamp (ISO 8601).
     pub timestamp: String,
@@ -643,4 +643,111 @@ pub struct DeployLogEntry {
     pub level: LogLevel,
     /// Human-readable message.
     pub message: String,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Roundtrip helper: serialize then deserialize, assert equality.
+    fn roundtrip<T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(val: &T) {
+        let json = serde_json::to_string(val).unwrap();
+        let back: T = serde_json::from_str(&json).unwrap();
+        assert_eq!(val, &back, "serde roundtrip failed for {json}");
+    }
+
+    #[test]
+    fn application_status_roundtrip() {
+        roundtrip(&ApplicationStatus::Idle);
+        roundtrip(&ApplicationStatus::Running);
+        roundtrip(&ApplicationStatus::Done);
+        roundtrip(&ApplicationStatus::Error);
+    }
+
+    #[test]
+    fn deployment_status_roundtrip() {
+        roundtrip(&DeploymentStatus::Running);
+        roundtrip(&DeploymentStatus::Done);
+        roundtrip(&DeploymentStatus::Error);
+        roundtrip(&DeploymentStatus::Cancelled);
+    }
+
+    #[test]
+    fn server_type_roundtrip() {
+        roundtrip(&ServerType::Deploy);
+        roundtrip(&ServerType::Build);
+    }
+
+    #[test]
+    fn source_type_roundtrip() {
+        roundtrip(&SourceType::Github);
+        roundtrip(&SourceType::Gitlab);
+        roundtrip(&SourceType::Bitbucket);
+        roundtrip(&SourceType::Gitea);
+        roundtrip(&SourceType::Docker);
+        roundtrip(&SourceType::Git);
+    }
+
+    #[test]
+    fn notification_type_roundtrip() {
+        roundtrip(&NotificationType::Slack);
+        roundtrip(&NotificationType::Discord);
+        roundtrip(&NotificationType::Telegram);
+        roundtrip(&NotificationType::Email);
+    }
+
+    #[test]
+    fn database_type_roundtrip() {
+        roundtrip(&DatabaseType::Postgres);
+        roundtrip(&DatabaseType::Mysql);
+        roundtrip(&DatabaseType::Mongo);
+        assert_eq!(
+            serde_json::to_string(&DatabaseType::WebServer).unwrap(),
+            "\"web-server\""
+        );
+    }
+
+    #[test]
+    fn registry_type_roundtrip() {
+        assert_eq!(
+            serde_json::to_string(&RegistryType::SelfHosted).unwrap(),
+            "\"selfHosted\""
+        );
+        roundtrip(&RegistryType::Cloud);
+    }
+
+    #[test]
+    fn deploy_phase_roundtrip() {
+        roundtrip(&DeployPhase::Cloning);
+        roundtrip(&DeployPhase::Building);
+        roundtrip(&DeployPhase::Deploying);
+        roundtrip(&DeployPhase::Done);
+        roundtrip(&DeployPhase::Failed);
+    }
+
+    #[test]
+    fn deploy_log_entry_roundtrip() {
+        let entry = DeployLogEntry {
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            phase: DeployPhase::Building,
+            level: LogLevel::Info,
+            message: "Building image".to_string(),
+        };
+        roundtrip(&entry);
+    }
+
+    #[test]
+    fn member_role_roundtrip() {
+        roundtrip(&MemberRole::Owner);
+        roundtrip(&MemberRole::Admin);
+        roundtrip(&MemberRole::Member);
+    }
+
+    #[test]
+    fn backup_status_roundtrip() {
+        roundtrip(&BackupStatus::Running);
+        roundtrip(&BackupStatus::Completed);
+        roundtrip(&BackupStatus::Failed);
+    }
 }

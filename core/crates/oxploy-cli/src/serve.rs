@@ -47,11 +47,12 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 
     // Initialize Docker infrastructure (non-blocking)
     let docker_clone = docker.clone();
+    let data_dir = args.data_dir.clone();
     tokio::spawn(async move {
-        initialize_docker_infra(&docker_clone).await;
+        initialize_docker_infra(&docker_clone, &data_dir).await;
     });
 
-    let state = AppState::new(db, config, docker);
+    let state = AppState::new(db, config.clone(), docker);
     let app = oxploy_api::app(state).into_make_service();
 
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
@@ -107,7 +108,7 @@ fn mask_db_url(url: &str) -> String {
 }
 
 /// Initialize Docker Swarm, oxploy network, and ensure Traefik is running.
-async fn initialize_docker_infra(docker: &oxploy_infra::docker::DockerClient) {
+async fn initialize_docker_infra(docker: &oxploy_infra::docker::DockerClient, data_dir: &str) {
     // Initialize Swarm if not already active
     match docker.is_swarm_active().await {
         Ok(true) => tracing::info!("Docker Swarm is active"),
@@ -135,11 +136,8 @@ async fn initialize_docker_infra(docker: &oxploy_infra::docker::DockerClient) {
         Err(e) => tracing::debug!(error = %e, "Network creation skipped (may already exist)"),
     }
 
-    // Create Traefik config directories
-    let traefik_dir = std::path::Path::new("/etc/oxploy/traefik");
-    if let Err(e) = std::fs::create_dir_all(traefik_dir.join("dynamic")) {
-        tracing::debug!(error = %e, "Traefik dir creation skipped");
-    }
+    // Create Traefik config in the data directory (mounted as a Docker volume)
+    let traefik_dir = std::path::Path::new(data_dir).join("traefik");
 
     // Try to start Traefik as a container (not a Swarm service) since
     // the docker CLI may not be available inside our own container.
@@ -148,18 +146,47 @@ async fn initialize_docker_infra(docker: &oxploy_infra::docker::DockerClient) {
         tracing::info!("Traefik container already running");
     } else {
         tracing::info!("Starting Traefik container...");
+
+        // Write static Traefik config if not present
+        if let Err(e) = oxploy_traefik::setup::setup_traefik(&traefik_dir).await {
+            tracing::warn!(error = %e, "Failed to write Traefik static config");
+        }
+
         let mut labels = HashMap::new();
         labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
 
         let env = HashMap::new();
 
-        match docker.create_and_start(
+        let traefik_dir_str = traefik_dir.to_string_lossy().to_string();
+        // Mount the oxploy-data named volume at /var/lib/oxploy so Traefik
+        // can read the config files written by the oxploy container.
+        let binds = vec![
+            "oxploy_oxploy-data:/var/lib/oxploy:rw".to_owned(),
+            "/var/run/docker.sock:/var/run/docker.sock:ro".to_owned(),
+        ];
+        // Publish HTTP (80) and HTTPS (443), plus Traefik dashboard (8080)
+        let port_bindings: Vec<(u16, u16, &str)> = vec![
+            (80, 80, "tcp"),
+            (443, 443, "tcp"),
+            (8080, 8080, "tcp"),
+        ];
+        let cmd = vec![
+            "--configFile".to_owned(),
+            format!("{traefik_dir_str}/traefik.yml"),
+        ];
+
+        match docker.create_and_start_full(
             traefik_container,
             "traefik:v3",
             env,
             labels,
+            binds,
+            port_bindings,
+            None,
+            Some("always"),
+            cmd,
         ).await {
-            Ok(id) => tracing::info!(id = %id, "Traefik container started"),
+            Ok(id) => tracing::info!(id = %id, "Traefik container started on :80/:443"),
             Err(e) => tracing::warn!(error = %e, "Failed to start Traefik — routing will not work until Traefik is started manually"),
         }
     }

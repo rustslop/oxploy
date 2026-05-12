@@ -4262,6 +4262,7 @@ dependencies = [
  "oxploy-infra",
  "oxploy-jobs",
  "oxploy-monitoring",
+ "oxploy-traefik",
  "sea-orm",
  "sea-orm-migration",
  "serde",
@@ -4275,8 +4276,6 @@ dependencies = [
 name = "oxploy-domain"
 version = "0.1.0"
 dependencies = [
- "base64",
- "bytes",
  "hex",
  "insta",
  "proptest",
@@ -4287,9 +4286,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thiserror 2.0.18",
- "time",
  "ulid",
- "url",
 ]
 
 [[package]]

@@ -209,57 +209,47 @@ pub struct MainHttpChallenge {
 // Default config builders
 // ---------------------------------------------------------------------------
 
-/// Build the default production main Traefik config.
+/// Build the default production main Traefik config for Traefik v3.
 ///
-/// Modelled after dokploy's `getDefaultServerTraefikConfig`.
+/// Returns a YAML string with correct v3 field names.
 #[must_use]
-pub fn default_main_config() -> MainTraefikConfig {
-    MainTraefikConfig {
-        global: Some(MainGlobal { send_anonymous_usage: false }),
-        providers: MainProviders {
-            docker: Some(DockerProvider {
-                exposed_by_default: false,
-                watch: true,
-                network: Some("oxploy-network".to_owned()),
-                default_rule: None,
-            }),
-            swarm: Some(SwarmProvider { exposed_by_default: false, watch: true }),
-            file: FileProvider { directory: "/etc/oxploy/traefik/dynamic".to_owned(), watch: true },
-        },
-        entry_points: {
-            let mut m = HashMap::new();
-            m.insert(
-                "web".to_owned(),
-                MainEntryPoint { address: format!(":{}", ports::HTTP), http3: None, http: None },
-            );
-            m.insert(
-                "websecure".to_owned(),
-                MainEntryPoint {
-                    address: format!(":{}", ports::HTTPS),
-                    http3: Some(MainHttp3 { advertised_port: ports::HTTP3 }),
-                    http: Some(MainHttp {
-                        tls: MainTls { cert_resolver: "letsencrypt".to_owned() },
-                    }),
-                },
-            );
-            m
-        },
-        api: Some(MainApi { insecure: true }),
-        certificates_resolvers: Some({
-            let mut m = HashMap::new();
-            m.insert(
-                "letsencrypt".to_owned(),
-                MainCertResolver {
-                    acme: MainAcme {
-                        email: "admin@oxploy.local".to_owned(),
-                        storage: "/etc/oxploy/traefik/dynamic/acme.json".to_owned(),
-                        http_challenge: MainHttpChallenge { entry_point: "web".to_owned() },
-                    },
-                },
-            );
-            m
-        }),
-    }
+pub fn default_main_config_yaml_for(base_path: &Path) -> String {
+    let dynamic_dir = base_path.join("dynamic").to_string_lossy().to_string();
+    let acme_storage = base_path.join("dynamic").join("acme.json").to_string_lossy().to_string();
+
+    format!(
+        r#"providers:
+  docker:
+    exposedByDefault: false
+    watch: true
+    network: oxploy-network
+  file:
+    directory: {dynamic_dir}
+    watch: true
+
+entryPoints:
+  web:
+    address: ":80"
+  websecure:
+    address: ":443"
+    http3:
+      advertisedPort: 443
+    http:
+      tls:
+        certResolver: letsencrypt
+
+api:
+  insecure: true
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: admin@oxploy.local
+      storage: {acme_storage}
+      httpChallenge:
+        entryPoint: web
+"#
+    )
 }
 
 /// Build the default middlewares dynamic config.
@@ -336,8 +326,7 @@ pub async fn setup_traefik(base_path: &Path) -> Result<(), TraefikError> {
             warn!("removing directory at {} (expected file)", main_config_path.display());
             tokio::fs::remove_dir_all(&main_config_path).await?;
         }
-        let main_config = default_main_config();
-        let yaml = serde_yaml::to_string(&main_config)?;
+        let yaml = default_main_config_yaml_for(base_path);
         write_raw_config(&main_config_path, yaml.as_bytes())?;
         info!("wrote main config: {}", main_config_path.display());
     }
@@ -402,8 +391,7 @@ pub fn setup_traefik_sync(base_path: &Path) -> Result<(), TraefikError> {
             warn!("removing directory at {} (expected file)", main_config_path.display());
             std::fs::remove_dir_all(&main_config_path)?;
         }
-        let main_config = default_main_config();
-        let yaml = serde_yaml::to_string(&main_config)?;
+        let yaml = default_main_config_yaml_for(base_path);
         write_raw_config(&main_config_path, yaml.as_bytes())?;
         info!("wrote main config: {}", main_config_path.display());
     }
@@ -439,8 +427,8 @@ mod tests {
 
     #[test]
     fn default_main_config_serializes() {
-        let config = default_main_config();
-        let yaml = serde_yaml::to_string(&config).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = default_main_config_yaml_for(dir.path());
         assert!(yaml.contains("web"));
         assert!(yaml.contains("websecure"));
         assert!(yaml.contains("letsencrypt"));

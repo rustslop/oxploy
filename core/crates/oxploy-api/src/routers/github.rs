@@ -1,6 +1,6 @@
 //! GitHub-specific webhook and token endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, clippy::cast_sign_loss)]
 use axum::{extract::State, Json};
 use serde::Serialize;
 use crate::error::ApiError;
@@ -51,39 +51,161 @@ pub struct GithubWebhookRequest {
 
 /// Handle incoming GitHub webhooks.
 ///
-/// Logs the event and payload, returning acknowledgment. Full webhook processing
-/// (triggering builds, updating pull request statuses) requires the deployment
-/// queue integration.
+/// For `push` events, finds applications whose `repository_url` matches the
+/// pushed repository and triggers a deploy for each.
 pub async fn github_webhook(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Json(body): Json<GithubWebhookRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    tracing::info!(
-        github_event = %body.event,
-        payload_keys = ?body.payload.as_object().map(|o| o.keys().collect::<Vec<_>>()),
-        "received GitHub webhook"
-    );
+    tracing::info!(github_event = %body.event, "received GitHub webhook");
 
-    // Extract repo info for logging
-    if let Some(repo) = body.payload.get("repository") {
-        tracing::info!(
-            repo_full_name = repo.get("full_name").and_then(|v| v.as_str()).unwrap_or("unknown"),
-            "GitHub webhook for repository"
-        );
+    if body.event != "push" {
+        return Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "event": body.event,
+            "message": "Only push events trigger deploys",
+        })));
     }
 
-    // Extract sender info for logging
-    if let Some(sender) = body.payload.get("sender") {
-        tracing::info!(
-            sender_login = sender.get("login").and_then(|v| v.as_str()).unwrap_or("unknown"),
-            "GitHub webhook sender"
-        );
+    // Extract the repository full name (owner/repo) and branch
+    let full_name = body
+        .payload
+        .get("repository")
+        .and_then(|r| r.get("full_name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    let ref_str = body
+        .payload
+        .get("ref")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    // Extract branch from ref (e.g. "refs/heads/main" → "main")
+    let branch = ref_str.strip_prefix("refs/heads/").unwrap_or(ref_str);
+
+    tracing::info!(full_name = %full_name, branch = %branch, "GitHub push webhook");
+
+    if full_name.is_empty() {
+        return Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "message": "No repository info in payload",
+        })));
+    }
+
+    // Split full_name into owner and repo
+    let parts: Vec<&str> = full_name.splitn(2, '/').collect();
+    let (payload_owner, payload_repo) = if parts.len() == 2 {
+        (parts[0], parts[1])
+    } else {
+        return Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "message": "Invalid repository format",
+        })));
+    };
+
+    // Find all applications matching this owner/repository
+    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let matching: Vec<_> = apps
+        .into_iter()
+        .filter(|app| {
+            let repo_match = app.owner.as_deref() == Some(payload_owner)
+                && app.repository.as_deref() == Some(payload_repo);
+            let branch_match = app.branch.as_deref() == Some(branch);
+            repo_match && branch_match
+        })
+        .collect();
+
+    if matching.is_empty() {
+        return Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "message": format!("No applications found for {full_name} branch {branch}"),
+        })));
+    }
+
+    let mut triggered = Vec::new();
+
+    for app in matching {
+        let app_id = app.application_id.clone();
+        let app_name = app.app_name.clone();
+
+        // Create a deployment record
+        let deployment = oxploy_infra::db::services::core::create_deployment(
+            &state.db,
+            format!("GitHub push to {branch}"),
+            format!("/etc/dokploy/logs/{app_name}/deploy.log"),
+            Some(app.application_id.clone()),
+            None,
+        )
+        .await;
+
+        match deployment {
+            Ok(deployment) => {
+                let build_type: oxploy_domain::types::BuildType = app.build_type.into();
+
+                let job = oxploy_jobs::job::DeployJob {
+                    deployment_id: deployment.deployment_id.clone(),
+                    application_id: app.application_id.clone(),
+                    environment_id: app.environment_id.clone(),
+                    build_type,
+                    source_type: format!("{:?}", app.source_type).to_lowercase(),
+                    docker_image: app.docker_image.clone(),
+                    registry_url: app.registry_url.clone(),
+                    registry_id: app.registry_id.clone(),
+                    repository: app.repository.clone(),
+                    owner: app.owner.clone(),
+                    branch: app.branch.clone(),
+                    build_path: app.build_path.clone(),
+                    dockerfile: app.dockerfile.clone(),
+                    docker_build_stage: app.docker_build_stage.clone(),
+                    build_args: app.build_args.clone(),
+                    build_secrets: app.build_secrets.clone(),
+                    command: app.command.clone(),
+                    args: app.args.as_ref().map(|v| v.to_string()),
+                    replicas: app.replicas,
+                    enable_submodules: app.enable_submodules,
+                    clean_cache: app.clean_cache,
+                    app_name: app.app_name.clone(),
+                    server_id: app.server_id.clone(),
+                    internal_port: None,
+                    is_preview: false,
+                    preview_deployment_id: None,
+                    log_path: deployment.log_path.clone(),
+                };
+
+                let db = state.db.clone();
+                let docker = state.docker.clone();
+                let dep_id = deployment.deployment_id.clone();
+                tokio::spawn(async move {
+                    let deploy_future = Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
+                    match deploy_future.await {
+                        Ok(_) => {
+                            tracing::info!(deployment_id = %dep_id, "webhook deploy completed");
+                        }
+                        Err(e) => {
+                            tracing::error!(deployment_id = %dep_id, error = %e, "webhook deploy failed");
+                            let _ = oxploy_infra::db::services::core::update_deployment_status(
+                                &db,
+                                &dep_id,
+                                oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                            )
+                            .await;
+                        }
+                    }
+                });
+
+                triggered.push(app_name);
+            }
+            Err(e) => {
+                tracing::error!(app_id = %app_id, error = %e, "failed to create deployment for webhook");
+            }
+        }
     }
 
     Ok(Json(serde_json::json!({
-        "status": "received",
-        "event": body.event,
-        "message": "Webhook received and logged. Build queue integration required for full processing.",
+        "status": "triggered",
+        "triggered_applications": triggered,
+        "count": triggered.len(),
     })))
 }
 

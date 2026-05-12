@@ -16,6 +16,7 @@
 #![allow(
     clippy::match_wildcard_for_single_variants,
     clippy::match_same_arms,
+    clippy::cast_sign_loss,
     clippy::collapsible_if,
     clippy::useless_conversion,
     clippy::cast_possible_truncation,
@@ -85,16 +86,83 @@ pub struct DeploymentLogsQuery {
 pub async fn terminal_ws(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
-    Query(_query): Query<TerminalQuery>,
+    Query(query): Query<TerminalQuery>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_terminal(socket, state))
+    ws.on_upgrade(move |socket| handle_terminal(socket, state, query))
 }
 
 /// Handle interactive SSH/Docker terminal session.
-///
-/// TODO: Full russh PTY implementation. Currently provides a Docker exec
-/// fallback when a container_id is present, or echoes input for the SSH case.
-async fn handle_terminal(mut socket: WebSocket, _state: AppState) {
+async fn handle_terminal(mut socket: WebSocket, state: AppState, query: TerminalQuery) {
+    let cols = query.cols.unwrap_or(80);
+    let rows = query.rows.unwrap_or(24);
+
+    // If container_id is provided, delegate to Docker exec terminal
+    if let Some(container_id) = &query.container_id {
+        handle_docker_exec_terminal(&mut socket, &state, container_id, cols, rows).await;
+        return;
+    }
+
+    // Look up the server from DB to get SSH connection details
+    let server = match oxploy_infra::db::services::core::find_server_by_id(&state.db, &query.server_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            let _ = socket.send(Message::Text("Server not found".into())).await;
+            return;
+        }
+        Err(e) => {
+            let _ = socket.send(Message::Text(format!("DB error: {e}").into())).await;
+            return;
+        }
+    };
+
+    // Connect via SSH using the server's credentials
+    // Server has ip_address, port, username, and an optional ssh_key_id reference
+    let ssh_result = if let Some(ssh_key_id) = &server.ssh_key_id {
+        // Look up the SSH key to get the private key content
+        match oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await {
+            Ok(Some(key)) => {
+                // The private_key field stores the key content
+                oxploy_infra::ssh::SshClient::connect_with_key_memory(
+                    &server.ip_address,
+                    server.port as u16,
+                    &server.username,
+                    &key.private_key,
+                    None,
+                )
+                .await
+            }
+            Ok(None) => {
+                let _ = socket.send(Message::Text("SSH key not found".into())).await;
+                return;
+            }
+            Err(e) => {
+                let _ = socket.send(Message::Text(format!("DB error loading SSH key: {e}").into())).await;
+                return;
+            }
+        }
+    } else {
+        // No SSH key configured — try the command field which may contain connection info
+        let _ = socket.send(Message::Text("No SSH key configured for this server".into())).await;
+        return;
+    };
+
+    let ssh_client = match ssh_result {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = socket.send(Message::Text(format!("SSH connection failed: {e}").into())).await;
+            return;
+        }
+    };
+
+    // Open a PTY shell
+    let mut pty = match ssh_client.open_pty_shell(cols, rows).await {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = socket.send(Message::Text(format!("PTY open failed: {e}").into())).await;
+            return;
+        }
+    };
+
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
 
     loop {
@@ -102,20 +170,118 @@ async fn handle_terminal(mut socket: WebSocket, _state: AppState) {
             msg = socket.recv() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        // TODO: forward to russh PTY session
-                        // For now, echo back as a placeholder
-                        let _ = text;
+                        if pty.write_stdin(text.as_bytes()).await.is_err() {
+                            break;
+                        }
                     }
                     Some(Ok(Message::Binary(data))) => {
-                        // Binary frames carry terminal input bytes
-                        let _ = data;
-                        // TODO: forward to PTY stdin
+                        if pty.write_stdin(&data).await.is_err() {
+                            break;
+                        }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(Message::Ping(data))) => {
                         let _ = socket.send(Message::Pong(data)).await;
                     }
                     _ => {}
+                }
+            }
+            event = pty.recv() => {
+                match event {
+                    Some(oxploy_infra::ssh::PtyEvent::Stdout(data)) => {
+                        if socket.send(Message::Binary(data.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(oxploy_infra::ssh::PtyEvent::Stderr(data)) => {
+                        if socket.send(Message::Binary(data.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(oxploy_infra::ssh::PtyEvent::Exit(_)) => break,
+                    Some(oxploy_infra::ssh::PtyEvent::Other) => {}
+                    None => break,
+                }
+            }
+            _ = ping_interval.tick() => {
+                if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Handle Docker exec terminal when container_id is provided.
+async fn handle_docker_exec_terminal(
+    socket: &mut WebSocket,
+    state: &AppState,
+    container_id: &str,
+    cols: u16,
+    rows: u16,
+) {
+    use bollard::exec::StartExecResults;
+    use tokio::io::AsyncWriteExt;
+
+    let docker = &state.docker;
+
+    let exec_id = match docker.create_exec(container_id, &["/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"]).await {
+        Ok(id) => id,
+        Err(e) => {
+            let _ = socket.send(Message::Text(format!("Failed to create exec: {e}").into())).await;
+            return;
+        }
+    };
+
+    let _ = docker.resize_exec(&exec_id, cols, rows).await;
+
+    let (mut output, mut input) = match docker.start_exec_tty(&exec_id).await {
+        Ok(StartExecResults::Attached { output, input }) => (output, input),
+        Ok(StartExecResults::Detached) => {
+            let _ = socket.send(Message::Text("Exec detached unexpectedly".into())).await;
+            return;
+        }
+        Err(e) => {
+            let _ = socket.send(Message::Text(format!("Failed to start exec: {e}").into())).await;
+            return;
+        }
+    };
+
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+
+    loop {
+        tokio::select! {
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if input.write_all(text.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Binary(data))) => {
+                        if input.write_all(&data).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Ping(data))) => {
+                        let _ = socket.send(Message::Pong(data)).await;
+                    }
+                    _ => {}
+                }
+            }
+            output_msg = output.next() => {
+                match output_msg {
+                    Some(Ok(
+                        bollard::container::LogOutput::StdOut { message }
+                        | bollard::container::LogOutput::StdErr { message },
+                    )) => {
+                        if socket.send(Message::Binary(message)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => break,
                 }
             }
             _ = ping_interval.tick() => {

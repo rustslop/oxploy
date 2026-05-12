@@ -6,6 +6,8 @@
 		Rocket,
 		Blocks,
 		BarChart3,
+		Clock,
+		PieChart,
 		User,
 		Server,
 		Users,
@@ -14,6 +16,11 @@
 		Package,
 		Bell,
 		ShieldCheck,
+		Tag,
+		Database,
+		Boxes,
+		Bot,
+		Activity,
 	} from "lucide-svelte";
 	import {
 		SidebarGroup,
@@ -38,17 +45,24 @@
 		{ title: "Deployments", url: "/dashboard/deployments", icon: Rocket },
 		{ title: "Docker", url: "/dashboard/docker", icon: Blocks },
 		{ title: "Monitoring", url: "/dashboard/monitoring", icon: BarChart3 },
+		{ title: "Schedules", url: "/dashboard/schedules", icon: Clock },
+		{ title: "Swarm", url: "/dashboard/swarm", icon: PieChart },
 	];
 
 	const settingsItems: NavItem[] = [
+		{ title: "Web Server", url: "/dashboard/settings/server", icon: Activity },
 		{ title: "Profile", url: "/dashboard/settings/profile", icon: User },
 		{ title: "Servers", url: "/dashboard/settings/servers", icon: Server },
 		{ title: "Users", url: "/dashboard/settings/users", icon: Users },
 		{ title: "SSH Keys", url: "/dashboard/settings/ssh-keys", icon: KeyRound },
+		{ title: "AI", url: "/dashboard/settings/ai", icon: Bot },
+		{ title: "Tags", url: "/dashboard/settings/tags", icon: Tag },
 		{ title: "Git Providers", url: "/dashboard/settings/git-providers", icon: GitBranch },
 		{ title: "Registry", url: "/dashboard/settings/registry", icon: Package },
-		{ title: "Notifications", url: "/dashboard/settings/notifications", icon: Bell },
+		{ title: "S3 Destinations", url: "/dashboard/settings/destinations", icon: Database },
 		{ title: "Certificates", url: "/dashboard/settings/certificates", icon: ShieldCheck },
+		{ title: "Cluster", url: "/dashboard/settings/cluster", icon: Boxes },
+		{ title: "Notifications", url: "/dashboard/settings/notifications", icon: Bell },
 	];
 
 	function isActive(itemUrl: string): boolean {

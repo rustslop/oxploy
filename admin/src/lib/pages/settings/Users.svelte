@@ -79,17 +79,17 @@
 										</div>
 									</td>
 									<td class="px-5 py-3">
-										<span class="inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full {user.role === 'admin' ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}">
-											{#if user.role === 'admin'}
+										<span class="inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full {user.is_admin ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}">
+											{#if user.is_admin}
 												<ShieldCheck class="size-3" />
 											{:else}
 												<Shield class="size-3" />
 											{/if}
-											{user.role}
+											{user.is_admin ? 'Admin' : 'Member'}
 										</span>
 									</td>
 									<td class="px-5 py-3">
-										{#if user.twoFactorEnabled}
+										{#if user.two_factor_enabled}
 											<span class="text-xs text-emerald-600">Enabled</span>
 										{:else}
 											<span class="text-xs text-muted-foreground">Disabled</span>

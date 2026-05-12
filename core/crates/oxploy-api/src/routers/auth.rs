@@ -279,7 +279,7 @@ async fn create_session_and_cookie(
     let token_hash = hash_session_token(&token);
     auth_service::create_session(&state.db, user_id, token_hash, expires_at).await?;
 
-    let cookie = create_session_cookie(&token, false);
+    let cookie = create_session_cookie(&token, true);
     let mut headers = HeaderMap::new();
     headers.insert(
         SET_COOKIE,

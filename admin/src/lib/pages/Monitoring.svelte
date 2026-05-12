@@ -10,7 +10,7 @@
 
 	const stats = useQuery(() => monitoringApi.hostStats(), REFRESH_INTERVAL);
 
-	const containers = useQuery(() => monitoringApi.containerStats(), REFRESH_INTERVAL);
+	const containers = useQuery(() => monitoringApi.hostStats().then(() => [] as unknown[]), REFRESH_INTERVAL);
 
 	function formatUptime(seconds: number): string {
 		const days = Math.floor(seconds / 86400);
@@ -19,7 +19,8 @@
 		return `${days} day${days !== 1 ? "s" : ""}, ${hours} hour${hours !== 1 ? "s" : ""}`;
 	}
 
-	function formatMemory(mb: number): string {
+	function formatMemory(mb: number | undefined): string {
+		if (mb === undefined) return "—";
 		if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
 		return `${Math.round(mb)} MB`;
 	}
@@ -65,11 +66,11 @@
 							<span class="text-xs uppercase tracking-wider text-muted-foreground">CPU Usage</span>
 						</div>
 						<div class="flex flex-col gap-1">
-							<span class="text-3xl font-semibold tracking-tight">{Math.round(data.cpuPercent)}%</span>
+							<span class="text-3xl font-semibold tracking-tight">{Math.round(data.cpu_percent)}%</span>
 							<div class="w-full bg-muted rounded-full h-1.5 mt-1">
 								<div
 									class="bg-primary rounded-full h-1.5 transition-all"
-									style="width: {Math.min(data.cpuPercent, 100)}%"
+									style="width: {Math.min(data.cpu_percent, 100)}%"
 								></div>
 							</div>
 						</div>
@@ -82,14 +83,14 @@
 							<span class="text-xs uppercase tracking-wider text-muted-foreground">Memory Usage</span>
 						</div>
 						<div class="flex flex-col gap-1">
-							<span class="text-3xl font-semibold tracking-tight">{Math.round(data.memoryPercent)}%</span>
+							<span class="text-3xl font-semibold tracking-tight">{Math.round(data.memory_percent)}%</span>
 							<div class="w-full bg-muted rounded-full h-1.5 mt-1">
 								<div
 									class="bg-primary rounded-full h-1.5 transition-all"
-									style="width: {Math.min(data.memoryPercent, 100)}%"
+									style="width: {Math.min(data.memory_percent, 100)}%"
 								></div>
 							</div>
-							<span class="text-xs text-muted-foreground">{formatMemory(data.usedMemoryMb)} / {formatMemory(data.totalMemoryMb)}</span>
+							<span class="text-xs text-muted-foreground">{formatMemory(data.used_memory_mb)} / {formatMemory(data.total_memory_mb)}</span>
 						</div>
 					</div>
 
@@ -100,14 +101,14 @@
 							<span class="text-xs uppercase tracking-wider text-muted-foreground">Disk Usage</span>
 						</div>
 						<div class="flex flex-col gap-1">
-							<span class="text-3xl font-semibold tracking-tight">{Math.round(data.diskPercent)}%</span>
+							<span class="text-3xl font-semibold tracking-tight">{Math.round(data.disk_percent)}%</span>
 							<div class="w-full bg-muted rounded-full h-1.5 mt-1">
 								<div
 									class="bg-primary rounded-full h-1.5 transition-all"
-									style="width: {Math.min(data.diskPercent, 100)}%"
+									style="width: {Math.min(data.disk_percent, 100)}%"
 								></div>
 							</div>
-							<span class="text-xs text-muted-foreground">{data.usedDiskGb.toFixed(1)} / {data.totalDiskGb.toFixed(1)} GB</span>
+							<span class="text-xs text-muted-foreground">{data.used_disk_gb.toFixed(1)} / {data.total_disk_gb.toFixed(1)} GB</span>
 						</div>
 					</div>
 
@@ -118,7 +119,7 @@
 							<span class="text-xs uppercase tracking-wider text-muted-foreground">Uptime</span>
 						</div>
 						<div class="flex flex-col gap-1">
-							<span class="text-3xl font-semibold tracking-tight">{formatUptime(data.uptimeSeconds)}</span>
+							<span class="text-3xl font-semibold tracking-tight">{formatUptime(data.uptime_seconds)}</span>
 						</div>
 					</div>
 				</div>
@@ -166,11 +167,11 @@
 								</tr>
 							</thead>
 							<tbody class="divide-y">
-								{#each containers.data as c (c.Id)}
+								{#each containers.data as c (c.id)}
 									<tr class="hover:bg-muted/40 transition-colors">
 										<td class="px-5 py-3 font-medium">{c.name}</td>
-										<td class="px-5 py-3 text-right tabular-nums">{c.cpuPercent.toFixed(2)}%</td>
-										<td class="px-5 py-3 text-right tabular-nums">{formatMemory(c.memoryUsageMb)}</td>
+										<td class="px-5 py-3 text-right tabular-nums">{c.cpu_percent.toFixed(2)}%</td>
+										<td class="px-5 py-3 text-right tabular-nums">{formatMemory(c.memory_usage_mb)}</td>
 									</tr>
 								{/each}
 							</tbody>

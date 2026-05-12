@@ -57,6 +57,9 @@ RUN cargo build --release -p oxploy-cli 2>/dev/null || true
 # Copy real source code
 COPY core/crates/ crates/
 
+# Touch all source files to invalidate cargo's fingerprint cache
+RUN find crates/ -name '*.rs' -exec touch {} +
+
 RUN cargo build --release -p oxploy-cli
 
 # ── Stage 3: Runtime ───────────────────────────────────────────────────
@@ -71,7 +74,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /build/target/release/oxploy /usr/local/bin/oxploy
-COPY --from=builder /build/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY core/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --from=admin-builder /build/dist /usr/local/share/oxploy/admin
 
 RUN mkdir -p /var/lib/oxploy /etc/oxploy/traefik/dynamic

@@ -81,6 +81,7 @@ export interface User {
 	first_name: string | null;
 	last_name: string | null;
 	avatar_url: string | null;
+	two_factor_enabled: boolean;
 	created_at: string;
 }
 
@@ -496,4 +497,124 @@ export const certificatesApi = {
 
 	delete: (id: string) =>
 		apiFetchRaw(`/certificates/${id}`, { method: "DELETE" }),
+};
+
+// ── Swarm ────────────────────────────────────────────────────────────
+
+export interface SwarmService {
+	id: string;
+	name: string;
+	image: string | null;
+	replicas: number;
+}
+
+export interface SwarmNode {
+	id: string;
+	hostname: string | null;
+	role: string | null;
+	status: string | null;
+	availability: string | null;
+}
+
+export const swarmApi = {
+	listServices: () => apiFetch<SwarmService[]>("/swarm/services"),
+
+	listNodes: () => apiFetch<SwarmNode[]>("/swarm/nodes"),
+};
+
+// ── Tags ──────────────────────────────────────────────────────────────
+
+export interface Tag {
+	id: string;
+	name: string;
+	color: string | null;
+}
+
+export const tagsApi = {
+	list: () => apiFetch<Tag[]>("/tags"),
+
+	create: (body: { name: string; color?: string }) =>
+		apiFetch<Tag>("/tags", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) => apiFetchRaw(`/tags/${id}`, { method: "DELETE" }),
+};
+
+// ── Destinations ──────────────────────────────────────────────────────
+
+export interface Destination {
+	id: string;
+	name: string;
+	type: string;
+	endpoint: string;
+	bucket: string | null;
+}
+
+export const destinationsApi = {
+	list: () => apiFetch<Destination[]>("/destinations"),
+
+	create: (body: { name: string; type: string; endpoint: string; bucket?: string; access_key?: string; secret_key?: string }) =>
+		apiFetch<Destination>("/destinations", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) => apiFetchRaw(`/destinations/${id}`, { method: "DELETE" }),
+};
+
+// ── Cluster ───────────────────────────────────────────────────────────
+
+export const clusterApi = {
+	status: () => apiFetch<{ nodes: number; managers: number; workers: number }>("/cluster/status"),
+
+	join: (body: { remote_address: string; join_token: string }) =>
+		apiFetch<void>("/cluster/join", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	leave: () => apiFetch<void>("/cluster/leave", { method: "POST" }),
+};
+
+// ── AI ────────────────────────────────────────────────────────────────
+
+export interface AiProvider {
+	id: string;
+	name: string;
+	provider_type: string;
+	api_key: string | null;
+	model: string | null;
+}
+
+export const aiApi = {
+	list: () => apiFetch<AiProvider[]>("/ai"),
+
+	create: (body: { name: string; provider_type: string; api_key?: string; model?: string }) =>
+		apiFetch<AiProvider>("/ai", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) => apiFetchRaw(`/ai/${id}`, { method: "DELETE" }),
+};
+
+// ── Server Settings ───────────────────────────────────────────────────
+
+export interface ServerSettings {
+	traefik_ports: number[];
+	server_ip: string | null;
+	auto_update: boolean;
+	monitoring_enabled: boolean;
+}
+
+export const serverSettingsApi = {
+	get: () => apiFetch<ServerSettings>("/settings"),
+
+	update: (body: Partial<ServerSettings>) =>
+		apiFetch<ServerSettings>("/settings", {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
 };

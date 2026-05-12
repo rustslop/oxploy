@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { createMutation as useMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { createMutation, useQueryClient } from "@tanstack/svelte-query";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -27,7 +27,7 @@
 	});
 
 	const updateMut = createMutation(() => ({
-		mutationFn: (body: { firstName?: string; lastName?: string; email?: string }) =>
+		mutationFn: (body: { first_name?: string; last_name?: string; email?: string }) =>
 			usersApi.updateProfile(body),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["user", "me"] });
@@ -36,8 +36,8 @@
 
 	function handleSave() {
 		updateMut.mutate({
-			firstName: firstName.trim(),
-			lastName: lastName.trim(),
+			first_name: firstName.trim(),
+			last_name: lastName.trim(),
 			email: email.trim(),
 		});
 	}
@@ -108,7 +108,7 @@
 						</Button>
 					</div>
 
-					{#if user.data?.twoFactorEnabled}
+					{#if user.data?.two_factor_enabled}
 						<Separator />
 						<div class="flex flex-col gap-3">
 							<h2 class="text-sm font-semibold">Two-Factor Authentication</h2>

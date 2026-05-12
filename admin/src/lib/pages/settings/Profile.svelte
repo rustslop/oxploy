@@ -6,7 +6,7 @@
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
 	import { Separator } from "$lib/components/ui/separator";
-	import { usersApi } from "$lib/api/client";
+	import { usersApi, authApi } from "$lib/api/client";
 
 	let firstName = $state("");
 	let lastName = $state("");
@@ -14,6 +14,8 @@
 	let currentPassword = $state("");
 	let newPassword = $state("");
 	let confirmPassword = $state("");
+	let showDisable2FA = $state(false);
+	let disable2FAPassword = $state("");
 	const queryClient = useQueryClient();
 
 	const user = useQuery(() => usersApi.me());
@@ -34,12 +36,44 @@
 		},
 	}));
 
+	const passwordMut = createMutation(() => ({
+		mutationFn: (body: { current_password: string; new_password: string }) =>
+			usersApi.changePassword(body),
+		onSuccess: () => {
+			currentPassword = "";
+			newPassword = "";
+			confirmPassword = "";
+		},
+	}));
+
+	const disable2FAMut = createMutation(() => ({
+		mutationFn: (body: { password: string }) => authApi.disable2FA(body),
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: ["user", "me"] });
+			showDisable2FA = false;
+			disable2FAPassword = "";
+		},
+	}));
+
 	function handleSave() {
 		updateMut.mutate({
 			first_name: firstName.trim(),
 			last_name: lastName.trim(),
 			email: email.trim(),
 		});
+	}
+
+	function handleChangePassword() {
+		if (!newPassword || newPassword !== confirmPassword || !currentPassword) return;
+		passwordMut.mutate({
+			current_password: currentPassword,
+			new_password: newPassword,
+		});
+	}
+
+	function handleDisable2FA() {
+		if (!disable2FAPassword) return;
+		disable2FAMut.mutate({ password: disable2FAPassword });
 	}
 </script>
 
@@ -103,9 +137,17 @@
 								<Input id="confirmPw" type="password" bind:value={confirmPassword} />
 							</div>
 						</div>
-						<Button variant="outline" class="w-fit" disabled={!newPassword || newPassword !== confirmPassword}>
-							Update password
-						</Button>
+						{#if passwordMut.isError}
+							<p class="text-xs text-red-500">{passwordMut.error?.message ?? "Failed to change password"}</p>
+						{/if}
+						{#if passwordMut.isSuccess}
+							<span class="text-xs text-emerald-600">Password updated</span>
+						{/if}
+						<div class="flex items-center gap-2">
+							<Button variant="outline" class="w-fit" disabled={!newPassword || newPassword !== confirmPassword || !currentPassword || passwordMut.isPending} onclick={handleChangePassword}>
+								{passwordMut.isPending ? "Updating..." : "Update password"}
+							</Button>
+						</div>
 					</div>
 
 					{#if user.data?.two_factor_enabled}
@@ -115,9 +157,25 @@
 							<p class="text-xs text-muted-foreground">
 								2FA is currently enabled on your account.
 							</p>
-							<Button variant="outline" class="w-fit text-red-600">
-								Disable 2FA
-							</Button>
+							{#if showDisable2FA}
+								<div class="flex flex-col gap-3 max-w-sm rounded-lg border p-4">
+									<p class="text-sm">Enter your password to disable 2FA:</p>
+									<Input type="password" bind:value={disable2FAPassword} placeholder="Password" />
+									{#if disable2FAMut.isError}
+										<p class="text-xs text-red-500">{disable2FAMut.error?.message ?? "Failed to disable 2FA"}</p>
+									{/if}
+									<div class="flex items-center gap-2">
+										<Button variant="destructive" onclick={handleDisable2FA} disabled={!disable2FAPassword || disable2FAMut.isPending}>
+											{disable2FAMut.isPending ? "Disabling..." : "Confirm Disable"}
+										</Button>
+										<Button variant="outline" onclick={() => { showDisable2FA = false; disable2FAPassword = ""; }}>Cancel</Button>
+									</div>
+								</div>
+							{:else}
+								<Button variant="outline" class="w-fit text-red-600" onclick={() => (showDisable2FA = true)}>
+									Disable 2FA
+								</Button>
+							{/if}
 						</div>
 					{/if}
 				</div>

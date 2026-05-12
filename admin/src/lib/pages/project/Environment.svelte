@@ -475,7 +475,7 @@
 				onclick={() => {
 					if (deleteTarget) $deleteMut.mutate(deleteTarget);
 				}}
-				disabled="{$deleteMut.isPending}"
+				disabled={$deleteMut.isPending}
 			>
 				{$deleteMut.isPending ? "Deleting..." : "Delete"}
 			</Button>

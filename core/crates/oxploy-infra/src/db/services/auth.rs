@@ -401,6 +401,18 @@ pub async fn delete_account(
     account::Entity::delete_by_id(id).exec(db).await
 }
 
+/// Update a credentials account.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the update operation fails.
+pub async fn update_credentials_account(
+    db: &DatabaseConnection,
+    active: account::ActiveModel,
+) -> Result<account::Model, DbErr> {
+    active.update(db).await
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

@@ -45,7 +45,7 @@ pub mod user;
 pub mod volume_backups;
 pub mod mysql;
 
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::Router;
 use crate::state::AppState;
 use crate::ws;
@@ -62,6 +62,7 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/auth/2fa/disable", post(auth::disable_2fa))
         // Users
         .route("/users/me", get(user::get_current_user))
+        .route("/users/profile", patch(user::update_profile))
         .route("/users", get(user::list_users).post(user::create_user))
         .route("/users/{id}", get(user::get_user).patch(user::update_user).delete(user::delete_user))
         // Organizations

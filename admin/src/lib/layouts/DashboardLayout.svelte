@@ -40,14 +40,21 @@
 		{ title: "Deployments", url: "/dashboard/deployments" },
 		{ title: "Docker", url: "/dashboard/docker" },
 		{ title: "Monitoring", url: "/dashboard/monitoring" },
+		{ title: "Schedules", url: "/dashboard/schedules" },
+		{ title: "Swarm", url: "/dashboard/swarm" },
+		{ title: "Web Server", url: "/dashboard/settings/server" },
 		{ title: "Profile", url: "/dashboard/settings/profile" },
 		{ title: "Servers", url: "/dashboard/settings/servers" },
 		{ title: "Users", url: "/dashboard/settings/users" },
 		{ title: "SSH Keys", url: "/dashboard/settings/ssh-keys" },
+		{ title: "AI", url: "/dashboard/settings/ai" },
+		{ title: "Tags", url: "/dashboard/settings/tags" },
 		{ title: "Git Providers", url: "/dashboard/settings/git-providers" },
 		{ title: "Registry", url: "/dashboard/settings/registry" },
-		{ title: "Notifications", url: "/dashboard/settings/notifications" },
+		{ title: "S3 Destinations", url: "/dashboard/settings/destinations" },
 		{ title: "Certificates", url: "/dashboard/settings/certificates" },
+		{ title: "Cluster", url: "/dashboard/settings/cluster" },
+		{ title: "Notifications", url: "/dashboard/settings/notifications" },
 	];
 
 	function findActiveLabel(path: string): string {

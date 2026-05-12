@@ -6,6 +6,7 @@ use axum::{extract::{Path, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// Response returned for individual user resources.
@@ -17,6 +18,7 @@ pub struct UserResponse {
     pub first_name: Option<String>,
     pub last_name: Option<String>,
     pub avatar_url: Option<String>,
+    pub two_factor_enabled: bool,
     pub created_at: String,
 }
 
@@ -29,6 +31,7 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
             first_name: if m.first_name.is_empty() { None } else { Some(m.first_name) },
             last_name: if m.last_name.is_empty() { None } else { Some(m.last_name) },
             avatar_url: m.image,
+            two_factor_enabled: m.two_factor_enabled.unwrap_or(false),
             created_at: m.created_at_text,
         }
     }
@@ -147,4 +150,38 @@ pub async fn delete_user(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     oxploy_infra::db::services::auth::delete_user(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Request body for updating the current user's profile.
+#[derive(Debug, Deserialize)]
+pub struct UpdateProfileRequest {
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub email: Option<String>,
+}
+
+/// Update the current user's own profile.
+pub async fn update_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<UpdateProfileRequest>,
+) -> Result<Json<UserResponse>, ApiError> {
+    let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let mut active: oxploy_infra::db::entities::user::ActiveModel = existing.into();
+    if let Some(first_name) = body.first_name {
+        active.first_name = Set(first_name);
+    }
+    if let Some(last_name) = body.last_name {
+        active.last_name = Set(last_name);
+    }
+    if let Some(email) = body.email {
+        active.email = Set(email);
+    }
+
+    let updated =
+        oxploy_infra::db::services::auth::update_user(&state.db, &auth.user_id, active).await?;
+    Ok(Json(UserResponse::from(updated)))
 }

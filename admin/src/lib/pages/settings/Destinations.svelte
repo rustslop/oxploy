@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
-	import { createMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Database, Plus, Trash2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -11,21 +11,22 @@
 	let name = $state("");
 	let endpoint = $state("");
 	let bucket = $state("");
-	const queryClient = useQueryClient();
 	const destinations = useQuery(() => destinationsApi.list());
 
-	const createMut = createMutation(() => ({
-		mutationFn: () => destinationsApi.create({ name, type: "s3", endpoint, bucket }),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["destinations"] });
-			name = ""; endpoint = ""; bucket = ""; showCreate = false;
+	const createMut = useMutation(
+		() => destinationsApi.create({ name, type: "s3", endpoint, bucket }),
+		{
+			onSuccess: () => {
+				destinations.refetch();
+				name = ""; endpoint = ""; bucket = ""; showCreate = false;
+			},
 		},
-	}));
+	);
 
-	const deleteMut = createMutation(() => ({
-		mutationFn: (id: string) => destinationsApi.delete(id),
-		onSuccess: () => queryClient.invalidateQueries({ queryKey: ["destinations"] }),
-	}));
+	const deleteMut = useMutation(
+		(id: string) => destinationsApi.delete(id),
+		{ onSuccess: () => destinations.refetch() },
+	);
 </script>
 
 <div class="w-full">

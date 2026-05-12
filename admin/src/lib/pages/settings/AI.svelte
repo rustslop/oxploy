@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
-	import { createMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Bot, Plus, Trash2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -12,21 +12,22 @@
 	let providerType = $state("openai");
 	let apiKey = $state("");
 	let model = $state("");
-	const queryClient = useQueryClient();
 	const providers = useQuery(() => aiApi.list());
 
-	const createMut = createMutation(() => ({
-		mutationFn: () => aiApi.create({ name, provider_type: providerType, api_key: apiKey, model }),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["ai"] });
-			name = ""; apiKey = ""; model = ""; showCreate = false;
+	const createMut = useMutation(
+		() => aiApi.create({ name, provider_type: providerType, api_key: apiKey, model }),
+		{
+			onSuccess: () => {
+				providers.refetch();
+				name = ""; apiKey = ""; model = ""; showCreate = false;
+			},
 		},
-	}));
+	);
 
-	const deleteMut = createMutation(() => ({
-		mutationFn: (id: string) => aiApi.delete(id),
-		onSuccess: () => queryClient.invalidateQueries({ queryKey: ["ai"] }),
-	}));
+	const deleteMut = useMutation(
+		(id: string) => aiApi.delete(id),
+		{ onSuccess: () => providers.refetch() },
+	);
 </script>
 
 <div class="w-full">

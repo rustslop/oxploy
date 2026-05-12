@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { push } from "svelte-spa-router";
-	import { createMutation } from "@tanstack/svelte-query";
 	import { useQuery } from "$lib/api/use-query.svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import {
 		ArrowLeft,
 		Play,
@@ -57,41 +57,39 @@
 	const compose = $derived(composeQuery.data as Compose | null);
 	const deployments = $derived((deploymentsQuery.data as Deployment[] | null) || []);
 
-	const deployMut = createMutation({
-		mutationFn: () => composeApi.deploy(serviceId),
-		onSuccess: () => {
-			composeQuery.refetch();
-			deploymentsQuery.refetch();
+	const deployMut = useMutation(
+		() => composeApi.deploy(serviceId),
+		{
+			onSuccess: () => {
+				composeQuery.refetch();
+				deploymentsQuery.refetch();
+			},
 		},
-	});
+	);
 
-	const stopMut = createMutation({
-		mutationFn: () => composeApi.stop(serviceId),
-		onSuccess: () => {
-			composeQuery.refetch();
-		},
-	});
+	const stopMut = useMutation(
+		() => composeApi.stop(serviceId),
+		{ onSuccess: () => composeQuery.refetch() },
+	);
 
-	const startMut = createMutation({
-		mutationFn: () => composeApi.start(serviceId),
-		onSuccess: () => {
-			composeQuery.refetch();
-		},
-	});
+	const startMut = useMutation(
+		() => composeApi.start(serviceId),
+		{ onSuccess: () => composeQuery.refetch() },
+	);
 
-	const deleteMut = createMutation({
-		mutationFn: () => composeApi.delete(serviceId),
-		onSuccess: () => {
-			push(`/dashboard/project/${projectId}/environment/${envId}`);
+	const deleteMut = useMutation(
+		() => composeApi.delete(serviceId),
+		{
+			onSuccess: () => {
+				push(`/dashboard/project/${projectId}/environment/${envId}`);
+			},
 		},
-	});
+	);
 
-	const updateMut = createMutation({
-		mutationFn: () => composeApi.update(serviceId, { compose_content: editContent }),
-		onSuccess: () => {
-			composeQuery.refetch();
-		},
-	});
+	const updateMut = useMutation(
+		() => composeApi.update(serviceId, { compose_content: editContent }),
+		{ onSuccess: () => composeQuery.refetch() },
+	);
 
 	function statusColor(status: string): string {
 		switch (status) {
@@ -144,8 +142,8 @@
 			<Button
 				size="sm"
 				variant="outline"
-				onclick={() => $deployMut.mutate()}
-				disabled={$deployMut.isPending}
+				onclick={() => deployMut.mutate()}
+				disabled={deployMut.isPending}
 			>
 				<Play class="mr-1 size-3" />
 				Deploy
@@ -155,11 +153,11 @@
 					<Button size="sm" variant="outline">Actions</Button>
 				</DropdownMenuTrigger>
 				<DropdownMenuContent align="end">
-					<DropdownMenuItem onclick={() => $startMut.mutate()} disabled={$startMut.isPending}>
+					<DropdownMenuItem onclick={() => startMut.mutate()} disabled={startMut.isPending}>
 						<Play class="mr-2 size-4" />
 						Start
 					</DropdownMenuItem>
-					<DropdownMenuItem onclick={() => $stopMut.mutate()} disabled={$stopMut.isPending}>
+					<DropdownMenuItem onclick={() => stopMut.mutate()} disabled={stopMut.isPending}>
 						<Square class="mr-2 size-4" />
 						Stop
 					</DropdownMenuItem>
@@ -212,11 +210,11 @@
 					<CardTitle class="text-base">Docker Compose File</CardTitle>
 					<Button
 						size="sm"
-						onclick={() => $updateMut.mutate()}
-						disabled={$updateMut.isPending}
+						onclick={() => updateMut.mutate()}
+						disabled={updateMut.isPending}
 					>
 						<Save class="mr-2 size-4" />
-						{$updateMut.isPending ? "Saving..." : "Save"}
+						{updateMut.isPending ? "Saving..." : "Save"}
 					</Button>
 				</CardHeader>
 				<CardContent>
@@ -270,8 +268,8 @@
 		</DialogHeader>
 		<DialogFooter>
 			<Button variant="outline" onclick={() => (showDelete = false)}>Cancel</Button>
-			<Button variant="destructive" onclick={() => $deleteMut.mutate()} disabled={$deleteMut.isPending}>
-				{$deleteMut.isPending ? "Deleting..." : "Delete"}
+			<Button variant="destructive" onclick={() => deleteMut.mutate()} disabled={deleteMut.isPending}>
+				{deleteMut.isPending ? "Deleting..." : "Delete"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>

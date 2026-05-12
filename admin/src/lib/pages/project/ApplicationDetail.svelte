@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { push } from "svelte-spa-router";
-	import { createMutation } from "@tanstack/svelte-query";
 	import { useQuery } from "$lib/api/use-query.svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import {
 		ArrowLeft,
 		Play,
@@ -71,49 +71,49 @@
 	const app = $derived(appQuery.data as Application | null);
 	const deployments = $derived((deploymentsQuery.data as Deployment[] | null) || []);
 
-	const deployMut = createMutation({
-		mutationFn: () => applicationsApi.deploy(serviceId),
-		onSuccess: () => {
-			appQuery.refetch();
-			deploymentsQuery.refetch();
+	const deployMut = useMutation(
+		() => applicationsApi.deploy(serviceId),
+		{
+			onSuccess: () => {
+				appQuery.refetch();
+				deploymentsQuery.refetch();
+			},
 		},
-	});
+	);
 
-	const stopMut = createMutation({
-		mutationFn: () => applicationsApi.stop(serviceId),
-		onSuccess: () => {
-			appQuery.refetch();
-		},
-	});
+	const stopMut = useMutation(
+		() => applicationsApi.stop(serviceId),
+		{ onSuccess: () => appQuery.refetch() },
+	);
 
-	const startMut = createMutation({
-		mutationFn: () => applicationsApi.start(serviceId),
-		onSuccess: () => {
-			appQuery.refetch();
-		},
-	});
+	const startMut = useMutation(
+		() => applicationsApi.start(serviceId),
+		{ onSuccess: () => appQuery.refetch() },
+	);
 
-	const redeployMut = createMutation({
-		mutationFn: () => applicationsApi.redeploy(serviceId),
-		onSuccess: () => {
-			appQuery.refetch();
-			deploymentsQuery.refetch();
+	const redeployMut = useMutation(
+		() => applicationsApi.redeploy(serviceId),
+		{
+			onSuccess: () => {
+				appQuery.refetch();
+				deploymentsQuery.refetch();
+			},
 		},
-	});
+	);
 
-	const deleteMut = createMutation({
-		mutationFn: () => applicationsApi.delete(serviceId),
-		onSuccess: () => {
-			push(`/dashboard/project/${projectId}/environment/${envId}`);
+	const deleteMut = useMutation(
+		() => applicationsApi.delete(serviceId),
+		{
+			onSuccess: () => {
+				push(`/dashboard/project/${projectId}/environment/${envId}`);
+			},
 		},
-	});
+	);
 
-	const saveEnvMut = createMutation({
-		mutationFn: () => applicationsApi.saveEnvironment(serviceId, envVars),
-		onSuccess: () => {
-			appQuery.refetch();
-		},
-	});
+	const saveEnvMut = useMutation(
+		() => applicationsApi.saveEnvironment(serviceId, envVars),
+		{ onSuccess: () => appQuery.refetch() },
+	);
 
 	function statusColor(status: string): string {
 		switch (status) {
@@ -203,8 +203,8 @@
 			<Button
 				size="sm"
 				variant="outline"
-				onclick={() => $deployMut.mutate()}
-				disabled={$deployMut.isPending || app?.application_status === 'running'}
+				onclick={() => deployMut.mutate()}
+				disabled={deployMut.isPending || app?.application_status === 'running'}
 			>
 				<Play class="mr-1 size-3" />
 				Deploy
@@ -214,15 +214,15 @@
 					<Button size="sm" variant="outline">Actions</Button>
 				</DropdownMenuTrigger>
 				<DropdownMenuContent align="end">
-					<DropdownMenuItem onclick={() => $startMut.mutate()} disabled={$startMut.isPending}>
+					<DropdownMenuItem onclick={() => startMut.mutate()} disabled={startMut.isPending}>
 						<Play class="mr-2 size-4" />
 						Start
 					</DropdownMenuItem>
-					<DropdownMenuItem onclick={() => $stopMut.mutate()} disabled={$stopMut.isPending}>
+					<DropdownMenuItem onclick={() => stopMut.mutate()} disabled={stopMut.isPending}>
 						<Square class="mr-2 size-4" />
 						Stop
 					</DropdownMenuItem>
-					<DropdownMenuItem onclick={() => $redeployMut.mutate()} disabled={$redeployMut.isPending}>
+					<DropdownMenuItem onclick={() => redeployMut.mutate()} disabled={redeployMut.isPending}>
 						<RotateCcw class="mr-2 size-4" />
 						Redeploy
 					</DropdownMenuItem>
@@ -325,11 +325,11 @@
 					<CardTitle class="text-base">Environment Variables</CardTitle>
 					<Button
 						size="sm"
-						onclick={() => $saveEnvMut.mutate()}
-						disabled={$saveEnvMut.isPending}
+						onclick={() => saveEnvMut.mutate()}
+						disabled={saveEnvMut.isPending}
 					>
 						<Save class="mr-2 size-4" />
-						{$saveEnvMut.isPending ? "Saving..." : "Save"}
+						{saveEnvMut.isPending ? "Saving..." : "Save"}
 					</Button>
 				</CardHeader>
 				<CardContent>
@@ -485,10 +485,10 @@
 			<Button variant="outline" onclick={() => (showDelete = false)}>Cancel</Button>
 			<Button
 				variant="destructive"
-				onclick={() => $deleteMut.mutate()}
-				disabled={$deleteMut.isPending}
+				onclick={() => deleteMut.mutate()}
+				disabled={deleteMut.isPending}
 			>
-				{$deleteMut.isPending ? "Deleting..." : "Delete Application"}
+				{deleteMut.isPending ? "Deleting..." : "Delete Application"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>

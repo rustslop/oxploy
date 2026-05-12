@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
-	import { createMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Clock, Plus, Search, Trash2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -8,13 +8,12 @@
 	import { schedulesApi } from "$lib/api/client";
 
 	let search = $state("");
-	const queryClient = useQueryClient();
 	const schedules = useQuery(() => schedulesApi.list());
 
-	const deleteMut = createMutation(() => ({
-		mutationFn: (id: string) => schedulesApi.delete(id),
-		onSuccess: () => queryClient.invalidateQueries({ queryKey: ["schedules"] }),
-	}));
+	const deleteMut = useMutation(
+		(id: string) => schedulesApi.delete(id),
+		{ onSuccess: () => schedules.refetch() },
+	);
 
 	let filtered = $derived(
 		(schedules.data ?? []).filter((s: { name: string; cron_expression: string }) =>

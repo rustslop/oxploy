@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { createMutation, useQueryClient } from "@tanstack/svelte-query";
 	import { useQuery } from "$lib/api/use-query.svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -8,7 +8,6 @@
 	import { Plus, Search, Shield, ShieldCheck, Trash2, X } from "lucide-svelte";
 	import { usersApi, type User } from "$lib/api/client";
 
-	const queryClient = useQueryClient();
 	let search = $state("");
 	let showInvite = $state(false);
 	let inviteEmail = $state("");
@@ -27,26 +26,30 @@
 		),
 	);
 
-	const inviteMut = createMutation(() => ({
-		mutationFn: (body: { email: string; password: string; first_name?: string; last_name?: string }) =>
+	const inviteMut = useMutation(
+		(body: { email: string; password: string; first_name?: string; last_name?: string }) =>
 			usersApi.create(body),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["users"] });
-			resetInvite();
+		{
+			onSuccess: () => {
+				users.refetch();
+				resetInvite();
+			},
 		},
-	}));
+	);
 
-	const deleteMut = createMutation(() => ({
-		mutationFn: (id: string) => usersApi.delete(id),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["users"] });
-			deletingUser = null;
-			deleteError = "";
+	const deleteMut = useMutation(
+		(id: string) => usersApi.delete(id),
+		{
+			onSuccess: () => {
+				users.refetch();
+				deletingUser = null;
+				deleteError = "";
+			},
+			onError: (err: string) => {
+				deleteError = err;
+			},
 		},
-		onError: (err: Error) => {
-			deleteError = err.message;
-		},
-	}));
+	);
 
 	function resetInvite() {
 		showInvite = false;
@@ -116,7 +119,7 @@
 						<Input id="inv-pw" type="password" bind:value={invitePassword} placeholder="Minimum 8 characters" />
 					</div>
 					{#if inviteMut.isError}
-						<p class="text-xs text-red-500">{inviteMut.error?.message ?? "Failed to create user"}</p>
+						<p class="text-xs text-red-500">{inviteMut.error ?? "Failed to create user"}</p>
 					{/if}
 					<div class="flex items-center gap-2">
 						<Button onclick={handleInvite} disabled={!inviteEmail.trim() || !invitePassword.trim() || inviteMut.isPending}>

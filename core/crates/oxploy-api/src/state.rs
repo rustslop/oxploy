@@ -13,6 +13,8 @@ pub struct AppConfig {
     pub secret: String,
     /// Data directory.
     pub data_dir: String,
+    /// Admin SPA static files directory.
+    pub admin_dir: std::path::PathBuf,
 }
 
 impl Default for AppConfig {
@@ -21,6 +23,7 @@ impl Default for AppConfig {
             bind_addr: "0.0.0.0:3000".into(),
             secret: "change-me-in-production".into(),
             data_dir: "/var/lib/oxploy".into(),
+            admin_dir: std::path::PathBuf::from("/usr/local/share/oxploy/admin"),
         }
     }
 }

@@ -28,6 +28,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         bind_addr: args.bind.clone(),
         secret: args.secret.clone(),
         data_dir: args.data_dir.clone(),
+        admin_dir: std::path::PathBuf::from("/usr/local/share/oxploy/admin"),
     };
 
     tracing::info!(

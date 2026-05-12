@@ -457,6 +457,73 @@ impl DockerClient {
             .await
             .map_err(InfraError::Docker)
     }
+
+    // ---------------------------------------------------------------------------
+    // Swarm cluster operations
+    // ---------------------------------------------------------------------------
+
+    /// Inspect the Docker system (returns system info including Swarm state).
+    #[instrument(skip(self))]
+    pub async fn inspect_system(&self) -> Result<bollard::models::SystemInfo, InfraError> {
+        self.docker.info().await.map_err(InfraError::Docker)
+    }
+
+    /// Join a Docker Swarm cluster.
+    #[instrument(skip(self), fields(remote_address = %remote_address))]
+    pub async fn join_swarm(
+        &self,
+        remote_address: &str,
+        join_token: &str,
+    ) -> Result<(), InfraError> {
+        use bollard::models::SwarmJoinRequest;
+
+        let config = SwarmJoinRequest {
+            listen_addr: Some("0.0.0.0:2377".to_string()),
+            remote_addrs: Some(vec![remote_address.to_string()]),
+            join_token: Some(join_token.to_string()),
+            advertise_addr: None,
+            data_path_addr: None,
+        };
+
+        self.docker
+            .join_swarm(config)
+            .await
+            .map_err(InfraError::Docker)?;
+
+        tracing::info!(remote_address, "joined Docker Swarm");
+        Ok(())
+    }
+
+    /// Leave the Docker Swarm cluster.
+    ///
+    /// If `force` is true, the node leaves even if it is a manager.
+    #[instrument(skip(self))]
+    pub async fn leave_swarm(&self, force: bool) -> Result<(), InfraError> {
+        use bollard::query_parameters::{LeaveSwarmOptionsBuilder};
+
+        let options = LeaveSwarmOptionsBuilder::default()
+            .force(force)
+            .build();
+
+        self.docker
+            .leave_swarm(Some(options))
+            .await
+            .map_err(InfraError::Docker)?;
+
+        tracing::info!(force, "left Docker Swarm");
+        Ok(())
+    }
+
+    /// List Docker Swarm nodes.
+    #[instrument(skip(self))]
+    pub async fn list_nodes(
+        &self,
+    ) -> Result<Vec<bollard::models::Node>, InfraError> {
+        self.docker
+            .list_nodes(None::<bollard::query_parameters::ListNodesOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
 }
 
 /// Build a tar archive from a filesystem path for use as a Docker build context.

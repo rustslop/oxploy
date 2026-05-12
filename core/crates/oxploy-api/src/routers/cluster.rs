@@ -10,19 +10,53 @@ use crate::state::AppState;
 /// Cluster status response.
 #[derive(Debug, Serialize)]
 pub struct ClusterStatusResponse {
-    pub status: String,
-    pub message: String,
+    /// Whether this node is in Swarm mode.
+    pub swarm_active: bool,
+    /// Node ID (present when in Swarm mode).
+    pub node_id: Option<String>,
+    /// Node role (manager/worker) when in Swarm mode.
+    pub node_role: Option<String>,
+    /// Number of managers in the Swarm.
+    pub managers: i64,
+    /// Number of workers in the Swarm.
+    pub workers: i64,
 }
 
 /// Get cluster status.
 pub async fn cluster_status(
     _auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<ClusterStatusResponse>, ApiError> {
-    // Stub: full cluster status requires bollard swarm integration.
+    let info = state.docker.inspect_system().await?;
+
+    let swarm = match info.swarm {
+        Some(ref swarm) => swarm,
+        None => {
+            return Ok(Json(ClusterStatusResponse {
+                swarm_active: false,
+                node_id: None,
+                node_role: None,
+                managers: 0,
+                workers: 0,
+            }));
+        }
+    };
+
+    use bollard::models::LocalNodeState;
+    let swarm_active = swarm.local_node_state == Some(LocalNodeState::ACTIVE);
+    let node_id = swarm.node_id.clone();
+    let node_role = swarm.control_available
+        .map(|active| if active { "manager".to_string() } else { "worker".to_string() });
+
+    let managers = swarm.managers.unwrap_or(0);
+    let workers = swarm.nodes.unwrap_or(0) - managers;
+
     Ok(Json(ClusterStatusResponse {
-        status: "active".to_string(),
-        message: "endpoint registered".to_string(),
+        swarm_active,
+        node_id,
+        node_role,
+        managers,
+        workers,
     }))
 }
 
@@ -36,18 +70,26 @@ pub struct JoinClusterRequest {
 /// Join a Docker Swarm cluster.
 pub async fn join_cluster(
     _auth: AuthUser,
-    State(_state): State<AppState>,
-    Json(_body): Json<JoinClusterRequest>,
+    State(state): State<AppState>,
+    Json(body): Json<JoinClusterRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Stub: full join logic requires bollard swarm integration.
-    Ok(Json(serde_json::json!({"status": "ok", "message": "endpoint registered"})))
+    state.docker.join_swarm(&body.remote_address, &body.join_token).await?;
+
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": format!("Successfully joined Swarm at {}", body.remote_address),
+    })))
 }
 
 /// Leave the Docker Swarm cluster.
 pub async fn leave_cluster(
     _auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Stub: full leave logic requires bollard swarm integration.
-    Ok(Json(serde_json::json!({"status": "ok", "message": "endpoint registered"})))
+    state.docker.leave_swarm(false).await?;
+
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Successfully left the Swarm",
+    })))
 }

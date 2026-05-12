@@ -1,14 +1,11 @@
 <script lang="ts">
-	import { createQuery } from "@tanstack/svelte-query";
+	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Plus, Container } from "lucide-svelte";
 	import { registryApi, type Registry } from "$lib/api/client";
 
-	const registries = createQuery(() => ({
-		queryKey: ["registry"],
-		queryFn: () => registryApi.list(),
-	}));
+	const registries = useQuery(() => registryApi.list());
 
 	const typeBadge: Record<string, string> = {
 		dockerhub: "bg-blue-100 text-blue-700",
@@ -56,9 +53,9 @@
 							</tr>
 						</thead>
 						<tbody class="divide-y">
-							{#each registries.data as reg (reg.registryId)}
+							{#each registries.data as reg (reg.id)}
 								<tr class="hover:bg-muted/40 transition-colors">
-									<td class="px-5 py-3 font-medium">{reg.registryName}</td>
+									<td class="px-5 py-3 font-medium">{reg.registry_name}</td>
 									<td class="px-5 py-3 text-muted-foreground font-mono text-xs">{reg.registryUrl}</td>
 									<td class="px-5 py-3">
 										<span class="text-xs px-2 py-0.5 rounded-full {typeBadge[reg.registryType] ?? typeBadge.custom}">

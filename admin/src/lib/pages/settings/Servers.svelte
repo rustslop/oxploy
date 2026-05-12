@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { createQuery, createMutation as useMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { createMutation as useMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -23,10 +24,7 @@
 	let formUsername = $state("root");
 	const queryClient = useQueryClient();
 
-	const servers = createQuery(() => ({
-		queryKey: ["servers"],
-		queryFn: () => serversApi.list(),
-	}));
+	const servers = useQuery(() => serversApi.list());
 
 	const createMut = useMutation(() => ({
 		mutationFn: (body: { name: string; ipAddress: string; port: number; username: string; appName: string; organizationId: string }) =>
@@ -75,8 +73,8 @@
 			<div class="flex items-center justify-between">
 				<h1 class="text-2xl font-semibold tracking-tight">Servers</h1>
 				<Dialog bind:open={createOpen}>
-					<DialogTrigger asChild let:builder>
-						<Button {...builder}>
+					<DialogTrigger asChild>
+						<Button>
 							<Plus class="size-4" />
 							Add Server
 						</Button>
@@ -107,8 +105,8 @@
 							</div>
 						</div>
 						<DialogFooter>
-							<DialogClose asChild let:builder>
-								<Button variant="outline" {...builder}>Cancel</Button>
+							<DialogClose asChild>
+								<Button variant="outline">Cancel</Button>
 							</DialogClose>
 							<Button onclick={handleCreate} disabled={!formName.trim() || !formIp.trim() || createMut.isPending}>
 								{createMut.isPending ? "Adding..." : "Add Server"}
@@ -134,7 +132,7 @@
 				</div>
 			{:else}
 				<div class="flex flex-col divide-y rounded-xl border">
-					{#each servers.data as srv (srv.serverId)}
+					{#each servers.data as srv (srv.id)}
 						<div class="flex items-center gap-4 px-5 py-4 hover:bg-muted/40 transition-colors">
 							<span class="size-2 rounded-full shrink-0 {statusColor[srv.serverStatus] ?? statusColor.inactive}"></span>
 							<div class="flex flex-col min-w-0 flex-1">
@@ -143,8 +141,8 @@
 							</div>
 							<span class="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground">{srv.serverType}</span>
 							<DropdownMenu>
-								<DropdownMenuTrigger asChild let:builder>
-									<Button variant="ghost" size="icon" class="size-8" {...builder}>
+								<DropdownMenuTrigger asChild>
+									<Button variant="ghost" size="icon" class="size-8">
 										<MoreVertical class="size-4" />
 									</Button>
 								</DropdownMenuTrigger>
@@ -172,10 +170,10 @@
 			</DialogDescription>
 		</DialogHeader>
 		<DialogFooter>
-			<DialogClose asChild let:builder>
-				<Button variant="outline" {...builder}>Cancel</Button>
+			<DialogClose asChild>
+				<Button variant="outline">Cancel</Button>
 			</DialogClose>
-			<Button variant="destructive" onclick={() => deletingServer && deleteMut.mutate(deletingServer.serverId)} disabled={deleteMut.isPending}>
+			<Button variant="destructive" onclick={() => deletingServer && deleteMut.mutate(deletingServer.id)} disabled={deleteMut.isPending}>
 				{deleteMut.isPending ? "Deleting..." : "Delete"}
 			</Button>
 		</DialogFooter>

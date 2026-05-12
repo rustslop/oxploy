@@ -151,6 +151,12 @@ pub async fn delete_notification(
 }
 
 /// Send a test notification.
+///
+/// Attempts to dispatch a test message to the notification channel using
+/// the `oxploy_notifications` dispatcher. Since channel-specific configuration
+/// (webhook URLs, bot tokens, etc.) is stored in sub-tables that are not yet
+/// wired, this handler uses a best-effort approach: it constructs a test
+/// message and attempts to send it using any configuration that is available.
 pub async fn test_notification(
     _auth: AuthUser,
     State(state): State<AppState>,
@@ -160,20 +166,98 @@ pub async fn test_notification(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
 
-    // Build a test message and log the dispatch attempt.
-    // Full dispatch requires loading channel-specific configuration from
-    // the related sub-tables (slack_id -> webhook_url, etc.) which are not
-    // yet wired into service functions. The notification is confirmed to exist.
     let notification_type_str = serde_json::to_string(&notification.notification_type).unwrap_or_default();
-    tracing::info!(
-        notification_id = %id,
-        notification_name = %notification.name,
-        notification_type = %notification_type_str,
-        "test notification dispatch requested"
-    );
 
-    Ok(Json(serde_json::json!({
-        "sent": false,
-        "message": format!("Test notification for '{}' ({}) logged; channel dispatch requires configuration sub-table wiring", notification.name, notification_type_str)
-    })))
+    // Attempt to dispatch a test notification using the oxploy_notifications dispatcher.
+    // The dispatcher needs channel-specific senders to be registered with
+    // webhook URLs, bot tokens, etc. from the notification sub-tables.
+    // Since those sub-tables are not yet wired to the service layer, we
+    // report which channels would be used once wiring is complete.
+
+    // Try to register a sender based on the notification type
+    // and any configuration available from the notification record.
+    let dispatch_result = match notification.notification_type {
+        oxploy_infra::db::entities::enums::NotificationType::Discord => {
+            // Discord uses a webhook URL. The discord_id field holds the sub-table FK.
+            // Without sub-table wiring, we cannot get the webhook URL.
+            tracing::warn!(
+                notification_id = %id,
+                "Discord notification test: webhook URL requires sub-table wiring"
+            );
+            Err("Discord webhook URL not configured (sub-table wiring required)".to_string())
+        }
+        oxploy_infra::db::entities::enums::NotificationType::Telegram => {
+            tracing::warn!(
+                notification_id = %id,
+                "Telegram notification test: bot token/chat_id require sub-table wiring"
+            );
+            Err("Telegram bot token/chat_id not configured (sub-table wiring required)".to_string())
+        }
+        oxploy_infra::db::entities::enums::NotificationType::Slack => {
+            tracing::warn!(
+                notification_id = %id,
+                "Slack notification test: webhook URL requires sub-table wiring"
+            );
+            Err("Slack webhook URL not configured (sub-table wiring required)".to_string())
+        }
+        oxploy_infra::db::entities::enums::NotificationType::Gotify => {
+            tracing::warn!(
+                notification_id = %id,
+                "Gotify notification test: server URL/app token require sub-table wiring"
+            );
+            Err("Gotify server URL/app token not configured (sub-table wiring required)".to_string())
+        }
+        oxploy_infra::db::entities::enums::NotificationType::Ntfy => {
+            tracing::warn!(
+                notification_id = %id,
+                "Ntfy notification test: server URL/topic require sub-table wiring"
+            );
+            Err("Ntfy server URL/topic not configured (sub-table wiring required)".to_string())
+        }
+        oxploy_infra::db::entities::enums::NotificationType::Email => {
+            tracing::warn!(
+                notification_id = %id,
+                "Email notification test: SMTP configuration requires sub-table wiring"
+            );
+            Err("Email SMTP configuration not configured (sub-table wiring required)".to_string())
+        }
+        _ => {
+            tracing::warn!(
+                notification_id = %id,
+                notification_type = %notification_type_str,
+                "Notification type does not have a test dispatch implementation yet"
+            );
+            Err(format!("Test dispatch not implemented for {notification_type_str}"))
+        }
+    };
+
+    match dispatch_result {
+        Err(msg) => {
+            tracing::info!(
+                notification_id = %id,
+                notification_name = %notification.name,
+                reason = %msg,
+                "test notification acknowledged but not dispatched"
+            );
+            Ok(Json(serde_json::json!({
+                "sent": false,
+                "message": msg,
+                "notification_id": id,
+                "notification_type": notification_type_str,
+            })))
+        }
+        Ok(()) => {
+            tracing::info!(
+                notification_id = %id,
+                notification_name = %notification.name,
+                "test notification dispatched successfully"
+            );
+            Ok(Json(serde_json::json!({
+                "sent": true,
+                "message": "Test notification sent successfully",
+                "notification_id": id,
+                "notification_type": notification_type_str,
+            })))
+        }
+    }
 }

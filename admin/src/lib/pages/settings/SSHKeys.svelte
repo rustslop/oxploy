@@ -1,14 +1,11 @@
 <script lang="ts">
-	import { createQuery } from "@tanstack/svelte-query";
+	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Plus, KeyRound } from "lucide-svelte";
 	import { sshKeysApi, type SshKey } from "$lib/api/client";
 
-	const keys = createQuery(() => ({
-		queryKey: ["ssh-keys"],
-		queryFn: () => sshKeysApi.list(),
-	}));
+	const keys = useQuery(() => sshKeysApi.list());
 
 	function formatDate(iso: string): string {
 		try {
@@ -56,7 +53,7 @@
 							</tr>
 						</thead>
 						<tbody class="divide-y">
-							{#each keys.data as key (key.sshKeyId)}
+							{#each keys.data as key (key.id)}
 								<tr class="hover:bg-muted/40 transition-colors">
 									<td class="px-5 py-3">
 										<div class="flex items-center gap-3">
@@ -66,7 +63,7 @@
 									</td>
 									<td class="px-5 py-3 text-muted-foreground">{key.description ?? "—"}</td>
 									<td class="px-5 py-3 text-muted-foreground">{key.lastUsedAt ? formatDate(key.lastUsedAt) : "Never"}</td>
-									<td class="px-5 py-3 text-muted-foreground">{formatDate(key.createdAt)}</td>
+									<td class="px-5 py-3 text-muted-foreground">{formatDate(key.created_at)}</td>
 								</tr>
 							{/each}
 						</tbody>

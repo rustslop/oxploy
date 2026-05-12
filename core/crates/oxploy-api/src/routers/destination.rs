@@ -100,15 +100,53 @@ pub async fn delete_destination(
 }
 
 /// Test a destination connection by ID.
+///
+/// Attempts to connect to the S3-compatible storage using the stored
+/// credentials and performs a list operation to verify connectivity.
 pub async fn test_destination(
     _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Stub: full S3 connectivity test requires aws-sdk-s3 integration.
+    let destination = oxploy_infra::db::services::infra::find_destination_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
+
+    let endpoint_opt = if destination.endpoint.is_empty() {
+        None
+    } else {
+        Some(destination.endpoint.as_str())
+    };
+
+    let s3 = oxploy_infra::s3::S3Service::new(
+        endpoint_opt,
+        &destination.region,
+        &destination.bucket,
+        &destination.access_key,
+        &destination.secret_access_key,
+    )
+    .await
+    .map_err(|e| ApiError::Upstream(format!("S3 configuration error: {e}")))?;
+
+    // Perform a list operation with empty prefix to verify connectivity
+    let objects = s3.list_objects("").await
+        .map_err(|e| ApiError::Upstream(format!("S3 connectivity test failed: {e}")))?;
+
+    tracing::info!(
+        destination_id = %id,
+        destination_name = %destination.name,
+        bucket = %destination.bucket,
+        objects_found = objects.len(),
+        "S3 destination connectivity test succeeded"
+    );
+
     Ok(Json(serde_json::json!({
         "status": "ok",
-        "message": "endpoint registered",
+        "message": format!("Successfully connected to S3 bucket '{}' (region: {}). Found {} objects.",
+            destination.bucket, destination.region, objects.len()),
         "destination_id": id,
+        "bucket": destination.bucket,
+        "region": destination.region,
+        "objects_count": objects.len(),
     })))
 }

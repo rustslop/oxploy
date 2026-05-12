@@ -12,6 +12,7 @@ services:
     volumes:
       - oxploy-data:/var/lib/oxploy
       - /var/run/docker.sock:/var/run/docker.sock
+      - ./admin/dist:/usr/local/share/oxploy/admin:ro
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.oxploy.rule=Host(`${OXPLOY_HOST:-localhost}`)"

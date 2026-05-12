@@ -36,13 +36,13 @@ impl From<oxploy_infra::db::entities::patch::Model> for PatchResponse {
     }
 }
 
-/// List patches by application ID.
+/// List patches.
 pub async fn list_patches(
     _auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<PatchResponse>>, ApiError> {
-    // Stub: return empty list until query parameter support is added.
-    Ok(Json(vec![]))
+    let patches = oxploy_infra::db::services::infra::find_all_patches(&state.db).await?;
+    Ok(Json(patches.into_iter().map(PatchResponse::from).collect()))
 }
 
 /// Request body for creating a patch.

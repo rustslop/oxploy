@@ -1,42 +1,29 @@
 <script lang="ts">
 	import { push } from "svelte-spa-router";
-	import { createQuery } from "@tanstack/svelte-query";
 	import { ArrowRight, Rocket, Server } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
-	import { deploymentsApi, projectsApi, monitoringApi } from "$lib/api/client";
+	import { deploymentsApi, projectsApi, monitoringApi, dockerApi } from "$lib/api/client";
+	import { useQuery } from "$lib/api/use-query.svelte";
 
-	const projects = createQuery(() => ({
-		queryKey: ["projects"],
-		queryFn: () => projectsApi.list(),
-	}));
-
-	const deployments = createQuery(() => ({
-		queryKey: ["deployments"],
-		queryFn: () => deploymentsApi.list(),
-		refetchInterval: 15_000,
-	}));
-
-	const containerStats = createQuery(() => ({
-		queryKey: ["monitoring", "containers"],
-		queryFn: () => monitoringApi.containerStats(),
-		refetchInterval: 15_000,
-	}));
+	const projects = useQuery(() => projectsApi.list());
+	const containers = useQuery(() => dockerApi.containers(), 15_000);
+	const deployments = useQuery(() => deploymentsApi.list(), 15_000);
+	const hostStats = useQuery(() => monitoringApi.hostStats(), 15_000);
 
 	let stats = $derived.by(() => {
 		const p = projects.data;
+		const c = containers.data;
 		const d = deployments.data;
-		const c = containerStats.data;
 
-		const running = c?.filter((s) => s.cpuPercent > 0).length ?? 0;
 		const errored = d?.filter((dep) => dep.status === "error").length ?? 0;
 
 		return {
 			projects: p?.length ?? 0,
 			services: c?.length ?? 0,
 			deployments: d?.length ?? 0,
-			running,
+			running: c?.filter((x) => x.State === "running").length ?? 0,
 			error: errored,
 		};
 	});
@@ -45,9 +32,11 @@
 		const d = deployments.data;
 		if (!d) return [];
 		return [...d]
-			.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+			.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
 			.slice(0, 5);
 	});
+
+	let host = $derived(hostStats.data);
 
 	const statusDotClass: Record<string, string> = {
 		done: "bg-emerald-500",
@@ -104,7 +93,7 @@
 					<span class="text-xs uppercase tracking-wider text-muted-foreground">
 						Services
 					</span>
-					{#if containerStats.isLoading}
+					{#if containers.isLoading}
 						<Skeleton class="h-8 w-16 rounded" />
 					{:else}
 						<div class="flex flex-col gap-1">
@@ -129,27 +118,32 @@
 					{/if}
 				</div>
 
-				<!-- Status breakdown -->
+				<!-- Host stats -->
 				<div class="rounded-xl border bg-background p-5 min-h-[140px] flex flex-col gap-3">
 					<span class="text-xs uppercase tracking-wider text-muted-foreground">
-						Status
+						System
 					</span>
-					{#if deployments.isLoading && containerStats.isLoading}
+					{#if hostStats.isLoading}
 						<div class="flex flex-col gap-2">
 							<Skeleton class="h-4 w-24 rounded" />
 							<Skeleton class="h-4 w-24 rounded" />
 						</div>
-					{:else}
+					{:else if host}
 						<ul class="flex flex-col gap-1.5">
 							<li class="flex items-center gap-2.5 text-sm">
-								<span class="size-2 rounded-full shrink-0 bg-emerald-500" aria-hidden="true"></span>
-								<span class="font-semibold tabular-nums w-8">{stats.running}</span>
-								<span class="text-muted-foreground">running</span>
+								<span class="size-2 rounded-full shrink-0 bg-blue-500" aria-hidden="true"></span>
+								<span class="font-semibold tabular-nums w-12">{host.cpu_percent.toFixed(1)}%</span>
+								<span class="text-muted-foreground">CPU</span>
 							</li>
 							<li class="flex items-center gap-2.5 text-sm">
-								<span class="size-2 rounded-full shrink-0 bg-red-500" aria-hidden="true"></span>
-								<span class="font-semibold tabular-nums w-8">{stats.error}</span>
-								<span class="text-muted-foreground">errored</span>
+								<span class="size-2 rounded-full shrink-0 bg-purple-500" aria-hidden="true"></span>
+								<span class="font-semibold tabular-nums w-12">{host.memory_percent.toFixed(1)}%</span>
+								<span class="text-muted-foreground">RAM</span>
+							</li>
+							<li class="flex items-center gap-2.5 text-sm">
+								<span class="size-2 rounded-full shrink-0 bg-amber-500" aria-hidden="true"></span>
+								<span class="font-semibold tabular-nums w-12">{host.disk_percent.toFixed(1)}%</span>
+								<span class="text-muted-foreground">Disk</span>
 							</li>
 						</ul>
 					{/if}
@@ -188,7 +182,7 @@
 					</div>
 				{:else}
 					<ul class="divide-y">
-						{#each recentDeployments as d (d.deploymentId)}
+						{#each recentDeployments as d (d.id)}
 							<li>
 								<button
 									class="flex items-center gap-4 px-5 py-4 hover:bg-muted/40 transition-colors w-full text-left"
@@ -201,18 +195,18 @@
 									<div class="flex flex-col min-w-0 flex-1">
 										<span class="text-sm truncate">{d.title}</span>
 										<span class="text-xs text-muted-foreground truncate">
-											{d.applicationId ?? d.composeId ?? "-"}
+											{d.application_id ?? d.compose_id ?? "-"}
 										</span>
 									</div>
 									<span class="text-xs text-muted-foreground w-36 hidden lg:flex items-center justify-end gap-1.5 truncate">
 										<Server class="size-3 shrink-0" />
-										<span class="truncate">{d.serverId ?? "-"}</span>
+										<span class="truncate">{d.server_id ?? "-"}</span>
 									</span>
 									<span class="text-xs text-muted-foreground w-20 text-right hidden sm:inline">
 										{d.status ?? "idle"}
 									</span>
 									<span class="text-xs text-muted-foreground w-24 text-right hidden md:inline">
-										{formatTimeAgo(d.createdAt)}
+										{formatTimeAgo(d.created_at)}
 									</span>
 									<span class="text-xs text-muted-foreground hover:text-foreground transition-colors">
 										logs &rarr;

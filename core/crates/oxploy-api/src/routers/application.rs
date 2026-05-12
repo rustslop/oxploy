@@ -1,6 +1,6 @@
 //! Application management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements, clippy::double_ended_iterator_last)]
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements, clippy::double_ended_iterator_last, clippy::cast_sign_loss)]
 
 use axum::{extract::{Path, Query, State}, Json};
 use sea_orm::Set;
@@ -203,25 +203,83 @@ pub async fn delete_application(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
-/// Deploy an application (create a deployment record).
+/// Deploy an application (spawn a background deploy job).
 pub async fn deploy(
     _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Verify the application exists.
-    let _app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
-        format!("deploy-{id}"),
+        format!("deploy-{}", app.app_name),
         format!("/var/lib/oxploy/deployments/{id}/log"),
         Some(id.clone()),
         None,
     )
     .await?;
+
+    // Update app status to running
+    use oxploy_infra::db::entities::enums::ApplicationStatus;
+    let mut app_active: oxploy_infra::db::entities::application::ActiveModel = app.clone().into();
+    app_active.application_status = Set(ApplicationStatus::Running);
+    oxploy_infra::db::services::core::update_application(&state.db, app_active).await?;
+
+    // Build the deploy job from the application model
+    let job = oxploy_jobs::job::DeployJob {
+        deployment_id: deployment.deployment_id.clone(),
+        application_id: app.application_id.clone(),
+        environment_id: app.environment_id.clone(),
+        build_type: app.build_type.into(),
+        source_type: format!("{:?}", app.source_type).to_lowercase(),
+        docker_image: app.docker_image.clone(),
+        registry_url: app.registry_url.clone(),
+        registry_id: app.registry_id.clone(),
+        repository: app.repository.clone(),
+        owner: app.owner.clone(),
+        branch: app.branch.clone(),
+        build_path: app.build_path.clone(),
+        dockerfile: app.dockerfile.clone(),
+        docker_build_stage: app.docker_build_stage.clone(),
+        build_args: app.build_args.clone(),
+        build_secrets: app.build_secrets.clone(),
+        command: app.command.clone(),
+        args: app.args.as_ref().map(|v| v.to_string()),
+        replicas: app.replicas,
+        enable_submodules: app.enable_submodules,
+        clean_cache: app.clean_cache,
+        app_name: app.app_name.clone(),
+        server_id: app.server_id.clone(),
+        internal_port: None,
+        is_preview: false,
+        preview_deployment_id: None,
+        log_path: deployment.log_path.clone(),
+    };
+
+    // Spawn the deploy in the background
+    let db = state.db.clone();
+    let docker = state.docker.clone();
+    let deployment_id = deployment.deployment_id.clone();
+    tokio::spawn(async move {
+        let deploy_future = Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
+        match deploy_future.await {
+            Ok(_result) => {
+                tracing::info!(deployment_id = %deployment_id, "deploy completed");
+            }
+            Err(e) => {
+                tracing::error!(deployment_id = %deployment_id, error = %e, "deploy failed");
+                let _ = oxploy_infra::db::services::core::update_deployment_status(
+                    &db,
+                    &deployment_id,
+                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                )
+                .await;
+            }
+        }
+    });
 
     Ok(Json(serde_json::json!({
         "deploymentId": deployment.deployment_id,
@@ -229,7 +287,7 @@ pub async fn deploy(
     })))
 }
 
-/// Stop an application (update status to idle).
+/// Stop an application (scale Swarm service to 0 replicas).
 pub async fn stop(
     _auth: AuthUser,
     State(state): State<AppState>,
@@ -239,6 +297,16 @@ pub async fn stop(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    // Scale Swarm service to 0
+    let service_name = &existing.app_name;
+    if state.docker.inspect_service(service_name).await.is_ok() {
+        state
+            .docker
+            .scale_service(service_name, 0)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to stop service: {e}")))?;
+    }
+
     use oxploy_infra::db::entities::enums::ApplicationStatus;
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     active.application_status = Set(ApplicationStatus::Idle);
@@ -247,7 +315,7 @@ pub async fn stop(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
-/// Start an application (update status to running).
+/// Start an application (scale Swarm service back to configured replicas).
 pub async fn start(
     _auth: AuthUser,
     State(state): State<AppState>,
@@ -257,6 +325,16 @@ pub async fn start(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    // Scale Swarm service back to configured replicas
+    let service_name = &existing.app_name;
+    if state.docker.inspect_service(service_name).await.is_ok() {
+        state
+            .docker
+            .scale_service(service_name, existing.replicas.max(1) as u64)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to start service: {e}")))?;
+    }
+
     use oxploy_infra::db::entities::enums::ApplicationStatus;
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     active.application_status = Set(ApplicationStatus::Running);
@@ -265,40 +343,40 @@ pub async fn start(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
-/// Redeploy an application (create a new deployment record).
+/// Redeploy an application (trigger a new deploy).
 pub async fn redeploy(
     _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let _app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
-
-    let deployment = oxploy_infra::db::services::core::create_deployment(
-        &state.db,
-        format!("redeploy-{id}"),
-        format!("/var/lib/oxploy/deployments/{id}/log"),
-        Some(id.clone()),
-        None,
-    )
-    .await?;
-
-    Ok(Json(serde_json::json!({
-        "deploymentId": deployment.deployment_id,
-        "status": "running"
-    })))
+    // Redeploy is the same as deploy — creates a new deployment and runs the pipeline.
+    deploy(_auth, State(state), Path(id)).await
 }
 
-/// Reload an application (soft restart via deployment).
+/// Reload an application (force restart the Swarm service).
 pub async fn reload(
     _auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let _app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let service_name = &app.app_name;
+    if state.docker.inspect_service(service_name).await.is_ok() {
+        // Force a rolling restart by scaling to 0 then back to replicas
+        state
+            .docker
+            .scale_service(service_name, 0)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to reload service: {e}")))?;
+        state
+            .docker
+            .scale_service(service_name, app.replicas.max(1) as u64)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to restart service: {e}")))?;
+    }
 
     Ok(Json(serde_json::json!({"ok": true})))
 }

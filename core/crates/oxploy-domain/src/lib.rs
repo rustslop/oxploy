@@ -38,7 +38,7 @@ pub mod types;
 pub use build_type::BuildType;
 pub use compose::{parse_compose, serialize_compose, ComposeSpecification};
 pub use constants::CLEANUP_CRON;
-pub use env::{EnvResolver, EnvValue};
+pub use env::{EnvPair, EnvResolver, EnvScopes, EnvValue};
 pub use error::DomainError;
 pub use git_branch::{is_valid_branch_name, validate_branch_name};
 pub use id::*;

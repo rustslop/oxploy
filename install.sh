@@ -1,112 +1,182 @@
 #!/usr/bin/env bash
+# Oxploy Installation Script
+#
+# Usage:
+#   curl -fsSL https://oxploy.com/install.sh | bash
+#
+# Or with docker compose:
+#   git clone https://github.com/hmziqrs/oxploy.git
+#   cd oxploy
+#   ./install.sh
+#
 set -euo pipefail
 
-REPO_DIR="${OXPLOY_REPO_DIR:-/opt/oxploy}"
-REPO_URL="https://github.com/hmziqrs/oxploy.git"
+BOLD='\033[1m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+RED='\033[0;31m'
+NC='\033[0m'
 
-check_prerequisites() {
-    local missing=()
+info()  { echo -e "${GREEN}[INFO]${NC} $*"; }
+warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
+error() { echo -e "${RED}[ERROR]${NC} $*"; exit 1; }
 
-    if ! command -v docker &>/dev/null; then
-        missing+=("docker")
-    fi
+echo -e "${BOLD}Oxploy Installer${NC}"
+echo ""
 
-    if ! docker compose version &>/dev/null; then
-        missing+=("docker compose")
-    fi
+# ── Preflight checks ────────────────────────────────────────────────────
 
-    if [ ${#missing[@]} -gt 0 ]; then
-        echo "Error: missing prerequisites: ${missing[*]}"
-        echo "Install Docker Desktop or Docker Engine + Docker Compose plugin first."
-        exit 1
-    fi
-}
+command -v docker >/dev/null 2>&1 || error "Docker is not installed. Install it first: https://docs.docker.com/get-docker/"
 
-clone_or_pull() {
-    if [ -d "$REPO_DIR/.git" ]; then
-        echo "Updating existing installation..."
-        git -C "$REPO_DIR" pull --ff-only
-    else
-        echo "Cloning repository to $REPO_DIR..."
-        git clone "$REPO_URL" "$REPO_DIR"
-    fi
-}
+if ! docker info >/dev/null 2>&1; then
+    error "Docker daemon is not running. Start Docker first."
+fi
 
-generate_secret() {
+# ── Detect installation mode ────────────────────────────────────────────
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$SCRIPT_DIR/docker-compose.yml" ]; then
+    # Running from a git clone — use docker compose
+    info "Detected local installation (docker compose)"
+    MODE="compose"
+else
+    # Running standalone — use single container
+    info "Using standalone container mode"
+    MODE="standalone"
+fi
+
+# ── Configuration ───────────────────────────────────────────────────────
+
+OXPLOY_IMAGE="${OXPLOY_IMAGE:-ghcr.io/hmziqrs/oxploy:latest}"
+OXPLOY_PORT="${OXPLOY_PORT:-3000}"
+OXPLOY_SECRET="${OXPLOY_SECRET:-$(openssl rand -hex 32 2>/dev/null || head -c 64 /dev/urandom | xxd -p -c 64)}"
+PG_PASSWORD="${PG_PASSWORD:-$(openssl rand -hex 16 2>/dev/null || head -c 32 /dev/urandom | xxd -p -c 32)}"
+DATA_DIR="${OXPLOY_DATA_DIR:-/etc/oxploy}"
+VOLUME_DIR="${OXPLOY_VOLUME_DIR:-/var/lib/oxploy}"
+
+# ── Docker Compose mode ─────────────────────────────────────────────────
+
+install_compose() {
+    cd "$SCRIPT_DIR"
+
+    # Generate secret
     if [ -z "${OXPLOY_SECRET:-}" ]; then
         export OXPLOY_SECRET
         OXPLOY_SECRET="$(openssl rand -hex 32)"
-        echo "Generated OXPLOY_SECRET (set OXPLOY_SECRET env var to persist it)."
     fi
-}
 
-wait_for_postgres() {
-    echo "Waiting for PostgreSQL to be healthy..."
+    info "Building and starting services..."
+    docker compose up -d --build
+
+    info "Waiting for PostgreSQL..."
     local retries=60
-    until docker compose -f "$REPO_DIR/docker-compose.yml" exec -T postgres pg_isready -U oxploy &>/dev/null; do
+    until docker compose exec -T postgres pg_isready -U oxploy >/dev/null 2>&1; do
         retries=$((retries - 1))
         if [ "$retries" -le 0 ]; then
-            echo "Error: PostgreSQL did not become healthy in time."
-            exit 1
+            error "PostgreSQL did not become healthy in time."
         fi
-        sleep 1
+        sleep 2
     done
-}
 
-prompt_admin() {
-    if [ -n "${OXPLOY_ADMIN_EMAIL:-}" ]; then
-        EMAIL="$OXPLOY_ADMIN_EMAIL"
-    else
-        read -rp "Enter admin email: " EMAIL
-    fi
+    info "Running migrations..."
+    docker compose exec -T oxploy oxploy migrate
 
-    if [ -z "$EMAIL" ]; then
-        echo "Error: admin email is required."
-        exit 1
-    fi
-
-    if [ -n "${OXPLOY_ADMIN_PASSWORD:-}" ]; then
-        PASSWORD="$OXPLOY_ADMIN_PASSWORD"
-    else
-        read -rsp "Enter admin password: " PASSWORD
-        echo
-        read -rsp "Confirm admin password: " PASSWORD_CONFIRM
-        echo
-        if [ "$PASSWORD" != "$PASSWORD_CONFIRM" ]; then
-            echo "Error: passwords do not match."
-            exit 1
-        fi
-    fi
-
-    if [ -z "$PASSWORD" ]; then
-        echo "Error: admin password is required."
-        exit 1
-    fi
-}
-
-main() {
-    check_prerequisites
-    clone_or_pull
-    generate_secret
-
-    echo "Starting Oxploy..."
-    docker compose -f "$REPO_DIR/docker-compose.yml" up -d --build
-
-    wait_for_postgres
-
-    echo "Running database migrations..."
-    docker compose -f "$REPO_DIR/docker-compose.yml" exec -T oxploy oxploy migrate
-
-    prompt_admin
-
-    echo "Creating admin user..."
-    docker compose -f "$REPO_DIR/docker-compose.yml" exec -T oxploy \
-        oxploy setup-admin --email "$EMAIL" --password "$PASSWORD"
-
-    HOST="${OXPLOY_HOST:-localhost}"
     echo ""
-    echo "Oxploy is running at http://$HOST"
-    echo "Traefik dashboard at http://$HOST:8080"
+    echo -e "${BOLD}Oxploy is running!${NC}"
+    echo ""
+    echo "  URL:    http://localhost:${OXPLOY_PORT}"
+    echo "  Secret: \${OXPLOY_SECRET} (save this!)"
+    echo ""
+    echo "Open the URL to create your admin account."
 }
 
-main "$@"
+# ── Standalone mode ─────────────────────────────────────────────────────
+
+install_standalone() {
+    # Create directories
+    info "Creating data directories..."
+    sudo mkdir -p "$DATA_DIR/traefik/dynamic"
+    sudo mkdir -p "$VOLUME_DIR"
+
+    # Initialize Swarm
+    if ! docker info 2>/dev/null | grep -q "Swarm: active"; then
+        info "Initializing Docker Swarm..."
+        docker swarm init --advertise-addr 127.0.0.1 2>/dev/null || true
+    fi
+
+    # Create network
+    if ! docker network ls --format '{{.Name}}' | grep -q '^oxploy-network$'; then
+        info "Creating oxploy-network..."
+        docker network create --driver overlay --attachable oxploy-network >/dev/null
+    fi
+
+    # Start Postgres
+    if ! docker service ls --format '{{.Name}}' | grep -q '^oxploy-postgres$'; then
+        info "Starting PostgreSQL..."
+        docker service create \
+            --name oxploy-postgres \
+            --network oxploy-network \
+            --env POSTGRES_USER=oxploy \
+            --env "POSTGRES_PASSWORD=$PG_PASSWORD" \
+            --env POSTGRES_DB=oxploy \
+            --mount type=volume,source=oxploy-pgdata,target=/var/lib/postgresql/data \
+            postgres:16-alpine >/dev/null
+
+        info "Waiting for PostgreSQL..."
+        for i in $(seq 1 30); do
+            local cid
+            cid=$(docker ps -q --filter name=oxploy-postgres 2>/dev/null | head -1)
+            if [ -n "$cid" ] && docker exec "$cid" pg_isready -U oxploy >/dev/null 2>&1; then
+                break
+            fi
+            sleep 2
+        done
+    fi
+
+    # Pull image
+    info "Pulling Oxploy image..."
+    docker pull "$OXPLOY_IMAGE" 2>/dev/null || warn "Could not pull image."
+
+    # Remove existing container
+    if docker ps -a --format '{{.Names}}' | grep -q '^oxploy$'; then
+        info "Removing existing container..."
+        docker stop oxploy 2>/dev/null || true
+        docker rm oxploy 2>/dev/null || true
+    fi
+
+    # Start Oxploy
+    info "Starting Oxploy..."
+    docker run -d \
+        --name oxploy \
+        --restart unless-stopped \
+        --network oxploy-network \
+        --env "DATABASE_URL=postgresql://oxploy:${PG_PASSWORD}@oxploy-postgres:5432/oxploy" \
+        --env "OXPLOY_SECRET=$OXPLOY_SECRET" \
+        --volume /var/run/docker.sock:/var/run/docker.sock \
+        --volume "$VOLUME_DIR:/var/lib/oxploy" \
+        --volume "$DATA_DIR:/etc/oxploy" \
+        --publish "$OXPLOY_PORT:3000" \
+        "$OXPLOY_IMAGE" >/dev/null
+
+    echo ""
+    echo -e "${BOLD}Oxploy is running!${NC}"
+    echo ""
+    echo "  URL:      http://localhost:$OXPLOY_PORT"
+    echo "  Database: postgresql://oxploy:${PG_PASSWORD}@oxploy-postgres:5432/oxploy"
+    echo "  Data:     $VOLUME_DIR"
+    echo "  Config:   $DATA_DIR"
+    echo ""
+    echo "Open the URL to create your admin account."
+    echo ""
+    echo "To stop:    docker stop oxploy"
+    echo "To start:   docker start oxploy"
+    echo "To view logs: docker logs -f oxploy"
+}
+
+# ── Run ──────────────────────────────────────────────────────────────────
+
+if [ "$MODE" = "compose" ]; then
+    install_compose
+else
+    install_standalone
+fi

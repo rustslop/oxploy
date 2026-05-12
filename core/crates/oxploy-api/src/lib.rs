@@ -16,11 +16,16 @@ pub fn app(state: state::AppState) -> axum::Router {
 
     let admin_dir = state.config.admin_dir.clone();
 
+    let cors = tower_http::cors::CorsLayer::permissive();
+
     axum::Router::new()
         .merge(routers::health::router())
         .nest("/api/v1", api)
         .merge(ws)
         .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
+        .layer(tower_http::trace::TraceLayer::new_for_http())
+        .layer(tower_http::compression::CompressionLayer::new())
+        .layer(cors)
         .with_state(state)
 }
 

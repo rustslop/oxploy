@@ -56,6 +56,7 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         // Health (public, no auth)
         .merge(health::router())
         // Auth
+        .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/2fa/enroll", post(auth::enroll_2fa))

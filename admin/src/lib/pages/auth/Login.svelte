@@ -42,6 +42,7 @@
 	let backupCode = $state("");
 
 	// Login form state
+	let loginEmail = $state("");
 	let formValues = $state<LoginValues>({ email: "", password: "" });
 	let formErrors = $state<Partial<Record<keyof LoginValues, string>>>({});
 	let formTouched = $state<Partial<Record<keyof LoginValues, boolean>>>({});
@@ -86,7 +87,8 @@
 				email: formValues.email,
 				password: formValues.password,
 			});
-			if (res.twoFactorRedirect) {
+			if (res.mfa_required) {
+					loginEmail = formValues.email;
 				twoFactorCode = "";
 				view = "twofa";
 				return;
@@ -112,7 +114,7 @@
 		error = null;
 		isTwoFactorLoading = true;
 		try {
-			await authApi.challenge2FA({ code: twoFactorCode.replace(/\s/g, "") });
+			await authApi.challenge2FA({ code: twoFactorCode.replace(/\s/g, ""), email: loginEmail });
 			push("/dashboard");
 		} catch (err) {
 			error = err instanceof Error ? err.message : "An error occurred while verifying 2FA code";
@@ -130,7 +132,7 @@
 		error = null;
 		isBackupCodeLoading = true;
 		try {
-			await authApi.challenge2FABackup({ code: backupCode.trim() });
+			await authApi.challenge2FABackup({ code: backupCode.trim(), email: loginEmail });
 			push("/dashboard");
 		} catch (err) {
 			error = err instanceof Error ? err.message : "An error occurred while verifying backup code";

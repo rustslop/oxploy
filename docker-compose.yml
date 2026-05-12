@@ -1,8 +1,8 @@
 services:
   oxploy:
     build:
-      context: ./core
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: core/Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
@@ -12,12 +12,6 @@ services:
     volumes:
       - oxploy-data:/var/lib/oxploy
       - /var/run/docker.sock:/var/run/docker.sock
-      - ./admin/dist:/usr/local/share/oxploy/admin:ro
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.oxploy.rule=Host(`${OXPLOY_HOST:-localhost}`)"
-      - "traefik.http.routers.oxploy.entrypoints=web"
-      - "traefik.http.services.oxploy.loadbalancer.server.port=3000"
     ports:
       - "3000:3000"
     restart: unless-stopped
@@ -37,22 +31,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-    restart: unless-stopped
-
-  traefik:
-    image: traefik:v3.0
-    command:
-      - "--api.insecure=true"
-      - "--providers.docker=true"
-      - "--providers.docker.exposedbydefault=false"
-      - "--entrypoints.web.address=:80"
-      - "--entrypoints.websecure.address=:443"
-    ports:
-      - "80:80"
-      - "443:443"
-      - "8080:8080"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     restart: unless-stopped
 
 volumes:

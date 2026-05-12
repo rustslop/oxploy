@@ -105,11 +105,9 @@
 		isRegisterLoading = true;
 		try {
 			await authApi.register({
-				name: formValues.name,
-				lastName: formValues.lastName,
 				email: formValues.email,
 				password: formValues.password,
-				confirmPassword: formValues.confirmPassword,
+				name: `${formValues.name} ${formValues.lastName}`.trim(),
 			});
 			success = true;
 			setTimeout(() => push("/"), 1500);

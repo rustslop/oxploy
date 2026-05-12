@@ -2,4 +2,4 @@
 
 pub mod client;
 
-pub use client::{SshClient, SshConfig};
+pub use client::{PtyEvent, PtySession, SshClient, SshConfig};

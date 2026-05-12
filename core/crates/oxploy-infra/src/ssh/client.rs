@@ -252,4 +252,90 @@ impl SshClient {
     pub fn config(&self) -> &SshConfig {
         &self.config
     }
+
+    /// Open an interactive PTY shell session.
+    ///
+    /// Returns a `PtySession` that can be used to write stdin and read stdout/stderr.
+    pub async fn open_pty_shell(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) -> Result<PtySession, InfraError> {
+        let channel = self
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+
+        channel
+            .request_pty(
+                false,
+                "xterm-256color",
+                cols.into(),
+                rows.into(),
+                0,
+                0,
+                &[],
+            )
+            .await
+            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+
+        channel
+            .request_shell(true)
+            .await
+            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+
+        Ok(PtySession { channel })
+    }
+}
+
+/// An interactive PTY shell session over SSH.
+#[derive(Debug)]
+pub struct PtySession {
+    channel: russh::Channel<client::Msg>,
+}
+
+impl PtySession {
+    /// Write data to the PTY stdin.
+    pub async fn write_stdin(&mut self, data: &[u8]) -> Result<(), InfraError> {
+        self.channel
+            .data(data)
+            .await
+            .map_err(|e| InfraError::Ssh(e.to_string()))
+    }
+
+    /// Resize the PTY window.
+    pub async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), InfraError> {
+        self.channel
+            .window_change(cols.into(), rows.into(), 0, 0)
+            .await
+            .map_err(|e| InfraError::Ssh(e.to_string()))
+    }
+
+    /// Wait for the next output event from the PTY.
+    ///
+    /// Returns `None` when the channel closes.
+    pub async fn recv(&mut self) -> Option<PtyEvent> {
+        let msg = self.channel.wait().await?;
+        match msg {
+            ChannelMsg::Data { data } => Some(PtyEvent::Stdout(data.to_vec())),
+            ChannelMsg::ExtendedData { data, ext: 1 } => Some(PtyEvent::Stderr(data.to_vec())),
+            ChannelMsg::ExitStatus { exit_status } => Some(PtyEvent::Exit(exit_status as i32)),
+            ChannelMsg::Eof | ChannelMsg::Close => None,
+            _ => Some(PtyEvent::Other),
+        }
+    }
+}
+
+/// Events from a PTY session.
+#[derive(Debug)]
+pub enum PtyEvent {
+    /// Data received on stdout.
+    Stdout(Vec<u8>),
+    /// Data received on stderr.
+    Stderr(Vec<u8>),
+    /// Process exited with the given code.
+    Exit(i32),
+    /// Other control message (window change, signal, etc.).
+    Other,
 }

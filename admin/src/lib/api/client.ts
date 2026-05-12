@@ -50,13 +50,19 @@ export const authApi = {
 			body: JSON.stringify(body),
 		}),
 
-	challenge2FA: (body: Challenge2FARequest) =>
+	register: (body: { email: string; password: string; name?: string }) =>
+		apiFetch<{ user_id: string; email: string; is_admin: boolean }>("/admin/setup", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	challenge2FA: (body: Challenge2FARequest & { email: string }) =>
 		apiFetch<void>("/auth/2fa/challenge", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
 
-	challenge2FABackup: (body: { code: string }) =>
+	challenge2FABackup: (body: { code: string; email: string }) =>
 		apiFetch<void>("/auth/2fa/challenge/backup", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -162,7 +168,7 @@ export interface Environment {
 	id: string;
 	name: string;
 	description: string | null;
-	projectId: string;
+	project_id: string;
 	created_at: string;
 }
 
@@ -358,6 +364,35 @@ export interface Notification {
 
 export const notificationsApi = {
 	list: () => apiFetch<Notification[]>("/notifications"),
+
+	create: (body: {
+		name: string;
+		notification_type: string;
+		app_deploy?: boolean;
+		app_build_error?: boolean;
+		database_backup?: boolean;
+		webhook_url?: string;
+		slack_webhook_url?: string;
+		discord_webhook_url?: string;
+		telegram_chat_id?: string;
+		telegram_bot_token?: string;
+		email_address?: string;
+		gotify_url?: string;
+		gotify_token?: string;
+		ntfy_url?: string;
+		ntfy_topic?: string;
+		organization_id: string;
+	}) =>
+		apiFetch<Notification>("/notifications", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/notifications/${id}`, { method: "DELETE" }),
+
+	test: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/notifications/${id}/test`, { method: "POST" }),
 };
 
 // ── Registry ──────────────────────────────────────────────────────────
@@ -375,6 +410,23 @@ export interface Registry {
 
 export const registryApi = {
 	list: () => apiFetch<Registry[]>("/registry"),
+
+	create: (body: {
+		registry_name: string;
+		registry_url: string;
+		registry_type: string;
+		username: string;
+		password?: string;
+		image_prefix?: string;
+		organization_id: string;
+	}) =>
+		apiFetch<Registry>("/registry", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/registry/${id}`, { method: "DELETE" }),
 };
 
 // ── SSH Keys ──────────────────────────────────────────────────────────
@@ -389,4 +441,59 @@ export interface SshKey {
 
 export const sshKeysApi = {
 	list: () => apiFetch<SshKey[]>("/ssh-keys"),
+
+	get: (id: string) => apiFetch<SshKey>(`/ssh-keys/${id}`),
+
+	create: (body: { name: string; description?: string; public_key: string }) =>
+		apiFetch<SshKey>("/ssh-keys", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/ssh-keys/${id}`, { method: "DELETE" }),
+};
+
+// ── Git Providers ──────────────────────────────────────────────────
+
+export interface GitProvider {
+	id: string;
+	name: string;
+	type: string;
+	url: string;
+	organization_id: string;
+	created_at: string;
+}
+
+export const gitProvidersApi = {
+	list: () => apiFetch<GitProvider[]>("/git-providers"),
+
+	create: (body: { name: string; type: string; url?: string; organization_id: string }) =>
+		apiFetch<GitProvider>("/git-providers", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/git-providers/${id}`, { method: "DELETE" }),
+};
+
+// ── Certificates ───────────────────────────────────────────────────
+
+export interface Certificate {
+	id: string;
+	name: string;
+	certificate_type: string;
+	expires_at: string | null;
+	organization_id: string;
+	created_at: string;
+}
+
+export const certificatesApi = {
+	list: () => apiFetch<Certificate[]>("/certificates"),
+
+	get: (id: string) => apiFetch<Certificate>(`/certificates/${id}`),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/certificates/${id}`, { method: "DELETE" }),
 };

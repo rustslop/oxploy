@@ -8,6 +8,7 @@ pub mod error;
 pub mod oauth;
 pub mod password;
 pub mod rbac;
+pub mod recovery;
 pub mod session;
 pub mod totp;
 pub mod verification;
@@ -27,6 +28,7 @@ pub use rbac::{
     AuthContext, MemberRole, require_admin, require_all_permissions, require_any_permission,
     require_owner, require_permission,
 };
+pub use recovery::{RecoveryCodeSet, generate_recovery_codes, verify_recovery_code};
 pub use session::{
     InMemorySessionStore, Session, SessionStore, generate_session_token, hash_session_token,
     validate_session, verify_session_token,

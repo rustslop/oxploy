@@ -26,7 +26,7 @@ pub fn app(state: state::AppState) -> axum::Router {
     let compression = tower_http::compression::CompressionLayer::new();
 
     axum::Router::new()
-        .merge(api)
+        .nest("/api/v1", api)
         .merge(ws)
         .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
         .layer(cors)

@@ -72,6 +72,48 @@ pub async fn login(
     create_session_and_cookie(&state, user_model.id).await
 }
 
+/// Registration request body.
+#[derive(Debug, Deserialize)]
+pub struct RegisterRequest {
+    /// User email.
+    pub email: String,
+    /// User password.
+    pub password: String,
+    /// First name.
+    pub first_name: Option<String>,
+    /// Last name.
+    pub last_name: Option<String>,
+}
+
+/// Register a new user and create a session.
+pub async fn register(
+    State(state): State<AppState>,
+    Json(body): Json<RegisterRequest>,
+) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    // Check if user already exists
+    if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
+        return Err(ApiError::Conflict("Email already registered".into()));
+    }
+
+    // Create the user
+    let user = auth_service::create_user(&state.db, body.email.clone(), false).await?;
+
+    // Create credentials account with hashed password
+    let password_hash = hash_password(&body.password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    auth_service::create_account(
+        &state.db,
+        user.id.clone(),
+        "credential".to_string(),
+        body.email,
+        Some(password_hash),
+    )
+    .await?;
+
+    create_session_and_cookie(&state, user.id).await
+}
+
 /// Logout handler.
 pub async fn logout(
     State(_state): State<AppState>,

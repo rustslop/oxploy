@@ -134,6 +134,10 @@ pub async fn find_ssh_keys_by_organization(
         .await
 }
 
+pub async fn find_all_ssh_keys(db: &DatabaseConnection) -> Result<Vec<ssh_key::Model>, DbErr> {
+    ssh_key::Entity::find().all(db).await
+}
+
 #[instrument(skip(db), fields(ssh_key_id = %id))]
 pub async fn delete_ssh_key(
     db: &DatabaseConnection,
@@ -327,6 +331,10 @@ pub async fn find_certificates_by_organization(
         .await
 }
 
+pub async fn find_all_certificates(db: &DatabaseConnection) -> Result<Vec<certificate::Model>, DbErr> {
+    certificate::Entity::find().all(db).await
+}
+
 #[instrument(skip(db), fields(cert_id = %id))]
 pub async fn delete_certificate(
     db: &DatabaseConnection,
@@ -386,6 +394,10 @@ pub async fn find_domains_by_application(
         .filter(domain::Column::ApplicationId.eq(app_id))
         .all(db)
         .await
+}
+
+pub async fn find_all_domains(db: &DatabaseConnection) -> Result<Vec<domain::Model>, DbErr> {
+    domain::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(domain_id = %id))]

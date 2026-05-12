@@ -531,12 +531,18 @@ pub enum BackupStatus {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DatabaseType {
+    /// PostgreSQL database.
     Postgres,
+    /// MariaDB database.
     Mariadb,
+    /// MySQL database.
     Mysql,
+    /// MongoDB database.
     Mongo,
+    /// Built-in web server.
     #[serde(rename = "web-server")]
     WebServer,
+    /// LibSQL database.
     Libsql,
 }
 
@@ -545,7 +551,9 @@ pub enum DatabaseType {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum BackupType {
+    /// Backup a database service.
     Database,
+    /// Backup a compose stack.
     Compose,
 }
 
@@ -554,8 +562,11 @@ pub enum BackupType {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PatchType {
+    /// Create a new file.
     Create,
+    /// Update an existing file.
     Update,
+    /// Delete a file.
     Delete,
 }
 
@@ -563,8 +574,10 @@ pub enum PatchType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum RegistryType {
+    /// Self-hosted registry (e.g. self-hosted Docker registry).
     #[serde(rename = "selfHosted")]
     SelfHosted,
+    /// Cloud-hosted registry (e.g. Docker Hub, GHCR).
     Cloud,
 }
 
@@ -573,6 +586,8 @@ pub enum RegistryType {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SqldNode {
+    /// Primary writer node.
     Primary,
+    /// Read replica node.
     Replica,
 }

@@ -70,6 +70,24 @@ export const authApi = {
 
 	logout: () =>
 		apiFetch<void>("/auth/logout", { method: "POST" }),
+
+	enroll2FA: (body: { password: string }) =>
+		apiFetch<{ secret: string; qr_svg_b64: string; recovery_codes: string[] }>("/auth/2fa/enroll", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	verify2FA: (body: { code: string }) =>
+		apiFetch<{ enabled: boolean }>("/auth/2fa/verify", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	disable2FA: (body: { password: string }) =>
+		apiFetch<{ disabled: boolean }>("/auth/2fa/disable", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
 };
 
 // ── User / Profile ────────────────────────────────────────────────────
@@ -90,11 +108,26 @@ export const usersApi = {
 
 	list: () => apiFetch<User[]>("/users"),
 
+	create: (body: { email: string; password: string; first_name?: string; last_name?: string }) =>
+		apiFetch<User>("/users", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
 	updateProfile: (body: { first_name?: string; last_name?: string; email?: string }) =>
 		apiFetch<User>("/users/profile", {
 			method: "PATCH",
 			body: JSON.stringify(body),
 		}),
+
+	changePassword: (body: { current_password: string; new_password: string }) =>
+		apiFetch<{ ok: boolean }>("/users/change-password", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/users/${id}`, { method: "DELETE" }),
 };
 
 // ── Organizations ──────────────────────────────────────────────────────

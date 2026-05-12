@@ -1,12 +1,22 @@
 <script lang="ts">
+	import { createMutation, useQueryClient } from "@tanstack/svelte-query";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
-	import { Plus, Search, Shield, ShieldCheck } from "lucide-svelte";
+	import { Label } from "$lib/components/ui/label";
+	import { Plus, Search, Shield, ShieldCheck, Trash2, X } from "lucide-svelte";
 	import { usersApi, type User } from "$lib/api/client";
 
+	const queryClient = useQueryClient();
 	let search = $state("");
+	let showInvite = $state(false);
+	let inviteEmail = $state("");
+	let invitePassword = $state("");
+	let inviteFirstName = $state("");
+	let inviteLastName = $state("");
+	let deletingUser = $state<User | null>(null);
+	let deleteError = $state("");
 
 	const users = useQuery(() => usersApi.list());
 
@@ -16,6 +26,45 @@
 			(u.first_name + " " + u.last_name).toLowerCase().includes(search.toLowerCase()),
 		),
 	);
+
+	const inviteMut = createMutation(() => ({
+		mutationFn: (body: { email: string; password: string; first_name?: string; last_name?: string }) =>
+			usersApi.create(body),
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: ["users"] });
+			resetInvite();
+		},
+	}));
+
+	const deleteMut = createMutation(() => ({
+		mutationFn: (id: string) => usersApi.delete(id),
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: ["users"] });
+			deletingUser = null;
+			deleteError = "";
+		},
+		onError: (err: Error) => {
+			deleteError = err.message;
+		},
+	}));
+
+	function resetInvite() {
+		showInvite = false;
+		inviteEmail = "";
+		invitePassword = "";
+		inviteFirstName = "";
+		inviteLastName = "";
+	}
+
+	function handleInvite() {
+		if (!inviteEmail.trim() || !invitePassword.trim()) return;
+		inviteMut.mutate({
+			email: inviteEmail.trim(),
+			password: invitePassword,
+			first_name: inviteFirstName.trim() || undefined,
+			last_name: inviteLastName.trim() || undefined,
+		});
+	}
 
 	function formatDate(iso: string): string {
 		try {
@@ -33,12 +82,68 @@
 				<h1 class="text-2xl font-semibold tracking-tight">Users</h1>
 				<div class="flex items-center gap-3">
 					<Input class="w-56" placeholder="Search users..." bind:value={search} />
-					<Button>
+					<Button onclick={() => (showInvite = true)}>
 						<Plus class="size-4" />
 						Invite User
 					</Button>
 				</div>
 			</div>
+
+			{#if showInvite}
+				<div class="rounded-xl border bg-card p-6 flex flex-col gap-4 max-w-lg">
+					<div class="flex items-center justify-between">
+						<h2 class="text-sm font-semibold">Invite User</h2>
+						<Button variant="ghost" size="sm" onclick={resetInvite}>
+							<X class="size-4" />
+						</Button>
+					</div>
+					<div class="grid grid-cols-2 gap-3">
+						<div class="flex flex-col gap-2">
+							<Label for="inv-first">First name</Label>
+							<Input id="inv-first" bind:value={inviteFirstName} placeholder="John" />
+						</div>
+						<div class="flex flex-col gap-2">
+							<Label for="inv-last">Last name</Label>
+							<Input id="inv-last" bind:value={inviteLastName} placeholder="Doe" />
+						</div>
+					</div>
+					<div class="flex flex-col gap-2">
+						<Label for="inv-email">Email</Label>
+						<Input id="inv-email" type="email" bind:value={inviteEmail} placeholder="user@example.com" />
+					</div>
+					<div class="flex flex-col gap-2">
+						<Label for="inv-pw">Password</Label>
+						<Input id="inv-pw" type="password" bind:value={invitePassword} placeholder="Minimum 8 characters" />
+					</div>
+					{#if inviteMut.isError}
+						<p class="text-xs text-red-500">{inviteMut.error?.message ?? "Failed to create user"}</p>
+					{/if}
+					<div class="flex items-center gap-2">
+						<Button onclick={handleInvite} disabled={!inviteEmail.trim() || !invitePassword.trim() || inviteMut.isPending}>
+							{inviteMut.isPending ? "Creating..." : "Create User"}
+						</Button>
+						<Button variant="outline" onclick={resetInvite}>Cancel</Button>
+					</div>
+				</div>
+			{/if}
+
+			{#if deletingUser}
+				<div class="rounded-xl border border-red-200 bg-card p-6 flex flex-col gap-4 max-w-lg">
+					<h2 class="text-sm font-semibold text-red-600">Delete User</h2>
+					<p class="text-sm text-muted-foreground">
+						Are you sure you want to delete <strong>{deletingUser.first_name} {deletingUser.last_name}</strong> ({deletingUser.email})? This action cannot be undone.
+					</p>
+					{#if deleteError}
+						<p class="text-xs text-red-500">{deleteError}</p>
+					{/if}
+					<div class="flex items-center gap-2">
+						<Button variant="destructive" onclick={() => deleteMut.mutate(deletingUser!.id)} disabled={deleteMut.isPending}>
+							{deleteMut.isPending ? "Deleting..." : "Delete User"}
+						</Button>
+						<Button variant="outline" onclick={() => { deletingUser = null; deleteError = ""; }}>Cancel</Button>
+					</div>
+				</div>
+			{/if}
 
 			{#if users.isLoading}
 				<div class="animate-pulse flex flex-col gap-3">
@@ -62,6 +167,7 @@
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Role</th>
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">2FA</th>
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Joined</th>
+								<th class="text-right px-5 py-3 font-medium text-muted-foreground">Actions</th>
 							</tr>
 						</thead>
 						<tbody class="divide-y">
@@ -96,6 +202,11 @@
 										{/if}
 									</td>
 									<td class="px-5 py-3 text-muted-foreground">{formatDate(user.created_at)}</td>
+									<td class="px-5 py-3 text-right">
+										<Button variant="ghost" size="sm" class="text-red-500 hover:text-red-600" onclick={() => { deletingUser = user; deleteError = ""; }}>
+											<Trash2 class="size-4" />
+										</Button>
+									</td>
 								</tr>
 							{/each}
 						</tbody>

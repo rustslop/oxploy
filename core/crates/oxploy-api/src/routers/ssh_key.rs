@@ -68,3 +68,28 @@ pub async fn delete_ssh_key(
     oxploy_infra::db::services::infra::delete_ssh_key(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
+
+#[derive(Debug, Deserialize)]
+pub struct CreateSshKeyRequest {
+    pub name: String,
+    pub description: Option<String>,
+    pub public_key: String,
+    pub organization_id: Option<String>,
+}
+
+pub async fn create_ssh_key(
+    _auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateSshKeyRequest>,
+) -> Result<Json<SshKeyResponse>, ApiError> {
+    let org_id = body.organization_id.unwrap_or_else(|| "default".to_string());
+    let key = oxploy_infra::db::services::infra::create_ssh_key(
+        &state.db,
+        body.name,
+        String::new(),
+        body.public_key,
+        org_id,
+    )
+    .await?;
+    Ok(Json(SshKeyResponse::from(key)))
+}

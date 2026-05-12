@@ -65,6 +65,7 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         // Users
         .route("/users/me", get(user::get_current_user))
         .route("/users/profile", patch(user::update_profile))
+        .route("/users/change-password", post(user::change_password))
         .route("/users", get(user::list_users).post(user::create_user))
         .route("/users/{id}", get(user::get_user).patch(user::update_user).delete(user::delete_user))
         // Organizations
@@ -110,7 +111,7 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/registry", get(registry::list_registries).post(registry::create_registry))
         .route("/registry/{id}", get(registry::get_registry).delete(registry::delete_registry))
         // SSH Keys
-        .route("/ssh-keys", get(ssh_key::list_ssh_keys))
+        .route("/ssh-keys", get(ssh_key::list_ssh_keys).post(ssh_key::create_ssh_key))
         .route("/ssh-keys/{id}", get(ssh_key::get_ssh_key).delete(ssh_key::delete_ssh_key))
         // Notifications
         .route("/notifications", get(notification::list_notifications).post(notification::create_notification))

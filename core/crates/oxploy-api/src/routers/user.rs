@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_auth::{hash_password, verify_password};
 
 /// Response returned for individual user resources.
 #[derive(Debug, Serialize)]
@@ -184,4 +185,39 @@ pub async fn update_profile(
     let updated =
         oxploy_infra::db::services::auth::update_user(&state.db, &auth.user_id, active).await?;
     Ok(Json(UserResponse::from(updated)))
+}
+
+/// Request body for changing the current user's password.
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+/// Change the current user's password.
+pub async fn change_password(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<ChangePasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let account =
+        oxploy_infra::db::services::auth::find_credentials_account_by_user(&state.db, &auth.user_id)
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
+
+    let password_hash = account.password.clone().ok_or(ApiError::Unauthorized)?;
+    let valid = verify_password(&body.current_password, &password_hash)
+        .map_err(|_| ApiError::Unauthorized)?;
+    if !valid {
+        return Err(ApiError::BadRequest("current password is incorrect".into()));
+    }
+
+    let new_hash = hash_password(&body.new_password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let mut active: oxploy_infra::db::entities::account::ActiveModel = account.into();
+    active.password = Set(Some(new_hash));
+    oxploy_infra::db::services::auth::update_credentials_account(&state.db, active).await?;
+
+    Ok(Json(serde_json::json!({"ok": true})))
 }

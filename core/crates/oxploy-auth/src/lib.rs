@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 
 pub mod api_key;
+pub mod challenge;
 pub mod cookie;
 pub mod encryption;
 pub mod error;
@@ -22,6 +23,7 @@ pub use cookie::{
     SESSION_COOKIE_NAME, create_clear_cookie, create_session_cookie, extract_session_token,
 };
 pub use encryption::{decrypt, encrypt, generate_key, parse_key};
+pub use challenge::{AuthStep, ChallengeOutcome, ChallengeResponse, ChallengeState, verify_challenge};
 pub use error::AuthError;
 pub use password::{hash_password, verify_password};
 pub use rbac::{

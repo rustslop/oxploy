@@ -20,11 +20,13 @@ use time::{Duration, OffsetDateTime};
 
 use crate::error::AuthError;
 
-/// Default session duration: 7 days.
-pub const DEFAULT_SESSION_DURATION: Duration = Duration::days(7);
+/// Maximum session duration from domain spec (3 days).
+pub const DEFAULT_SESSION_DURATION: Duration =
+    Duration::seconds(oxploy_domain::constants::SESSION_DURATION_SECS as i64);
 
-/// Maximum session duration: 30 days.
-pub const MAX_SESSION_DURATION: Duration = Duration::days(30);
+/// Rolling refresh window from domain spec (24 hours).
+pub const SESSION_REFRESH_WINDOW: Duration =
+    Duration::seconds(oxploy_domain::constants::SESSION_REFRESH_WINDOW_SECS as i64);
 
 /// Length of the session token in bytes (before base64 encoding).
 const SESSION_TOKEN_BYTES: usize = 32;
@@ -40,8 +42,12 @@ pub struct Session {
     pub token: String,
     /// When the session was created.
     pub created_at: OffsetDateTime,
-    /// When the session expires.
+    /// When the session expires (3 days from creation).
     pub expires_at: OffsetDateTime,
+    /// Last time the session was used (for rolling refresh).
+    /// If more than 24 hours have passed since last activity, the session
+    /// is considered stale even if within the 3-day max.
+    pub last_active_at: OffsetDateTime,
     /// Client IP address (if available).
     pub ip: Option<String>,
     /// Client user-agent string (if available).
@@ -66,6 +72,7 @@ impl Session {
             token,
             created_at: now,
             expires_at: now + DEFAULT_SESSION_DURATION,
+            last_active_at: now,
             ip,
             user_agent,
             is_revoked: false,
@@ -88,22 +95,40 @@ impl Session {
             token,
             created_at: now,
             expires_at: now + duration,
+            last_active_at: now,
             ip,
             user_agent,
             is_revoked: false,
         }
     }
 
-    /// Check if the session is still valid (not expired and not revoked).
+    /// Touch the session, updating `last_active_at` to now.
+    /// Returns `true` if the session was still within the refresh window.
     #[must_use]
-    pub fn is_valid(&self) -> bool {
-        !self.is_revoked && self.expires_at > OffsetDateTime::now_utc()
+    pub fn touch(&mut self) -> bool {
+        let now = OffsetDateTime::now_utc();
+        if now - self.last_active_at > SESSION_REFRESH_WINDOW {
+            return false;
+        }
+        self.last_active_at = now;
+        true
     }
 
-    /// Check if the session has expired.
+    /// Check if the session is still valid (not expired, not revoked, within
+    /// the rolling refresh window).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.is_revoked
+            && self.expires_at > OffsetDateTime::now_utc()
+            && (OffsetDateTime::now_utc() - self.last_active_at) <= SESSION_REFRESH_WINDOW
+    }
+
+    /// Check if the session has expired (max duration exceeded or refresh
+    /// window exceeded).
     #[must_use]
     pub fn is_expired(&self) -> bool {
         self.expires_at <= OffsetDateTime::now_utc()
+            || (OffsetDateTime::now_utc() - self.last_active_at) > SESSION_REFRESH_WINDOW
     }
 
     /// Revoke the session.
@@ -226,29 +251,35 @@ pub trait SessionStore {
 
 /// Validate a session token against a store.
 ///
-/// Returns the valid session if the token is valid and the session
-/// has not expired or been revoked.
+/// On success, touches the session (updates `last_active_at`) if within
+/// the 24-hour rolling refresh window. If the refresh window has elapsed,
+/// returns [`AuthError::SessionExpired`] even if the 3-day max hasn't.
 ///
 /// # Errors
 ///
 /// - [`AuthError::SessionNotFound`] if no session matches the token.
-/// - [`AuthError::SessionExpired`] if the session exists but has expired.
+/// - [`AuthError::SessionExpired`] if the session has expired or refresh window elapsed.
 /// - [`AuthError::InvalidToken`] if the session has been revoked.
 #[allow(clippy::future_not_send)]
 pub async fn validate_session(
     store: &impl SessionStore,
     token: &str,
 ) -> Result<Session, AuthError> {
-    let session = store.get_by_token(token).await?;
+    let mut session = store.get_by_token(token).await?;
 
     if session.is_revoked {
         return Err(AuthError::InvalidToken);
     }
 
-    if session.is_expired() {
+    if session.expires_at <= OffsetDateTime::now_utc() {
         return Err(AuthError::SessionExpired);
     }
 
+    if !session.touch() {
+        return Err(AuthError::SessionExpired);
+    }
+
+    store.create(&session).await?;
     Ok(session)
 }
 

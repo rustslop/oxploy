@@ -53,6 +53,8 @@ use crate::ws;
 /// Build the `/api/v1` router with all resource groups.
 pub fn build_api_v1(state: &AppState) -> Router<AppState> {
     Router::new()
+        // Health (public, no auth)
+        .merge(health::router())
         // Auth
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))

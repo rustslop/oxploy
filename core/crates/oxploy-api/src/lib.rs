@@ -15,16 +15,23 @@ pub mod routers;
 pub mod state;
 pub mod ws;
 
-/// Build the complete Axum application router.
+/// Build the complete Axum application router with middleware.
 pub fn app(state: state::AppState) -> axum::Router {
     let api = routers::build_api_v1(&state);
     let ws = routers::build_ws_router(state.clone());
     let admin_dir = state.config.admin_dir.clone();
 
+    let cors = tower_http::cors::CorsLayer::permissive();
+    let trace = tower_http::trace::TraceLayer::new_for_http();
+    let compression = tower_http::compression::CompressionLayer::new();
+
     axum::Router::new()
         .merge(api)
         .merge(ws)
         .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
+        .layer(cors)
+        .layer(compression)
+        .layer(trace)
         .with_state(state)
 }
 

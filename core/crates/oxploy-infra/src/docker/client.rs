@@ -476,18 +476,12 @@ impl DockerClient {
     #[instrument(skip(self))]
     pub async fn is_swarm_active(&self) -> Result<bool, InfraError> {
         let info = self.docker.info().await.map_err(InfraError::Docker)?;
-        Ok(info.swarm.is_some() && info.swarm.as_ref().map_or(false, |s| s.local_node_state.is_some()))
+        Ok(info.swarm.is_some() && info.swarm.as_ref().is_some_and(|s| s.local_node_state.is_some()))
     }
 
     /// Initialize Docker Swarm on this host.
     #[instrument(skip(self))]
     pub async fn init_swarm(&self) -> Result<String, InfraError> {
-        use bollard::models::ClusterInfo;
-
-        let spec = ClusterInfo {
-            ..Default::default()
-        };
-
         // bollard's init_swarm takes an optional SwarmInitRequest
         // Use a simple default initialization
         let request = bollard::models::SwarmInitRequest {

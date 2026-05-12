@@ -69,7 +69,7 @@ impl ConfigWriter {
     ///
     /// Equivalent to `ConfigWriter::new("/etc/dokploy/traefik")`.
     #[must_use]
-    pub fn default() -> Self {
+    pub fn new_default() -> Self {
         Self::new(DEFAULT_TRAEFIK_DIR)
     }
 
@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn config_writer_default_dir() {
-        let writer = ConfigWriter::default();
+        let writer = ConfigWriter::new_default();
         assert_eq!(writer.traefik_dir, PathBuf::from(DEFAULT_TRAEFIK_DIR));
         assert_eq!(
             writer.dynamic_dir(),

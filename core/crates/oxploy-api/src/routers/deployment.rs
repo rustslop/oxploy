@@ -2,7 +2,7 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_wildcard_for_single_variants)]
 
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -51,13 +51,27 @@ pub struct ListDeploymentsQuery {
     pub compose_id: Option<String>,
 }
 
-/// List deployments (returns all; client-side filtering).
+/// List deployments, optionally filtered by application or compose.
 pub async fn list_deployments(
     _auth: AuthUser,
     State(state): State<AppState>,
+    Query(query): Query<ListDeploymentsQuery>,
 ) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
     let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
-    Ok(Json(deps.into_iter().map(DeploymentResponse::from).collect()))
+    let filtered: Vec<_> = deps
+        .into_iter()
+        .filter(|d| {
+            if let Some(ref app_id) = query.application_id {
+                d.application_id.as_ref() == Some(app_id)
+            } else if let Some(ref comp_id) = query.compose_id {
+                d.compose_id.as_ref() == Some(comp_id)
+            } else {
+                true
+            }
+        })
+        .map(DeploymentResponse::from)
+        .collect();
+    Ok(Json(filtered))
 }
 
 /// Get a deployment by ID.

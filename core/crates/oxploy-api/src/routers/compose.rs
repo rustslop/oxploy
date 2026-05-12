@@ -1,7 +1,7 @@
 //! Compose management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements, clippy::double_ended_iterator_last)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
@@ -13,8 +13,9 @@ use crate::state::AppState;
 pub struct ComposeResponse {
     pub id: String,
     pub name: String,
+    pub app_name: String,
     pub description: Option<String>,
-    pub project_id: String,
+    pub environment_id: String,
     pub server_id: Option<String>,
     pub compose_source_type: String,
     pub compose_status: String,
@@ -33,8 +34,9 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
         Self {
             id: m.compose_id,
             name: m.name,
+            app_name: m.app_name,
             description: m.description,
-            project_id: m.environment_id,
+            environment_id: m.environment_id,
             server_id: m.server_id,
             compose_source_type: serde_json::to_string(&m.source_type).unwrap_or_default(),
             compose_status: serde_json::to_string(&m.compose_status).unwrap_or_default(),
@@ -46,12 +48,23 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
     }
 }
 
-/// List all compose services.
+/// Query params for listing composes.
+#[derive(Debug, Deserialize)]
+pub struct ListComposesQuery {
+    pub environment_id: Option<String>,
+}
+
+/// List compose services, optionally filtered by environment.
 pub async fn list_composes(
     _auth: AuthUser,
     State(state): State<AppState>,
+    Query(query): Query<ListComposesQuery>,
 ) -> Result<Json<Vec<ComposeResponse>>, ApiError> {
-    let composes = oxploy_infra::db::services::core::find_all_composes(&state.db).await?;
+    let composes = if let Some(env_id) = query.environment_id {
+        oxploy_infra::db::services::core::find_composes_by_environment(&state.db, &env_id).await?
+    } else {
+        oxploy_infra::db::services::core::find_all_composes(&state.db).await?
+    };
     Ok(Json(composes.into_iter().map(ComposeResponse::from).collect()))
 }
 
@@ -176,6 +189,8 @@ pub async fn deploy(
         &state.db,
         format!("compose-deploy-{id}"),
         format!("/var/lib/oxploy/deployments/compose-{id}/log"),
+        None,
+        Some(id.clone()),
     )
     .await?;
 

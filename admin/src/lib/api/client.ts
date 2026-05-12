@@ -189,29 +189,111 @@ export const environmentsApi = {
 export interface Application {
 	id: string;
 	name: string;
-	app_name: string | null;
+	app_name: string;
 	description: string | null;
-	application_status: string;
+	environment_id: string;
+	server_id: string | null;
 	build_type: string;
 	source_type: string;
-	environment_id: string;
-	project_id: string;
+	application_status: string;
+	repo_url: string | null;
+	branch: string | null;
 	created_at: string;
+	updated_at: string;
 }
 
 export const applicationsApi = {
 	list: () => apiFetch<Application[]>("/applications"),
 
 	listByEnv: (envId: string) =>
-		apiFetch<Application[]>(`/environments/${envId}/applications`),
+		apiFetch<Application[]>(`/applications?environment_id=${envId}`),
 
 	get: (id: string) => apiFetch<Application>(`/applications/${id}`),
 
-	create: (body: { name: string; project_id: string; build_type?: string }) =>
+	create: (body: { name: string; project_id: string; description?: string; build_type?: string; source_type?: string; repo_url?: string; branch?: string }) =>
 		apiFetch<Application>("/applications", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
+
+	update: (id: string, body: { name?: string; description?: string; build_type?: string; source_type?: string; repo_url?: string; branch?: string; env_vars?: Record<string, string> }) =>
+		apiFetch<Application>(`/applications/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/applications/${id}`, { method: "DELETE" }),
+
+	deploy: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/applications/${id}/deploy`, { method: "POST" }),
+
+	stop: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/applications/${id}/stop`, { method: "POST" }),
+
+	start: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/applications/${id}/start`, { method: "POST" }),
+
+	redeploy: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/applications/${id}/redeploy`, { method: "POST" }),
+
+	reload: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/applications/${id}/reload`, { method: "POST" }),
+
+	saveEnvironment: (id: string, envVars: Record<string, string>) =>
+		apiFetch<{ ok: boolean }>(`/applications/${id}/save-environment`, {
+			method: "POST",
+			body: JSON.stringify({ env_vars: envVars }),
+		}),
+};
+
+// ── Compose ────────────────────────────────────────────────────────────
+
+export interface Compose {
+	id: string;
+	name: string;
+	description: string | null;
+	compose_status: string;
+	compose_source_type: string;
+	environment_id: string;
+	project_id: string;
+	repo_url: string | null;
+	branch: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export const composeApi = {
+	list: () => apiFetch<Compose[]>("/compose"),
+
+	listByEnv: (envId: string) =>
+		apiFetch<Compose[]>(`/compose?environment_id=${envId}`),
+
+	get: (id: string) => apiFetch<Compose>(`/compose/${id}`),
+
+	create: (body: { name: string; project_id: string; description?: string; compose_source_type?: string; compose_content?: string }) =>
+		apiFetch<Compose>("/compose", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	update: (id: string, body: { name?: string; description?: string; compose_content?: string }) =>
+		apiFetch<Compose>(`/compose/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/compose/${id}`, { method: "DELETE" }),
+
+	deploy: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/compose/${id}/deploy`, { method: "POST" }),
+
+	stop: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/compose/${id}/stop`, { method: "POST" }),
+
+	start: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/compose/${id}/start`, { method: "POST" }),
 };
 
 // ── Deployments ───────────────────────────────────────────────────────
@@ -234,6 +316,12 @@ export interface Deployment {
 
 export const deploymentsApi = {
 	list: () => apiFetch<Deployment[]>("/deployments"),
+
+	listByApp: (appId: string) =>
+		apiFetch<Deployment[]>(`/deployments?application_id=${appId}`),
+
+	listByCompose: (composeId: string) =>
+		apiFetch<Deployment[]>(`/deployments?compose_id=${composeId}`),
 
 	get: (id: string) => apiFetch<Deployment>(`/deployments/${id}`),
 };

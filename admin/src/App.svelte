@@ -27,6 +27,9 @@
 	import Certificates from "./lib/pages/settings/Certificates.svelte";
 	import Cluster from "./lib/pages/settings/Cluster.svelte";
 	import Notifications from "./lib/pages/settings/Notifications.svelte";
+	import Environment from "./lib/pages/project/Environment.svelte";
+	import ApplicationDetail from "./lib/pages/project/ApplicationDetail.svelte";
+	import ComposeDetail from "./lib/pages/project/ComposeDetail.svelte";
 
 	const queryClient = new QueryClient({
 		defaultOptions: {
@@ -42,6 +45,9 @@
 		"/register": Register,
 		"/dashboard": Dashboard,
 		"/dashboard/projects": Projects,
+		"/dashboard/project/:projectId/environment/:envId/application/:serviceId": ApplicationDetail,
+		"/dashboard/project/:projectId/environment/:envId/compose/:serviceId": ComposeDetail,
+		"/dashboard/project/:projectId/environment/:envId": Environment,
 		"/dashboard/deployments": Deployments,
 		"/dashboard/docker": Docker,
 		"/dashboard/monitoring": Monitoring,

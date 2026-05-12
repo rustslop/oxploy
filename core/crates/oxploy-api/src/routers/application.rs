@@ -185,6 +185,37 @@ pub async fn update_application(
     if let Some(branch) = body.branch {
         active.branch = Set(Some(branch));
     }
+    if let Some(ref source_type) = body.source_type {
+        use oxploy_infra::db::entities::enums::SourceType;
+        active.source_type = Set(match source_type.as_str() {
+            "github" => SourceType::Github,
+            "gitlab" => SourceType::Gitlab,
+            "bitbucket" => SourceType::Bitbucket,
+            "gitea" => SourceType::Gitea,
+            "docker" => SourceType::Docker,
+            other => {
+                tracing::warn!(source_type = other, "unknown source type, defaulting to git");
+                SourceType::Git
+            }
+        });
+    }
+    if let Some(ref build_type) = body.build_type {
+        use oxploy_infra::db::entities::enums::BuildType;
+        active.build_type = Set(match build_type.as_str() {
+            "dockerfile" => BuildType::Dockerfile,
+            "static" => BuildType::Static,
+            "railpack" => BuildType::Railpack,
+            "heroku_buildpacks" => BuildType::HerokuBuildpacks,
+            "paketo_buildpacks" => BuildType::PaketoBuildpacks,
+            other => {
+                tracing::debug!(build_type = other, "defaulting build type to nixpacks");
+                BuildType::Nixpacks
+            }
+        });
+    }
+    if let Some(ref repo_url) = body.repo_url {
+        active.repository = Set(Some(repo_url.clone()));
+    }
     if let Some(env_vars) = body.env_vars {
         active.env = Set(Some(env_vars.to_string()));
     }

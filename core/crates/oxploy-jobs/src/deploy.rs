@@ -488,7 +488,12 @@ async fn deploy_docker_image(
     job: &DeployJob,
     image_tag: &str,
 ) -> JobResult<crate::build::BuildOutput> {
-    let actual_image = job.docker_image.as_deref().unwrap_or(image_tag);
+    // Prefer docker_image, then repository (which stores the image name for docker source type)
+    let actual_image = job
+        .docker_image
+        .as_deref()
+        .or(job.repository.as_deref())
+        .unwrap_or(image_tag);
 
     info!(image = %actual_image, "pulling Docker image");
 

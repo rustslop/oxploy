@@ -7,8 +7,9 @@
 use base64::Engine;
 use ring::digest;
 use serde::{Deserialize, Serialize};
+use time::Duration;
 
-use oxploy_domain::id::{ApiKeyId, UserId};
+use oxploy_domain::id::{ApiKeyId, OrganizationId, UserId};
 
 use crate::error::AuthError;
 
@@ -47,10 +48,20 @@ pub struct StoredApiKey {
     pub name: String,
     /// The user who owns this key.
     pub user_id: UserId,
+    /// The organization this key belongs to.
+    pub organization_id: Option<OrganizationId>,
     /// Optional expiration time.
     pub expires_at: Option<time::OffsetDateTime>,
     /// Whether the key has been revoked.
     pub is_revoked: bool,
+    /// Rate limit: time window in seconds.
+    pub rate_limit_window_secs: Option<u64>,
+    /// Rate limit: max requests per window.
+    pub max_requests: Option<u32>,
+    /// Rate limit: token refill amount.
+    pub refill_amount: Option<u32>,
+    /// Rate limit: refill interval.
+    pub refill_interval: Option<Duration>,
     /// Creation time.
     pub created_at: time::OffsetDateTime,
     /// Last time the key was used (if ever).
@@ -168,8 +179,13 @@ pub fn create_api_key(
         prefix: prefix_part,
         name,
         user_id,
+        organization_id: None,
         expires_at,
         is_revoked: false,
+        rate_limit_window_secs: None,
+        max_requests: None,
+        refill_amount: None,
+        refill_interval: None,
         created_at: now,
         last_used_at: None,
     };

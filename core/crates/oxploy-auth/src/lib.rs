@@ -28,7 +28,7 @@ pub use error::AuthError;
 pub use password::{hash_password, verify_password};
 pub use rbac::{
     AuthContext, MemberRole, require_admin, require_all_permissions, require_any_permission,
-    require_owner, require_permission,
+    require_owner, require_permission, resolve_permissions,
 };
 pub use recovery::{RecoveryCodeSet, generate_recovery_codes, verify_recovery_code};
 pub use session::{

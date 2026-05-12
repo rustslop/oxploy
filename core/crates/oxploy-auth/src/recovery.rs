@@ -11,7 +11,7 @@ use rand::RngCore;
 use crate::error::AuthError;
 
 /// Number of recovery codes to generate.
-const CODE_COUNT: usize = 8;
+const CODE_COUNT: usize = 10;
 
 /// Bytes of randomness per recovery code.
 const CODE_BYTES: usize = 5;

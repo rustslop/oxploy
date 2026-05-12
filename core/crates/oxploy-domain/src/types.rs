@@ -464,22 +464,30 @@ pub enum WebhookEventType {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum NotificationType {
-    /// Email notification.
-    Email,
     /// Slack webhook notification.
     Slack,
-    /// Discord webhook notification.
-    Discord,
     /// Telegram notification.
     Telegram,
-    /// Webhook notification.
-    Webhook,
+    /// Discord webhook notification.
+    Discord,
+    /// Email notification.
+    Email,
+    /// Resend email notification.
+    Resend,
     /// Gotify notification.
     Gotify,
     /// Ntfy notification.
     Ntfy,
-    /// SendGrid notification.
-    Sendgrid,
+    /// Mattermost notification.
+    Mattermost,
+    /// Pushover notification.
+    Pushover,
+    /// Custom webhook notification.
+    Custom,
+    /// Lark (Feishu) notification.
+    Lark,
+    /// Microsoft Teams notification.
+    Teams,
 }
 
 /// Deployment state transitions that trigger notifications.

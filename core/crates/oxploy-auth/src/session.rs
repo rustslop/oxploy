@@ -54,6 +54,9 @@ pub struct Session {
     pub user_agent: Option<String>,
     /// Whether the session has been explicitly invalidated.
     pub is_revoked: bool,
+    /// If this session was created by an admin impersonating another user,
+    /// this field contains the admin's user ID for audit purposes.
+    pub impersonated_by: Option<UserId>,
 }
 
 impl Session {
@@ -76,6 +79,7 @@ impl Session {
             ip,
             user_agent,
             is_revoked: false,
+            impersonated_by: None,
         }
     }
 
@@ -99,6 +103,7 @@ impl Session {
             ip,
             user_agent,
             is_revoked: false,
+            impersonated_by: None,
         }
     }
 

@@ -2,12 +2,14 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, State}, Json};
+use axum::extract::{Path, Query, State};
+use axum::Json;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use oxploy_auth::{hash_password, verify_password};
 
@@ -52,10 +54,13 @@ pub async fn get_current_user(
 
 /// List all users.
 pub async fn list_users(
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<UserResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<UserResponse>>, ApiError> {
     let users = oxploy_infra::db::services::auth::find_all_users(&state.db).await?;
-    Ok(Json(users.into_iter().map(UserResponse::from).collect()))
+    let items: Vec<UserResponse> = users.into_iter().map(UserResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a user.

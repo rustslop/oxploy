@@ -5,11 +5,13 @@
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use axum::extract::{Path, Query, State};
 use axum::Json;
+use garde::Validate;
 use serde::Deserialize;
 use tracing::instrument;
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 
 /// Response for tag resources.
@@ -38,6 +40,17 @@ impl From<oxploy_infra::db::entities::tag::Model> for TagResponse {
 #[derive(Debug, Deserialize)]
 pub struct ListTagsQuery {
     pub organization_id: Option<String>,
+    pub page: Option<usize>,
+    pub per_page: Option<usize>,
+}
+
+impl ListTagsQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
 }
 
 /// List all tags, optionally filtered by organization.
@@ -45,21 +58,27 @@ pub struct ListTagsQuery {
 pub async fn list_tags(
     _auth: AuthUser,
     State(state): State<AppState>,
-    Query(params): Query<ListTagsQuery>,
-) -> Result<Json<Vec<TagResponse>>, ApiError> {
-    let tags = if let Some(org_id) = &params.organization_id {
+    Query(query): Query<ListTagsQuery>,
+) -> Result<Json<PaginatedResponse<TagResponse>>, ApiError> {
+    let params = query.pagination();
+    let tags = if let Some(org_id) = &query.organization_id {
         oxploy_infra::db::services::infra::find_tags_by_organization(&state.db, org_id).await?
     } else {
         oxploy_infra::db::services::infra::find_all_tags(&state.db).await?
     };
-    Ok(Json(tags.into_iter().map(TagResponse::from).collect()))
+    let items: Vec<TagResponse> = tags.into_iter().map(TagResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a tag.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateTagRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(length(max = 7))]
     pub color: Option<String>,
+    #[garde(skip)]
     pub organization_id: String,
 }
 
@@ -70,6 +89,7 @@ pub async fn create_tag(
     State(state): State<AppState>,
     Json(body): Json<CreateTagRequest>,
 ) -> Result<Json<TagResponse>, ApiError> {
+    body.validate()?;
     let created = oxploy_infra::db::services::infra::create_tag(
         &state.db,
         body.name,

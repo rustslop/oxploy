@@ -1,9 +1,11 @@
 //! Basic-auth security entry endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -30,18 +32,22 @@ impl From<oxploy_infra::db::entities::security::Model> for SecurityResponse {
 /// List all security entries.
 pub async fn list_security(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<SecurityResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<SecurityResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_securities_by_application(&state.db, "")
         .await?;
-    Ok(Json(items.into_iter().map(SecurityResponse::from).collect()))
+    let items: Vec<SecurityResponse> = items.into_iter().map(SecurityResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a security entry.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateSecurityRequest {
+    #[garde(length(min = 1, max = 255))]
     pub username: String,
+    #[garde(length(min = 1, max = 255))]
     pub password: String,
+    #[garde(length(min = 1, max = 255))]
     pub application_id: String,
 }
 
@@ -51,6 +57,7 @@ pub async fn create_security(
     State(state): State<AppState>,
     Json(body): Json<CreateSecurityRequest>,
 ) -> Result<Json<SecurityResponse>, ApiError> {
+    body.validate()?;
     let item = oxploy_infra::db::services::infra::create_security(
         &state.db,
         body.username,

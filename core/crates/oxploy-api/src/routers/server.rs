@@ -2,7 +2,8 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::option_map_or_none, clippy::unnecessary_lazy_evaluations)]
 
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use garde::Validate;
@@ -52,9 +53,12 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
 pub async fn list_servers(
     _auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<ServerResponse>>, ApiError> {
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<ServerResponse>>, ApiError> {
     let servers = oxploy_infra::db::services::core::find_all_servers(&state.db).await?;
-    Ok(Json(servers.into_iter().map(ServerResponse::from).collect()))
+    let items: Vec<ServerResponse> = servers.into_iter().map(ServerResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a server.

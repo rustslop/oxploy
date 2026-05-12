@@ -1,9 +1,11 @@
 //! Volume backup configuration endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -46,24 +48,34 @@ impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResp
 /// List all volume backups.
 pub async fn list_volume_backups(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<VolumeBackupResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<VolumeBackupResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_volume_backups_by_application(&state.db, "")
         .await?;
-    Ok(Json(items.into_iter().map(VolumeBackupResponse::from).collect()))
+    let items: Vec<VolumeBackupResponse> = items.into_iter().map(VolumeBackupResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a volume backup.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateVolumeBackupRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(length(min = 1, max = 255))]
     pub volume_name: String,
+    #[garde(length(min = 1, max = 255))]
     pub prefix: String,
+    #[garde(length(min = 1, max = 255))]
     pub service_type: String,
+    #[garde(length(min = 1, max = 255))]
     pub app_name: String,
+    #[garde(length(min = 1, max = 255))]
     pub cron_expression: String,
+    #[garde(skip)]
     pub turn_off: Option<bool>,
+    #[garde(length(min = 1, max = 255))]
     pub destination_id: String,
+    #[garde(skip)]
     pub application_id: Option<String>,
 }
 
@@ -73,6 +85,7 @@ pub async fn create_volume_backup(
     State(state): State<AppState>,
     Json(body): Json<CreateVolumeBackupRequest>,
 ) -> Result<Json<VolumeBackupResponse>, ApiError> {
+    body.validate()?;
     use oxploy_infra::db::entities::enums::ServiceType;
 
     let service_type = match body.service_type.as_str() {

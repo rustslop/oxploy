@@ -249,7 +249,7 @@ async fn test_list_users() {
 
     let (status, body) = get(state, "/users").await;
     assert_eq!(status, StatusCode::OK);
-    let users: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let users: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
     // Admin user + 2 created = 3
     assert!(users.len() >= 3);
 }
@@ -429,7 +429,7 @@ async fn test_create_and_list_environments() {
 
     let (status, body) = get(state, &format!("/projects/{project_id}/environments")).await;
     assert_eq!(status, StatusCode::OK);
-    let envs: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let envs: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
     // Auto-created "production" + explicitly created "staging" = 2
     assert_eq!(envs.len(), 2);
     assert!(envs.iter().any(|e| e["name"] == "staging"));
@@ -554,7 +554,7 @@ async fn test_list_servers_empty() {
     let state = make_state().await;
     let (status, body) = get(state, "/servers").await;
     assert_eq!(status, StatusCode::OK);
-    let servers: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let servers: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
     assert!(servers.is_empty());
 }
 
@@ -662,7 +662,7 @@ async fn test_list_schedules_empty() {
     let state = make_state().await;
     let (status, body) = get(state, "/schedules").await;
     assert_eq!(status, StatusCode::OK);
-    let schedules: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let schedules: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
     assert!(schedules.is_empty());
 }
 
@@ -673,7 +673,7 @@ async fn test_list_registries_empty() {
     let state = make_state_infra().await;
     let (status, body) = get(state, "/registry").await;
     assert_eq!(status, StatusCode::OK, "response body: {body}");
-    let registries: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let registries: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
     assert!(registries.is_empty());
 }
 
@@ -685,6 +685,6 @@ async fn test_list_domains_empty() {
     let state = make_state_infra().await;
     let (status, body) = get(state, "/domains").await;
     assert_eq!(status, StatusCode::OK);
-    let domains: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let domains: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
     assert!(domains.is_empty());
 }

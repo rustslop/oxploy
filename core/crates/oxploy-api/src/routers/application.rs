@@ -323,12 +323,21 @@ pub async fn deploy(
     // Spawn the deploy in the background
     let db = state.db.clone();
     let docker = state.docker.clone();
+    let event_bus = state.event_bus.clone();
     let deployment_id = deployment.deployment_id.clone();
+    let app_name = app.app_name.clone();
     tokio::spawn(async move {
+        event_bus.broadcast(format!(
+            "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
+        )).await;
+
         let deploy_future = Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
         match deploy_future.await {
             Ok(_result) => {
                 tracing::info!(deployment_id = %deployment_id, "deploy completed");
+                event_bus.broadcast(format!(
+                    "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
+                )).await;
             }
             Err(e) => {
                 tracing::error!(deployment_id = %deployment_id, error = %e, "deploy failed");
@@ -338,6 +347,9 @@ pub async fn deploy(
                     oxploy_infra::db::entities::enums::DeploymentStatus::Error,
                 )
                 .await;
+                event_bus.broadcast(format!(
+                    "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\",\"error\":\"{e}\"}}"
+                )).await;
             }
         }
     });

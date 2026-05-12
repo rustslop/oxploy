@@ -1,10 +1,11 @@
 //! Git provider configuration endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use garde::Validate;
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -37,10 +38,11 @@ impl From<oxploy_infra::db::entities::git_provider::Model> for GitProviderRespon
 /// List git providers by organization ID.
 pub async fn list_git_providers(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<GitProviderResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<GitProviderResponse>>, ApiError> {
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-    Ok(Json(providers.into_iter().map(GitProviderResponse::from).collect()))
+    let items: Vec<GitProviderResponse> = providers.into_iter().map(GitProviderResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a git provider.

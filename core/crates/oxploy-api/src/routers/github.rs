@@ -1,9 +1,10 @@
 //! GitHub-specific webhook and token endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, clippy::cast_sign_loss)]
-use axum::{extract::State, Json};
+use axum::{extract::{Query, State}, Json};
 use serde::Serialize;
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -19,8 +20,9 @@ pub struct GithubProviderResponse {
 /// List GitHub App installations.
 pub async fn list_github_installations(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<GithubProviderResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<GithubProviderResponse>>, ApiError> {
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
 
     let github_providers: Vec<GithubProviderResponse> = providers
@@ -39,7 +41,8 @@ pub async fn list_github_installations(
         })
         .collect();
 
-    Ok(Json(github_providers))
+    let total = github_providers.len();
+    Ok(Json(PaginatedResponse::from_slice(github_providers, &params, total)))
 }
 
 /// Request body for a GitHub webhook payload.

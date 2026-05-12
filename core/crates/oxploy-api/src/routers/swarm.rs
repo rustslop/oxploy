@@ -1,10 +1,12 @@
 //! Docker Swarm service management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::State, Json};
+use axum::extract::{Query, State};
+use axum::Json;
 use serde::Serialize;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 
 /// Swarm service summary.
@@ -31,8 +33,9 @@ pub struct SwarmNodeSummary {
 /// List Docker Swarm services.
 pub async fn list_swarm_services(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<SwarmServiceSummary>>, ApiError> {
+) -> Result<Json<PaginatedResponse<SwarmServiceSummary>>, ApiError> {
     let services = state.docker.list_services(None).await?;
 
     let summaries: Vec<SwarmServiceSummary> = services
@@ -72,14 +75,16 @@ pub async fn list_swarm_services(
         })
         .collect();
 
-    Ok(Json(summaries))
+    let total = summaries.len();
+    Ok(Json(PaginatedResponse::from_slice(summaries, &params, total)))
 }
 
 /// List Docker Swarm nodes.
 pub async fn list_swarm_nodes(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<SwarmNodeSummary>>, ApiError> {
+) -> Result<Json<PaginatedResponse<SwarmNodeSummary>>, ApiError> {
     let nodes = state.docker.list_nodes().await?;
 
     let summaries: Vec<SwarmNodeSummary> = nodes
@@ -111,7 +116,8 @@ pub async fn list_swarm_nodes(
         })
         .collect();
 
-    Ok(Json(summaries))
+    let total = summaries.len();
+    Ok(Json(PaginatedResponse::from_slice(summaries, &params, total)))
 }
 
 /// Request body for deploying a Swarm service.

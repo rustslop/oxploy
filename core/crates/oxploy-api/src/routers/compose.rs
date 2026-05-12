@@ -2,6 +2,7 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements, clippy::double_ended_iterator_last)]
 use axum::{extract::{Path, Query, State}, Json};
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use garde::Validate;
@@ -53,6 +54,10 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
 #[derive(Debug, Deserialize)]
 pub struct ListComposesQuery {
     pub environment_id: Option<String>,
+    #[serde(default)]
+    pub page: Option<usize>,
+    #[serde(default)]
+    pub per_page: Option<usize>,
 }
 
 /// List compose services, optionally filtered by environment.
@@ -60,13 +65,19 @@ pub async fn list_composes(
     _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListComposesQuery>,
-) -> Result<Json<Vec<ComposeResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<ComposeResponse>>, ApiError> {
     let composes = if let Some(env_id) = query.environment_id {
         oxploy_infra::db::services::core::find_composes_by_environment(&state.db, &env_id).await?
     } else {
         oxploy_infra::db::services::core::find_all_composes(&state.db).await?
     };
-    Ok(Json(composes.into_iter().map(ComposeResponse::from).collect()))
+    let items: Vec<ComposeResponse> = composes.into_iter().map(ComposeResponse::from).collect();
+    let total = items.len();
+    let params = PaginationParams {
+        page: query.page.unwrap_or(1).max(1),
+        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
+    };
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a compose service.

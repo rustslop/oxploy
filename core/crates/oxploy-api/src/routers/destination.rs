@@ -1,9 +1,11 @@
 //! S3 backup destination endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -38,21 +40,29 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
 /// List all destinations by organization ID.
 pub async fn list_destinations(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<DestinationResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<DestinationResponse>>, ApiError> {
     let destinations = oxploy_infra::db::services::infra::find_all_destinations(&state.db).await?;
-    Ok(Json(destinations.into_iter().map(DestinationResponse::from).collect()))
+    let items: Vec<DestinationResponse> = destinations.into_iter().map(DestinationResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a destination.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateDestinationRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(length(min = 1, max = 255))]
     pub access_key: String,
+    #[garde(length(min = 1, max = 255))]
     pub secret_access_key: String,
+    #[garde(length(min = 1, max = 255))]
     pub bucket: String,
+    #[garde(length(min = 1, max = 255))]
     pub region: String,
+    #[garde(length(min = 1, max = 1000))]
     pub endpoint: String,
+    #[garde(skip)]
     pub organization_id: String,
 }
 
@@ -62,6 +72,7 @@ pub async fn create_destination(
     State(state): State<AppState>,
     Json(body): Json<CreateDestinationRequest>,
 ) -> Result<Json<DestinationResponse>, ApiError> {
+    body.validate()?;
     let destination = oxploy_infra::db::services::infra::create_destination(
         &state.db,
         body.name,

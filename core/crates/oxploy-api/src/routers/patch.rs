@@ -1,10 +1,12 @@
 //! Application/compose patch endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -39,20 +41,27 @@ impl From<oxploy_infra::db::entities::patch::Model> for PatchResponse {
 /// List patches.
 pub async fn list_patches(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<PatchResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<PatchResponse>>, ApiError> {
     let patches = oxploy_infra::db::services::infra::find_all_patches(&state.db).await?;
-    Ok(Json(patches.into_iter().map(PatchResponse::from).collect()))
+    let items: Vec<PatchResponse> = patches.into_iter().map(PatchResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a patch.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreatePatchRequest {
+    #[garde(length(min = 1, max = 255))]
     pub patch_type: String,
+    #[garde(length(min = 1, max = 500))]
     pub file_path: String,
+    #[garde(length(min = 1))]
     pub content: String,
+    #[garde(skip)]
     pub enabled: Option<bool>,
+    #[garde(skip)]
     pub application_id: Option<String>,
+    #[garde(skip)]
     pub compose_id: Option<String>,
 }
 
@@ -62,6 +71,7 @@ pub async fn create_patch(
     State(state): State<AppState>,
     Json(body): Json<CreatePatchRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
+    body.validate()?;
     use oxploy_infra::db::entities::enums::PatchType;
 
     let patch_type = match body.patch_type.as_str() {
@@ -107,10 +117,13 @@ pub async fn delete_patch(
 }
 
 /// Request body for updating a patch.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdatePatchRequest {
+    #[garde(length(min = 1))]
     pub content: Option<String>,
+    #[garde(skip)]
     pub enabled: Option<bool>,
+    #[garde(length(max = 255))]
     pub patch_type: Option<String>,
 }
 
@@ -121,6 +134,7 @@ pub async fn update_patch(
     Path(id): Path<String>,
     Json(body): Json<UpdatePatchRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
+    body.validate()?;
     let existing = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;

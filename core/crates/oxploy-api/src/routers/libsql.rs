@@ -1,10 +1,12 @@
 //! LibSQL database service endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_infra::db::entities::enums::ApplicationStatus;
@@ -42,20 +44,27 @@ impl From<oxploy_infra::db::entities::libsql::Model> for LibsqlResponse {
 /// List all LibSQL services.
 pub async fn list_libsql(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<LibsqlResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<LibsqlResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_all_libsql(&state.db).await?;
-    Ok(Json(items.into_iter().map(LibsqlResponse::from).collect()))
+    let items: Vec<LibsqlResponse> = items.into_iter().map(LibsqlResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a LibSQL service.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateLibsqlRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(length(min = 1, max = 255))]
     pub app_name: String,
+    #[garde(length(min = 1, max = 255))]
     pub database_user: String,
+    #[garde(length(min = 1, max = 255))]
     pub database_password: String,
+    #[garde(skip)]
     pub docker_image: Option<String>,
+    #[garde(length(min = 1, max = 255))]
     pub environment_id: String,
 }
 
@@ -65,6 +74,7 @@ pub async fn create_libsql(
     State(state): State<AppState>,
     Json(body): Json<CreateLibsqlRequest>,
 ) -> Result<Json<LibsqlResponse>, ApiError> {
+    body.validate()?;
     let docker_image = body
         .docker_image
         .unwrap_or_else(|| "ghcr.io/tursodatabase/libsql-server:latest".to_string());

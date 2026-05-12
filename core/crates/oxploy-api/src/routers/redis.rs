@@ -1,10 +1,12 @@
 //! Redis database service endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_infra::db::entities::enums::ApplicationStatus;
@@ -42,20 +44,27 @@ impl From<oxploy_infra::db::entities::redis::Model> for RedisResponse {
 /// List all Redis services.
 pub async fn list_redis(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<RedisResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<RedisResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_all_redis(&state.db).await?;
-    Ok(Json(items.into_iter().map(RedisResponse::from).collect()))
+    let items: Vec<RedisResponse> = items.into_iter().map(RedisResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a Redis service.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateRedisRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(length(min = 1, max = 255))]
     pub app_name: String,
+    #[garde(length(min = 1, max = 255))]
     pub database_password: String,
+    #[garde(length(max = 1000))]
     pub description: Option<String>,
+    #[garde(skip)]
     pub docker_image: Option<String>,
+    #[garde(length(min = 1, max = 255))]
     pub environment_id: String,
 }
 
@@ -65,6 +74,7 @@ pub async fn create_redis(
     State(state): State<AppState>,
     Json(body): Json<CreateRedisRequest>,
 ) -> Result<Json<RedisResponse>, ApiError> {
+    body.validate()?;
     let docker_image = body.docker_image.unwrap_or_else(|| "redis:7-alpine".to_string());
     let item = oxploy_infra::db::services::infra::create_redis(
         &state.db,

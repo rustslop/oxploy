@@ -2,6 +2,7 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
 use axum::{extract::State, Json};
+use garde::Validate;
 use serde::Serialize;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -58,9 +59,11 @@ pub async fn cluster_status(
 }
 
 /// Request body for joining a cluster.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, Validate)]
 pub struct JoinClusterRequest {
+    #[garde(length(min = 1, max = 255))]
     pub remote_address: String,
+    #[garde(length(min = 1, max = 255))]
     pub join_token: String,
 }
 
@@ -70,6 +73,7 @@ pub async fn join_cluster(
     State(state): State<AppState>,
     Json(body): Json<JoinClusterRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
     state.docker.join_swarm(&body.remote_address, &body.join_token).await?;
 
     Ok(Json(serde_json::json!({

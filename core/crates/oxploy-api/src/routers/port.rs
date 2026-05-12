@@ -1,9 +1,11 @@
 //! Port publication configuration endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -34,20 +36,26 @@ impl From<oxploy_infra::db::entities::port::Model> for PortResponse {
 /// List all ports.
 pub async fn list_ports(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<PortResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<PortResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_ports_by_application(&state.db, "")
         .await?;
-    Ok(Json(items.into_iter().map(PortResponse::from).collect()))
+    let items: Vec<PortResponse> = items.into_iter().map(PortResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a port.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreatePortRequest {
+    #[garde(range(min = 1, max = 65535))]
     pub published_port: i32,
+    #[garde(range(min = 1, max = 65535))]
     pub target_port: i32,
+    #[garde(skip)]
     pub protocol: Option<String>,
+    #[garde(skip)]
     pub publish_mode: Option<String>,
+    #[garde(length(min = 1, max = 255))]
     pub application_id: String,
 }
 
@@ -57,6 +65,7 @@ pub async fn create_port(
     State(state): State<AppState>,
     Json(body): Json<CreatePortRequest>,
 ) -> Result<Json<PortResponse>, ApiError> {
+    body.validate()?;
     use oxploy_infra::db::entities::enums::{ProtocolType, PublishModeType};
 
     let protocol = match body.protocol.as_deref() {

@@ -1,10 +1,12 @@
 //! MongoDB database service endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_infra::db::entities::enums::ApplicationStatus;
@@ -44,21 +46,29 @@ impl From<oxploy_infra::db::entities::mongo::Model> for MongoResponse {
 /// List all MongoDB services.
 pub async fn list_mongo(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<MongoResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<MongoResponse>>, ApiError> {
     let items = oxploy_infra::db::services::infra::find_all_mongo(&state.db).await?;
-    Ok(Json(items.into_iter().map(MongoResponse::from).collect()))
+    let items: Vec<MongoResponse> = items.into_iter().map(MongoResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a MongoDB service.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateMongoRequest {
+    #[garde(length(min = 1, max = 255))]
     pub name: String,
+    #[garde(length(min = 1, max = 255))]
     pub app_name: String,
+    #[garde(length(min = 1, max = 255))]
     pub database_user: String,
+    #[garde(length(min = 1, max = 255))]
     pub database_password: String,
+    #[garde(length(max = 1000))]
     pub description: Option<String>,
+    #[garde(skip)]
     pub docker_image: Option<String>,
+    #[garde(length(min = 1, max = 255))]
     pub environment_id: String,
 }
 
@@ -68,6 +78,7 @@ pub async fn create_mongo(
     State(state): State<AppState>,
     Json(body): Json<CreateMongoRequest>,
 ) -> Result<Json<MongoResponse>, ApiError> {
+    body.validate()?;
     let docker_image = body.docker_image.unwrap_or_else(|| "mongo:7".to_string());
     let item = oxploy_infra::db::services::infra::create_mongo(
         &state.db,

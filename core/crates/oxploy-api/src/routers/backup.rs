@@ -1,7 +1,9 @@
 //! Backup management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -37,23 +39,36 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
 pub async fn list_backups(
     _auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<Vec<BackupResponse>>, ApiError> {
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<BackupResponse>>, ApiError> {
     let backups = oxploy_infra::db::services::infra::find_all_backups(&state.db).await?;
-    Ok(Json(backups.into_iter().map(BackupResponse::from).collect()))
+    let items: Vec<BackupResponse> = backups.into_iter().map(BackupResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a backup.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateBackupRequest {
+    #[garde(length(min = 1, max = 255))]
     pub service_type: String,
+    #[garde(length(min = 1, max = 255))]
     pub service_id: String,
+    #[garde(length(max = 255))]
     pub database: Option<String>,
+    #[garde(length(max = 255))]
     pub schedule: Option<String>,
+    #[garde(skip)]
     pub retention: Option<i32>,
+    #[garde(length(max = 255))]
     pub bucket: Option<String>,
+    #[garde(length(max = 255))]
     pub access_key: Option<String>,
+    #[garde(length(max = 255))]
     pub secret_key: Option<String>,
+    #[garde(length(max = 1000))]
     pub endpoint: Option<String>,
+    #[garde(length(max = 255))]
     pub region: Option<String>,
 }
 
@@ -63,6 +78,7 @@ pub async fn create_backup(
     State(state): State<AppState>,
     Json(body): Json<CreateBackupRequest>,
 ) -> Result<Json<BackupResponse>, ApiError> {
+    body.validate()?;
     use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
 
     let backup_type = match body.service_type.as_str() {

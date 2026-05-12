@@ -1,9 +1,11 @@
 //! Rollback management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -32,17 +34,21 @@ impl From<oxploy_infra::db::entities::rollback::Model> for RollbackResponse {
 /// List rollbacks by deployment ID.
 pub async fn list_rollbacks(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<RollbackResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<RollbackResponse>>, ApiError> {
     let rollbacks = oxploy_infra::db::services::infra::find_all_rollbacks(&state.db).await?;
-    Ok(Json(rollbacks.into_iter().map(RollbackResponse::from).collect()))
+    let items: Vec<RollbackResponse> = rollbacks.into_iter().map(RollbackResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a rollback.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateRollbackRequest {
+    #[garde(length(min = 1, max = 255))]
     pub deployment_id: String,
+    #[garde(skip)]
     pub version: Option<i32>,
+    #[garde(length(max = 1000))]
     pub image: Option<String>,
 }
 
@@ -52,6 +58,7 @@ pub async fn create_rollback(
     State(state): State<AppState>,
     Json(body): Json<CreateRollbackRequest>,
 ) -> Result<Json<RollbackResponse>, ApiError> {
+    body.validate()?;
     let rollback = oxploy_infra::db::services::infra::create_rollback(
         &state.db,
         body.deployment_id,

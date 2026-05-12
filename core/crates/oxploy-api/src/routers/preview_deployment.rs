@@ -1,9 +1,11 @@
 //! Preview deployment endpoints (PR-based preview environments).
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 
@@ -42,22 +44,31 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
 /// List preview deployments by application ID.
 pub async fn list_preview_deployments(
     _auth: AuthUser,
+    Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<PreviewDeploymentResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<PreviewDeploymentResponse>>, ApiError> {
     let previews = oxploy_infra::db::services::infra::find_all_preview_deployments(&state.db).await?;
-    Ok(Json(previews.into_iter().map(PreviewDeploymentResponse::from).collect()))
+    let items: Vec<PreviewDeploymentResponse> = previews.into_iter().map(PreviewDeploymentResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a preview deployment.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreatePreviewDeploymentRequest {
+    #[garde(length(min = 1, max = 255))]
     pub branch: String,
+    #[garde(length(min = 1, max = 255))]
     pub pull_request_id: String,
+    #[garde(length(min = 1, max = 255))]
     pub pull_request_number: String,
+    #[garde(length(min = 1, max = 1000))]
     pub pull_request_url: String,
+    #[garde(length(max = 255))]
     pub pull_request_title: String,
+    #[garde(length(min = 1, max = 255))]
     pub pull_request_comment_id: String,
+    #[garde(length(min = 1, max = 255))]
     pub app_name: String,
+    #[garde(length(min = 1, max = 255))]
     pub application_id: String,
 }
 
@@ -67,6 +78,7 @@ pub async fn create_preview_deployment(
     State(state): State<AppState>,
     Json(body): Json<CreatePreviewDeploymentRequest>,
 ) -> Result<Json<PreviewDeploymentResponse>, ApiError> {
+    body.validate()?;
     let preview = oxploy_infra::db::services::infra::create_preview_deployment(
         &state.db,
         body.branch,

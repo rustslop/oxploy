@@ -138,6 +138,7 @@ mod tests {
         assert_eq!(BuildType::HerokuBuildpacks.to_string(), "heroku_buildpacks");
     }
 
+    #[allow(clippy::unwrap_used)]
     #[test]
     fn test_serde_roundtrip() {
         for bt in BuildType::all() {

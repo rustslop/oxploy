@@ -43,7 +43,8 @@ pub async fn get_settings(
     }
 
     let model = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?;
+        .await
+        .unwrap_or(None);
 
     match model {
         Some(m) => Ok(Json(SettingsResponse {

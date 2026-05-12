@@ -62,11 +62,27 @@ pub struct CreateProjectRequest {
 
 /// Create a new project.
 pub async fn create_project(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
-    let org_id = body.organization_id.unwrap_or_else(|| "default".to_string());
+    let org_id = match body.organization_id {
+        Some(id) => id,
+        None => {
+            let orgs = oxploy_infra::db::services::core::find_all_organizations(&state.db).await?;
+            if let Some(org) = orgs.into_iter().next() {
+                org.id
+            } else {
+                let org = oxploy_infra::db::services::core::create_organization(
+                    &state.db,
+                    "Default Organization".to_string(),
+                    auth.user_id,
+                )
+                .await?;
+                org.id
+            }
+        }
+    };
     let project = oxploy_infra::db::services::core::create_project(
         &state.db,
         body.name,

@@ -6,7 +6,7 @@
 #![allow(clippy::redundant_clone)]
 
 use oxploy_domain::id::{OrganizationId, UserId};
-use oxploy_domain::permissions::{Action, PermissionSet, ResourceType};
+use oxploy_domain::permissions::{Action, PermissionSet, ResourceAccess, ResourceType};
 
 use crate::error::AuthError;
 
@@ -84,13 +84,16 @@ pub struct AuthContext {
     pub permissions: PermissionSet,
     /// Whether this is an API key authentication (vs session).
     pub is_api_key: bool,
+    /// Fine-grained scope limiting which projects/environments/services
+    /// the principal can access. `None` means no scope restriction.
+    pub resource_access: Option<ResourceAccess>,
 }
 
 impl AuthContext {
     /// Create a new auth context with the given user, role, and permissions.
     #[must_use]
     pub const fn new(user_id: UserId, member_role: MemberRole, permissions: PermissionSet) -> Self {
-        Self { user_id, organization_id: None, member_role, permissions, is_api_key: false }
+        Self { user_id, organization_id: None, member_role, permissions, is_api_key: false, resource_access: None }
     }
 
     /// Create a new auth context with organization context.
@@ -107,6 +110,7 @@ impl AuthContext {
             member_role,
             permissions,
             is_api_key: false,
+            resource_access: None,
         }
     }
 
@@ -119,6 +123,7 @@ impl AuthContext {
             member_role: MemberRole::Member,
             permissions,
             is_api_key: true,
+            resource_access: None,
         }
     }
 
@@ -126,7 +131,7 @@ impl AuthContext {
     #[must_use]
     pub fn from_role(user_id: UserId, member_role: MemberRole) -> Self {
         let permissions = member_role.permission_set();
-        Self { user_id, organization_id: None, member_role, permissions, is_api_key: false }
+        Self { user_id, organization_id: None, member_role, permissions, is_api_key: false, resource_access: None }
     }
 
     /// Check if the user has a specific permission.
@@ -249,6 +254,46 @@ pub fn require_all_permissions(
 #[must_use]
 pub fn resolve_permissions(role: MemberRole) -> PermissionSet {
     role.permission_set()
+}
+
+/// Resource types that can be scope-limited via [`ResourceAccess`].
+pub trait ScopedResource {
+    /// Check if this resource instance falls within the given access scope.
+    fn is_within_scope(&self, access: &ResourceAccess) -> bool;
+}
+
+/// Require a permission and verify the resource falls within the user's scope.
+///
+/// First checks the [`PermissionSet`] (role-based), then verifies the
+/// resource ID is within the [`ResourceAccess`] scope (if present).
+/// Owners bypass scope checks entirely.
+///
+/// # Errors
+///
+/// - [`AuthError::PermissionDenied`] if the role lacks the permission.
+/// - [`AuthError::PermissionDenied`] if the resource is outside scope.
+pub fn require_scoped_permission<T: ScopedResource>(
+    ctx: &AuthContext,
+    action: Action,
+    resource_type: ResourceType,
+    resource: &T,
+) -> Result<(), AuthError> {
+    require_permission(ctx, action, resource_type)?;
+
+    if ctx.is_owner() {
+        return Ok(());
+    }
+
+    if let Some(access) = &ctx.resource_access {
+        if !resource.is_within_scope(access) {
+            return Err(AuthError::permission_denied(
+                action.to_string(),
+                format!("{resource_type} (out of scope)"),
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -421,5 +466,81 @@ mod tests {
 
         assert!(ctx.is_api_key);
         assert_eq!(ctx.member_role, MemberRole::Member);
+    }
+
+    #[test]
+    fn test_scoped_permission_allows_within_scope() {
+        use oxploy_domain::id::ApplicationId;
+
+        #[allow(dead_code)]
+        struct TestApp(ApplicationId);
+        impl ScopedResource for TestApp {
+            fn is_within_scope(&self, access: &ResourceAccess) -> bool {
+                access.accessed_services.contains(&self.0)
+            }
+        }
+
+        let app_id = ApplicationId::new();
+        let mut ctx = AuthContext::from_role(UserId::new(), MemberRole::Member);
+        ctx.resource_access = Some(ResourceAccess {
+            accessed_services: vec![app_id.clone()],
+            ..Default::default()
+        });
+
+        let result = require_scoped_permission(
+            &ctx,
+            Action::Read,
+            ResourceType::Application,
+            &TestApp(app_id),
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_scoped_permission_denies_outside_scope() {
+        use oxploy_domain::id::ApplicationId;
+
+        #[allow(dead_code)]
+        struct TestApp(ApplicationId);
+        impl ScopedResource for TestApp {
+            fn is_within_scope(&self, access: &ResourceAccess) -> bool {
+                access.accessed_services.contains(&self.0)
+            }
+        }
+
+        let mut ctx = AuthContext::from_role(UserId::new(), MemberRole::Member);
+        ctx.resource_access = Some(ResourceAccess::default());
+
+        let result = require_scoped_permission(
+            &ctx,
+            Action::Read,
+            ResourceType::Application,
+            &TestApp(ApplicationId::new()),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_scoped_permission_owner_bypasses_scope() {
+        use oxploy_domain::id::ApplicationId;
+
+        #[allow(dead_code)]
+        struct TestApp(ApplicationId);
+        impl ScopedResource for TestApp {
+            fn is_within_scope(&self, _access: &ResourceAccess) -> bool {
+                false
+            }
+        }
+
+        let mut ctx = AuthContext::from_role(UserId::new(), MemberRole::Owner);
+        ctx.resource_access = Some(ResourceAccess::default());
+
+        let result = require_scoped_permission(
+            &ctx,
+            Action::Read,
+            ResourceType::Application,
+            &TestApp(ApplicationId::new()),
+        );
+        assert!(result.is_ok());
     }
 }

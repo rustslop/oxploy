@@ -202,6 +202,54 @@ pub fn extract_prefix(key: &str) -> String {
     key.split('_').next().unwrap_or("unknown").to_owned()
 }
 
+/// Token-bucket state for rate-limiting an API key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RateLimitState {
+    /// Remaining tokens in the current window.
+    pub remaining: u32,
+    /// Timestamp (epoch seconds) when the bucket was last refilled.
+    pub last_refill_at: u64,
+}
+
+impl RateLimitState {
+    /// Create a new rate-limit state with full tokens.
+    #[must_use]
+    pub fn new(max_requests: u32) -> Self {
+        Self { remaining: max_requests, last_refill_at: 0 }
+    }
+
+    /// Check and consume one token, refilling if a window has elapsed.
+    ///
+    /// Returns `Ok(())` if a token was consumed, or
+    /// `Err(AuthError::RateLimitExceeded)` if the bucket is empty.
+    pub fn check_and_consume(
+        &mut self,
+        key: &StoredApiKey,
+        now_secs: u64,
+    ) -> Result<(), AuthError> {
+        let window = key.rate_limit_window_secs.unwrap_or(60);
+        let max = key.max_requests.unwrap_or(100);
+        let refill_amount = key.refill_amount.unwrap_or(max);
+        let refill_interval_secs: u64 =
+            key.refill_interval.map_or(window, |d| d.whole_seconds().max(0).unsigned_abs());
+
+        // Refill tokens if enough time has passed
+        let elapsed = now_secs.saturating_sub(self.last_refill_at);
+        if elapsed >= refill_interval_secs && refill_interval_secs > 0 {
+            let refill_count = u32::try_from(elapsed / refill_interval_secs).unwrap_or(u32::MAX);
+            self.remaining = (self.remaining + refill_count * refill_amount).min(max);
+            self.last_refill_at = now_secs;
+        }
+
+        if self.remaining == 0 {
+            return Err(AuthError::RateLimitExceeded);
+        }
+
+        self.remaining -= 1;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -298,5 +346,41 @@ mod tests {
         // Revoke
         stored.is_revoked = true;
         assert!(!stored.is_valid());
+    }
+
+    #[test]
+    fn rate_limit_allows_within_budget() {
+        let user_id = UserId::new();
+        let (_, mut stored) = create_api_key("oxp", "limited".into(), user_id, None).unwrap();
+        stored.rate_limit_window_secs = Some(60);
+        stored.max_requests = Some(5);
+
+        let mut state = RateLimitState::new(5);
+        for i in 0..5 {
+            assert!(state.check_and_consume(&stored, 100 + i).is_ok());
+        }
+        // 6th request should be rate-limited
+        assert!(matches!(
+            state.check_and_consume(&stored, 105),
+            Err(AuthError::RateLimitExceeded)
+        ));
+    }
+
+    #[test]
+    fn rate_limit_refills_after_window() {
+        let user_id = UserId::new();
+        let (_, mut stored) = create_api_key("oxp", "limited".into(), user_id, None).unwrap();
+        stored.rate_limit_window_secs = Some(60);
+        stored.max_requests = Some(2);
+        stored.refill_amount = Some(2);
+        stored.refill_interval = Some(Duration::seconds(60));
+
+        let mut state = RateLimitState::new(2);
+        assert!(state.check_and_consume(&stored, 100).is_ok());
+        assert!(state.check_and_consume(&stored, 101).is_ok());
+        assert!(state.check_and_consume(&stored, 102).is_err());
+
+        // After 60s, should refill
+        assert!(state.check_and_consume(&stored, 160).is_ok());
     }
 }

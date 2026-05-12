@@ -136,6 +136,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::panic)]
     fn error_display_messages() {
         assert_eq!(AuthError::InvalidCredentials.to_string(), "invalid credentials");
         assert_eq!(AuthError::SessionExpired.to_string(), "session expired");
@@ -149,6 +150,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::panic)]
     fn permission_denied_helper() {
         let err = AuthError::permission_denied("write", "application");
         match &err {

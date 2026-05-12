@@ -278,6 +278,7 @@ mod tests {
         assert_eq!(spec.mode, ServiceMode::Replicated);
     }
 
+    #[allow(clippy::unwrap_used)]
     #[test]
     fn test_update_config_serialization() {
         let cfg = UpdateConfig::zero_downtime();
@@ -286,6 +287,7 @@ mod tests {
         assert!(json.contains("\"pause\""));
     }
 
+    #[allow(clippy::unwrap_used)]
     #[test]
     fn test_resource_spec_with_limits() {
         let spec = ResourceSpec {
@@ -329,6 +331,7 @@ mod tests {
         assert_eq!(placement.constraints.len(), 1);
     }
 
+    #[allow(clippy::unwrap_used)]
     #[test]
     fn test_service_mode_serde() {
         let mode = ServiceMode::Replicated;

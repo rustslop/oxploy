@@ -10,7 +10,10 @@ use std::sync::LazyLock;
 /// Rejects shell metacharacters that would enable command injection.
 /// Allows: alphanumeric, dots, underscores, hyphens, forward slashes.
 static VALID_BRANCH_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9._\-/]+$").expect("valid regex"));
+    LazyLock::new(|| match Regex::new(r"^[a-zA-Z0-9._\-/]+$") {
+        Ok(re) => re,
+        Err(_) => unreachable!("regex literal is known-valid at compile time"),
+    });
 
 /// Validate a git branch name.
 ///

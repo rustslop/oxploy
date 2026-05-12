@@ -89,6 +89,19 @@ pub enum BuildType {
     Railpack,
 }
 
+impl From<BuildType> for oxploy_domain::types::BuildType {
+    fn from(bt: BuildType) -> Self {
+        match bt {
+            BuildType::Dockerfile => Self::Dockerfile,
+            BuildType::HerokuBuildpacks => Self::HerokuBuildpacks,
+            BuildType::PaketoBuildpacks => Self::PaketoBuildpacks,
+            BuildType::Nixpacks => Self::Nixpacks,
+            BuildType::Static => Self::Static,
+            BuildType::Railpack => Self::Railpack,
+        }
+    }
+}
+
 /// Source type enum (for compose).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "source_type_compose")]

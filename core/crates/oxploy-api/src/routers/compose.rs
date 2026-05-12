@@ -181,18 +181,59 @@ pub async fn deploy(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let _compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
-        format!("compose-deploy-{id}"),
+        format!("compose-deploy-{}", compose.app_name),
         format!("/var/lib/oxploy/deployments/compose-{id}/log"),
         None,
         Some(id.clone()),
     )
     .await?;
+
+    // Update compose status to running
+    use oxploy_infra::db::entities::enums::ApplicationStatus;
+    let mut compose_active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
+    compose_active.compose_status = Set(ApplicationStatus::Running);
+    oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
+
+    let job = oxploy_jobs::job::ComposeDeployJob {
+        deployment_id: deployment.deployment_id.clone(),
+        compose_id: compose.compose_id.clone(),
+        environment_id: compose.environment_id.clone(),
+        app_name: compose.app_name.clone(),
+        randomize: compose.randomize,
+        suffix: compose.suffix.clone(),
+        compose_type: format!("{:?}", compose.compose_type).to_lowercase(),
+        isolated_deployment: compose.isolated_deployment,
+        isolated_deployments_volume: compose.isolated_deployments_volume,
+        server_id: compose.server_id.clone(),
+        log_path: deployment.log_path.clone(),
+    };
+
+    let db = state.db.clone();
+    let docker = state.docker.clone();
+    let deployment_id = deployment.deployment_id.clone();
+    tokio::spawn(async move {
+        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, &docker, job));
+        match deploy_future.await {
+            Ok(_result) => {
+                tracing::info!(deployment_id = %deployment_id, "compose deploy completed");
+            }
+            Err(e) => {
+                tracing::error!(deployment_id = %deployment_id, error = %e, "compose deploy failed");
+                let _ = oxploy_infra::db::services::core::update_deployment_status(
+                    &db,
+                    &deployment_id,
+                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                )
+                .await;
+            }
+        }
+    });
 
     Ok(Json(serde_json::json!({
         "deploymentId": deployment.deployment_id,

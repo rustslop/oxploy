@@ -44,6 +44,12 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let docker = oxploy_infra::docker::DockerClient::connect_defaults()?;
     tracing::info!("Docker connected");
 
+    // Initialize Docker infrastructure (non-blocking)
+    let docker_clone = docker.clone();
+    tokio::spawn(async move {
+        initialize_docker_infra(&docker_clone).await;
+    });
+
     let state = AppState::new(db, config, docker);
     let app = oxploy_api::app(state).into_make_service();
 
@@ -97,4 +103,77 @@ fn mask_db_url(url: &str) -> String {
         }
     }
     url.to_string()
+}
+
+/// Initialize Docker Swarm, oxploy network, and ensure Traefik is running.
+async fn initialize_docker_infra(docker: &oxploy_infra::docker::DockerClient) {
+    // Initialize Swarm if not already active
+    match docker.is_swarm_active().await {
+        Ok(true) => tracing::info!("Docker Swarm is active"),
+        Ok(false) => {
+            tracing::info!("Initializing Docker Swarm...");
+            match docker.init_swarm().await {
+                Ok(node_id) => tracing::info!(node_id = %node_id, "Swarm initialized"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "Failed to init Swarm (may already be active)");
+                }
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "Could not check Swarm status"),
+    }
+
+    // Create the oxploy overlay network if it doesn't exist
+    let network_name = "oxploy-network";
+    match docker.create_network(network_name, "overlay").await {
+        Ok(_) => tracing::info!(network = network_name, "Network created"),
+        Err(e) => {
+            tracing::debug!(error = %e, "Network creation skipped (may already exist)");
+        }
+    }
+
+    // Create Traefik config directories
+    let traefik_dir = std::path::Path::new("/etc/oxploy/traefik");
+    if let Err(e) = std::fs::create_dir_all(traefik_dir.join("dynamic")) {
+        tracing::debug!(error = %e, "Traefik dir creation skipped");
+    }
+
+    // Start Traefik if not already running
+    let traefik_service = "oxploy-traefik";
+    match docker.inspect_service(traefik_service).await {
+        Ok(_) => tracing::info!("Traefik service already running"),
+        Err(_) => {
+            tracing::info!("Starting Traefik via docker service create...");
+            let output = tokio::process::Command::new("docker")
+                .args([
+                    "service", "create",
+                    "--name", traefik_service,
+                    "--network", "oxploy-network",
+                    "-p", "80:80",
+                    "-p", "443:443",
+                    "-p", "8080:8080",
+                    "--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock,readonly",
+                    "--mount", "type=bind,source=/etc/oxploy/traefik,target=/etc/oxploy/traefik",
+                    "traefik:v3",
+                    "--providers.docker=true",
+                    "--providers.docker.exposedbydefault=false",
+                    "--providers.docker.network=oxploy-network",
+                    "--providers.file.directory=/etc/oxploy/traefik/dynamic",
+                    "--providers.file.watch=true",
+                    "--entrypoints.web.address=:80",
+                    "--entrypoints.websecure.address=:443",
+                    "--api.insecure=true",
+                ])
+                .output()
+                .await;
+
+            match output {
+                Ok(o) if o.status.success() => tracing::info!("Traefik service created"),
+                Ok(o) => {
+                    let stderr = String::from_utf8_lossy(&o.stderr);
+                    tracing::warn!(%stderr, "Traefik service creation output");
+                }
+                Err(e) => tracing::warn!(error = %e, "Failed to run docker service create"),
+            }
+        }
+    }
 }

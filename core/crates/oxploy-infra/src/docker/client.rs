@@ -418,11 +418,15 @@ impl DockerClient {
         name: &str,
         driver: &str,
     ) -> Result<bollard::models::NetworkCreateResponse, InfraError> {
-        let config = NetworkCreateRequest {
+        let mut config = NetworkCreateRequest {
             name: name.to_string(),
             driver: Some(driver.to_string()),
             ..Default::default()
         };
+        // Make overlay networks attachable for standalone containers
+        if driver == "overlay" {
+            config.attachable = Some(true);
+        }
         self.docker.create_network(config).await.map_err(InfraError::Docker)
     }
 
@@ -466,6 +470,41 @@ impl DockerClient {
     #[instrument(skip(self))]
     pub async fn inspect_system(&self) -> Result<bollard::models::SystemInfo, InfraError> {
         self.docker.info().await.map_err(InfraError::Docker)
+    }
+
+    /// Check if Docker Swarm is active on this host.
+    #[instrument(skip(self))]
+    pub async fn is_swarm_active(&self) -> Result<bool, InfraError> {
+        let info = self.docker.info().await.map_err(InfraError::Docker)?;
+        Ok(info.swarm.is_some() && info.swarm.as_ref().map_or(false, |s| s.local_node_state.is_some()))
+    }
+
+    /// Initialize Docker Swarm on this host.
+    #[instrument(skip(self))]
+    pub async fn init_swarm(&self) -> Result<String, InfraError> {
+        use bollard::models::ClusterInfo;
+
+        let spec = ClusterInfo {
+            ..Default::default()
+        };
+
+        // bollard's init_swarm takes an optional SwarmInitRequest
+        // Use a simple default initialization
+        let request = bollard::models::SwarmInitRequest {
+            listen_addr: Some("0.0.0.0:2377".to_string()),
+            advertise_addr: Some("127.0.0.1".to_string()),
+            force_new_cluster: Some(false),
+            ..Default::default()
+        };
+
+        let node_id = self
+            .docker
+            .init_swarm(request)
+            .await
+            .map_err(InfraError::Docker)?;
+
+        tracing::info!(node_id = %node_id, "initialized Docker Swarm");
+        Ok(node_id)
     }
 
     /// Join a Docker Swarm cluster.

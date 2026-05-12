@@ -8,7 +8,7 @@ use super::enums::CertificateType;
 
 /// Global web server / platform settings (singleton row).
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "webServerSettings")]
+#[sea_orm(table_name = "web_server_settings")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: String,

@@ -8,7 +8,7 @@ use super::enums::ApplicationStatus;
 
 /// Preview deployment model (PR-based preview environments).
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "preview_deployments")]
+#[sea_orm(table_name = "preview_deployment")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false, column_name = "previewDeploymentId")]
     pub preview_deployment_id: String,

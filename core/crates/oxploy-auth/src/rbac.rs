@@ -237,6 +237,20 @@ pub fn require_all_permissions(
     Ok(())
 }
 
+/// Resolve the permission set for a user within an organization.
+///
+/// Given a user ID and an organization ID, returns the appropriate
+/// [`PermissionSet`] for the user's role within that organization.
+///
+/// In practice, the caller loads the user's membership record from the
+/// database to determine their `MemberRole`, then this function maps it to
+/// the corresponding permission set. For users without an explicit
+/// membership, `MemberRole::Member` is assumed.
+#[must_use]
+pub fn resolve_permissions(role: MemberRole) -> PermissionSet {
+    role.permission_set()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

@@ -6,6 +6,8 @@
 
 #![allow(missing_docs)]
 
+use serde::{Deserialize, Serialize};
+
 use crate::id::{
     ApplicationId, ProjectId, EnvironmentId, ServerId, RegistryId, GithubId, GitlabId, GiteaId,
     BitbucketId, ComposeId, DeploymentId, PreviewDeploymentId, SshKeyId, OrganizationId, DomainId,
@@ -24,7 +26,7 @@ use crate::types::{
 // ---------------------------------------------------------------------------
 
 /// A deployable application service.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Application {
     pub id: ApplicationId,
     pub name: String,
@@ -83,7 +85,7 @@ pub struct Application {
 // ---------------------------------------------------------------------------
 
 /// A Docker Compose-based service deployment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComposeProject {
     pub id: ComposeId,
     pub name: String,
@@ -106,7 +108,7 @@ pub struct ComposeProject {
 // ---------------------------------------------------------------------------
 
 /// A single deployment execution record.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Deployment {
     pub id: DeploymentId,
     pub title: Option<String>,
@@ -126,7 +128,7 @@ pub struct Deployment {
 // ---------------------------------------------------------------------------
 
 /// A remote server for deploying services.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Server {
     pub id: ServerId,
     pub name: String,
@@ -146,7 +148,7 @@ pub struct Server {
 // ---------------------------------------------------------------------------
 
 /// A project containing environments and services.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
@@ -157,7 +159,7 @@ pub struct Project {
 }
 
 /// An environment within a project (e.g., production, staging).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Environment {
     pub id: EnvironmentId,
     pub name: String,
@@ -171,7 +173,7 @@ pub struct Environment {
 // ---------------------------------------------------------------------------
 
 /// A domain routing configuration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Domain {
     pub id: DomainId,
     pub host: String,
@@ -195,7 +197,7 @@ pub struct Domain {
 // ---------------------------------------------------------------------------
 
 /// A TLS certificate.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Certificate {
     pub id: CertificateId,
     pub name: String,
@@ -210,7 +212,7 @@ pub struct Certificate {
 // ---------------------------------------------------------------------------
 
 /// A container image registry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Registry {
     pub id: RegistryId,
     pub name: String,
@@ -227,7 +229,7 @@ pub struct Registry {
 // ---------------------------------------------------------------------------
 
 /// A managed database service.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatabaseService {
     pub id: DatabaseId,
     pub name: String,
@@ -241,7 +243,7 @@ pub struct DatabaseService {
 }
 
 /// A managed Redis service.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RedisService {
     pub id: RedisId,
     pub name: String,
@@ -258,7 +260,7 @@ pub struct RedisService {
 // ---------------------------------------------------------------------------
 
 /// A notification channel configuration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Notification {
     pub id: NotificationId,
     pub name: String,
@@ -272,7 +274,7 @@ pub struct Notification {
 // ---------------------------------------------------------------------------
 
 /// A backup record.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Backup {
     pub id: BackupId,
     pub status: BackupStatus,
@@ -288,7 +290,7 @@ pub struct Backup {
 // ---------------------------------------------------------------------------
 
 /// A cron schedule for automated tasks.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Schedule {
     pub id: ScheduleId,
     pub name: String,
@@ -307,7 +309,7 @@ pub struct Schedule {
 // ---------------------------------------------------------------------------
 
 /// A Git hosting provider integration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitProvider {
     pub id: GitProviderId,
     pub name: String,
@@ -321,7 +323,7 @@ pub struct GitProvider {
 // ---------------------------------------------------------------------------
 
 /// A platform user.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     pub id: UserId,
     pub email: String,
@@ -334,7 +336,7 @@ pub struct User {
 }
 
 /// An organization (tenant).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Organization {
     pub id: OrganizationId,
     pub name: String,
@@ -347,7 +349,7 @@ pub struct Organization {
 // ---------------------------------------------------------------------------
 
 /// An SSH key pair for server access.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SshKey {
     pub id: SshKeyId,
     pub name: String,
@@ -362,7 +364,7 @@ pub struct SshKey {
 // ---------------------------------------------------------------------------
 
 /// An audit log entry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditLog {
     pub id: AuditLogId,
     pub user_id: Option<UserId>,
@@ -378,7 +380,7 @@ pub struct AuditLog {
 // ---------------------------------------------------------------------------
 
 /// A rollback snapshot for a deployment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Rollback {
     pub id: RollbackId,
     pub application_id: Option<ApplicationId>,
@@ -394,7 +396,7 @@ pub struct Rollback {
 // ---------------------------------------------------------------------------
 
 /// A preview deployment (pull-request based).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviewDeployment {
     pub id: PreviewDeploymentId,
     pub application_id: ApplicationId,

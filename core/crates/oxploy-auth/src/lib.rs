@@ -7,6 +7,7 @@ pub mod challenge;
 pub mod cookie;
 pub mod encryption;
 pub mod error;
+pub mod lockout;
 pub mod oauth;
 pub mod password;
 pub mod rbac;
@@ -26,6 +27,7 @@ pub use cookie::{
 pub use encryption::{decrypt, encrypt, generate_key, parse_key};
 pub use challenge::{AuthStep, ChallengeOutcome, ChallengeResponse, ChallengeState, verify_challenge};
 pub use error::AuthError;
+pub use lockout::AccountLockout;
 pub use password::{hash_password, verify_password};
 pub use rbac::{
     AuthContext, MemberRole, require_admin, require_all_permissions, require_any_permission,

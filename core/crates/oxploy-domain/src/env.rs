@@ -198,7 +198,7 @@ fn apply_replacements(
 /// - `$$` — escaped literal `$` (produces a single `$`)
 #[derive(Debug)]
 pub struct EnvResolver<'a> {
-    vars: &'a HashMap<String, String>,
+    vars: std::borrow::Cow<'a, HashMap<String, String>>,
     /// Optional three-level scopes for `${{...}}` resolution.
     scopes: Option<EnvScopes>,
     patterns: ResolverPatterns,
@@ -217,7 +217,7 @@ impl<'a> EnvResolver<'a> {
             .expect("legacy env regex is a valid constant");
 
         Self {
-            vars,
+            vars: std::borrow::Cow::Borrowed(vars),
             scopes: None,
             patterns: ResolverPatterns { scoped, legacy },
         }
@@ -238,7 +238,7 @@ impl<'a> EnvResolver<'a> {
         let vars = scopes.merged();
 
         Self {
-            vars: Box::leak(Box::new(vars)),
+            vars: std::borrow::Cow::Owned(vars),
             scopes: Some(scopes),
             patterns: ResolverPatterns { scoped, legacy },
         }

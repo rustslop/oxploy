@@ -16,6 +16,10 @@ pub enum OAuthProvider {
     Github,
     /// GitLab provider.
     Gitlab,
+    /// Bitbucket provider.
+    Bitbucket,
+    /// Gitea provider.
+    Gitea,
     /// Generic OIDC provider.
     Oidc,
 }
@@ -74,11 +78,13 @@ mod tests {
 
     #[test]
     fn oauth_provider_serde_roundtrip() {
-        let provider = OAuthProvider::Github;
-        let json = serde_json::to_string(&provider).unwrap();
-        assert_eq!(json, "\"github\"");
-        let back: OAuthProvider = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, OAuthProvider::Github);
+        for provider in [OAuthProvider::Github, OAuthProvider::Gitlab, OAuthProvider::Bitbucket, OAuthProvider::Gitea] {
+            let json = serde_json::to_string(&provider).unwrap();
+            let back: OAuthProvider = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, provider);
+        }
+        assert_eq!(serde_json::to_string(&OAuthProvider::Bitbucket).unwrap(), "\"bitbucket\"");
+        assert_eq!(serde_json::to_string(&OAuthProvider::Gitea).unwrap(), "\"gitea\"");
     }
 
     #[test]

@@ -91,3 +91,74 @@ pub enum DomainError {
     #[error("invalid compose YAML: {0}")]
     InvalidComposeYaml(String),
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn env_resolution_display() {
+        let err = DomainError::EnvResolution { name: "DATABASE_URL".to_string() };
+        assert!(err.to_string().contains("DATABASE_URL"));
+    }
+
+    #[test]
+    fn circular_env_display() {
+        let err = DomainError::CircularEnvReference { name: "VAR".to_string() };
+        assert!(err.to_string().contains("circular"));
+        assert!(err.to_string().contains("VAR"));
+    }
+
+    #[test]
+    fn invalid_ulid_display() {
+        let err = DomainError::InvalidUlid("not-a-ulid".to_string());
+        assert!(err.to_string().contains("not-a-ulid"));
+    }
+
+    #[test]
+    fn invalid_path_display() {
+        let err = DomainError::InvalidPath {
+            path: PathBuf::from("/etc/shadow"),
+            reason: "not allowed".to_string(),
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("/etc/shadow"));
+    }
+
+    #[test]
+    fn path_traversal_display() {
+        let err = DomainError::PathTraversal { path: PathBuf::from("/etc/passwd") };
+        assert!(err.to_string().contains("traversal"));
+        assert!(err.to_string().contains("/etc/passwd"));
+    }
+
+    #[test]
+    fn not_found_display() {
+        let err = DomainError::NotFound { resource_type: "application".to_string(), id: "abc".to_string() };
+        let msg = err.to_string();
+        assert!(msg.contains("application"));
+        assert!(msg.contains("abc"));
+    }
+
+    #[test]
+    fn permission_denied_display() {
+        let err = DomainError::PermissionDenied { action: "delete".to_string(), resource_type: "server".to_string() };
+        let msg = err.to_string();
+        assert!(msg.contains("delete"));
+        assert!(msg.contains("server"));
+    }
+
+    #[test]
+    fn invalid_cron_display() {
+        let err = DomainError::InvalidCronExpression("bad".to_string());
+        assert!(err.to_string().contains("bad"));
+    }
+
+    #[test]
+    fn invalid_compose_yaml_display() {
+        let err = DomainError::InvalidComposeYaml("missing services".to_string());
+        assert!(err.to_string().contains("missing services"));
+    }
+}

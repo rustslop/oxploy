@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use clap::Args;
+use std::collections::HashMap;
 use oxploy_api::state::{AppConfig, AppState};
 use sea_orm::Database;
 
@@ -115,20 +116,23 @@ async fn initialize_docker_infra(docker: &oxploy_infra::docker::DockerClient) {
             match docker.init_swarm().await {
                 Ok(node_id) => tracing::info!(node_id = %node_id, "Swarm initialized"),
                 Err(e) => {
-                    tracing::warn!(error = %e, "Failed to init Swarm (may already be active)");
+                    tracing::warn!(error = %e, "Failed to init Swarm — deploying without Swarm support");
                 }
             }
         }
-        Err(e) => tracing::warn!(error = %e, "Could not check Swarm status"),
+        Err(e) => tracing::warn!(error = %e, "Could not check Swarm status — continuing without Swarm"),
     }
 
-    // Create the oxploy overlay network if it doesn't exist
+    // Create the oxploy network (overlay for Swarm, bridge for standalone)
     let network_name = "oxploy-network";
-    match docker.create_network(network_name, "overlay").await {
-        Ok(_) => tracing::info!(network = network_name, "Network created"),
-        Err(e) => {
-            tracing::debug!(error = %e, "Network creation skipped (may already exist)");
-        }
+    let net_type = if docker.is_swarm_active().await.unwrap_or(false) {
+        "overlay"
+    } else {
+        "bridge"
+    };
+    match docker.create_network(network_name, net_type).await {
+        Ok(_) => tracing::info!(network = network_name, net_type, "Network created"),
+        Err(e) => tracing::debug!(error = %e, "Network creation skipped (may already exist)"),
     }
 
     // Create Traefik config directories
@@ -137,42 +141,26 @@ async fn initialize_docker_infra(docker: &oxploy_infra::docker::DockerClient) {
         tracing::debug!(error = %e, "Traefik dir creation skipped");
     }
 
-    // Start Traefik if not already running
-    let traefik_service = "oxploy-traefik";
-    if docker.inspect_service(traefik_service).await.is_ok() {
-        tracing::info!("Traefik service already running");
+    // Try to start Traefik as a container (not a Swarm service) since
+    // the docker CLI may not be available inside our own container.
+    let traefik_container = "oxploy-traefik";
+    if docker.inspect_container(traefik_container).await.is_ok() {
+        tracing::info!("Traefik container already running");
     } else {
-        tracing::info!("Starting Traefik via docker service create...");
-        let output = tokio::process::Command::new("docker")
-            .args([
-                "service", "create",
-                "--name", traefik_service,
-                "--network", "oxploy-network",
-                "-p", "80:80",
-                "-p", "443:443",
-                "-p", "8080:8080",
-                "--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock,readonly",
-                "--mount", "type=bind,source=/etc/oxploy/traefik,target=/etc/oxploy/traefik",
-                "traefik:v3",
-                "--providers.docker=true",
-                "--providers.docker.exposedbydefault=false",
-                "--providers.docker.network=oxploy-network",
-                "--providers.file.directory=/etc/oxploy/traefik/dynamic",
-                "--providers.file.watch=true",
-                "--entrypoints.web.address=:80",
-                "--entrypoints.websecure.address=:443",
-                "--api.insecure=true",
-            ])
-            .output()
-            .await;
+        tracing::info!("Starting Traefik container...");
+        let mut labels = HashMap::new();
+        labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
 
-        match output {
-            Ok(o) if o.status.success() => tracing::info!("Traefik service created"),
-            Ok(o) => {
-                let stderr = String::from_utf8_lossy(&o.stderr);
-                tracing::warn!(%stderr, "Traefik service creation output");
-            }
-            Err(e) => tracing::warn!(error = %e, "Failed to run docker service create"),
+        let env = HashMap::new();
+
+        match docker.create_and_start(
+            traefik_container,
+            "traefik:v3",
+            env,
+            labels,
+        ).await {
+            Ok(id) => tracing::info!(id = %id, "Traefik container started"),
+            Err(e) => tracing::warn!(error = %e, "Failed to start Traefik — routing will not work until Traefik is started manually"),
         }
     }
 }

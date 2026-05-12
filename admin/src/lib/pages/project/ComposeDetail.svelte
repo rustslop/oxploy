@@ -222,7 +222,7 @@
 				<CardContent>
 					<Textarea
 						bind:value="{editContent}"
-						rows="{16}"
+						rows={16}
 						class="font-mono text-sm"
 						placeholder='version: "3.8"\nservices:\n  web:\n    image: nginx'
 					/>

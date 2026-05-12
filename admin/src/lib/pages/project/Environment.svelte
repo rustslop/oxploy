@@ -385,7 +385,7 @@
 					id="app-desc"
 					placeholder="Optional description..."
 					bind:value={newAppDesc}
-					rows="{3}"
+					rows={3}
 				/>
 			</div>
 		</div>
@@ -429,7 +429,7 @@
 					id="compose-desc"
 					placeholder="Optional description..."
 					bind:value={newComposeDesc}
-					rows="{2}"
+					rows={2}
 				/>
 			</div>
 			<div class="flex flex-col gap-2">
@@ -438,7 +438,7 @@
 					id="compose-content"
 					placeholder='version: "3.8"\nservices:\n  web:\n    image: nginx'
 					bind:value={newComposeContent}
-					rows="{8}"
+					rows={8}
 					class="font-mono text-sm"
 				/>
 			</div>

@@ -17,6 +17,7 @@
 //! - [`swarm`] - Docker Swarm service specification types
 //! - [`constants`] - Global platform constants
 //! - [`git_branch`] - Git branch name validation
+//! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
 
 #![warn(missing_docs)]
 #![allow(clippy::doc_markdown)]
@@ -24,6 +25,7 @@
 pub mod build_type;
 pub mod compose;
 pub mod constants;
+pub mod entity;
 pub mod env;
 pub mod error;
 pub mod git_branch;
@@ -45,3 +47,9 @@ pub use id::*;
 pub use path::OxployPath;
 pub use permissions::{Action, Permission, PermissionSet, ResourceType};
 pub use types::*;
+pub use entity::{
+    Application, ComposeProject, Deployment, Server, Project, Environment,
+    Domain, Certificate, Registry, DatabaseService, RedisService, Notification,
+    Backup, Schedule, GitProvider, User, Organization, SshKey, AuditLog,
+    Rollback, PreviewDeployment,
+};

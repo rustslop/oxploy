@@ -51,14 +51,11 @@ pub async fn list_swarm_services(
             let desired_replicas = replicas;
 
             let update_status = svc.update_status.as_ref().map(|u| {
-                let state_str = match u.state {
-                    Some(s) => format!("{:?}", s).to_lowercase(),
-                    None => "unknown".to_string(),
-                };
+                let state_str = u.state
+                    .map_or_else(|| "unknown".to_string(), |s| format!("{s:?}").to_lowercase());
                 format!(
-                    "{} (started: {})",
-                    state_str,
-                    u.started_at.as_ref().map(|d| d.to_string()).unwrap_or_else(|| "unknown".to_string()),
+                    "{state_str} (started: {})",
+                    u.started_at.as_ref().map_or_else(|| "unknown".to_string(), |d| d.to_string()),
                 )
             });
 
@@ -94,15 +91,15 @@ pub async fn list_swarm_nodes(
 
             let status = node.status.as_ref()
                 .and_then(|s| s.state)
-                .map(|s| format!("{:?}", s).to_lowercase());
+                .map(|s| format!("{s:?}").to_lowercase());
 
             let role = node.spec.as_ref()
                 .and_then(|s| s.role)
-                .map(|r| format!("{:?}", r).to_lowercase());
+                .map(|r| format!("{r:?}").to_lowercase());
 
             let availability = node.spec.as_ref()
                 .and_then(|s| s.availability)
-                .map(|a| format!("{:?}", a).to_lowercase());
+                .map(|a| format!("{a:?}").to_lowercase());
 
             SwarmNodeSummary {
                 id: node.id.unwrap_or_default(),

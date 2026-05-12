@@ -8,11 +8,21 @@ use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 
 /// A running Postgres test container with connection details.
+#[allow(dead_code)]
 pub struct PostgresContainer {
     /// The testcontainers handle.
+    #[allow(dead_code)]
     container: ContainerAsync<Postgres>,
     /// Connection URL for SeaORM.
     connection_string: String,
+}
+
+impl std::fmt::Debug for PostgresContainer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostgresContainer")
+            .field("connection_string", &self.connection_string)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PostgresContainer {

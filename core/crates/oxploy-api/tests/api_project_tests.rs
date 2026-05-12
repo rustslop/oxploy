@@ -535,14 +535,14 @@ async fn test_application_stop_and_start() {
 
     let (_, body) = get(state.clone(), &format!("/applications/{app_id}")).await;
     let app: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(app["app_status"].as_str().unwrap().contains("idle"));
+    assert!(app["application_status"].as_str().unwrap().contains("idle"));
 
     let (status, _) = post(state.clone(), &format!("/applications/{app_id}/start"), "{}").await;
     assert_eq!(status, StatusCode::OK);
 
     let (_, body) = get(state, &format!("/applications/{app_id}")).await;
     let app: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(app["app_status"].as_str().unwrap().contains("running"));
+    assert!(app["application_status"].as_str().unwrap().contains("running"));
 }
 
 // ── Server Tests ───────────────────────────────────────────────────────

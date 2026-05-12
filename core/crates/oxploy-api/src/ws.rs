@@ -489,16 +489,13 @@ async fn stream_drawer_logs(mut socket: WebSocket, _state: AppState, path: Strin
     match full_path.canonicalize() {
         Ok(resolved) => {
             let data_dir = std::path::Path::new(DATA_DIR);
-            let data_resolved = match data_dir.canonicalize() {
-                Ok(d) => d,
-                Err(_) => {
-                    let _ = socket
-                        .send(Message::Text(
-                            "{\"error\": \"data directory not found\"}".into(),
-                        ))
-                        .await;
-                    return;
-                }
+            let Ok(data_resolved) = data_dir.canonicalize() else {
+                let _ = socket
+                    .send(Message::Text(
+                        "{\"error\": \"data directory not found\"}".into(),
+                    ))
+                    .await;
+                return;
             };
             if !resolved.starts_with(&data_resolved) {
                 let _ = socket

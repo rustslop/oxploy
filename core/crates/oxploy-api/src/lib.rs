@@ -2,6 +2,12 @@
 //! and admin SPA static file serving.
 
 #![warn(missing_docs)]
+#![allow(
+    clippy::similar_names,
+    clippy::items_after_statements,
+    clippy::single_match_else,
+    clippy::used_underscore_binding
+)]
 
 pub mod error;
 pub mod extractors;
@@ -13,29 +19,21 @@ pub mod ws;
 pub fn app(state: state::AppState) -> axum::Router {
     let api = routers::build_api_v1(&state);
     let ws = routers::build_ws_router(state.clone());
-
     let admin_dir = state.config.admin_dir.clone();
 
-    let cors = tower_http::cors::CorsLayer::permissive();
-
     axum::Router::new()
-        .merge(routers::health::router())
-        .nest("/api/v1", api)
+        .merge(api)
         .merge(ws)
         .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
-        .layer(tower_http::trace::TraceLayer::new_for_http())
-        .layer(tower_http::compression::CompressionLayer::new())
-        .layer(cors)
         .with_state(state)
 }
 
-/// Serve the admin SPA static files. Falls back to index.html for SPA routing.
+/// Serve the admin SPA static files.
 async fn serve_admin_spa(
     req: axum::extract::Request,
     admin_dir: std::path::PathBuf,
 ) -> axum::response::Response {
     use axum::body::Body;
-    use http::StatusCode;
     use tokio::fs;
 
     let path = req.uri().path().trim_start_matches('/');
@@ -57,8 +55,9 @@ async fn serve_admin_spa(
             _ => "application/octet-stream",
         };
 
-        match fs::read(&file_path).await {
-            Ok(bytes) => {
+        fs::read(&file_path).await.map_or_else(
+            |_| internal_error(),
+            |bytes| {
                 let mut response = axum::response::Response::new(Body::from(bytes));
                 response.headers_mut().insert(
                     http::header::CONTENT_TYPE,
@@ -71,32 +70,28 @@ async fn serve_admin_spa(
                     );
                 }
                 response
-            }
-            Err(_) => internal_error(),
-        }
+            },
+        )
     } else {
         let index_path = admin_dir.join("index.html");
-        match fs::read(&index_path).await {
-            Ok(bytes) => {
+        fs::read(&index_path).await.map_or_else(
+            |_| internal_error(),
+            |bytes| {
                 let mut response = axum::response::Response::new(Body::from(bytes));
                 response.headers_mut().insert(
                     http::header::CONTENT_TYPE,
                     http::HeaderValue::from_static("text/html; charset=utf-8"),
                 );
                 response
-            }
-            Err(_) => {
-                let mut resp = axum::response::Response::new(Body::from("Not Found"));
-                *resp.status_mut() = StatusCode::NOT_FOUND;
-                resp
-            }
-        }
+            },
+        )
     }
 }
 
 fn internal_error() -> axum::response::Response {
     use axum::body::Body;
     use http::StatusCode;
+
     let mut resp = axum::response::Response::new(Body::from("Internal Server Error"));
     *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
     resp

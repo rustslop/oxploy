@@ -139,41 +139,40 @@ async fn initialize_docker_infra(docker: &oxploy_infra::docker::DockerClient) {
 
     // Start Traefik if not already running
     let traefik_service = "oxploy-traefik";
-    match docker.inspect_service(traefik_service).await {
-        Ok(_) => tracing::info!("Traefik service already running"),
-        Err(_) => {
-            tracing::info!("Starting Traefik via docker service create...");
-            let output = tokio::process::Command::new("docker")
-                .args([
-                    "service", "create",
-                    "--name", traefik_service,
-                    "--network", "oxploy-network",
-                    "-p", "80:80",
-                    "-p", "443:443",
-                    "-p", "8080:8080",
-                    "--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock,readonly",
-                    "--mount", "type=bind,source=/etc/oxploy/traefik,target=/etc/oxploy/traefik",
-                    "traefik:v3",
-                    "--providers.docker=true",
-                    "--providers.docker.exposedbydefault=false",
-                    "--providers.docker.network=oxploy-network",
-                    "--providers.file.directory=/etc/oxploy/traefik/dynamic",
-                    "--providers.file.watch=true",
-                    "--entrypoints.web.address=:80",
-                    "--entrypoints.websecure.address=:443",
-                    "--api.insecure=true",
-                ])
-                .output()
-                .await;
+    if docker.inspect_service(traefik_service).await.is_ok() {
+        tracing::info!("Traefik service already running");
+    } else {
+        tracing::info!("Starting Traefik via docker service create...");
+        let output = tokio::process::Command::new("docker")
+            .args([
+                "service", "create",
+                "--name", traefik_service,
+                "--network", "oxploy-network",
+                "-p", "80:80",
+                "-p", "443:443",
+                "-p", "8080:8080",
+                "--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock,readonly",
+                "--mount", "type=bind,source=/etc/oxploy/traefik,target=/etc/oxploy/traefik",
+                "traefik:v3",
+                "--providers.docker=true",
+                "--providers.docker.exposedbydefault=false",
+                "--providers.docker.network=oxploy-network",
+                "--providers.file.directory=/etc/oxploy/traefik/dynamic",
+                "--providers.file.watch=true",
+                "--entrypoints.web.address=:80",
+                "--entrypoints.websecure.address=:443",
+                "--api.insecure=true",
+            ])
+            .output()
+            .await;
 
-            match output {
-                Ok(o) if o.status.success() => tracing::info!("Traefik service created"),
-                Ok(o) => {
-                    let stderr = String::from_utf8_lossy(&o.stderr);
-                    tracing::warn!(%stderr, "Traefik service creation output");
-                }
-                Err(e) => tracing::warn!(error = %e, "Failed to run docker service create"),
+        match output {
+            Ok(o) if o.status.success() => tracing::info!("Traefik service created"),
+            Ok(o) => {
+                let stderr = String::from_utf8_lossy(&o.stderr);
+                tracing::warn!(%stderr, "Traefik service creation output");
             }
+            Err(e) => tracing::warn!(error = %e, "Failed to run docker service create"),
         }
     }
 }

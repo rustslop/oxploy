@@ -29,17 +29,14 @@ pub async fn cluster_status(
 ) -> Result<Json<ClusterStatusResponse>, ApiError> {
     let info = state.docker.inspect_system().await?;
 
-    let swarm = match info.swarm {
-        Some(ref swarm) => swarm,
-        None => {
-            return Ok(Json(ClusterStatusResponse {
-                swarm_active: false,
-                node_id: None,
-                node_role: None,
-                managers: 0,
-                workers: 0,
-            }));
-        }
+    let Some(ref swarm) = info.swarm else {
+        return Ok(Json(ClusterStatusResponse {
+            swarm_active: false,
+            node_id: None,
+            node_role: None,
+            managers: 0,
+            workers: 0,
+        }));
     };
 
     use bollard::models::LocalNodeState;

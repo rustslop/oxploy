@@ -104,6 +104,7 @@ enum Organization {
 }
 
 #[derive(DeriveIden)]
+#[allow(dead_code)]
 enum Project {
     Table,
     ProjectId,

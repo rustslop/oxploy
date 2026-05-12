@@ -6,7 +6,7 @@ use sea_orm::entity::prelude::*;
 
 /// SSH key pair for server access.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "ssh-key")]
+#[sea_orm(table_name = "ssh_key")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false, column_name = "sshKeyId")]
     pub ssh_key_id: String,

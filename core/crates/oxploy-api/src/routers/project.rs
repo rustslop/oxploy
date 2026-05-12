@@ -4,6 +4,8 @@
 
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
+use garde::Validate;
+use crate::pagination::PaginatedResponse;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -36,27 +38,40 @@ impl From<oxploy_infra::db::entities::project::Model> for ProjectResponse {
 #[derive(Debug, Deserialize)]
 pub struct ListProjectsQuery {
     pub organization_id: Option<String>,
+    #[serde(default)]
+    pub page: Option<usize>,
+    #[serde(default)]
+    pub per_page: Option<usize>,
 }
 
-/// List projects, optionally filtered by organization.
+/// List projects, optionally filtered by organization, with pagination.
 pub async fn list_projects(
     _auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListProjectsQuery>,
-) -> Result<Json<Vec<ProjectResponse>>, ApiError> {
+) -> Result<Json<PaginatedResponse<ProjectResponse>>, ApiError> {
     let projects = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::core::find_projects_by_organization(&state.db, &org_id).await?
     } else {
         oxploy_infra::db::services::core::find_all_projects(&state.db).await?
     };
-    Ok(Json(projects.into_iter().map(ProjectResponse::from).collect()))
+    let total = projects.len();
+    let mapped: Vec<ProjectResponse> = projects.into_iter().map(ProjectResponse::from).collect();
+    let params = crate::pagination::PaginationParams {
+        page: query.page.unwrap_or(1).max(1),
+        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
+    };
+    Ok(Json(PaginatedResponse::from_slice(mapped, &params, total)))
 }
 
 /// Request body for creating a project.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateProjectRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: String,
+    #[garde(length(max = 500))]
     pub description: Option<String>,
+    #[garde(skip)]
     pub organization_id: Option<String>,
 }
 
@@ -66,6 +81,7 @@ pub async fn create_project(
     State(state): State<AppState>,
     Json(body): Json<CreateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
+    body.validate()?;
     let org_id = match body.organization_id {
         Some(id) => id,
         None => {
@@ -118,9 +134,11 @@ pub async fn get_project(
 }
 
 /// Request body for updating a project.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdateProjectRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
+    #[garde(length(max = 500))]
     pub description: Option<String>,
 }
 
@@ -131,6 +149,7 @@ pub async fn update_project(
     Path(id): Path<String>,
     Json(body): Json<UpdateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
+    body.validate()?;
     let project = oxploy_infra::db::services::core::update_project(
         &state.db,
         &id,

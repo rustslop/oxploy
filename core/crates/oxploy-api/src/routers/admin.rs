@@ -3,16 +3,20 @@
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
 use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
+use garde::Validate;
 use oxploy_auth::hash_password;
 use oxploy_infra::db::services::auth as auth_service;
 use crate::error::ApiError;
 use crate::state::AppState;
 
 /// Request body for initial admin setup.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct AdminSetupRequest {
+    #[garde(email, length(min = 1, max = 255))]
     pub email: String,
+    #[garde(length(min = 8, max = 128))]
     pub password: String,
+    #[garde(length(max = 100))]
     pub name: Option<String>,
 }
 
@@ -29,6 +33,7 @@ pub async fn admin_setup(
     State(state): State<AppState>,
     Json(body): Json<AdminSetupRequest>,
 ) -> Result<Json<AdminSetupResponse>, ApiError> {
+    body.validate()?;
     // Check if any admin already exists
     let existing_admins = auth_service::find_all_users(&state.db).await?;
     let has_admin = existing_admins.iter().any(|u| u.role == "admin");
@@ -36,13 +41,6 @@ pub async fn admin_setup(
     if has_admin {
         return Err(ApiError::Conflict(
             "An admin user already exists. Setup can only be performed once.".to_string(),
-        ));
-    }
-
-    // Validate password length
-    if body.password.len() < 8 {
-        return Err(ApiError::BadRequest(
-            "Password must be at least 8 characters".to_string(),
         ));
     }
 

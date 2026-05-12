@@ -4,6 +4,7 @@
 
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
+use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -69,11 +70,15 @@ pub async fn delete_ssh_key(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateSshKeyRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: String,
+    #[garde(length(max = 500))]
     pub description: Option<String>,
+    #[garde(length(min = 1))]
     pub public_key: String,
+    #[garde(skip)]
     pub organization_id: Option<String>,
 }
 
@@ -82,6 +87,7 @@ pub async fn create_ssh_key(
     State(state): State<AppState>,
     Json(body): Json<CreateSshKeyRequest>,
 ) -> Result<Json<SshKeyResponse>, ApiError> {
+    body.validate()?;
     let org_id = body.organization_id.unwrap_or_else(|| "default".to_string());
     let key = oxploy_infra::db::services::infra::create_ssh_key(
         &state.db,

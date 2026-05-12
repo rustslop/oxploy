@@ -4,6 +4,7 @@
 use axum::{extract::{Path, State}, Json};
 use sea_orm::{EntityTrait, Set};
 use serde::{Deserialize, Serialize};
+use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -44,22 +45,37 @@ pub async fn list_notifications(
 }
 
 /// Request body for creating a notification.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateNotificationRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: String,
+    #[garde(length(min = 1))]
     pub notification_type: String,
+    #[garde(skip)]
     pub webhook_url: Option<String>,
+    #[garde(skip)]
     pub server_url: Option<String>,
+    #[garde(skip)]
     pub app_token: Option<String>,
+    #[garde(skip)]
     pub access_token: Option<String>,
+    #[garde(skip)]
     pub chat_id: Option<String>,
+    #[garde(skip)]
     pub from_address: Option<String>,
+    #[garde(skip)]
     pub to_addresses: Option<Vec<String>>,
+    #[garde(skip)]
     pub smtp_host: Option<String>,
+    #[garde(skip)]
     pub smtp_port: Option<i32>,
+    #[garde(skip)]
     pub smtp_user: Option<String>,
+    #[garde(skip)]
     pub smtp_password: Option<String>,
+    #[garde(skip)]
     pub service_type: Option<String>,
+    #[garde(skip)]
     pub service_id: Option<String>,
 }
 
@@ -69,6 +85,7 @@ pub async fn create_notification(
     State(state): State<AppState>,
     Json(body): Json<CreateNotificationRequest>,
 ) -> Result<Json<NotificationResponse>, ApiError> {
+    body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
 
     let notification_type = match body.notification_type.as_str() {

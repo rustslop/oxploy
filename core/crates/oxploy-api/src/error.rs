@@ -116,6 +116,19 @@ impl IntoResponse for ApiError {
     }
 }
 
+impl From<garde::Report> for ApiError {
+    fn from(report: garde::Report) -> Self {
+        let mut fields = HashMap::new();
+        for (path, error) in report.iter() {
+            fields
+                .entry(path.to_string())
+                .or_insert_with(Vec::new)
+                .push(error.to_string());
+        }
+        ApiError::Validation { fields }
+    }
+}
+
 impl From<sea_orm::DbErr> for ApiError {
     fn from(err: sea_orm::DbErr) -> Self {
         tracing::error!(error = %err, "database error");

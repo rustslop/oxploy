@@ -4,6 +4,7 @@
 use axum::{extract::{Path, Query, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
+use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -69,15 +70,23 @@ pub async fn list_composes(
 }
 
 /// Request body for creating a compose service.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateComposeRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: String,
+    #[garde(length(max = 500))]
     pub description: Option<String>,
+    #[garde(length(min = 1))]
     pub project_id: String,
+    #[garde(skip)]
     pub server_id: Option<String>,
+    #[garde(skip)]
     pub compose_source_type: Option<String>,
+    #[garde(skip)]
     pub repo_url: Option<String>,
+    #[garde(skip)]
     pub branch: Option<String>,
+    #[garde(skip)]
     pub compose_content: Option<String>,
 }
 
@@ -87,6 +96,7 @@ pub async fn create_compose(
     State(state): State<AppState>,
     Json(body): Json<CreateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
+    body.validate()?;
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
@@ -128,11 +138,15 @@ pub async fn get_compose(
 }
 
 /// Request body for updating a compose service.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct UpdateComposeRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
+    #[garde(length(max = 500))]
     pub description: Option<String>,
+    #[garde(skip)]
     pub server_id: Option<String>,
+    #[garde(skip)]
     pub compose_content: Option<String>,
 }
 

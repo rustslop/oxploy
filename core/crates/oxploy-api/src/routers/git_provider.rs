@@ -3,6 +3,7 @@
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
 use axum::{extract::{Path, State}, Json};
 use serde::{Deserialize, Serialize};
+use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -43,11 +44,15 @@ pub async fn list_git_providers(
 }
 
 /// Request body for creating a git provider.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateGitProviderRequest {
+    #[garde(length(min = 1, max = 100))]
     pub name: String,
+    #[garde(length(min = 1))]
     pub provider_type: String,
+    #[garde(length(min = 1))]
     pub organization_id: String,
+    #[garde(length(min = 1))]
     pub user_id: String,
 }
 
@@ -57,6 +62,7 @@ pub async fn create_git_provider(
     State(state): State<AppState>,
     Json(body): Json<CreateGitProviderRequest>,
 ) -> Result<Json<GitProviderResponse>, ApiError> {
+    body.validate()?;
     use oxploy_infra::db::entities::enums::GitProviderType;
 
     let provider_type = match body.provider_type.as_str() {

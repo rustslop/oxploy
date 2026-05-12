@@ -35,6 +35,7 @@ pub mod permissions;
 pub mod swarm;
 pub mod traefik;
 pub mod types;
+pub mod validate;
 
 // Re-export the most commonly used types at crate root
 pub use build_type::BuildType;
@@ -52,4 +53,8 @@ pub use entity::{
     Domain, Certificate, Registry, DatabaseService, RedisService, Notification,
     Backup, Schedule, GitProvider, User, Organization, SshKey, AuditLog,
     Rollback, PreviewDeployment,
+};
+pub use validate::{
+    validate_hostname, validate_app_name, validate_port, validate_cron,
+    validate_email, validate_docker_image,
 };

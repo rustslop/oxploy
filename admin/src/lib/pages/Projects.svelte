@@ -22,7 +22,7 @@
 		DropdownMenuItem,
 		DropdownMenuTrigger,
 	} from "$lib/components/ui/dropdown-menu";
-	import { projectsApi, type Project } from "$lib/api/client";
+	import { projectsApi, environmentsApi, type Project } from "$lib/api/client";
 
 	let search = $state("");
 	let createOpen = $state(false);
@@ -119,6 +119,20 @@
 	function openDelete(project: Project) {
 		deletingProject = project;
 		deleteOpen = true;
+	}
+
+	async function navigateToProject(project: Project) {
+		try {
+			const envs = await environmentsApi.list(project.id);
+			const env = envs.find((e) => e.name === "production" || e.name === "Production") || envs[0];
+			if (env) {
+				push(`/dashboard/project/${project.id}/environment/${env.id}`);
+			} else {
+				push(`/dashboard/project/${project.id}/environment/none`);
+			}
+		} catch {
+			push(`/dashboard/project/${project.id}/environment/none`);
+		}
 	}
 </script>
 
@@ -219,8 +233,8 @@
 							class="rounded-xl border bg-transparent hover:bg-border/50 transition-colors p-5 flex flex-col gap-4 cursor-pointer min-h-[160px]"
 							role="button"
 							tabindex="0"
-							onclick={() => push(`/dashboard/project/${project.id}`)}
-							onkeydown={(e) => e.key === "Enter" && push(`/dashboard/project/${project.id}`)}
+							onclick={() => navigateToProject(project)}
+							onkeydown={(e) => e.key === "Enter" && navigateToProject(project)}
 						>
 							<div class="flex items-start justify-between">
 								<div class="flex items-center gap-3">

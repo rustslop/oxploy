@@ -508,6 +508,18 @@ pub async fn find_all_composes(
     compose::Entity::find().all(db).await
 }
 
+/// List compose services filtered by environment.
+#[instrument(skip(db), fields(environment_id = %environment_id))]
+pub async fn find_composes_by_environment(
+    db: &DatabaseConnection,
+    environment_id: &str,
+) -> Result<Vec<compose::Model>, DbErr> {
+    compose::Entity::find()
+        .filter(compose::Column::EnvironmentId.eq(environment_id.to_owned()))
+        .all(db)
+        .await
+}
+
 /// Update a compose service by primary key.
 #[instrument(skip(db, active))]
 pub async fn update_compose(
@@ -541,6 +553,8 @@ pub async fn create_deployment(
     db: &DatabaseConnection,
     title: String,
     log_path: String,
+    app_id: Option<String>,
+    compose_id: Option<String>,
 ) -> Result<deployment::Model, DbErr> {
     let model = deployment::ActiveModel {
         deployment_id: Set(generate_id()),
@@ -549,8 +563,8 @@ pub async fn create_deployment(
         status: Set(Some(DeploymentStatus::Running)),
         log_path: Set(log_path),
         pid: Set(None),
-        application_id: Set(None),
-        compose_id: Set(None),
+        application_id: Set(app_id),
+        compose_id: Set(compose_id),
         server_id: Set(None),
         is_preview_deployment: Set(None),
         preview_deployment_id: Set(None),
@@ -1309,7 +1323,7 @@ mod test_support {
     async fn test_create_and_find_deployment() {
         let db = create_test_db_core().await;
 
-        let deployment = create_deployment(&db, "Deploy v1".into(), "/var/log/deploy.log".into())
+        let deployment = create_deployment(&db, "Deploy v1".into(), "/var/log/deploy.log".into(), None, None)
             .await
             .expect("failed to create deployment");
 

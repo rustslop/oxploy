@@ -123,6 +123,8 @@ pub async fn restore_rollback(
         &state.db,
         title.clone(),
         log_path,
+        None,
+        None,
     )
     .await?;
 

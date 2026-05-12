@@ -2,7 +2,7 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements, clippy::double_ended_iterator_last)]
 
-use axum::{extract::{Path, State}, Json};
+use axum::{extract::{Path, Query, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
@@ -14,12 +14,13 @@ use crate::state::AppState;
 pub struct ApplicationResponse {
     pub id: String,
     pub name: String,
+    pub app_name: String,
     pub description: Option<String>,
-    pub project_id: String,
+    pub environment_id: String,
     pub server_id: Option<String>,
     pub build_type: String,
     pub source_type: String,
-    pub app_status: String,
+    pub application_status: String,
     pub repo_url: Option<String>,
     pub branch: Option<String>,
     pub created_at: String,
@@ -28,7 +29,6 @@ pub struct ApplicationResponse {
 
 impl From<oxploy_infra::db::entities::application::Model> for ApplicationResponse {
     fn from(m: oxploy_infra::db::entities::application::Model) -> Self {
-        // Build a repo_url from owner/repository.
         let repo_url = match (&m.owner, &m.repository) {
             (Some(owner), Some(repo)) => Some(format!("https://github.com/{owner}/{repo}")),
             _ => None,
@@ -36,12 +36,13 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
         Self {
             id: m.application_id,
             name: m.name,
+            app_name: m.app_name,
             description: m.description,
-            project_id: m.environment_id,
+            environment_id: m.environment_id,
             server_id: m.server_id,
             build_type: format!("{:?}", m.build_type).to_lowercase(),
             source_type: format!("{:?}", m.source_type).to_lowercase(),
-            app_status: format!("{:?}", m.application_status).to_lowercase(),
+            application_status: format!("{:?}", m.application_status).to_lowercase(),
             repo_url,
             branch: m.branch,
             created_at: m.created_at.clone(),
@@ -50,12 +51,23 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
     }
 }
 
-/// List all applications.
+/// Query params for listing applications.
+#[derive(Debug, Deserialize)]
+pub struct ListApplicationsQuery {
+    pub environment_id: Option<String>,
+}
+
+/// List applications, optionally filtered by environment.
 pub async fn list_applications(
     _auth: AuthUser,
     State(state): State<AppState>,
+    Query(query): Query<ListApplicationsQuery>,
 ) -> Result<Json<Vec<ApplicationResponse>>, ApiError> {
-    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let apps = if let Some(env_id) = query.environment_id {
+        oxploy_infra::db::services::core::find_applications_by_environment(&state.db, &env_id).await?
+    } else {
+        oxploy_infra::db::services::core::find_all_applications(&state.db).await?
+    };
     Ok(Json(apps.into_iter().map(ApplicationResponse::from).collect()))
 }
 
@@ -206,6 +218,8 @@ pub async fn deploy(
         &state.db,
         format!("deploy-{id}"),
         format!("/var/lib/oxploy/deployments/{id}/log"),
+        Some(id.clone()),
+        None,
     )
     .await?;
 
@@ -265,6 +279,8 @@ pub async fn redeploy(
         &state.db,
         format!("redeploy-{id}"),
         format!("/var/lib/oxploy/deployments/{id}/log"),
+        Some(id.clone()),
+        None,
     )
     .await?;
 

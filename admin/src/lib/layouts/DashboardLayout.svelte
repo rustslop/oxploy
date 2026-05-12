@@ -58,6 +58,15 @@
 	];
 
 	function findActiveLabel(path: string): string {
+		// Handle deep project routes
+		if (path.includes("/project/") && path.includes("/environment/")) {
+			const parts = path.split("/");
+			if (path.includes("/application/") || path.includes("/compose/")) {
+				return "Service Detail";
+			}
+			return "Environment";
+		}
+
 		for (const item of allNavItems) {
 			if (path === item.url) return item.title;
 		}
@@ -167,11 +176,35 @@
 					<Separator orientation="vertical" class="mr-2 h-4" />
 					<Breadcrumb>
 						<BreadcrumbList>
-							<BreadcrumbItem class="block">
-								<BreadcrumbLink href="/dashboard" onclick={(e) => { e.preventDefault(); push("/dashboard"); }}>
-									{findActiveLabel(router.location)}
-								</BreadcrumbLink>
-							</BreadcrumbItem>
+							{#if router.location.includes("/project/")}
+								<BreadcrumbItem>
+									<BreadcrumbLink href="/dashboard/projects" onclick={(e) => { e.preventDefault(); push("/dashboard/projects"); }}>
+										Projects
+									</BreadcrumbLink>
+								</BreadcrumbItem>
+								{#if router.location.includes("/environment/")}
+									<BreadcrumbItem>
+										<BreadcrumbLink onclick={(e) => {
+											e.preventDefault();
+											const base = router.location.split("/application/")[0] || router.location.split("/compose/")[0] || router.location;
+											push(base);
+										}}>
+											Environment
+										</BreadcrumbLink>
+									</BreadcrumbItem>
+									{#if router.location.includes("/application/") || router.location.includes("/compose/")}
+										<BreadcrumbItem>
+											<span class="text-muted-foreground">Service</span>
+										</BreadcrumbItem>
+									{/if}
+								{/if}
+							{:else}
+								<BreadcrumbItem class="block">
+									<BreadcrumbLink href="/dashboard" onclick={(e) => { e.preventDefault(); push("/dashboard"); }}>
+										{findActiveLabel(router.location)}
+									</BreadcrumbLink>
+								</BreadcrumbItem>
+							{/if}
 						</BreadcrumbList>
 					</Breadcrumb>
 				</div>

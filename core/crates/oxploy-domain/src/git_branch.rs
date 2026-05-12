@@ -9,11 +9,9 @@ use std::sync::LazyLock;
 ///
 /// Rejects shell metacharacters that would enable command injection.
 /// Allows: alphanumeric, dots, underscores, hyphens, forward slashes.
+#[allow(clippy::expect_used)]
 static VALID_BRANCH_RE: LazyLock<Regex> =
-    LazyLock::new(|| match Regex::new(r"^[a-zA-Z0-9._\-/]+$") {
-        Ok(re) => re,
-        Err(_) => unreachable!("regex literal is known-valid at compile time"),
-    });
+    LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9._\-/]+$").expect("regex literal is known-valid"));
 
 /// Validate a git branch name.
 ///

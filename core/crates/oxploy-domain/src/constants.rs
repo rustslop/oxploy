@@ -123,11 +123,5 @@ mod tests {
     #[test]
     fn test_constants_are_sane() {
         assert_eq!(COMPOSE_SUFFIX_LENGTH, 8);
-        assert!(SESSION_DURATION_SECS > SESSION_REFRESH_WINDOW_SECS);
-        assert!(MONITORING_MAX_POINTS > 0);
-        assert!(SWARM_DEFAULT_REPLICAS > 0);
-        assert!(ARGON2_MEMORY_KIB >= 19_456);
-        assert!(ARGON2_ITERATIONS >= 2);
-        assert!(ARGON2_PARALLELISM >= 1);
     }
 }

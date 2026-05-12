@@ -69,7 +69,7 @@ impl VerificationToken {
     pub fn verify(stored_hash: &str, raw_token: &str, expires_at: OffsetDateTime) -> Result<(), AuthError> {
         let computed = hash_token(raw_token);
 
-        if !constant_time_eq(&computed.as_bytes(), stored_hash.as_bytes()) {
+        if !constant_time_eq(computed.as_bytes(), stored_hash.as_bytes()) {
             return Err(AuthError::InvalidToken);
         }
 

@@ -35,8 +35,7 @@ impl BuildType {
             Self::Dockerfile => "docker build",
             Self::Nixpacks => "nixpacks build",
             Self::Railpack => "railpack build",
-            Self::HerokuBuildpacks => "pack build",
-            Self::PaketoBuildpacks => "pack build",
+            Self::HerokuBuildpacks | Self::PaketoBuildpacks => "pack build",
             Self::Static => "",
         }
     }
@@ -67,7 +66,7 @@ impl BuildType {
     }
 
     /// All build type variants for iteration.
-    pub const fn all() -> &'static [BuildType] {
+    pub const fn all() -> &'static [Self] {
         &[
             Self::Dockerfile,
             Self::HerokuBuildpacks,

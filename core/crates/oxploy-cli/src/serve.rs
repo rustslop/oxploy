@@ -20,6 +20,9 @@ pub struct ServeArgs {
     /// Data directory.
     #[arg(long, default_value = "/var/lib/oxploy")]
     pub data_dir: String,
+    /// Admin SPA directory.
+    #[arg(long, default_value = "/usr/local/share/oxploy/admin")]
+    pub admin_dir: String,
 }
 
 /// Start the HTTP server with graceful shutdown.
@@ -28,7 +31,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         bind_addr: args.bind.clone(),
         secret: args.secret.clone(),
         data_dir: args.data_dir.clone(),
-        admin_dir: std::path::PathBuf::from("/usr/local/share/oxploy/admin"),
+        admin_dir: std::path::PathBuf::from(&args.admin_dir),
     };
 
     tracing::info!(

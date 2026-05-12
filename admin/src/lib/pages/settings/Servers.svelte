@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { createMutation as useMutation, useQueryClient } from "@tanstack/svelte-query";
 	import { useQuery } from "$lib/api/use-query.svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -22,41 +22,44 @@
 	let formIp = $state("");
 	let formPort = $state("22");
 	let formUsername = $state("root");
-	const queryClient = useQueryClient();
 
 	const servers = useQuery(() => serversApi.list());
 
-	const createMut = useMutation(() => ({
-		mutationFn: (body: { name: string; ipAddress: string; port: number; username: string; appName: string; organizationId: string }) =>
+	const createMut = useMutation(
+		(body: { name: string; ip_address: string; port: number; username: string; app_name: string; organization_id: string }) =>
 			serversApi.create(body),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["servers"] });
-			createOpen = false;
-			formName = "";
-			formIp = "";
-			formPort = "22";
-			formUsername = "root";
+		{
+			onSuccess: () => {
+				servers.refetch();
+				createOpen = false;
+				formName = "";
+				formIp = "";
+				formPort = "22";
+				formUsername = "root";
+			},
 		},
-	}));
+	);
 
-	const deleteMut = useMutation(() => ({
-		mutationFn: (id: string) => serversApi.delete(id),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["servers"] });
-			deleteOpen = false;
-			deletingServer = null;
+	const deleteMut = useMutation(
+		(id: string) => serversApi.delete(id),
+		{
+			onSuccess: () => {
+				servers.refetch();
+				deleteOpen = false;
+				deletingServer = null;
+			},
 		},
-	}));
+	);
 
 	function handleCreate() {
 		if (!formName.trim() || !formIp.trim()) return;
 		createMut.mutate({
 			name: formName.trim(),
-			ipAddress: formIp.trim(),
+			ip_address: formIp.trim(),
 			port: parseInt(formPort) || 22,
 			username: formUsername.trim() || "root",
-			appName: formName.trim().toLowerCase().replace(/\s+/g, "-"),
-			organizationId: "default",
+			app_name: formName.trim().toLowerCase().replace(/\s+/g, "-"),
+			organization_id: "default",
 		});
 	}
 
@@ -134,12 +137,12 @@
 				<div class="flex flex-col divide-y rounded-xl border">
 					{#each servers.data as srv (srv.id)}
 						<div class="flex items-center gap-4 px-5 py-4 hover:bg-muted/40 transition-colors">
-							<span class="size-2 rounded-full shrink-0 {statusColor[srv.serverStatus] ?? statusColor.inactive}"></span>
+							<span class="size-2 rounded-full shrink-0 {statusColor[srv.server_status] ?? statusColor.inactive}"></span>
 							<div class="flex flex-col min-w-0 flex-1">
 								<span class="text-sm font-medium">{srv.name}</span>
-								<span class="text-xs text-muted-foreground">{srv.username}@{srv.ipAddress}:{srv.port}</span>
+								<span class="text-xs text-muted-foreground">{srv.username}@{srv.ip_address}:{srv.port}</span>
 							</div>
-							<span class="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground">{srv.serverType}</span>
+							<span class="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground">{srv.server_type}</span>
 							<DropdownMenu>
 								<DropdownMenuTrigger asChild>
 									<Button variant="ghost" size="icon" class="size-8">

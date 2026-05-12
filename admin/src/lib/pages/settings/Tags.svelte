@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
-	import { createMutation, useQueryClient } from "@tanstack/svelte-query";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Tag, Plus, Search, Trash2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -10,22 +10,23 @@
 	let search = $state("");
 	let showCreate = $state(false);
 	let newName = $state("");
-	const queryClient = useQueryClient();
 	const tags = useQuery(() => tagsApi.list());
 
-	const createMut = createMutation(() => ({
-		mutationFn: () => tagsApi.create({ name: newName }),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["tags"] });
-			newName = "";
-			showCreate = false;
+	const createMut = useMutation(
+		() => tagsApi.create({ name: newName }),
+		{
+			onSuccess: () => {
+				tags.refetch();
+				newName = "";
+				showCreate = false;
+			},
 		},
-	}));
+	);
 
-	const deleteMut = createMutation(() => ({
-		mutationFn: (id: string) => tagsApi.delete(id),
-		onSuccess: () => queryClient.invalidateQueries({ queryKey: ["tags"] }),
-	}));
+	const deleteMut = useMutation(
+		(id: string) => tagsApi.delete(id),
+		{ onSuccess: () => tags.refetch() },
+	);
 
 	let filtered = $derived(
 		(tags.data ?? []).filter((t: { name: string }) =>

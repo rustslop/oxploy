@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { createMutation, useQueryClient } from "@tanstack/svelte-query";
 	import { useQuery } from "$lib/api/use-query.svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -16,7 +16,6 @@
 	let confirmPassword = $state("");
 	let showDisable2FA = $state(false);
 	let disable2FAPassword = $state("");
-	const queryClient = useQueryClient();
 
 	const user = useQuery(() => usersApi.me());
 
@@ -28,32 +27,34 @@
 		}
 	});
 
-	const updateMut = createMutation(() => ({
-		mutationFn: (body: { first_name?: string; last_name?: string; email?: string }) =>
+	const updateMut = useMutation(
+		(body: { first_name?: string; last_name?: string; email?: string }) =>
 			usersApi.updateProfile(body),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["user", "me"] });
-		},
-	}));
+		{ onSuccess: () => user.refetch() },
+	);
 
-	const passwordMut = createMutation(() => ({
-		mutationFn: (body: { current_password: string; new_password: string }) =>
+	const passwordMut = useMutation(
+		(body: { current_password: string; new_password: string }) =>
 			usersApi.changePassword(body),
-		onSuccess: () => {
-			currentPassword = "";
-			newPassword = "";
-			confirmPassword = "";
+		{
+			onSuccess: () => {
+				currentPassword = "";
+				newPassword = "";
+				confirmPassword = "";
+			},
 		},
-	}));
+	);
 
-	const disable2FAMut = createMutation(() => ({
-		mutationFn: (body: { password: string }) => authApi.disable2FA(body),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["user", "me"] });
-			showDisable2FA = false;
-			disable2FAPassword = "";
+	const disable2FAMut = useMutation(
+		(body: { password: string }) => authApi.disable2FA(body),
+		{
+			onSuccess: () => {
+				user.refetch();
+				showDisable2FA = false;
+				disable2FAPassword = "";
+			},
 		},
-	}));
+	);
 
 	function handleSave() {
 		updateMut.mutate({
@@ -138,7 +139,7 @@
 							</div>
 						</div>
 						{#if passwordMut.isError}
-							<p class="text-xs text-red-500">{passwordMut.error?.message ?? "Failed to change password"}</p>
+							<p class="text-xs text-red-500">{passwordMut.error ?? "Failed to change password"}</p>
 						{/if}
 						{#if passwordMut.isSuccess}
 							<span class="text-xs text-emerald-600">Password updated</span>
@@ -162,7 +163,7 @@
 									<p class="text-sm">Enter your password to disable 2FA:</p>
 									<Input type="password" bind:value={disable2FAPassword} placeholder="Password" />
 									{#if disable2FAMut.isError}
-										<p class="text-xs text-red-500">{disable2FAMut.error?.message ?? "Failed to disable 2FA"}</p>
+										<p class="text-xs text-red-500">{disable2FAMut.error ?? "Failed to disable 2FA"}</p>
 									{/if}
 									<div class="flex items-center gap-2">
 										<Button variant="destructive" onclick={handleDisable2FA} disabled={!disable2FAPassword || disable2FAMut.isPending}>

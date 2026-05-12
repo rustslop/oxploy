@@ -1,5 +1,13 @@
 const API_BASE = "/api/v1";
 
+interface PaginatedData<T> {
+	data: T[];
+	page: number;
+	per_page: number;
+	total: number;
+	total_pages: number;
+}
+
 export async function apiFetch<T>(
 	path: string,
 	options?: RequestInit,
@@ -14,6 +22,12 @@ export async function apiFetch<T>(
 		throw new Error(body.detail || res.statusText);
 	}
 	return res.json();
+}
+
+async function apiFetchList<T>(path: string): Promise<T[]> {
+	const res = await apiFetch<PaginatedData<T> | T[]>(path);
+	if (Array.isArray(res)) return res;
+	return res.data;
 }
 
 export async function apiFetchRaw(
@@ -175,12 +189,12 @@ export interface Project {
 export const projectsApi = {
 	list: (organizationId?: string) => {
 		const params = organizationId ? `?organization_id=${organizationId}` : "";
-		return apiFetch<Project[]>(`/projects${params}`);
+		return apiFetchList<Project>(`/projects${params}`);
 	},
 
 	get: (id: string) => apiFetch<Project>(`/projects/${id}`),
 
-	create: (body: { name: string; description?: string; organization_id: string }) =>
+	create: (body: { name: string; description?: string }) =>
 		apiFetch<Project>("/projects", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -236,7 +250,7 @@ export interface Application {
 }
 
 export const applicationsApi = {
-	list: () => apiFetch<Application[]>("/applications"),
+	list: () => apiFetchList<Application>("/applications"),
 
 	listByEnv: (envId: string) =>
 		apiFetch<Application[]>(`/applications?environment_id=${envId}`),
@@ -348,7 +362,7 @@ export interface Deployment {
 }
 
 export const deploymentsApi = {
-	list: () => apiFetch<Deployment[]>("/deployments"),
+	list: () => apiFetchList<Deployment>("/deployments"),
 
 	listByApp: (appId: string) =>
 		apiFetch<Deployment[]>(`/deployments?application_id=${appId}`),

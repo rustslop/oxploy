@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { push } from "svelte-spa-router";
-	import { createMutation, useQueryClient } from "@tanstack/svelte-query";
 	import { useQuery } from "$lib/api/use-query.svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import {
 		Plus,
 		Search,
@@ -55,8 +55,6 @@
 	const projectId = $derived(params.projectId);
 	const envId = $derived(params.envId);
 
-	const queryClient = useQueryClient();
-
 	let search = $state("");
 	let showCreateApp = $state(false);
 	let showCreateCompose = $state(false);
@@ -76,51 +74,57 @@
 	const appsQuery = useQuery(() => applicationsApi.listByEnv(envId));
 	const composeQuery = useQuery(() => composeApi.listByEnv(envId));
 
-	const deleteMut = createMutation({
-		mutationFn: async (t: { id: string; type: "application" | "compose" }) => {
+	const deleteMut = useMutation(
+		async (t: { id: string; type: "application" | "compose" }) => {
 			if (t.type === "application") return applicationsApi.delete(t.id);
 			return composeApi.delete(t.id);
 		},
-		onSuccess: () => {
-			appsQuery.refetch();
-			composeQuery.refetch();
-			showDeleteDialog = false;
-			deleteTarget = null;
+		{
+			onSuccess: () => {
+				appsQuery.refetch();
+				composeQuery.refetch();
+				showDeleteDialog = false;
+				deleteTarget = null;
+			},
 		},
-	});
+	);
 
-	const createAppMut = createMutation({
-		mutationFn: () =>
+	const createAppMut = useMutation(
+		() =>
 			applicationsApi.create({
 				name: newAppName,
 				project_id: projectId,
 				description: newAppDesc || undefined,
 			}),
-		onSuccess: () => {
-			appsQuery.refetch();
-			showCreateApp = false;
-			newAppName = "";
-			newAppDesc = "";
-			newAppNameError = "";
+		{
+			onSuccess: () => {
+				appsQuery.refetch();
+				showCreateApp = false;
+				newAppName = "";
+				newAppDesc = "";
+				newAppNameError = "";
+			},
 		},
-	});
+	);
 
-	const createComposeMut = createMutation({
-		mutationFn: () =>
+	const createComposeMut = useMutation(
+		() =>
 			composeApi.create({
 				name: newComposeName,
 				project_id: envId,
 				description: newComposeDesc || undefined,
 				compose_content: newComposeContent || undefined,
 			}),
-		onSuccess: () => {
-			composeQuery.refetch();
-			showCreateCompose = false;
-			newComposeName = "";
-			newComposeDesc = "";
-			newComposeContent = "";
+		{
+			onSuccess: () => {
+				composeQuery.refetch();
+				showCreateCompose = false;
+				newComposeName = "";
+				newComposeDesc = "";
+				newComposeContent = "";
+			},
 		},
-	});
+	);
 
 	type Service = {
 		id: string;
@@ -397,11 +401,11 @@
 						newAppNameError = "Name is required";
 						return;
 					}
-					$createAppMut.mutate();
+					createAppMut.mutate();
 				}}
-				disabled={$createAppMut.isPending}
+				disabled={createAppMut.isPending}
 			>
-				{$createAppMut.isPending ? "Creating..." : "Create Application"}
+				{createAppMut.isPending ? "Creating..." : "Create Application"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>
@@ -448,11 +452,11 @@
 			<Button
 				onclick={() => {
 					if (!newComposeName.trim()) return;
-					$createComposeMut.mutate();
+					createComposeMut.mutate();
 				}}
-				disabled={$createComposeMut.isPending}
+				disabled={createComposeMut.isPending}
 			>
-				{$createComposeMut.isPending ? "Creating..." : "Create Compose"}
+				{createComposeMut.isPending ? "Creating..." : "Create Compose"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>
@@ -473,11 +477,11 @@
 			<Button
 				variant="destructive"
 				onclick={() => {
-					if (deleteTarget) $deleteMut.mutate(deleteTarget);
+					if (deleteTarget) deleteMut.mutate(deleteTarget);
 				}}
-				disabled={$deleteMut.isPending}
+				disabled={deleteMut.isPending}
 			>
-				{$deleteMut.isPending ? "Deleting..." : "Delete"}
+				{deleteMut.isPending ? "Deleting..." : "Delete"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>

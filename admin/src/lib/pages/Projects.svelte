@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { push } from "svelte-spa-router";
-	import { createMutation as useMutation, useQueryClient } from "@tanstack/svelte-query";
 	import { useQuery } from "$lib/api/use-query.svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Plus, Search, MoreVertical, Pencil, Trash2, BookOpen } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -32,39 +32,42 @@
 	let newDescription = $state("");
 	let editingProject: Project | null = $state(null);
 	let deletingProject: Project | null = $state(null);
-	const queryClient = useQueryClient();
-
 	const projects = useQuery(() => projectsApi.list());
 
-	const createMut = useMutation(() => ({
-		mutationFn: (body: { name: string; description?: string }) =>
-			projectsApi.create(body),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["projects"] });
-			createOpen = false;
-			newName = "";
-			newDescription = "";
+	const createMut = useMutation(
+		(body: { name: string; description?: string }) => projectsApi.create(body),
+		{
+			onSuccess: () => {
+				projects.refetch();
+				createOpen = false;
+				newName = "";
+				newDescription = "";
+			},
 		},
-	}));
+	);
 
-	const updateMut = useMutation(() => ({
-		mutationFn: ({ id, body }: { id: string; body: { name?: string; description?: string } }) =>
+	const updateMut = useMutation(
+		({ id, body }: { id: string; body: { name?: string; description?: string } }) =>
 			projectsApi.update(id, body),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["projects"] });
-			editOpen = false;
-			editingProject = null;
+		{
+			onSuccess: () => {
+				projects.refetch();
+				editOpen = false;
+				editingProject = null;
+			},
 		},
-	}));
+	);
 
-	const deleteMut = useMutation(() => ({
-		mutationFn: (id: string) => projectsApi.delete(id),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["projects"] });
-			deleteOpen = false;
-			deletingProject = null;
+	const deleteMut = useMutation(
+		(id: string) => projectsApi.delete(id),
+		{
+			onSuccess: () => {
+				projects.refetch();
+				deleteOpen = false;
+				deletingProject = null;
+			},
 		},
-	}));
+	);
 
 	let filtered = $derived(
 		(projects.data ?? []).filter((p: Project) =>

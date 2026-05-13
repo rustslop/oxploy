@@ -1,8 +1,6 @@
 # Audit X1 — Dokploy Feature Inventory vs Oxploy Implementation Status
 
-> **Date:** 2026-05-13
-> **Purpose:** Complete feature-by-feature comparison of Dokploy (vendored upstream) vs Oxploy (Rust reimplementation). Identifies what's done, what's partial, and what's missing.
-> **Method:** Four parallel exploration agents scanned Dokploy's full codebase (routers, services, pages, components, schema, scripts, websocket, utils) and Oxploy's Rust workspace (all 12 crates) + admin SPA.
+> Line-by-line code review of all routers, admin SPA pages, backend infra crates, and Dokploy comparison files. Identifies what's done, what's partial, what's missing, and what's broken.
 
 ---
 
@@ -32,6 +30,7 @@
 | Templates | 1 | **Done** (6 modules + 30 tests) | Helpers, compose, dockerfile, nginx, traefik, processors |
 | Admin Pages | ~30 | **Done** (33 pages, 37 routes, ~140 API endpoints) | Auth done, settings done, detail pages done, real API integration |
 | Tests | 48 vitest | **Partial** (15 Rust integration files + 8 E2E + 4 unit) | Providers, auth, notifications good; compose/env/docker missing |
+| **Deep Audit** | — | **7 critical issues found** | Fake pagination, zero RBAC, in-memory sessions, no encryption, ~78 missing endpoints, 3 unconnected WS, mock AccessLogs |
 
 ---
 
@@ -587,42 +586,82 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ---
 
-## Priority Actions (What to Build Next)
+## Priority Actions (What to Build/Fix Next)
 
-### Critical (Blocking core workflows)
-1. **Missing API routers** — bitbucket.rs, gitea.rs, gitlab.rs router files (providers crate has the logic)
-2. **Remaining builders** — Railpack, Heroku Buildpacks, Paketo Buildpacks (return UnsupportedBuildType)
-3. **Job scheduler** — Cron-based scheduling (scheduler.rs is a stub with TODO)
-4. **Remote server deployment** — Deploy pipeline only targets local Docker; SSH-tunneled remote deployment not wired
-5. **Docker registry auth in builds** — registry_id is in job but not connected to Docker pull/push auth
+> **Revised after deep line-by-line audit (2026-05-13).** Severity reflects actual code state, not surface-level labels.
 
-### High (Feature parity gaps)
-6. **Server setup automation** — Remote server provisioning scripts (Docker install, Traefik startup)
-7. **Preview deployments** — PR webhook → build → deploy → cleanup lifecycle
-8. **Monitoring alert thresholds** — CPU/memory → notification dispatch
-9. **OAuth HTTP flows** — Types exist in `oauth.rs` but no token exchange implementation
-10. **Let's Encrypt / ACME automation** — Certificate types exist but no ACME client
-11. **Watch paths** — Deploy triggering on file pattern match
+### P0 — Must Fix Before Any Feature Work (Security & Correctness)
 
-### Medium (Dokploy has, Oxploy doesn't)
-12. **Patch system** — File override/repo browsing for apps and compose
-13. **Access log parsing** — Replace mock AccessLogs page with real Traefik log ingestion
-14. **GPU support** — NVIDIA passthrough, CUDA detection, runtime config
-15. **Environment/project duplication** — Clone environments and projects
-16. **Service move** — Move services between environments
-17. **Server security audit** — UFW, SSH, fail2ban health checks
-18. **Backup restore** — Restore from S3 backup (backup execution exists, restore not wired)
+1. **Implement DB-backed sessions** — InMemorySessionStore loses all sessions on restart. Replace with SeaORM-backed store. `oxploy-auth/src/session.rs`
+2. **Enforce RBAC on all handlers** — Every router extracts `_auth: AuthUser` (underscore = unused). Add permission checks to every handler using `oxploy-auth::rbac`.
+3. **Add secrets encryption at rest** — DB passwords, API keys, SSH private keys, registry tokens all stored plaintext. Implement AES-256-GCM encryption using `OXPLOY_DATA_KEY`.
+4. **Fix pagination to use SQL OFFSET/LIMIT** — All 15+ list endpoints load ALL records into memory. Use SeaORM cursor pagination.
+5. **Enable SSH host key verification** — `check_server_key` always returns `true`. Implement known_hosts checking.
+6. **Fix password reset to NOT return URL** — Token should be sent via email only, not in HTTP response body.
+7. **Add rate limiting to auth endpoints** — No `tower_governor` middleware applied despite CLAUDE.md spec.
 
-### Low (Polish / Enterprise / Cloud)
-19. **Stripe billing** — Cloud tier (cfg-gated)
-20. **SSO (OIDC/SAML)** — Enterprise feature
-21. **Audit logging** — Enterprise feature (entity exists, no middleware)
-22. **Whitelabeling** — Enterprise feature
-23. **Custom roles** — Enterprise feature (beyond built-in Owner/Admin/Member)
-24. **Template browser UI** — One-click app marketplace
-25. **AI compose generation** — Provider integration for suggestions
-26. **Distributed tracing** — OTLP/Jaeger/Zipkin integration
-27. **CLI commands** — reset-password, reset-2fa, wait-for-db, openapi, doctor
+### P1 — Critical Bugs (Wrong behavior)
+
+8. **Fix `updated_at` returning `created_at`** — In application.rs, compose.rs, postgres.rs, and others.
+9. **Fix Deployments.svelte camelCase bug** — `startedAt`/`finishedAt` → `started_at`/`finished_at`.
+10. **Fix Environment.svelte wrong project_id** — `composeApi.create({ project_id: envId })` passes environment ID as project ID.
+11. **Fix docker.rs creating new connection per request** — Use shared `AppState.docker` instead.
+12. **Fix notification update ignoring fields** — Only updates name, ignores all other config.
+13. **Fix Traefik path inconsistency** — deploy.rs vs writer.rs use different base paths.
+14. **Fix Monitoring.svelte fake network chart** — Uses `memory` and `disk * 0.3` instead of `network_in_mb`/`network_out_mb`.
+15. **Fix ApplicationDetail.svelte env vars not loaded** — `envVars = {}` never fetches existing values.
+16. **Fix DashboardLayout.svelte hardcoded user** — Should call `usersApi.me()`.
+
+### P2 — Missing Backend Endpoints (~78 total)
+
+17. **Application router** (~18 missing): save-github, save-build-type, save-docker-context, save-domains, save-ports, save-mounts, save-env, save-secrets, save-security, save-health, save-resources, refresh-token, etc.
+18. **Compose router** (~11 missing): save-provider, save-compose-file, reload, save-env, refresh-token, etc.
+19. **Server router** (~5 missing): setup/provision, install-docker, start-traefik, server-resources
+20. **Docker router** (~8 missing): swarm deploy, image search/tag, prune, container stats/inspect/update
+21. **Backup router** (~4 missing): execute-backup, restore-backup, schedule-backup
+22. **Provider routers** (~15 missing): bitbucket.rs, gitea.rs, gitlab.rs (5 endpoints each)
+23. **Database routers** (~30 missing): dump, restore, change-version, connection-url for each of 6 DB types
+24. **Settings router** (~8 missing): save-server, save-smtp, save-telegram, save-discord, save-general
+
+### P3 — Admin SPA Feature Gaps
+
+25. **Replace AccessLogs mock with real API** — Entirely hardcoded data, no backend endpoint.
+26. **Connect 3 unused WebSocket endpoints** — docker-container-logs, docker-stats, drawer-logs.
+27. **Wire SourceProviderForm** — Repository picker, branch picker, provider selector, upload functionality (all API methods exist but unused).
+28. **Add build type selector** — ApplicationDetail shows badge only, no UI to change.
+29. **Add Docker resource config** — CPU limits, memory limits, health checks, restart policies.
+30. **Make WebServer settings editable** — Currently read-only with disabled inputs.
+31. **Add cluster join/leave UI** — API methods exist but no buttons in UI.
+32. **Add Zod validation to all forms** — Only Login uses Zod; 10+ forms use manual `if` guards.
+33. **Add 2FA to sidebar navigation** — Route exists but no nav item.
+
+### P4 — Feature Parity (Dokploy has, Oxploy doesn't)
+
+34. **Remaining builders** — Railpack, Heroku Buildpacks, Paketo Buildpacks (return UnsupportedBuildType)
+35. **Job scheduler** — Cron-based scheduling (scheduler.rs is a stub)
+36. **Remote server deployment** — SSH-tunneled Docker client for remote servers
+37. **Server setup automation** — SSH-based Docker/Traefik provisioning scripts
+38. **Docker registry auth in builds** — registry_id not connected to Docker pull/push auth
+39. **Preview deployments** — PR webhook → build → deploy → cleanup lifecycle
+40. **Monitoring alert thresholds** — CPU/memory → notification dispatch
+41. **Let's Encrypt / ACME automation** — Certificate types exist but no ACME client
+42. **Access log parsing** — Replace mock with real Traefik log ingestion
+43. **Environment/project duplication** — Clone environments and projects
+44. **Backup restore** — Restore from S3 backup
+45. **Traefik middleware per-app** — Per-app middleware/redirect/security config generation
+
+### P5 — Polish / Enterprise / Cloud
+
+46. **Stripe billing** — Cloud tier (cfg-gated)
+47. **SSO (OIDC/SAML)** — Enterprise feature
+48. **Audit logging** — Enterprise feature (entity exists, no middleware)
+49. **Whitelabeling** — Enterprise feature
+50. **Custom roles** — Beyond built-in Owner/Admin/Member
+51. **Template browser UI** — One-click app marketplace
+52. **GPU support** — NVIDIA passthrough, CUDA detection
+53. **Watch paths** — Deploy triggering on file pattern match
+54. **Distributed tracing** — OTLP/Jaeger/Zipkin integration
+55. **CLI commands** — reset-password, reset-2fa, wait-for-db, openapi, doctor
 
 ---
 
@@ -645,20 +684,296 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ---
 
+## 21. Deep Audit: Critical Code Issues (Line-by-Line Review)
+
+### 21.1 Fake Pagination (Systemic)
+
+**Severity: HIGH** — All list endpoints load ALL records into memory, then slice.
+
+Every router with pagination does:
+```rust
+let all = Entity::find().all(&db).await?;
+let total = all.len() as i64;
+let items = all.into_iter().skip(offset).take(limit).collect();
+```
+
+Affected routers: `application.rs`, `compose.rs`, `deployment.rs`, `server.rs`, `docker.rs`, `backup.rs`, `notification.rs`, `domain.rs`, `environment.rs`, `project.rs`, and all database adapters (10 routers × 11 endpoints each).
+
+**Fix:** Use `Entity::find().offset(offset).limit(limit).count().all()` with SeaORM's cursor pagination.
+
+### 21.2 Zero RBAC Enforcement
+
+**Severity: HIGH** — Any authenticated user can perform any action.
+
+All router handlers extract `_auth: AuthUser` (underscore = unused) but never check permissions:
+```rust
+pub async fn delete(Path(id): Path<String>, _auth: AuthUser, State(db): ...) {
+    // No permission check — any logged-in user can delete any resource
+}
+```
+
+`oxploy-auth::rbac` defines Owner/Admin/Member roles with permission checks, but they are NEVER called from any router.
+
+**Fix:** Add `auth.require_permission(Resource::Application, Action::Delete)?` to every handler.
+
+### 21.3 In-Memory Sessions Only
+
+**Severity: HIGH** — Sessions lost on server restart.
+
+`oxploy-auth::session::InMemorySessionStore` uses `Mutex<HashMap>`. No database-backed implementation exists anywhere in the codebase. All user sessions are invalidated on every server restart or redeploy.
+
+**Fix:** Implement `DbSessionStore` using SeaORM against the `session` entity.
+
+### 21.4 `updated_at` Returns `created_at` (4+ routers)
+
+**Severity: MEDIUM** — Bug in list handlers.
+
+```rust
+// application.rs:51, compose.rs, postgres.rs, and others
+let app = m.into_json_response();
+// m.created_at is used for updated_at field
+```
+
+The response serialization maps `created_at` to both `created_at` and `updated_at` fields.
+
+### 21.5 Docker Client: New Connection Per Request
+
+**Severity: MEDIUM** — `docker.rs` creates a new `DockerClient` per HTTP request instead of using the shared `AppState.docker` pool.
+
+```rust
+pub async fn list_containers(State(_state): State<AppState>) {
+    let client = DockerClient::connect("/var/run/docker.sock")?; // NEW connection every time
+}
+```
+
+**Fix:** Use `State(state): State<AppState>` and `state.docker.clone()`.
+
+### 21.6 Notification Update Ignores Fields
+
+**Severity: MEDIUM** — `notification.rs` `update_notification` handler only updates the name field, ignoring all other notification config (webhook URL, channel, etc.).
+
+### 21.7 Traefik Path Inconsistency
+
+**Severity: MEDIUM** — `deploy.rs` writes to `/etc/oxploy/traefik/` while `writer.rs` defaults to `/etc/dokploy/traefik/`. Traefik reads from one path, causing config mismatch.
+
+### 21.8 Gitea Hardcoded URL
+
+**Severity: LOW** — `deploy.rs:505` has `gitea.example.com` hardcoded for Gitea clone URLs instead of reading from the provider config.
+
+### 21.9 Compose Deploy Shells Out to CLI
+
+**Severity: LOW** — Compose deploy uses `tokio::process::Command("docker")` with `let _ =` discarding errors, instead of using the bollard Docker API client.
+
+---
+
+## 22. Deep Audit: Security Findings
+
+| # | Issue | Severity | Location | Detail |
+|---|-------|----------|----------|--------|
+| 1 | Password reset returns URL | **HIGH** | `auth.rs` reset handler | Password reset endpoint returns the full reset URL in the response body. An attacker intercepting the response can use the token. |
+| 2 | DB credentials in plaintext | **HIGH** | `postgres.rs`, `mysql.rs`, etc. | Database passwords are stored unencrypted in the `env` JSON column. CLAUDE.md specifies AES-256-GCM encryption at rest via `aes-gcm` crate, but it's not implemented. |
+| 3 | SSH host key verification disabled | **HIGH** | `ssh::client` | `check_server_key` callback always returns `true`, making all SSH connections vulnerable to MITM attacks. |
+| 4 | No secrets encryption at rest | **HIGH** | All entities with secrets | `OXPLOY_DATA_KEY` is defined in CLAUDE.md but no code uses `aes-gcm` for encrypting sensitive fields (DB passwords, API keys, SSH private keys, registry tokens). |
+| 5 | No rate limiting on auth endpoints | **MEDIUM** | `auth.rs` | CLAUDE.md specifies `tower_governor` per (IP, username) on auth endpoints. No rate limiting middleware is applied. |
+| 6 | Cookie not SameSite=Strict | **LOW** | Session config | Cookie is `SameSite=Lax` per spec, but for an admin panel `Strict` would be more appropriate. |
+
+---
+
+## 23. Deep Audit: Admin SPA Bugs & Gaps
+
+### 23.1 Mock Data Pages (Line-by-line review of all 33 admin SPA pages + API client)
+
+| Page | Issue | Severity |
+|------|-------|----------|
+| `AccessLogs.svelte` | **Entirely mock** — hardcoded `mockLogs` array, no API call, service filters hardcoded | HIGH |
+| `Monitoring.svelte` | Network chart uses `memory` and `disk * 0.3` instead of `network_in_mb`/`network_out_mb` from API | MEDIUM |
+
+### 23.2 API Client Methods Defined But Never Called
+
+| Method | Location | Impact |
+|--------|----------|--------|
+| `organizationsApi.*` (5 methods) | `client.ts:179-198` | Entire org management namespace unused |
+| `gitSourceApi.getRepositories()` | `client.ts:801` | SourceProviderForm uses text input instead of dropdown |
+| `gitSourceApi.getBranches()` | `client.ts:810` | Branch is a text input instead of populated dropdown |
+| `gitSourceApi.saveGithub/saveGitlab()` | `client.ts:820-830` | Provider save uses generic `applicationsApi.update()` |
+| `gitSourceApi.uploadZip()` | `client.ts:840` | Upload tab only does `console.log("File selected")` |
+| `serverSettingsApi.update()` | `client.ts` | WebServer page is entirely read-only with disabled inputs |
+| `clusterApi.join()/leave()` | `client.ts` | Cluster page has no join/leave UI |
+
+### 23.3 WebSocket Endpoints Not Connected
+
+| Backend Endpoint | Admin Status | Used In |
+|-----------------|-------------|---------|
+| `/ws/terminal` | Connected | Terminal.svelte |
+| `/ws/listen-deployment/{id}` | Connected | DeploymentLogs.svelte |
+| `/ws/docker-container-terminal/{id}` | Connected | Docker.svelte |
+| `/ws/docker-container-logs/{id}` | **NOT connected** | Docker.svelte uses HTTP fetch instead |
+| `/ws/listen-docker-stats-monitoring/{id}` | **NOT connected** | Monitoring.svelte uses 15s polling |
+| `/ws/drawer-logs` | **NOT connected** | No component references it |
+
+### 23.4 Property Name Bugs
+
+| Page | Bug | Fix |
+|------|-----|-----|
+| `Deployments.svelte:208,213` | Uses `deployment.startedAt`/`finishedAt` (camelCase) | Should be `started_at`/`finished_at` (snake_case) |
+| `Deployments.svelte:186` | References `deployment.isPreviewDeployment` | Not in `Deployment` interface |
+| `Environment.svelte:361` | `composeApi.create({ project_id: envId })` | `envId` is environment ID, not project ID |
+
+### 23.5 Hardcoded Values
+
+| Page | Issue |
+|------|-------|
+| `DashboardLayout.svelte:131-132` | User info hardcoded to "admin" / "admin@oxploy.com" |
+| `SourceProviderForm.svelte` | Provider account is text input, not populated from gitProvidersApi |
+| `Destinations.svelte:17` | Create form missing `access_key` and `secret_key` fields |
+
+### 23.6 Missing Form Validation (No Zod)
+
+Only `Login.svelte` uses Zod. All other forms (Projects, Servers, SSH Keys, Git Providers, Notifications, Destinations, Environment, ApplicationDetail, Profile, DatabaseDetail) use inline `if` guards that only disable the submit button with no error messages.
+
+### 23.7 Environment Variables Not Loaded
+
+`ApplicationDetail.svelte:104` initializes `envVars = {}` and never fetches existing values from the API. Users see "No environment variables configured" even when the app has env vars set server-side.
+
+---
+
+## 24. Deep Audit: Missing Backend Endpoints (~78)
+
+### Priority Routers (most used features)
+
+| Router | Dokploy Endpoints | Oxploy Endpoints | Missing |
+|--------|-------------------|------------------|---------|
+| `application.ts` | ~30 | 12 | save-github, save-gitlab, save-gitea, save-bitbucket, save-docker, save-build-type, save-docker-context, save-domains, reload, save-ports, save-mounts, save-env, save-secrets, save-security, save-redirects, save-health, save-resources, refresh-token, clean-logs, change-status, save-preview-settings |
+| `compose.ts` | ~20 | 10 | save-github, save-gitlab, save-gitea, save-bitbucket, save-docker, save-compose-file, reload, save-env, refresh-token, clean-logs, change-status |
+| `server.ts` | ~12 | 7 | setup (provision), update-server, install-docker, start-traefik, server-resources |
+| `docker.ts` | ~15 | 7 | swarm deploy stack, image search, image tag, prune-all, container stats, container inspect, container update |
+| `backup.ts` | ~8 | 4 | execute-backup, restore-backup, schedule-backup |
+| `deployment.ts` | ~5 | 2 | cancel, retry, logs-stream |
+| `notification.ts` | ~8 | 6 | test-all, toggle-enabled |
+| `settings.ts` | ~10 | 2 | save-server, save-smtp, save-telegram, save-discord, save-general |
+| **Total** | **~108** | **~50** | **~58** |
+
+### Provider Routers (entirely missing)
+
+| Router | Endpoints |
+|--------|-----------|
+| `bitbucket.ts` | ~5 (save-repo, webhook, branches, repos, refresh) |
+| `gitea.ts` | ~5 (same pattern) |
+| `gitlab.ts` | ~5 (same pattern) |
+| **Total** | **~15** |
+
+### Database Routers (each has ~5 missing)
+
+Each of the 6 database routers is missing: dump-database, restore-database, change-version, change-status (beyond basic), connection-url, external-credentials.
+**Total: ~30 missing** across all DB routers.
+
+---
+
+## 25. Deep Audit: Dokploy UI Features Missing in Oxploy
+
+> **Source:** Comparing Dokploy page components vs Oxploy Svelte pages feature-by-feature.
+
+### Application Detail Page
+
+| Dokploy Feature | Oxploy Status |
+|----------------|---------------|
+| Build type selector (dropdown) | Missing — shows badge only |
+| Docker resource limits (CPU/RAM) | Missing |
+| Health check configuration | Missing |
+| Restart policy config | Missing |
+| Container capabilities | Missing |
+| Privileged mode toggle | Missing |
+| File upload to container | Missing |
+| Repository picker (from provider API) | Missing — text input |
+| Branch picker (from provider API) | Missing — text input |
+| Deploy logs with WebSocket streaming | Missing |
+| Build logs with streaming | Missing |
+| Environment variable import (.env file) | Missing |
+| Volume management UI | Partial |
+
+### Compose Detail Page
+
+| Dokploy Feature | Oxploy Status |
+|----------------|---------------|
+| Compose file syntax validation | Missing |
+| Compose name randomization toggle | Missing |
+| Service dependency graph | Missing |
+| Environment variable resolver UI | Missing |
+| YAML editor with schema validation | Partial — plain textarea |
+
+### Docker Page
+
+| Dokploy Feature | Oxploy Status |
+|----------------|---------------|
+| Container logs (WebSocket streaming) | Missing — uses HTTP fetch |
+| Container resource usage | Missing |
+| Image pull with progress | Missing |
+| Volume browser | Missing |
+| Network inspect | Missing |
+| Prune dialog | Missing |
+
+### Settings Pages
+
+| Dokploy Feature | Oxploy Status |
+|----------------|---------------|
+| Server setup automation (SSH) | Missing |
+| Server resource monitoring | Missing |
+| Cluster join/leave actions | Missing |
+| Web Server config save | Missing — read-only |
+| Notification test-all | Missing |
+| Certificate auto-renewal | Missing |
+
+---
+
+## 26. Deep Audit: Backend Infra Gaps
+
+| # | Issue | Severity | Detail |
+|---|-------|----------|--------|
+| 1 | No remote Docker (SSH tunnel) | HIGH | DockerClient only supports Unix socket and TCP. No SSH-tunneled remote Docker for server deployments. |
+| 2 | SSH host key verification disabled | HIGH | `check_server_key` always returns `true`. All SSH connections vulnerable to MITM. |
+| 3 | 3/6 builders return `UnsupportedBuildType` | MEDIUM | Railpack, Heroku, Paketo are stubs. |
+| 4 | No secrets encryption at rest | HIGH | `aes-gcm` crate listed in CLAUDE.md but never used. All secrets stored plaintext in DB. |
+| 5 | Scheduler is empty stub | MEDIUM | 50-line file with no cron logic. |
+| 6 | Backup execution not wired | MEDIUM | Backup job structure exists but dump→S3 pipeline untested. |
+| 7 | Traefik middleware generation incomplete | MEDIUM | Per-app middleware/redirect/security config not generated. |
+| 8 | No server provisioning | MEDIUM | No SSH-based Docker/Traefik installation scripts. |
+| 9 | OAuth token exchange not implemented | LOW | `oauth.rs` has types only, no HTTP client for provider token exchange. |
+| 10 | No ACME/Let's Encrypt client | LOW | Certificate types exist but no automated certificate provisioning. |
+
+---
+
 ## Overall Assessment
 
-**Oxploy is ~70-80% feature-complete vs Dokploy** for the core platform. The major systems are all built:
+**Oxploy is ~60-65% feature-complete vs Dokploy** for the core platform (revised down from initial 70-80% estimate after line-by-line deep audit).
 
-- API layer: 47 routers with real handler logic
+### What works well
+- API layer: 46 routers with real handler logic (~160 endpoints)
 - Data layer: 67 entities, 11 migrations, 205 CRUD functions
-- Infrastructure: Docker, SSH, Git, S3 clients all working
-- Deploy pipeline: Full build → deploy → Traefik config flow
-- Auth: Complete RBAC + 2FA + sessions + API keys
-- Admin SPA: 29 pages with real functionality and 60 E2E tests
+- Infrastructure clients: Docker (694 lines), SSH (341 lines), Git (395 lines), S3 (~500 lines)
+- Deploy pipeline: Full build → deploy → Traefik config flow (1,126 lines)
+- WebSocket: All 6 endpoints have real backend implementations
+- Auth modules: 16 modules with argon2id, RBAC definitions, 2FA, banning
+- Admin SPA: 33 pages with real API integration and 60 E2E tests
+- Notifications: All 7 channels make real HTTP/SMTP calls
 
-The remaining ~20-30% is primarily:
-- **3 stub builders** (Railpack, Heroku, Paketo) — medium effort
-- **Job scheduler** (cron execution) — medium effort
-- **Remote server deployment** (SSH-tunneled Docker) — high effort
-- **Enterprise features** (SSO, audit, whitelabeling, custom roles) — gated behind `cfg(feature = "cloud")`
-- **Minor features** (watch paths, GPU, patches, access logs, project duplication) — low effort each
+### Critical gaps discovered by deep audit
+- **Fake pagination** — All list endpoints load ALL records, then slice in-memory (scalability blocker)
+- **Zero RBAC enforcement** — Auth extracted but never checked (security blocker)
+- **In-memory sessions** — Lost on every restart (reliability blocker)
+- **No secrets encryption** — DB passwords, API keys, SSH keys stored in plaintext (security blocker)
+- **~78 missing backend endpoints** across priority routers
+- **3 WebSocket endpoints not connected** from admin SPA
+- **AccessLogs page entirely mock** data
+- **Multiple property name bugs** (camelCase vs snake_case)
+- **Environment vars never loaded** in ApplicationDetail
+
+### Estimated effort to reach parity
+- **Critical fixes** (pagination, RBAC, sessions, encryption): 2-3 weeks
+- **Missing backend endpoints** (~78): 3-4 weeks
+- **Admin SPA bug fixes & gaps**: 1-2 weeks
+- **Remaining builders** (3 stubs): 1 week
+- **Job scheduler** (cron): 1 week
+- **Remote server deployment** (SSH Docker): 2 weeks
+- **Enterprise features** (SSO, audit, etc.): gated behind `cfg(feature = "cloud")`
+
+**Total estimated: 10-14 weeks to full Dokploy feature parity.**

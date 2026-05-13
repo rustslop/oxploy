@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;
 
 mod serve;
+mod setup;
 
 /// Oxploy - Self-hosted PaaS
 #[derive(Parser)]
@@ -37,6 +38,18 @@ enum Commands {
         /// Database URL.
         #[arg(long, env = "DATABASE_URL", default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy")]
         database_url: String,
+    },
+    /// Provision Docker Swarm infrastructure and reverse proxy.
+    Setup {
+        /// Reverse proxy to use: "traefik" (default) or "caddy".
+        #[arg(long, default_value = "traefik", env = "OXPLOY_PROXY")]
+        proxy: String,
+        /// Data directory for Oxploy state.
+        #[arg(long, default_value = "/etc/oxploy")]
+        data_dir: String,
+        /// Database URL (if set, Postgres service is NOT deployed).
+        #[arg(long, env = "DATABASE_URL")]
+        database_url: Option<String>,
     },
     /// Show current configuration.
     Config,
@@ -96,6 +109,9 @@ async fn main() -> anyhow::Result<()> {
 
             tracing::info!(user_id = %user.id, email, "Admin user created");
             Ok(())
+        }
+        Commands::Setup { proxy, data_dir, database_url } => {
+            setup::run(&proxy, &data_dir, database_url.as_deref()).await
         }
         Commands::Config => {
             let config = AppConfig::default();

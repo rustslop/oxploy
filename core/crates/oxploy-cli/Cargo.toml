@@ -17,6 +17,8 @@ oxploy-api = { path = "../oxploy-api" }
 oxploy-jobs = { path = "../oxploy-jobs" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
 oxploy-traefik = { path = "../oxploy-traefik" }
+oxploy-caddy = { path = "../oxploy-caddy" }
+oxploy-proxy = { path = "../oxploy-proxy" }
 clap = { workspace = true }
 figment = { workspace = true }
 tokio = { workspace = true }
@@ -28,6 +30,10 @@ sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }
 ulid = { workspace = true }
 axum = { workspace = true }
+bollard = { workspace = true }
+chrono = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
 

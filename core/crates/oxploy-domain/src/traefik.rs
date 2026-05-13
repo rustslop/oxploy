@@ -244,6 +244,14 @@ pub struct TraefikTlsConfig {
     pub cert_resolver: Option<String>,
 }
 
+impl TraefikTlsConfig {
+    /// Create a TLS config with the given certificate resolver.
+    #[must_use]
+    pub fn letsencrypt() -> Self {
+        Self { enabled: true, cert_resolver: Some("letsencrypt".to_owned()) }
+    }
+}
+
 const fn default_true() -> bool {
     true
 }

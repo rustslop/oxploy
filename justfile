@@ -17,6 +17,14 @@ dev-core:
 dev-admin:
     bun -C admin run dev
 
+# Dev with docker-compose (Postgres + Oxploy container)
+dev-docker:
+    docker compose -f docker-compose.dev.yml up --build
+
+# Provision infrastructure (Docker Swarm + Traefik/Caddy + Postgres)
+setup proxy="traefik":
+    cd core && cargo run -p oxploy-cli -- setup --proxy {{proxy}}
+
 # Build all
 build:
     bun -C website run build

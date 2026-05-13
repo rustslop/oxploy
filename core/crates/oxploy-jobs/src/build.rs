@@ -112,6 +112,13 @@ async fn build_dockerfile(
                     let line = stream_line.trim().to_owned();
                     if !line.is_empty() {
                         info!(step = %line, "build progress");
+                        // Write build log to deployment log file for WebSocket streaming
+                        if let Some(ref log_path) = ctx.log_path {
+                            use tokio::io::AsyncWriteExt;
+                            if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(log_path).await {
+                                let _ = file.write_all(format!("{line}\n").as_bytes()).await;
+                            }
+                        }
                     }
                 }
             }

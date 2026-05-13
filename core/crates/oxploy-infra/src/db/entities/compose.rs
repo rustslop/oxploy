@@ -52,7 +52,7 @@ pub struct Model {
     #[sea_orm(column_name = "environmentId")]
     pub environment_id: String,
     pub created_at: String,
-    pub watch_paths: Option<Json>,
+    pub watch_paths: Option<Vec<String>>,
     #[sea_orm(column_name = "githubId")]
     pub github_id: Option<String>,
     #[sea_orm(column_name = "gitlabId")]

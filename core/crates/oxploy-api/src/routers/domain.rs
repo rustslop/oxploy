@@ -3,6 +3,7 @@
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
 use axum::{extract::{Path, Query, State}, Json};
+use sea_orm::{ActiveModelTrait, Set};
 use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -36,6 +37,31 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
             certificate_type: format!("{:?}", m.certificate_type).to_lowercase(),
         }
     }
+}
+
+/// Create domain request body.
+#[derive(Debug, Deserialize)]
+pub struct CreateDomainRequest {
+    /// Hostname for the domain (e.g. "app.example.com").
+    pub host: String,
+    /// Whether HTTPS should be enabled.
+    #[serde(default)]
+    pub https: bool,
+    /// Port number.
+    pub port: Option<i32>,
+    /// URL path prefix.
+    pub path: Option<String>,
+    /// Certificate type: "letsencrypt", "none", or "custom".
+    #[serde(default = "default_certificate_type")]
+    pub certificate_type: String,
+    /// Application ID to associate this domain with.
+    pub application_id: Option<String>,
+    /// Compose ID to associate this domain with.
+    pub compose_id: Option<String>,
+}
+
+fn default_certificate_type() -> String {
+    "none".to_owned()
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,4 +114,52 @@ pub async fn delete_domain(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     oxploy_infra::db::services::infra::delete_domain(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Create a new domain.
+pub async fn create_domain(
+    _auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateDomainRequest>,
+) -> Result<Json<DomainResponse>, ApiError> {
+    if body.host.is_empty() {
+        return Err(ApiError::BadRequest("host is required".into()));
+    }
+
+    let cert_type = match body.certificate_type.as_str() {
+        "letsencrypt" => oxploy_infra::db::entities::enums::CertificateType::Letsencrypt,
+        "custom" => oxploy_infra::db::entities::enums::CertificateType::Custom,
+        _ => oxploy_infra::db::entities::enums::CertificateType::None,
+    };
+
+    let domain_model = oxploy_infra::db::services::infra::create_domain(
+        &state.db,
+        body.host,
+        body.https,
+        cert_type,
+    )
+    .await?;
+
+    // Attach to application or compose if provided.
+    let domain = if body.application_id.is_some() || body.compose_id.is_some() || body.port.is_some() || body.path.is_some() {
+        let mut active: oxploy_infra::db::entities::domain::ActiveModel = domain_model.into();
+        if let Some(app_id) = body.application_id {
+            active.application_id = Set(Some(app_id));
+        }
+        if let Some(compose_id) = body.compose_id {
+            active.compose_id = Set(Some(compose_id));
+        }
+        if let Some(port) = body.port {
+            active.port = Set(Some(port));
+        }
+        if let Some(path) = body.path {
+            active.path = Set(Some(path));
+        }
+        active.update(&state.db).await?
+    } else {
+        domain_model
+    };
+
+    tracing::info!(host = %domain.host, "domain created");
+    Ok(Json(DomainResponse::from(domain)))
 }

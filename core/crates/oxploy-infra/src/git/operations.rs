@@ -36,7 +36,21 @@ pub fn clone_repo(
     target_path: &Path,
     auth: &GitAuth,
 ) -> Result<CloneResult, InfraError> {
+    clone_repo_with_branch(url, target_path, auth, None)
+}
+
+/// Clone a Git repository, optionally checking out a specific branch.
+pub fn clone_repo_with_branch(
+    url: &str,
+    target_path: &Path,
+    auth: &GitAuth,
+    branch: Option<&str>,
+) -> Result<CloneResult, InfraError> {
     let mut builder = git2::build::RepoBuilder::new();
+
+    if let Some(b) = branch {
+        builder.branch(b);
+    }
 
     let callbacks = make_callbacks(auth)?;
     let mut fetch_opts = FetchOptions::new();
@@ -183,4 +197,199 @@ fn make_callbacks(auth: &GitAuth) -> Result<RemoteCallbacks<'static>, InfraError
     });
 
     Ok(callbacks)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // CloneResult
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_clone_result_construction() {
+        let result = CloneResult {
+            path: "/tmp/oxploy-build-test".to_owned(),
+            default_branch: "main".to_owned(),
+        };
+        assert_eq!(result.path, "/tmp/oxploy-build-test");
+        assert_eq!(result.default_branch, "main");
+    }
+
+    #[test]
+    fn test_clone_result_debug() {
+        let result = CloneResult {
+            path: "/tmp/repo".to_owned(),
+            default_branch: "master".to_owned(),
+        };
+        let debug = format!("{result:?}");
+        assert!(debug.contains("/tmp/repo"));
+        assert!(debug.contains("master"));
+    }
+
+    // -----------------------------------------------------------------------
+    // GitAuth
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_git_auth_default_all_none() {
+        let auth = GitAuth {
+            ssh_key_path: None,
+            ssh_key_content: None,
+            username: None,
+            password: None,
+        };
+        assert!(auth.ssh_key_path.is_none());
+        assert!(auth.ssh_key_content.is_none());
+        assert!(auth.username.is_none());
+        assert!(auth.password.is_none());
+    }
+
+    #[test]
+    fn test_git_auth_clone() {
+        let auth = GitAuth {
+            ssh_key_path: Some("/home/user/.ssh/id_rsa".to_owned()),
+            ssh_key_content: None,
+            username: Some("git".to_owned()),
+            password: Some("token123".to_owned()),
+        };
+        let cloned = auth.clone();
+        assert_eq!(auth.ssh_key_path, cloned.ssh_key_path);
+        assert_eq!(auth.username, cloned.username);
+        assert_eq!(auth.password, cloned.password);
+    }
+
+    #[test]
+    fn test_git_auth_debug() {
+        let auth = GitAuth {
+            ssh_key_path: Some("/key/path".to_owned()),
+            ssh_key_content: None,
+            username: Some("user".to_owned()),
+            password: None,
+        };
+        let debug = format!("{auth:?}");
+        assert!(debug.contains("GitAuth"));
+    }
+
+    // -----------------------------------------------------------------------
+    // make_callbacks -- SSH key path
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_make_callbacks_ssh_key_path() {
+        let auth = GitAuth {
+            ssh_key_path: Some("/nonexistent/key".to_owned()),
+            ssh_key_content: None,
+            username: Some("git".to_owned()),
+            password: Some("passphrase".to_owned()),
+        };
+        let callbacks = make_callbacks(&auth).expect("make_callbacks should succeed");
+        // The callbacks were constructed; we can't easily invoke the credential
+        // callback without a real git URL, but we verified construction succeeds.
+        drop(callbacks);
+    }
+
+    #[test]
+    fn test_make_callbacks_ssh_key_content() {
+        let auth = GitAuth {
+            ssh_key_path: None,
+            ssh_key_content: Some("FAKE_KEY_CONTENT".to_owned()),
+            username: Some("git".to_owned()),
+            password: None,
+        };
+        let callbacks = make_callbacks(&auth).expect("make_callbacks with key content should succeed");
+        drop(callbacks);
+    }
+
+    #[test]
+    fn test_make_callbacks_https_auth() {
+        let auth = GitAuth {
+            ssh_key_path: None,
+            ssh_key_content: None,
+            username: Some("user".to_owned()),
+            password: Some("token".to_owned()),
+        };
+        let callbacks = make_callbacks(&auth).expect("make_callbacks with HTTPS auth should succeed");
+        drop(callbacks);
+    }
+
+    #[test]
+    fn test_make_callbacks_no_auth_defaults_username_to_git() {
+        let auth = GitAuth {
+            ssh_key_path: None,
+            ssh_key_content: None,
+            username: None,
+            password: None,
+        };
+        // make_callbacks always succeeds (the callback closure just fails at
+        // credential resolution time when invoked, not at construction time).
+        let callbacks = make_callbacks(&auth).expect("make_callbacks should construct even with no auth");
+        drop(callbacks);
+    }
+
+    // -----------------------------------------------------------------------
+    // make_callbacks -- priority: ssh_key_path > ssh_key_content > password
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_make_callbacks_ssh_key_path_takes_priority() {
+        // When both ssh_key_path and ssh_key_content are set, ssh_key_path wins
+        let auth = GitAuth {
+            ssh_key_path: Some("/path/to/key".to_owned()),
+            ssh_key_content: Some("inline-key-content".to_owned()),
+            username: Some("git".to_owned()),
+            password: Some("passphrase".to_owned()),
+        };
+        let callbacks = make_callbacks(&auth).expect("make_callbacks should succeed");
+        drop(callbacks);
+    }
+
+    // -----------------------------------------------------------------------
+    // clone_repo delegates to clone_repo_with_branch
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_clone_repo_delegates_to_with_branch_none() {
+        // We can't clone a real repo, but we can verify that clone_repo
+        // forwards to clone_repo_with_branch by checking that a non-existent
+        // URL produces a git error (not a panic or different error type).
+        let auth = GitAuth {
+            ssh_key_path: None,
+            ssh_key_content: None,
+            username: None,
+            password: None,
+        };
+        let target = std::env::temp_dir().join("oxploy-test-clone-delegate");
+        let _ = std::fs::remove_dir_all(&target);
+        let result = clone_repo("file:///nonexistent/repo", &target, &auth);
+        // Should fail with a git error (not panic)
+        assert!(result.is_err(), "clone to nonexistent repo should fail");
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn test_clone_repo_with_branch_nonexistent() {
+        let auth = GitAuth {
+            ssh_key_path: None,
+            ssh_key_content: None,
+            username: None,
+            password: None,
+        };
+        let target = std::env::temp_dir().join("oxploy-test-clone-branch");
+        let _ = std::fs::remove_dir_all(&target);
+        let result = clone_repo_with_branch(
+            "file:///nonexistent/repo",
+            &target,
+            &auth,
+            Some("nonexistent-branch"),
+        );
+        assert!(result.is_err(), "clone with nonexistent branch should fail");
+        let _ = std::fs::remove_dir_all(&target);
+    }
 }

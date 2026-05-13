@@ -75,6 +75,10 @@ pub struct DeployJob {
     pub preview_deployment_id: Option<String>,
     /// Log file path for streaming build/deploy logs.
     pub log_path: String,
+    /// SSH private key path for git clone authentication.
+    pub ssh_key_path: Option<String>,
+    /// Git personal access token for HTTPS clone authentication.
+    pub git_token: Option<String>,
 }
 
 /// Job payload for a Docker Compose deployment.

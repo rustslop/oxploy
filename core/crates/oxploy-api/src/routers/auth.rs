@@ -1,4 +1,4 @@
-//! Authentication endpoints: login, logout, 2FA enrollment/verification.
+//! Authentication endpoints: login, logout, 2FA enrollment/verification, password reset.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::format_collect)]
 
@@ -14,8 +14,9 @@ use sea_orm::Set;
 use oxploy_auth::{
     create_clear_cookie, create_session_cookie, generate_session_token, generate_secret,
     generate_qr_code, hash_password, hash_session_token, verify_password, verify_totp,
+    request_reset, confirm_reset,
 };
-use oxploy_infra::db::entities::user;
+use oxploy_infra::db::entities::{user, account};
 use oxploy_infra::db::services::auth as auth_service;
 
 use crate::error::ApiError;
@@ -125,10 +126,11 @@ pub async fn register(
 
 /// Logout handler.
 pub async fn logout(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     _auth: AuthUser,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
-    let clear_cookie = create_clear_cookie();
+    let secure = !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000";
+    let clear_cookie = create_clear_cookie(secure);
     let mut headers = HeaderMap::new();
     headers.insert(
         SET_COOKIE,
@@ -339,7 +341,15 @@ async fn create_session_and_cookie(
     let token_hash = hash_session_token(&token);
     auth_service::create_session(&state.db, user_id, token_hash, expires_at).await?;
 
-    let cookie = create_session_cookie(&token, true);
+    // In local dev (HTTP) cookies cannot have Secure flag, so disable it.
+    // In production behind a reverse proxy (HTTPS), enable Secure.
+    let secure = std::env::var("OXPLOY_COOKIE_SECURE")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or_else(|_| {
+            // Default: secure if NOT binding to localhost
+            !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000"
+        });
+    let cookie = create_session_cookie(&token, secure);
     let mut headers = HeaderMap::new();
     headers.insert(
         SET_COOKIE,
@@ -353,4 +363,164 @@ async fn create_session_and_cookie(
 fn generate_recovery_code() -> String {
     let bytes: [u8; 4] = rand::random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Password reset
+// ---------------------------------------------------------------------------
+
+/// Request password reset (forgot password).
+#[derive(Debug, Deserialize, Validate)]
+pub struct ForgotPasswordRequest {
+    #[garde(email, length(min = 1, max = 255))]
+    pub email: String,
+}
+
+/// Handle forgot-password request.
+///
+/// Generates a reset token and stores the hash on the account record.
+/// In production the reset URL would be emailed; for now we return it
+/// so the flow can be tested end-to-end.
+pub async fn forgot_password(
+    State(state): State<AppState>,
+    Json(body): Json<ForgotPasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_email(&state.db, &body.email).await?;
+
+    if let Some(user) = user_model {
+        let reset = request_reset("http://localhost:3000");
+
+        // Store token hash and expiry on the credentials account
+        if let Some(acct) = auth_service::find_credentials_account_by_user(&state.db, &user.id).await? {
+            let update = account::ActiveModel {
+                id: Set(acct.id),
+                reset_password_token: Set(Some(reset.token_hash)),
+                reset_password_expires_at: Set(Some(reset.expires_at.to_string())),
+                ..Default::default()
+            };
+            auth_service::update_credentials_account(&state.db, update).await?;
+        }
+
+        tracing::info!(email = %body.email, "password reset requested");
+
+        // In production, send `reset.reset_url` via email here.
+        // For now return it for testing.
+        return Ok(Json(serde_json::json!({
+            "ok": true,
+            "reset_url": reset.reset_url,
+        })));
+    }
+
+    // Always return ok to prevent user enumeration
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Reset password with token.
+#[derive(Debug, Deserialize, Validate)]
+pub struct ResetPasswordRequest {
+    #[garde(length(min = 1))]
+    pub token: String,
+    #[garde(length(min = 8, max = 128))]
+    pub password: String,
+}
+
+/// Handle password reset submission.
+///
+/// Verifies the reset token and updates the user's password.
+pub async fn reset_password(
+    State(state): State<AppState>,
+    Json(body): Json<ResetPasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    // Find all accounts that have a reset token and try to match
+    let accounts = auth_service::find_accounts_with_reset_token(&state.db).await?;
+
+    let mut found: Option<(oxploy_infra::db::entities::account::Model, oxploy_auth::ResetConfirmation)> = None;
+    for acct in accounts {
+        let stored_hash = acct.reset_password_token.as_deref().unwrap_or("");
+        let expires_str = acct.reset_password_expires_at.as_deref().unwrap_or("");
+        if stored_hash.is_empty() || expires_str.is_empty() {
+            continue;
+        }
+        let Ok(expires_at) = parse_expiry(expires_str) else { continue };
+        if let Ok(confirmation) = confirm_reset(stored_hash, &body.token, expires_at, &body.password) {
+            found = Some((acct, confirmation));
+            break;
+        }
+    }
+
+    let (acct, confirmation) = found.ok_or_else(|| {
+        ApiError::BadRequest("Invalid or expired reset token".into())
+    })?;
+
+    // Update password on the account
+    let update = account::ActiveModel {
+        id: Set(acct.id.clone()),
+        password: Set(Some(confirmation.new_password_hash)),
+        reset_password_token: Set(None),
+        reset_password_expires_at: Set(None),
+        ..Default::default()
+    };
+    auth_service::update_credentials_account(&state.db, update).await?;
+
+    tracing::info!(user_id = %acct.user_id, "password reset completed");
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Generate backup codes for 2FA.
+#[derive(Debug, Deserialize, Validate)]
+pub struct BackupCodesRequest {
+    #[garde(length(min = 1))]
+    pub password: String,
+}
+
+/// Regenerate backup codes.
+pub async fn generate_backup_codes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<BackupCodesRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
+    let valid = verify_password(&body.password, &password_hash)
+        .map_err(|_| ApiError::Unauthorized)?;
+    if !valid {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let tf = auth_service::find_two_factor_by_user(&state.db, &auth.user_id)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("2FA not enrolled".into()))?;
+
+    let recovery_codes: Vec<String> = (0..10).map(|_| generate_recovery_code()).collect();
+    let hashed_codes: Vec<String> = recovery_codes
+        .iter()
+        .map(|c| hash_password(c).unwrap_or_default())
+        .collect();
+    let backup_codes_json = serde_json::to_string(&hashed_codes).unwrap_or_default();
+
+    auth_service::update_two_factor_backup_codes(&state.db, &tf.id, backup_codes_json).await?;
+
+    Ok(Json(serde_json::json!({
+        "backup_codes": recovery_codes,
+    })))
+}
+
+/// Parse an ISO 8601 expiry string.
+fn parse_expiry(s: &str) -> Result<time::OffsetDateTime, ApiError> {
+    time::OffsetDateTime::parse(
+        s,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .map_err(|_| ApiError::BadRequest("invalid expiry".into()))
 }

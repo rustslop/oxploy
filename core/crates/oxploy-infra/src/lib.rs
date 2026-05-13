@@ -7,6 +7,7 @@
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 #![warn(missing_docs)]
 
+pub mod databases;
 pub mod db;
 pub mod docker;
 pub mod error;

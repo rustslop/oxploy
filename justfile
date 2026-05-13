@@ -4,40 +4,40 @@
 dev:
     #!/usr/bin/env bash
     bun -C website run dev &
-    cd core && cargo run &
-    cd admin && flutter run -d web
+    cd core && cargo run -p oxploy-cli -- serve &
+    bun -C admin run dev
 
 # Run specific components
 dev-website:
     bun -C website run dev
 
 dev-core:
-    cd core && cargo run
+    cd core && cargo run -p oxploy-cli -- serve
 
 dev-admin:
-    cd admin && flutter run -d web
+    bun -C admin run dev
 
 # Build all
 build:
     bun -C website run build
     cd core && cargo build --release
-    cd admin && flutter build web
+    bun -C admin run build
 
 # Tests
 test:
-    cd core && cargo test
-    cd admin && flutter test
+    cd core && cargo nextest run --workspace
+    bun -C admin run test
 
 # Code quality
 check:
-    bun -C website run check
-    cd core && cargo clippy
-    cd admin && flutter analyze
+    cd core && cargo clippy --workspace --all-targets -- -D warnings
+    cd core && cargo fmt --check
+    bun -C admin run check
+    bun -C admin run lint
 
 fmt:
     cd core && cargo fmt
-    cd admin && flutter format .
-    bun -C website run check
+    bun -C admin run format
 
 # Deploy website to Cloudflare
 deploy-website:

@@ -59,10 +59,13 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
+        .route("/auth/forgot-password", post(auth::forgot_password))
+        .route("/auth/reset-password", post(auth::reset_password))
         .route("/auth/2fa/enroll", post(auth::enroll_2fa))
         .route("/auth/2fa/verify", post(auth::verify_2fa))
         .route("/auth/2fa/challenge", post(auth::challenge_2fa))
         .route("/auth/2fa/disable", post(auth::disable_2fa))
+        .route("/auth/2fa/backup-codes", post(auth::generate_backup_codes))
         // Users
         .route("/users/me", get(user::get_current_user))
         .route("/users/profile", patch(user::update_profile))
@@ -102,8 +105,14 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         // Docker
         .route("/docker/containers", get(docker::list_containers))
         .route("/docker/container/{id}", get(docker::inspect_container))
+        .route("/docker/containers/{id}/start", post(docker::start_container))
+        .route("/docker/containers/{id}/stop", post(docker::stop_container))
+        .route("/docker/containers/{id}/restart", post(docker::restart_container))
+        .route("/docker/images", get(docker::list_images))
+        .route("/docker/networks", get(docker::list_networks))
+        .route("/docker/volumes", get(docker::list_volumes))
         // Domains
-        .route("/domains", get(domain::list_domains))
+        .route("/domains", get(domain::list_domains).post(domain::create_domain))
         .route("/domains/{id}", get(domain::get_domain).delete(domain::delete_domain))
         // Certificates
         .route("/certificates", get(certificate::list_certificates))

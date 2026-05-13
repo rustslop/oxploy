@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { router, push } from "svelte-spa-router";
-	import { LogOut, User } from "lucide-svelte";
+	import { LogOut, Moon, Sun, Monitor, User } from "lucide-svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import SidebarNav from "$lib/components/shared/SidebarNav.svelte";
 	import {
@@ -27,10 +27,14 @@
 		DropdownMenuContent,
 		DropdownMenuItem,
 		DropdownMenuLabel,
+		DropdownMenuRadioGroup,
+		DropdownMenuRadioItem,
 		DropdownMenuSeparator,
 		DropdownMenuTrigger,
 	} from "$lib/components/ui/dropdown-menu";
 	import { Separator } from "$lib/components/ui/separator";
+	import { Button } from "$lib/components/ui/button";
+	import { getTheme, setTheme, resolvedTheme, type Theme } from "$lib/stores/theme.svelte";
 
 	let { children }: { children: import("svelte").Snippet } = $props();
 
@@ -42,6 +46,7 @@
 		{ title: "Monitoring", url: "/dashboard/monitoring" },
 		{ title: "Schedules", url: "/dashboard/schedules" },
 		{ title: "Swarm", url: "/dashboard/swarm" },
+		{ title: "Access Logs", url: "/dashboard/access-logs" },
 		{ title: "Web Server", url: "/dashboard/settings/server" },
 		{ title: "Profile", url: "/dashboard/settings/profile" },
 		{ title: "Servers", url: "/dashboard/settings/servers" },
@@ -207,6 +212,38 @@
 							{/if}
 						</BreadcrumbList>
 					</Breadcrumb>
+				</div>
+				<div class="flex items-center gap-2">
+					<DropdownMenu>
+						<DropdownMenuTrigger>
+							<Button variant="ghost" size="icon">
+								{#if resolvedTheme() === "dark"}
+									<Moon class="size-4" />
+								{:else}
+									<Sun class="size-4" />
+								{/if}
+								<span class="sr-only">Toggle theme</span>
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end">
+							<DropdownMenuLabel>Theme</DropdownMenuLabel>
+							<DropdownMenuSeparator />
+							<DropdownMenuRadioGroup value={getTheme()} onValueChange={(v) => setTheme(v as Theme)}>
+								<DropdownMenuRadioItem value="light">
+									<Sun class="mr-2 size-4" />
+									Light
+								</DropdownMenuRadioItem>
+								<DropdownMenuRadioItem value="dark">
+									<Moon class="mr-2 size-4" />
+									Dark
+								</DropdownMenuRadioItem>
+								<DropdownMenuRadioItem value="system">
+									<Monitor class="mr-2 size-4" />
+									System
+								</DropdownMenuRadioItem>
+							</DropdownMenuRadioGroup>
+						</DropdownMenuContent>
+					</DropdownMenu>
 				</div>
 			</div>
 		</header>

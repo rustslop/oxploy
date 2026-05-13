@@ -318,6 +318,8 @@ pub async fn deploy(
         is_preview: false,
         preview_deployment_id: None,
         log_path: deployment.log_path.clone(),
+        ssh_key_path: None,
+        git_token: None,
     };
 
     // Spawn the deploy in the background

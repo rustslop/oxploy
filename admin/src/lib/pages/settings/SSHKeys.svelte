@@ -78,8 +78,8 @@
 		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6 h-full">
 			<div class="flex items-center justify-between">
 				<h1 class="text-2xl font-semibold tracking-tight">SSH Keys</h1>
-				<Dialog bind:open={createOpen}>
-					<DialogTrigger asChild>
+				<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
+					<DialogTrigger>
 						<Button>
 							<Plus class="size-4" />
 							Add Key
@@ -110,7 +110,7 @@
 							</div>
 						</div>
 						<DialogFooter>
-							<DialogClose asChild>
+							<DialogClose>
 								<Button variant="outline">Cancel</Button>
 							</DialogClose>
 							<Button onclick={handleCreate} disabled={!formName.trim() || !formPublicKey.trim() || isCreating}>
@@ -161,7 +161,7 @@
 									<td class="px-5 py-3 text-muted-foreground">{formatDate(key.created_at)}</td>
 									<td class="px-5 py-3 text-right">
 										<DropdownMenu>
-											<DropdownMenuTrigger asChild>
+											<DropdownMenuTrigger>
 												<Button variant="ghost" size="icon" class="size-8">
 													<MoreVertical class="size-4" />
 												</Button>
@@ -184,7 +184,7 @@
 	</Card>
 </div>
 
-<Dialog bind:open={deleteOpen}>
+<Dialog open={deleteOpen} onOpenChange={(v) => deleteOpen = v}>
 	<DialogContent>
 		<DialogHeader>
 			<DialogTitle>Delete SSH Key</DialogTitle>
@@ -193,7 +193,7 @@
 			</DialogDescription>
 		</DialogHeader>
 		<DialogFooter>
-			<DialogClose asChild>
+			<DialogClose>
 				<Button variant="outline">Cancel</Button>
 			</DialogClose>
 			<Button variant="destructive" onclick={handleDelete} disabled={isDeleting}>

@@ -413,6 +413,38 @@ pub async fn update_credentials_account(
     active.update(db).await
 }
 
+/// Find all accounts that have a reset password token set.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the database query fails.
+pub async fn find_accounts_with_reset_token(
+    db: &DatabaseConnection,
+) -> Result<Vec<account::Model>, DbErr> {
+    account::Entity::find()
+        .filter(account::Column::ResetPasswordToken.is_not_null())
+        .filter(account::Column::ResetPasswordToken.ne(""))
+        .all(db)
+        .await
+}
+
+/// Update backup codes for a two-factor record.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the update fails.
+pub async fn update_two_factor_backup_codes(
+    db: &DatabaseConnection,
+    id: &str,
+    backup_codes: String,
+) -> Result<two_factor::Model, DbErr> {
+    let existing = two_factor::Entity::find_by_id(id).one(db).await?;
+    let model = existing.ok_or(DbErr::RecordNotFound(id.to_string()))?;
+    let mut active: two_factor::ActiveModel = model.into();
+    active.backup_codes = Set(backup_codes);
+    active.update(db).await
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

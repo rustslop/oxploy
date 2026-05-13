@@ -154,8 +154,8 @@
 							bind:value={search}
 						/>
 					</div>
-					<Dialog bind:open={createOpen}>
-						<DialogTrigger asChild>
+					<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
+						<DialogTrigger>
 							<Button>
 								<Plus class="size-4" />
 								New Project
@@ -187,7 +187,7 @@
 								</div>
 							</div>
 							<DialogFooter>
-								<DialogClose asChild>
+								<DialogClose>
 									<Button variant="outline">Cancel</Button>
 								</DialogClose>
 								<Button
@@ -252,26 +252,26 @@
 									</div>
 								</div>
 								<DropdownMenu>
-									<DropdownMenuTrigger asChild>
+									<DropdownMenuTrigger>
 										<Button
 											variant="ghost"
 											size="icon"
 											class="size-8 -mt-1 -mr-2"
-											onclick|stopPropagation={() => {}}
+											onclick={(e) => e.stopPropagation()}
 										>
 											<MoreVertical class="size-4" />
 										</Button>
 									</DropdownMenuTrigger>
 									<DropdownMenuContent align="end">
 										<DropdownMenuItem
-											onclick|stopPropagation={() => openEdit(project)}
+											onclick={(e) => { e.stopPropagation(); openEdit(project); }}
 										>
 											<Pencil class="size-4 mr-2" />
 											Update
 										</DropdownMenuItem>
 										<DropdownMenuItem
 											class="text-red-600 focus:text-red-600"
-											onclick|stopPropagation={() => openDelete(project)}
+											onclick={(e) => { e.stopPropagation(); openDelete(project); }}
 										>
 											<Trash2 class="size-4 mr-2" />
 											Delete
@@ -292,7 +292,7 @@
 </div>
 
 <!-- Edit Dialog -->
-<Dialog bind:open={editOpen}>
+<Dialog open={editOpen} onOpenChange={(v) => editOpen = v}>
 	<DialogContent>
 		<DialogHeader>
 			<DialogTitle>Update Project</DialogTitle>
@@ -311,7 +311,7 @@
 			</div>
 		</div>
 		<DialogFooter>
-			<DialogClose asChild>
+			<DialogClose>
 				<Button variant="outline">Cancel</Button>
 			</DialogClose>
 			<Button
@@ -325,7 +325,7 @@
 </Dialog>
 
 <!-- Delete Confirmation Dialog -->
-<Dialog bind:open={deleteOpen}>
+<Dialog open={deleteOpen} onOpenChange={(v) => deleteOpen = v}>
 	<DialogContent>
 		<DialogHeader>
 			<DialogTitle>Delete Project</DialogTitle>
@@ -334,7 +334,7 @@
 			</DialogDescription>
 		</DialogHeader>
 		<DialogFooter>
-			<DialogClose asChild>
+			<DialogClose>
 				<Button variant="outline">Cancel</Button>
 			</DialogClose>
 			<Button

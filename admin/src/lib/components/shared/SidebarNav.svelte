@@ -21,6 +21,7 @@
 		Boxes,
 		Bot,
 		Activity,
+		FileText,
 	} from "lucide-svelte";
 	import {
 		SidebarGroup,
@@ -47,6 +48,7 @@
 		{ title: "Monitoring", url: "/dashboard/monitoring", icon: BarChart3 },
 		{ title: "Schedules", url: "/dashboard/schedules", icon: Clock },
 		{ title: "Swarm", url: "/dashboard/swarm", icon: PieChart },
+		{ title: "Access Logs", url: "/dashboard/access-logs", icon: FileText },
 	];
 
 	const settingsItems: NavItem[] = [

@@ -254,7 +254,7 @@
 						type="button"
 						onclick={openBackupCodeModal}
 						class="mt-2 self-start text-sm text-muted-foreground hover:underline"
-					>
+				>
 						Lost access to your authenticator app?
 					</button>
 				</div>
@@ -270,7 +270,7 @@
 			</form>
 
 			<!-- Backup code dialog -->
-			<Dialog bind:open={isBackupCodeModalOpen}>
+			<Dialog open={isBackupCodeModalOpen} onOpenChange={(v) => isBackupCodeModalOpen = v}>
 				<DialogContent>
 					<DialogHeader>
 						<DialogTitle>Enter Backup Code</DialogTitle>
@@ -315,11 +315,9 @@
 
 			<div class="mt-4 flex flex-row justify-center gap-2 text-sm">
 				<a
-					href="https://docs.oxploy.com"
-					target="_blank"
-					rel="noopener noreferrer"
+					href="/forgot-password"
 					class="text-muted-foreground hover:underline"
-				>
+					>
 					Lost your password?
 				</a>
 			</div>

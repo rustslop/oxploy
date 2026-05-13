@@ -504,6 +504,15 @@ impl DockerClient {
         self.docker.remove_network(name).await.map_err(InfraError::Docker)
     }
 
+    /// List Docker networks.
+    #[instrument(skip(self))]
+    pub async fn list_networks(&self) -> Result<Vec<bollard::models::Network>, InfraError> {
+        self.docker
+            .list_networks(None::<bollard::query_parameters::ListNetworksOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
     // ---------------------------------------------------------------------------
     // Volume operations
     // ---------------------------------------------------------------------------
@@ -526,6 +535,15 @@ impl DockerClient {
     pub async fn remove_volume(&self, name: &str) -> Result<(), InfraError> {
         self.docker
             .remove_volume(name, None::<bollard::query_parameters::RemoveVolumeOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    /// List Docker volumes.
+    #[instrument(skip(self))]
+    pub async fn list_volumes(&self) -> Result<bollard::models::VolumeListResponse, InfraError> {
+        self.docker
+            .list_volumes(None::<bollard::query_parameters::ListVolumesOptions>)
             .await
             .map_err(InfraError::Docker)
     }

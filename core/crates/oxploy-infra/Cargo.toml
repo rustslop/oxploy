@@ -27,6 +27,7 @@ time = { workspace = true }
 reqwest = { workspace = true }
 aws-sdk-s3 = { workspace = true }
 aws-config = { workspace = true }
+base64 = "0.22"
 thiserror = { workspace = true }
 ulid = { workspace = true }
 chrono = { workspace = true }

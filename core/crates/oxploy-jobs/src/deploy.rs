@@ -41,12 +41,22 @@ use oxploy_infra::db::services::core::{
 };
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::error::InfraError;
-use oxploy_infra::git::{GitAuth, clone_repo};
+use oxploy_infra::git::{GitAuth, clone_repo_with_branch};
 
 use crate::build::{self, generate_image_tag};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
 use crate::layer;
 use crate::{JobError, JobResult};
+
+/// Append a line to the deployment log file (if configured).
+async fn append_log(log_path: &Option<String>, line: &str) {
+    if let Some(path) = log_path {
+        use tokio::io::AsyncWriteExt;
+        if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await {
+            let _ = file.write_all(format!("{line}\n").as_bytes()).await;
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Build context -- shared by all build strategies
@@ -76,6 +86,8 @@ pub struct BuildContext {
     pub env_vars: HashMap<String, String>,
     /// Publish directory for static builds.
     pub publish_directory: Option<String>,
+    /// Path to write build/deploy logs for WebSocket streaming.
+    pub log_path: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -98,6 +110,7 @@ pub struct BuildContext {
     application_id = %job.application_id,
     app_name = %job.app_name,
 ))]
+#[allow(clippy::large_futures)]
 pub async fn run_application_deploy(
     db: &DatabaseConnection,
     docker: &DockerClient,
@@ -105,8 +118,28 @@ pub async fn run_application_deploy(
 ) -> JobResult<DeployResult> {
     info!("starting application deployment");
 
+    let deployment_id = job.deployment_id.clone();
+
+    let result = run_application_deploy_inner(db, docker, job).await;
+
+    if let Err(ref e) = result {
+        warn!(error = %e, "application deployment failed, updating status");
+        if let Err(status_err) = update_deployment_status(db, &deployment_id, DeploymentStatus::Error).await {
+            warn!(error = %status_err, "failed to update deployment status to error");
+        }
+    }
+
+    result
+}
+
+async fn run_application_deploy_inner(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    job: DeployJob,
+) -> JobResult<DeployResult> {
     // 1. Acquire advisory lock (one deploy per server)
     let acquired = layer::acquire_deploy_job_lock(db, &job).await?;
+    append_log(&Some(job.log_path.clone()), &format!("--- Deployment started for {} ---", job.app_name)).await;
     if !acquired {
         return Err(JobError::LockNotAvailable {
             server_id: job.server_id.clone().unwrap_or_default(),
@@ -125,6 +158,7 @@ pub async fn run_application_deploy(
 
     // 3. Resolve environment variables (three-level)
     let env_vars = resolve_app_env_vars(db, &app).await?;
+    append_log(&Some(job.log_path.clone()), &format!("Resolved {} environment variables", env_vars.len())).await;
 
     // 4. Determine source type and build strategy
     let source_type = job.source_type.as_str();
@@ -142,6 +176,7 @@ pub async fn run_application_deploy(
         _ => {
             // For git/github/gitlab/bitbucket/gitea sources: clone + build
             let build_dir = clone_and_prepare(&job).await?;
+            append_log(&Some(job.log_path.clone()), &format!("Cloned repository to {}", build_dir.display())).await;
             let build_ctx = BuildContext {
                 build_type: job.build_type,
                 app_name: job.app_name.clone(),
@@ -153,6 +188,7 @@ pub async fn run_application_deploy(
                 build_secrets: job.build_secrets.clone(),
                 env_vars: env_vars.clone(),
                 publish_directory: None,
+                log_path: Some(job.log_path.clone()),
             };
             build::dispatch_build(docker, &build_ctx).await?
         }
@@ -410,15 +446,16 @@ async fn clone_and_prepare(job: &DeployJob) -> JobResult<PathBuf> {
         .map_err(JobError::Io)?;
 
     let auth = GitAuth {
-        ssh_key_path: None,
+        ssh_key_path: job.ssh_key_path.clone(),
         ssh_key_content: None,
         username: job.owner.clone(),
-        password: None,
+        password: job.git_token.clone(),
     };
 
+    let branch = job.branch.clone();
     let clone_dir = build_dir.clone();
     let clone_result = tokio::task::spawn_blocking(move || {
-        clone_repo(&repo_url, &clone_dir, &auth)
+        clone_repo_with_branch(&repo_url, &clone_dir, &auth, branch.as_deref())
     })
     .await
     .map_err(|e| JobError::Other(format!("clone task join error: {e}")))?
@@ -771,4 +808,319 @@ async fn deploy_compose_stack(
     let _ = tokio::fs::remove_dir_all(&compose_dir).await;
 
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use oxploy_domain::types::BuildType;
+
+    /// Helper to build a minimal `DeployJob` for testing.
+    /// Note: `repository` stores just the repo name (without owner), since
+    /// `build_git_url` constructs `{owner}/{repo}` from the two fields.
+    fn make_deploy_job() -> DeployJob {
+        DeployJob {
+            deployment_id: "dep-001".to_owned(),
+            application_id: "app-001".to_owned(),
+            environment_id: "env-001".to_owned(),
+            build_type: BuildType::Nixpacks,
+            source_type: "github".to_owned(),
+            docker_image: None,
+            registry_url: None,
+            registry_id: None,
+            repository: Some("myrepo".to_owned()),
+            owner: Some("myorg".to_owned()),
+            branch: Some("main".to_owned()),
+            build_path: None,
+            dockerfile: None,
+            docker_build_stage: None,
+            build_args: None,
+            build_secrets: None,
+            command: None,
+            args: None,
+            replicas: 1,
+            enable_submodules: false,
+            clean_cache: None,
+            app_name: "test-app".to_owned(),
+            server_id: None,
+            internal_port: Some(3000),
+            is_preview: false,
+            preview_deployment_id: None,
+            log_path: String::new(),
+            ssh_key_path: None,
+            git_token: None,
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // build_git_url
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_build_git_url_github() {
+        let job = make_deploy_job();
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://github.com/myorg/myrepo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_gitlab() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitlab".to_owned();
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://gitlab.com/myorg/myrepo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_bitbucket() {
+        let mut job = make_deploy_job();
+        job.source_type = "bitbucket".to_owned();
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://bitbucket.org/myorg/myrepo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_gitea() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitea".to_owned();
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://gitea.example.com/myorg/myrepo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_custom_https() {
+        let mut job = make_deploy_job();
+        job.repository = Some("https://custom-git.example.com/team/project.git".to_owned());
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://custom-git.example.com/team/project.git");
+    }
+
+    #[test]
+    fn test_build_git_url_custom_http() {
+        let mut job = make_deploy_job();
+        job.repository = Some("http://git.local/repo.git".to_owned());
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "http://git.local/repo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_custom_ssh() {
+        let mut job = make_deploy_job();
+        job.repository = Some("git@github.com:myorg/myrepo.git".to_owned());
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "git@github.com:myorg/myrepo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_unknown_source_type() {
+        let mut job = make_deploy_job();
+        job.source_type = "unknown_provider".to_owned();
+        let result = build_git_url(&job);
+        assert!(result.is_err(), "unknown source type should return error");
+        let err_msg = result.unwrap_err().to_string();
+        assert!(
+            err_msg.contains("unknown_provider"),
+            "error should mention the source type: {err_msg}"
+        );
+    }
+
+    #[test]
+    fn test_build_git_url_no_repository_no_owner() {
+        let mut job = make_deploy_job();
+        job.repository = None;
+        job.owner = None;
+        job.source_type = "github".to_owned();
+        let url = build_git_url(&job).unwrap();
+        // When both owner and repo are None (defaulting to ""), the format
+        // string produces a double-slash path segment.
+        assert_eq!(url, "https://github.com//.git");
+    }
+
+    #[test]
+    fn test_build_git_url_no_repository_with_owner() {
+        let mut job = make_deploy_job();
+        job.repository = None;
+        job.owner = Some("myorg".to_owned());
+        job.source_type = "github".to_owned();
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://github.com/myorg/.git");
+    }
+
+    #[test]
+    fn test_build_git_url_owner_fallback_to_empty() {
+        let mut job = make_deploy_job();
+        job.owner = None;
+        job.source_type = "github".to_owned();
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://github.com//myrepo.git");
+    }
+
+    // -----------------------------------------------------------------------
+    // parse_env_string
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_parse_env_json_array_of_objects() {
+        let input = r#"[{"name":"FOO","value":"bar"},{"name":"BAZ","value":"qux"}]"#;
+        let pairs = parse_env_string(input).unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0], ("FOO".to_owned(), "bar".to_owned()));
+        assert_eq!(pairs[1], ("BAZ".to_owned(), "qux".to_owned()));
+    }
+
+    #[test]
+    fn test_parse_env_json_array_of_objects_empty() {
+        let input = "[]";
+        let pairs = parse_env_string(input).unwrap();
+        assert!(pairs.is_empty());
+    }
+
+    #[test]
+    fn test_parse_env_json_tuple_array_not_supported() {
+        // A tuple array like [["KEY","val"]] starts with '[', so the parser
+        // enters the JSON-array-of-objects branch. Since the items lack
+        // "name"/"value" keys, they are all filtered out, producing an empty
+        // result. The tuple fallback branch is never reached.
+        let input = r#"[["KEY1","val1"],["KEY2","val2"]]"#;
+        let pairs = parse_env_string(input).unwrap();
+        assert!(pairs.is_empty(), "tuple arrays should be silently skipped");
+    }
+
+    #[test]
+    fn test_parse_env_key_value_lines() {
+        let input = "DB_HOST=localhost\nDB_PORT=5432\n";
+        let pairs = parse_env_string(input).unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0], ("DB_HOST".to_owned(), "localhost".to_owned()));
+        assert_eq!(pairs[1], ("DB_PORT".to_owned(), "5432".to_owned()));
+    }
+
+    #[test]
+    fn test_parse_env_key_value_quoted() {
+        let input = r#"MSG="hello world""#;
+        let pairs = parse_env_string(input).unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0], ("MSG".to_owned(), "hello world".to_owned()));
+    }
+
+    #[test]
+    fn test_parse_env_key_value_single_quoted() {
+        let input = "PATH_VAR='some/path'";
+        let pairs = parse_env_string(input).unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0], ("PATH_VAR".to_owned(), "some/path".to_owned()));
+    }
+
+    #[test]
+    fn test_parse_env_empty_string() {
+        let pairs = parse_env_string("").unwrap();
+        assert!(pairs.is_empty());
+    }
+
+    #[test]
+    fn test_parse_env_comments_and_blank_lines() {
+        let input = "# comment\n\nKEY=val\n# another comment";
+        let pairs = parse_env_string(input).unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0], ("KEY".to_owned(), "val".to_owned()));
+    }
+
+    #[test]
+    fn test_parse_env_invalid_json_falls_through_to_kv() {
+        // Not valid JSON (doesn't start with '['), so it falls through to KEY=VALUE parsing
+        let input = "FOO=bar";
+        let pairs = parse_env_string(input).unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0], ("FOO".to_owned(), "bar".to_owned()));
+    }
+
+    #[test]
+    fn test_parse_env_malformed_lines_skipped() {
+        // Lines without '=' are skipped by parse_env_line
+        let input = "VALID=yes\nNOEQUALSIGN\nALSO=yes";
+        let pairs = parse_env_string(input).unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0], ("VALID".to_owned(), "yes".to_owned()));
+        assert_eq!(pairs[1], ("ALSO".to_owned(), "yes".to_owned()));
+    }
+
+    // -----------------------------------------------------------------------
+    // append_log
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn test_append_log_creates_file_and_writes() {
+        let dir = std::env::temp_dir().join("oxploy-test-append-log");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("deploy.log");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        append_log(&Some(path_str.clone()), "first line").await;
+        append_log(&Some(path_str.clone()), "second line").await;
+
+        let contents = std::fs::read_to_string(&log_path).unwrap();
+        assert!(contents.contains("first line\n"));
+        assert!(contents.contains("second line\n"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_append_log_none_path_is_noop() {
+        // Should not panic when log_path is None
+        append_log(&None, "this should be silently ignored").await;
+    }
+
+    #[tokio::test]
+    async fn test_append_log_empty_line() {
+        let dir = std::env::temp_dir().join("oxploy-test-append-log-empty");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("empty.log");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        append_log(&Some(path_str.clone()), "").await;
+
+        let contents = std::fs::read_to_string(&log_path).unwrap();
+        assert_eq!(contents, "\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_append_log_multiple_writes_append() {
+        let dir = std::env::temp_dir().join("oxploy-test-append-log-multi");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("multi.log");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        for i in 0..5 {
+            append_log(&Some(path_str.clone()), &format!("line {i}")).await;
+        }
+
+        let contents = std::fs::read_to_string(&log_path).unwrap();
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0], "line 0");
+        assert_eq!(lines[4], "line 4");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_append_log_invalid_path_does_not_panic() {
+        // Writing to a deeply nested nonexistent path should not panic;
+        // the function silently ignores IO errors.
+        append_log(&Some("/nonexistent/deeply/nested/path/log.txt".to_owned()), "oops").await;
+    }
 }

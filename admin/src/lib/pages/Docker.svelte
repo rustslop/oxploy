@@ -1,9 +1,17 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
-	import { Container, Box, Network, HardDrive, AlertCircle } from "lucide-svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
+	import { Container, Box, Network, HardDrive, AlertCircle, Terminal } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
+	import {
+		Dialog,
+		DialogContent,
+		DialogHeader,
+		DialogTitle,
+	} from "$lib/components/ui/dialog";
+	import TerminalComponent from "$lib/components/Terminal.svelte";
 	import { dockerApi } from "$lib/api/client";
 
 	const tabs = [
@@ -35,6 +43,39 @@
 		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
 		if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 		return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+	}
+
+	let selectedContainer: string | null = $state(null);
+	let containerLogs: string = $state("");
+	let logsLoading = $state(false);
+	let terminalContainerId = $state<string | null>(null);
+	let terminalContainerName = $state("");
+
+	const startMut = useMutation((id: string) => dockerApi.startContainer(id), {
+		onSuccess: () => containers.refetch(),
+	});
+	const stopMut = useMutation((id: string) => dockerApi.stopContainer(id), {
+		onSuccess: () => containers.refetch(),
+	});
+	const restartMut = useMutation((id: string) => dockerApi.restartContainer(id), {
+		onSuccess: () => containers.refetch(),
+	});
+
+	async function showLogs(containerId: string) {
+		selectedContainer = containerId;
+		containerLogs = "";
+		logsLoading = true;
+		try {
+			const resp = await fetch(`/api/v1/docker/container/${containerId}/logs`, { credentials: "include" });
+			if (resp.ok) {
+				containerLogs = await resp.text();
+			} else {
+				containerLogs = "Failed to load logs";
+			}
+		} catch {
+			containerLogs = "Error loading logs";
+		}
+		logsLoading = false;
 	}
 </script>
 
@@ -105,6 +146,7 @@
 										<th class="text-left font-medium px-4 py-3 text-muted-foreground">State</th>
 										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Status</th>
 										<th class="text-left font-medium px-4 py-3 text-muted-foreground hidden xl:table-cell">Ports</th>
+										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Actions</th>
 									</tr>
 								</thead>
 								<tbody class="divide-y">
@@ -121,6 +163,22 @@
 											<td class="px-4 py-3 text-muted-foreground text-xs">{c.Status}</td>
 											<td class="px-4 py-3 text-muted-foreground font-mono text-xs hidden xl:table-cell">
 												{c.Ports?.filter(p => p.PublicPort).map(p => `${p.PublicPort}:${p.PrivatePort}`).join(", ") || "-"}
+											</td>
+											<td class="px-4 py-3">
+												<div class="flex items-center gap-1">
+													<Button variant="ghost" size="sm" onclick={() => showLogs(c.Id)} title="Logs">
+														📋
+													</Button>
+													{#if c.State === "running"}
+														<Button variant="ghost" size="sm" onclick={() => { terminalContainerId = c.Id; terminalContainerName = c.Names?.[0]?.replace(/^\//, "") ?? "Container"; }} title="Terminal">
+															<Terminal class="size-4" />
+														</Button>
+														<Button variant="ghost" size="sm" onclick={() => stopMut.mutate(c.Id)} title="Stop">⏹</Button>
+														<Button variant="ghost" size="sm" onclick={() => restartMut.mutate(c.Id)} title="Restart">🔄</Button>
+													{:else}
+														<Button variant="ghost" size="sm" onclick={() => startMut.mutate(c.Id)} title="Start">▶</Button>
+													{/if}
+												</div>
 											</td>
 										</tr>
 									{/each}
@@ -249,3 +307,37 @@
 		</div>
 	</Card>
 </div>
+
+{#if selectedContainer}
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onclick={() => (selectedContainer = null)}>
+		<div class="bg-background rounded-xl shadow-lg border w-[90vw] max-w-4xl max-h-[80vh] flex flex-col" onclick={(e) => e.stopPropagation()}>
+			<div class="flex items-center justify-between p-4 border-b">
+				<h3 class="text-sm font-semibold">Container Logs</h3>
+				<div class="flex items-center gap-2">
+					<button class="inline-flex items-center justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={() => showLogs(selectedContainer!)}>Refresh</button>
+					<button class="inline-flex items-center justify-center rounded-md size-6 hover:bg-muted" onclick={() => (selectedContainer = null)}>x</button>
+				</div>
+			</div>
+			<div class="flex-1 overflow-auto p-4">
+				{#if logsLoading}
+					<div class="animate-pulse text-muted-foreground text-sm">Loading logs...</div>
+				{:else}
+					<pre class="text-xs font-mono whitespace-pre-wrap break-words text-muted-foreground leading-relaxed">{containerLogs || "No logs available"}</pre>
+				{/if}
+			</div>
+		</div>
+	</div>
+{/if}
+
+<!-- Container Terminal Dialog -->
+<Dialog open={terminalContainerId !== null} onOpenChange={(v) => { if (!v) terminalContainerId = null; }}>
+	<DialogContent class="max-w-4xl max-h-[80vh]">
+		<DialogHeader>
+			<DialogTitle>Terminal: {terminalContainerName}</DialogTitle>
+		</DialogHeader>
+		{#if terminalContainerId}
+			{@const wsProto = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:'}
+			<TerminalComponent wsUrl={`${wsProto}//${window.location.host}/ws/docker-container-terminal/${terminalContainerId}`} />
+		{/if}
+	</DialogContent>
+</Dialog>

@@ -128,7 +128,7 @@
 	</Card>
 </div>
 
-<Dialog bind:open={deleteOpen}>
+<Dialog open={deleteOpen} onOpenChange={(v) => deleteOpen = v}>
 	<DialogContent>
 		<DialogHeader>
 			<DialogTitle>Delete Certificate</DialogTitle>
@@ -137,7 +137,7 @@
 			</DialogDescription>
 		</DialogHeader>
 		<DialogFooter>
-			<DialogClose asChild>
+			<DialogClose>
 				<Button variant="outline">Cancel</Button>
 			</DialogClose>
 			<Button variant="destructive" onclick={handleDelete} disabled={isDeleting}>

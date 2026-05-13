@@ -588,8 +588,6 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ## Priority Actions (What to Build/Fix Next)
 
-> **Revised after deep line-by-line audit (2026-05-13).** Severity reflects actual code state, not surface-level labels.
-
 ### P0 — Must Fix Before Any Feature Work (Security & Correctness)
 
 1. **Implement DB-backed sessions** — InMemorySessionStore loses all sessions on restart. Replace with SeaORM-backed store. `oxploy-auth/src/session.rs`
@@ -871,8 +869,6 @@ Each of the 6 database routers is missing: dump-database, restore-database, chan
 
 ## 25. Deep Audit: Dokploy UI Features Missing in Oxploy
 
-> **Source:** Comparing Dokploy page components vs Oxploy Svelte pages feature-by-feature.
-
 ### Application Detail Page
 
 | Dokploy Feature | Oxploy Status |
@@ -944,7 +940,7 @@ Each of the 6 database routers is missing: dump-database, restore-database, chan
 
 ## Overall Assessment
 
-**Oxploy is ~60-65% feature-complete vs Dokploy** for the core platform (revised down from initial 70-80% estimate after line-by-line deep audit).
+**Oxploy is ~60-65% feature-complete vs Dokploy** for the core platform.
 
 ### What works well
 - API layer: 46 routers with real handler logic (~160 endpoints)
@@ -956,7 +952,7 @@ Each of the 6 database routers is missing: dump-database, restore-database, chan
 - Admin SPA: 33 pages with real API integration and 60 E2E tests
 - Notifications: All 7 channels make real HTTP/SMTP calls
 
-### Critical gaps discovered by deep audit
+### Critical gaps discovered by deep audit (revised from initial 70-80% estimate)
 - **Fake pagination** — All list endpoints load ALL records, then slice in-memory (scalability blocker)
 - **Zero RBAC enforcement** — Auth extracted but never checked (security blocker)
 - **In-memory sessions** — Lost on every restart (reliability blocker)

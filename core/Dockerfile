@@ -32,7 +32,9 @@ COPY core/crates/oxploy-infra/Cargo.toml crates/oxploy-infra/Cargo.toml
 COPY core/crates/oxploy-auth/Cargo.toml crates/oxploy-auth/Cargo.toml
 COPY core/crates/oxploy-jobs/Cargo.toml crates/oxploy-jobs/Cargo.toml
 COPY core/crates/oxploy-providers/Cargo.toml crates/oxploy-providers/Cargo.toml
+COPY core/crates/oxploy-proxy/Cargo.toml crates/oxploy-proxy/Cargo.toml
 COPY core/crates/oxploy-traefik/Cargo.toml crates/oxploy-traefik/Cargo.toml
+COPY core/crates/oxploy-caddy/Cargo.toml crates/oxploy-caddy/Cargo.toml
 COPY core/crates/oxploy-monitoring/Cargo.toml crates/oxploy-monitoring/Cargo.toml
 COPY core/crates/oxploy-notifications/Cargo.toml crates/oxploy-notifications/Cargo.toml
 COPY core/crates/oxploy-templates/Cargo.toml crates/oxploy-templates/Cargo.toml
@@ -46,7 +48,9 @@ RUN mkdir -p crates/oxploy-cli/src && echo "fn main() {}" > crates/oxploy-cli/sr
     mkdir -p crates/oxploy-auth/src && touch crates/oxploy-auth/src/lib.rs && \
     mkdir -p crates/oxploy-jobs/src && touch crates/oxploy-jobs/src/lib.rs && \
     mkdir -p crates/oxploy-providers/src && touch crates/oxploy-providers/src/lib.rs && \
+    mkdir -p crates/oxploy-proxy/src && touch crates/oxploy-proxy/src/lib.rs && \
     mkdir -p crates/oxploy-traefik/src && touch crates/oxploy-traefik/src/lib.rs && \
+    mkdir -p crates/oxploy-caddy/src && touch crates/oxploy-caddy/src/lib.rs && \
     mkdir -p crates/oxploy-monitoring/src && touch crates/oxploy-monitoring/src/lib.rs && \
     mkdir -p crates/oxploy-notifications/src && touch crates/oxploy-notifications/src/lib.rs && \
     mkdir -p crates/oxploy-templates/src && touch crates/oxploy-templates/src/lib.rs && \
@@ -75,9 +79,10 @@ RUN apt-get update \
 
 COPY --from=builder /build/target/release/oxploy /usr/local/bin/oxploy
 COPY core/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
 COPY --from=admin-builder /build/dist /usr/local/share/oxploy/admin
 
-RUN mkdir -p /var/lib/oxploy /etc/oxploy/traefik/dynamic
+RUN mkdir -p /var/lib/oxploy /etc/oxploy/traefik/dynamic /etc/oxploy/caddy/sites
 
 EXPOSE 3000
 

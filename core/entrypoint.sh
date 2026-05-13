@@ -1,9 +1,26 @@
 #!/bin/bash
 set -e
 
-# Wait for Postgres to be ready
+DATA_DIR="${OXPLOY_DATA_DIR:-/etc/oxploy}"
+PROXY="${OXPLOY_PROXY:-traefik}"
+
+# Skip infrastructure setup if --no-setup is passed (for docker-compose dev)
+SKIP_SETUP=false
+for arg in "$@"; do
+    if [ "$arg" = "--no-setup" ]; then
+        SKIP_SETUP=true
+    fi
+done
+
+# On first boot, run full infrastructure setup
+if [ "$SKIP_SETUP" = "false" ] && [ ! -f "$DATA_DIR/.setup-complete" ]; then
+    echo "First boot detected. Running infrastructure setup..."
+    oxploy setup --proxy "$PROXY" --data-dir "$DATA_DIR"
+fi
+
+# Wait for Postgres
 echo "Waiting for database..."
-HOST="${PGHOST:-postgres}"
+HOST="${PGHOST:-oxploy-postgres}"
 PORT="${PGPORT:-5432}"
 
 # Parse from DATABASE_URL if available
@@ -27,8 +44,11 @@ echo "Database is ready."
 
 # Run migrations
 echo "Running database migrations..."
-oxploy migrate
+oxploy migrate --database-url "${DATABASE_URL:-postgres://oxploy:${OXPLOY_DB_PASSWORD:-oxploy}@${HOST}:${PORT}/oxploy}"
 
 # Start server
 echo "Starting Oxploy server..."
-exec oxploy serve "$@"
+exec oxploy serve \
+    --data-dir "$DATA_DIR" \
+    --database-url "${DATABASE_URL:-postgres://oxploy:${OXPLOY_DB_PASSWORD:-oxploy}@${HOST}:${PORT}/oxploy}" \
+    "$@"

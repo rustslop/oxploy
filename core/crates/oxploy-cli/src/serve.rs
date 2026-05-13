@@ -2,7 +2,6 @@
 
 use anyhow::Result;
 use clap::Args;
-use std::collections::HashMap;
 use oxploy_api::state::{AppConfig, AppState};
 use sea_orm::Database;
 
@@ -24,6 +23,9 @@ pub struct ServeArgs {
     /// Admin SPA directory.
     #[arg(long, default_value = "/usr/local/share/oxploy/admin")]
     pub admin_dir: String,
+    /// Skip infrastructure verification (for docker-compose dev).
+    #[arg(long)]
+    pub no_setup: bool,
 }
 
 /// Start the HTTP server with graceful shutdown.
@@ -45,12 +47,10 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let docker = oxploy_infra::docker::DockerClient::connect_defaults()?;
     tracing::info!("Docker connected");
 
-    // Initialize Docker infrastructure (non-blocking)
-    let docker_clone = docker.clone();
-    let data_dir = args.data_dir.clone();
-    tokio::spawn(async move {
-        initialize_docker_infra(&docker_clone, &data_dir).await;
-    });
+    // Verify infrastructure is provisioned (lightweight check, no creation)
+    if !args.no_setup {
+        verify_infrastructure(&docker).await;
+    }
 
     let state = AppState::new(db, config.clone(), docker);
     let app = oxploy_api::app(state).into_make_service();
@@ -107,87 +107,17 @@ fn mask_db_url(url: &str) -> String {
     url.to_string()
 }
 
-/// Initialize Docker Swarm, oxploy network, and ensure Traefik is running.
-async fn initialize_docker_infra(docker: &oxploy_infra::docker::DockerClient, data_dir: &str) {
-    // Initialize Swarm if not already active
+/// Lightweight infrastructure verification — checks but does NOT create.
+///
+/// Logs warnings if anything is missing, suggesting the user run `oxploy setup`.
+async fn verify_infrastructure(docker: &oxploy_infra::docker::DockerClient) {
     match docker.is_swarm_active().await {
-        Ok(true) => tracing::info!("Docker Swarm is active"),
+        Ok(true) => {}
         Ok(false) => {
-            tracing::info!("Initializing Docker Swarm...");
-            match docker.init_swarm().await {
-                Ok(node_id) => tracing::info!(node_id = %node_id, "Swarm initialized"),
-                Err(e) => {
-                    tracing::warn!(error = %e, "Failed to init Swarm — deploying without Swarm support");
-                }
-            }
+            tracing::warn!("Docker Swarm is not active. Run 'oxploy setup' to provision infrastructure.");
         }
-        Err(e) => tracing::warn!(error = %e, "Could not check Swarm status — continuing without Swarm"),
-    }
-
-    // Create the oxploy network (overlay for Swarm, bridge for standalone)
-    let network_name = "oxploy-network";
-    let net_type = if docker.is_swarm_active().await.unwrap_or(false) {
-        "overlay"
-    } else {
-        "bridge"
-    };
-    match docker.create_network(network_name, net_type).await {
-        Ok(_) => tracing::info!(network = network_name, net_type, "Network created"),
-        Err(e) => tracing::debug!(error = %e, "Network creation skipped (may already exist)"),
-    }
-
-    // Create Traefik config in the data directory (mounted as a Docker volume)
-    let traefik_dir = std::path::Path::new(data_dir).join("traefik");
-
-    // Try to start Traefik as a container (not a Swarm service) since
-    // the docker CLI may not be available inside our own container.
-    let traefik_container = "oxploy-traefik";
-    if docker.inspect_container(traefik_container).await.is_ok() {
-        tracing::info!("Traefik container already running");
-    } else {
-        tracing::info!("Starting Traefik container...");
-
-        // Write static Traefik config if not present
-        if let Err(e) = oxploy_traefik::setup::setup_traefik(&traefik_dir).await {
-            tracing::warn!(error = %e, "Failed to write Traefik static config");
-        }
-
-        let mut labels = HashMap::new();
-        labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
-
-        let env = HashMap::new();
-
-        let traefik_dir_str = traefik_dir.to_string_lossy().to_string();
-        // Mount the oxploy-data named volume at /var/lib/oxploy so Traefik
-        // can read the config files written by the oxploy container.
-        let binds = vec![
-            "oxploy_oxploy-data:/var/lib/oxploy:rw".to_owned(),
-            "/var/run/docker.sock:/var/run/docker.sock:ro".to_owned(),
-        ];
-        // Publish HTTP (80) and HTTPS (443), plus Traefik dashboard (8080)
-        let port_bindings: Vec<(u16, u16, &str)> = vec![
-            (80, 80, "tcp"),
-            (443, 443, "tcp"),
-            (8080, 8080, "tcp"),
-        ];
-        let cmd = vec![
-            "--configFile".to_owned(),
-            format!("{traefik_dir_str}/traefik.yml"),
-        ];
-
-        match docker.create_and_start_full(
-            traefik_container,
-            "traefik:v3",
-            env,
-            labels,
-            binds,
-            port_bindings,
-            None,
-            Some("always"),
-            cmd,
-        ).await {
-            Ok(id) => tracing::info!(id = %id, "Traefik container started on :80/:443"),
-            Err(e) => tracing::warn!(error = %e, "Failed to start Traefik — routing will not work until Traefik is started manually"),
+        Err(e) => {
+            tracing::warn!(error = %e, "Cannot check Swarm status — continuing without verification");
         }
     }
 }

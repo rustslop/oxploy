@@ -4250,20 +4250,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxploy-caddy"
+version = "0.1.0"
+dependencies = [
+ "oxploy-proxy",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
 name = "oxploy-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "bollard",
+ "chrono",
  "clap",
  "figment",
+ "hex",
  "oxploy-api",
  "oxploy-auth",
+ "oxploy-caddy",
  "oxploy-domain",
  "oxploy-infra",
  "oxploy-jobs",
  "oxploy-monitoring",
+ "oxploy-proxy",
  "oxploy-traefik",
+ "rand 0.9.4",
  "sea-orm",
  "sea-orm-migration",
  "serde",
@@ -4412,6 +4428,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxploy-proxy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "oxploy-templates"
 version = "0.1.0"
 dependencies = [
@@ -4463,6 +4487,7 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "oxploy-domain",
+ "oxploy-proxy",
  "rstest",
  "serde",
  "serde_json",

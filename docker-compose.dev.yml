@@ -9,6 +9,8 @@ services:
     environment:
       - DATABASE_URL=postgresql://oxploy:oxploy@postgres:5432/oxploy
       - OXPLOY_SECRET=${OXPLOY_SECRET:-changeme}
+      - OXPLOY_PROXY=${OXPLOY_PROXY:-traefik}
+    command: ["--no-setup"]
     volumes:
       - oxploy-data:/var/lib/oxploy
       - /var/run/docker.sock:/var/run/docker.sock

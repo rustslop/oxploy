@@ -331,12 +331,19 @@ pub async fn deploy(
             }
             Err(e) => {
                 tracing::error!(deployment_id = %deployment_id, error = %e, "deploy failed");
-                let _ = oxploy_infra::db::services::core::update_deployment_status(
+                if let Err(status_err) = oxploy_infra::db::services::core::update_deployment_status(
                     &db,
                     &deployment_id,
                     oxploy_infra::db::entities::enums::DeploymentStatus::Error,
                 )
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        deployment_id = %deployment_id,
+                        error = %status_err,
+                        "failed to mark deployment as Error — deployment may be stuck as Running"
+                    );
+                }
                 event_bus.broadcast(format!(
                     "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\",\"error\":\"{e}\"}}"
                 )).await;

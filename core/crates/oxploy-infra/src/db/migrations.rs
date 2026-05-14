@@ -18,6 +18,7 @@ mod m20250511_000008_create_infra_tables;
 mod m20250511_000009_create_networking_tables;
 mod m20250511_000010_create_notification_tables;
 mod m20250511_000011_create_misc_tables;
+mod m20250514_000001_add_session_fields;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -37,6 +38,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20250511_000009_create_networking_tables::Migration),
             Box::new(m20250511_000010_create_notification_tables::Migration),
             Box::new(m20250511_000011_create_misc_tables::Migration),
+            Box::new(m20250514_000001_add_session_fields::Migration),
         ]
     }
 }

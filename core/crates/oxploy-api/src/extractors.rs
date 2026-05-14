@@ -160,6 +160,9 @@ async fn authenticate_api_key(
 }
 
 /// Try to extract a session token from cookies and look it up in the DB.
+///
+/// Validates: expiration, revocation status. Performs rolling refresh of
+/// `last_active_at` on every successful request.
 async fn try_session_cookie(
     parts: &Parts,
     db: &sea_orm::DatabaseConnection,
@@ -180,6 +183,24 @@ async fn try_session_cookie(
     let Some(session) = auth_service::find_session_by_token(db, &token_hash).await? else {
         return Ok(None);
     };
+
+    // Check revocation.
+    if session.is_revoked {
+        return Ok(None);
+    }
+
+    // Check expiration.
+    let now = chrono::Utc::now().naive_utc();
+    if session.expires_at <= now {
+        return Ok(None);
+    }
+
+    // Rolling refresh: touch last_active_at in the background (fire-and-forget).
+    let db_clone = db.clone();
+    let session_id = session.id.clone();
+    tokio::spawn(async move {
+        let _ = auth_service::touch_session_last_active(&db_clone, &session_id).await;
+    });
 
     let is_admin = is_user_admin(db, &session.user_id).await?;
 

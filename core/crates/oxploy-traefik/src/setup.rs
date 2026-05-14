@@ -265,11 +265,14 @@ pub fn default_middlewares_yaml() -> String {
     });
 
     if let Some(http) = http {
-        let middlewares = http
+        let Some(middlewares) = http
             .entry("middlewares".into())
             .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()))
             .as_mapping_mut()
-            .map_or_else(|| unreachable!("just created a mapping"), |m| m);
+        else {
+            tracing::warn!("failed to create middlewares mapping in default config");
+            return serde_yaml::to_string(&config).unwrap_or_default();
+        };
 
         let redirect = serde_yaml::to_value(serde_json::json!({
             "redirectScheme": {

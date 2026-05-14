@@ -30,7 +30,7 @@ impl From<oxploy_infra::db::entities::project::Model> for ProjectResponse {
             description: m.description,
             organization_id: m.organization_id,
             created_at: m.created_at.clone(),
-            updated_at: m.created_at,
+            updated_at: m.updated_at,
         }
     }
 }

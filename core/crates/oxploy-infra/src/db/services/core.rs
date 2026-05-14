@@ -129,6 +129,7 @@ pub async fn create_project(
         name: Set(name),
         description: Set(None),
         created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
         organization_id: Set(organization_id),
         env: Set(String::new()),
     };
@@ -357,6 +358,7 @@ pub async fn create_application(
         is_static_spa: Set(None),
         create_env_file: Set(false),
         created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
         registry_id: Set(None),
         rollback_registry_id: Set(None),
         environment_id: Set(environment_id),
@@ -481,6 +483,7 @@ pub async fn create_compose(
         compose_status: Set(ApplicationStatus::Idle),
         environment_id: Set(environment_id),
         created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
         watch_paths: Set(None),
         github_id: Set(None),
         gitlab_id: Set(None),
@@ -682,6 +685,7 @@ pub async fn create_server(
         app_name: Set(app_name),
         enable_docker_cleanup: Set(false),
         created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
         organization_id: Set(organization_id),
         server_status: Set(ServerStatus::Active),
         server_type: Set(ServerTypeEnum::Deploy),
@@ -775,6 +779,7 @@ pub async fn create_schedule(
         enabled: Set(true),
         timezone: Set(None),
         created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
     };
     model.insert(db).await
 }

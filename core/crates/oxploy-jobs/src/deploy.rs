@@ -502,7 +502,11 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
         "gitlab" => format!("https://gitlab.com/{owner}/{repo}.git"),
         "bitbucket" => format!("https://bitbucket.org/{owner}/{repo}.git"),
         "gitea" => {
-            format!("https://gitea.example.com/{owner}/{repo}.git")
+            let base = job.gitea_url.as_deref()
+                .filter(|u| !u.is_empty())
+                .unwrap_or("https://gitea.example.com");
+            let base = base.trim_end_matches('/');
+            format!("{base}/{owner}/{repo}.git")
         }
         _ => {
             return Err(JobError::Other(format!(

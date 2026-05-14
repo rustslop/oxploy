@@ -44,7 +44,7 @@ impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
             service_id,
             enabled: m.enabled,
             created_at: m.created_at.clone(),
-            updated_at: m.created_at,
+            updated_at: m.updated_at,
         }
     }
 }

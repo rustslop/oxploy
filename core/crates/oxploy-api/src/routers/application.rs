@@ -49,7 +49,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             repo_url,
             branch: m.branch,
             created_at: m.created_at.clone(),
-            updated_at: m.created_at,
+            updated_at: m.updated_at,
         }
     }
 }
@@ -278,7 +278,7 @@ pub async fn deploy(
     oxploy_infra::db::services::core::update_application(&state.db, app_active).await?;
 
     // Build the deploy job from the application model
-    let job = oxploy_jobs::job::DeployJob {
+    let mut job = oxploy_jobs::job::DeployJob {
         deployment_id: deployment.deployment_id.clone(),
         application_id: app.application_id.clone(),
         environment_id: app.environment_id.clone(),
@@ -308,7 +308,21 @@ pub async fn deploy(
         log_path: deployment.log_path.clone(),
         ssh_key_path: None,
         git_token: None,
+        gitea_url: None, // resolved below
     };
+
+    // Resolve Gitea URL from the linked Gitea provider if applicable.
+    if job.source_type == "gitea" {
+        if let Some(ref gitea_id) = app.gitea_id {
+            use sea_orm::EntityTrait;
+            if let Ok(Some(gitea)) = oxploy_infra::db::entities::gitea::Entity::find_by_id(gitea_id)
+                .one(&state.db)
+                .await
+            {
+                job.gitea_url = Some(gitea.gitea_url);
+            }
+        }
+    }
 
     // Spawn the deploy in the background
     let db = state.db.clone();

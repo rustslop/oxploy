@@ -46,7 +46,7 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
             repo_url,
             branch: m.branch,
             created_at: m.created_at.clone(),
-            updated_at: m.created_at,
+            updated_at: m.updated_at,
         }
     }
 }
@@ -275,22 +275,34 @@ pub async fn stop(
     let app_name = &existing.app_name;
     let compose_type = format!("{:?}", existing.compose_type).to_lowercase();
 
-    // Stop via docker CLI
-    if compose_type == "stack" {
-        let _ = tokio::process::Command::new("docker")
+    // Stop via docker CLI -- check the result and set status accordingly.
+    let stop_result = if compose_type == "stack" {
+        tokio::process::Command::new("docker")
             .args(["stack", "rm", app_name])
             .output()
-            .await;
+            .await
     } else {
-        let _ = tokio::process::Command::new("docker")
+        tokio::process::Command::new("docker")
             .args(["compose", "-p", app_name, "down"])
             .output()
-            .await;
-    }
+            .await
+    };
+
+    let stop_success = match stop_result {
+        Ok(output) => output.status.success(),
+        Err(e) => {
+            tracing::error!(app_name = %app_name, error = %e, "failed to execute docker stop command");
+            false
+        }
+    };
 
     use oxploy_infra::db::entities::enums::ApplicationStatus;
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
-    active.compose_status = Set(ApplicationStatus::Idle);
+    active.compose_status = Set(if stop_success {
+        ApplicationStatus::Idle
+    } else {
+        ApplicationStatus::Error
+    });
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
     Ok(Json(serde_json::json!({"ok": true})))

@@ -101,6 +101,7 @@ pub struct Model {
     pub is_static_spa: Option<bool>,
     pub create_env_file: bool,
     pub created_at: String,
+    pub updated_at: String,
     #[sea_orm(column_name = "registryId")]
     pub registry_id: Option<String>,
     #[sea_orm(column_name = "rollbackRegistryId")]

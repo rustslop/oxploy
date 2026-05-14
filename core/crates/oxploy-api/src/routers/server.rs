@@ -45,7 +45,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
                 .unwrap_or_default(),
             organization_id: m.organization_id,
             created_at: m.created_at.clone(),
-            updated_at: m.created_at,
+            updated_at: m.updated_at,
         }
     }
 }

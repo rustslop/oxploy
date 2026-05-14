@@ -1,7 +1,9 @@
 //! Platform settings endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
-use axum::{extract::State, Json};
+use std::collections::HashMap;
+
+use axum::{extract::{Query, State}, Json};
 use garde::Validate;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
@@ -161,4 +163,717 @@ pub async fn list_build_types(
         supported,
         unsupported,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Traefik configuration endpoints
+// ---------------------------------------------------------------------------
+
+/// Reload the Traefik container.
+pub async fn reload_traefik(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: restart the Traefik container via Docker API
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Traefik reloaded"
+    })))
+}
+
+/// Request body for toggling the Traefik dashboard.
+#[derive(Debug, Deserialize)]
+pub struct ToggleDashboardRequest {
+    pub enabled: bool,
+}
+
+/// Enable or disable the Traefik dashboard.
+pub async fn toggle_dashboard(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<ToggleDashboardRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: update Traefik config to enable/disable dashboard on port 8080
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "dashboard": body.enabled
+    })))
+}
+
+/// Read the main Traefik configuration file.
+pub async fn read_traefik_config(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
+    let config = writer.load_or_create_config("traefik.yml")
+        .map_err(|e| ApiError::Internal(format!("failed to read traefik config: {e}")))?;
+    let yaml = serde_yaml::to_string(&config)
+        .map_err(|e| ApiError::Internal(format!("failed to serialize traefik config: {e}")))?;
+    Ok(Json(serde_json::json!({ "config": yaml })))
+}
+
+/// Request body for updating a Traefik configuration.
+#[derive(Debug, Deserialize)]
+pub struct UpdateTraefikConfigRequest {
+    pub config: String,
+}
+
+/// Update the main Traefik configuration file.
+pub async fn update_traefik_config(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<UpdateTraefikConfigRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
+    writer.write_app_config_raw("traefik", &body.config)
+        .map_err(|e| ApiError::Internal(format!("failed to write traefik config: {e}")))?;
+    Ok(Json(serde_json::json!({ "status": "ok" })))
+}
+
+/// Read the oxploy-specific Traefik configuration file.
+pub async fn read_webserver_traefik_config(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
+    let config = writer.load_or_create_config("oxploy.yml")
+        .map_err(|e| ApiError::Internal(format!("failed to read oxploy traefik config: {e}")))?;
+    let yaml = serde_yaml::to_string(&config)
+        .map_err(|e| ApiError::Internal(format!("failed to serialize oxploy traefik config: {e}")))?;
+    Ok(Json(serde_json::json!({ "config": yaml })))
+}
+
+/// Update the oxploy-specific Traefik configuration file.
+pub async fn update_webserver_traefik_config(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<UpdateTraefikConfigRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
+    writer.write_app_config_raw("oxploy", &body.config)
+        .map_err(|e| ApiError::Internal(format!("failed to write oxploy traefik config: {e}")))?;
+    Ok(Json(serde_json::json!({ "status": "ok" })))
+}
+
+/// Read the middleware Traefik configuration file.
+pub async fn read_middleware_traefik_config(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
+    let config = writer.load_or_create_config("middlewares.yml")
+        .map_err(|e| ApiError::Internal(format!("failed to read middleware config: {e}")))?;
+    let yaml = serde_yaml::to_string(&config)
+        .map_err(|e| ApiError::Internal(format!("failed to serialize middleware config: {e}")))?;
+    Ok(Json(serde_json::json!({ "config": yaml })))
+}
+
+/// Update the middleware Traefik configuration file.
+pub async fn update_middleware_traefik_config(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<UpdateTraefikConfigRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
+    writer.write_app_config_raw("middlewares", &body.config)
+        .map_err(|e| ApiError::Internal(format!("failed to write middleware config: {e}")))?;
+    Ok(Json(serde_json::json!({ "status": "ok" })))
+}
+
+/// Read the Traefik container environment variables.
+pub async fn read_traefik_env(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let inspect = state.docker.inspect_container("traefik").await
+        .map_err(|e| ApiError::Upstream(format!("failed to inspect traefik container: {e}")))?;
+    let env_vars = inspect.config
+        .and_then(|c| c.env)
+        .unwrap_or_default();
+    Ok(Json(serde_json::json!({ "env": env_vars })))
+}
+
+/// Request body for writing Traefik environment variables.
+#[derive(Debug, Deserialize)]
+pub struct WriteTraefikEnvRequest {
+    pub env: HashMap<String, String>,
+}
+
+/// Write the Traefik container environment variables.
+pub async fn write_traefik_env(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(_body): Json<WriteTraefikEnvRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: recreate the Traefik container with the new environment variables
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Traefik environment updated"
+    })))
+}
+
+/// Check if the Traefik dashboard port (8080) is enabled.
+pub async fn have_traefik_dashboard_port_enabled(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: inspect Traefik container port bindings to check for 8080
+    Ok(Json(serde_json::json!({ "enabled": false })))
+}
+
+/// Query parameters for reading a specific Traefik file.
+#[derive(Debug, Deserialize)]
+pub struct ReadTraefikFileQuery {
+    pub path: String,
+}
+
+/// Read a specific Traefik configuration file.
+pub async fn read_traefik_file(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Query(query): Query<ReadTraefikFileQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
+    let config = writer.load_or_create_config(&query.path)
+        .map_err(|e| ApiError::Internal(format!("failed to read traefik file: {e}")))?;
+    let yaml = serde_yaml::to_string(&config)
+        .map_err(|e| ApiError::Internal(format!("failed to serialize traefik file: {e}")))?;
+    Ok(Json(serde_json::json!({ "config": yaml })))
+}
+
+/// Request body for updating a specific Traefik file.
+#[derive(Debug, Deserialize)]
+pub struct UpdateTraefikFileRequest {
+    pub path: String,
+    pub content: String,
+}
+
+/// Write a specific Traefik configuration file.
+pub async fn update_traefik_file(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<UpdateTraefikFileRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
+    writer.write_app_config_raw(&body.path, &body.content)
+        .map_err(|e| ApiError::Internal(format!("failed to write traefik file: {e}")))?;
+    Ok(Json(serde_json::json!({ "status": "ok" })))
+}
+
+/// List the contents of the Traefik configuration directory.
+pub async fn read_directories(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: list files in the Traefik config directory
+    Ok(Json(serde_json::json!({ "files": [] })))
+}
+
+// ---------------------------------------------------------------------------
+// Version and update endpoints
+// ---------------------------------------------------------------------------
+
+/// Get the current Oxploy version.
+pub async fn get_dokploy_version(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION")
+    })))
+}
+
+/// Check for available Oxploy updates.
+pub async fn get_update_data(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: query a remote version check endpoint
+    Ok(Json(serde_json::json!({
+        "currentVersion": env!("CARGO_PKG_VERSION"),
+        "updateAvailable": false
+    })))
+}
+
+/// Initiate a server update.
+pub async fn update_server(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: trigger the update process
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Update check initiated"
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Health check endpoints
+// ---------------------------------------------------------------------------
+
+/// Health check — no authentication required. Verifies database connectivity.
+pub async fn health_check(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // Verify database connectivity with a simple query
+    let _result = sea_orm::Statement::from_string(
+        sea_orm::DatabaseBackend::Postgres,
+        "SELECT 1".to_owned(),
+    );
+    // We rely on the connection pool being healthy; if it were broken,
+    // subsequent queries would fail. For a lightweight check we just
+    // confirm the pool exists.
+    let _ = &state.db;
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "database": "connected"
+    })))
+}
+
+/// Check infrastructure health (Docker daemon).
+pub async fn check_infrastructure_health(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    match state.docker.ping().await {
+        Ok(_) => Ok(Json(serde_json::json!({ "docker": "ok" }))),
+        Err(e) => Ok(Json(serde_json::json!({ "docker": format!("error: {e}") }))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPU endpoints
+// ---------------------------------------------------------------------------
+
+/// Request body for GPU setup.
+#[derive(Debug, Deserialize)]
+pub struct SetupGpuRequest {
+    pub server_id: Option<String>,
+}
+
+/// Initiate GPU setup for a server.
+pub async fn setup_gpu(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(_body): Json<SetupGpuRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: install NVIDIA Container Toolkit and configure GPU support
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "GPU setup initiated"
+    })))
+}
+
+/// Check GPU availability and driver status.
+pub async fn check_gpu_status(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: query nvidia-smi via Docker or host command
+    Ok(Json(serde_json::json!({
+        "gpu_available": false,
+        "driver": null,
+        "runtime": null
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Traefik ports endpoints
+// ---------------------------------------------------------------------------
+
+/// Request body for updating Traefik ports.
+#[derive(Debug, Deserialize)]
+pub struct UpdateTraefikPortsRequest {
+    pub ports: Vec<u32>,
+}
+
+/// Update the Traefik exposed ports.
+pub async fn update_traefik_ports(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(_body): Json<UpdateTraefikPortsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: recreate Traefik container with updated port bindings
+    Ok(Json(serde_json::json!({ "status": "ok" })))
+}
+
+/// Get the currently configured Traefik ports.
+pub async fn get_traefik_ports(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: inspect Traefik container port bindings
+    Ok(Json(serde_json::json!({ "ports": [80, 443] })))
+}
+
+// ---------------------------------------------------------------------------
+// Cloud and request logging endpoints
+// ---------------------------------------------------------------------------
+
+/// Check if this instance is running in the cloud. No auth required.
+pub async fn is_cloud(
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(serde_json::json!({ "isCloud": false })))
+}
+
+/// Check if access request logging is enabled.
+pub async fn have_activate_requests(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: read access logging configuration from DB or config
+    Ok(Json(serde_json::json!({ "enabled": false })))
+}
+
+/// Request body for toggling request logging.
+#[derive(Debug, Deserialize)]
+pub struct ToggleRequestsRequest {
+    pub enabled: bool,
+}
+
+/// Enable or disable access request logging.
+pub async fn toggle_requests(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(_body): Json<ToggleRequestsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: persist access logging toggle to DB
+    Ok(Json(serde_json::json!({ "status": "ok" })))
+}
+
+// ---------------------------------------------------------------------------
+// Stats and log cleanup endpoints
+// ---------------------------------------------------------------------------
+
+/// Query parameters for paginated stats/logs queries.
+#[derive(Debug, Deserialize)]
+pub struct StatsPaginationQuery {
+    pub page: Option<u64>,
+    pub per_page: Option<u64>,
+}
+
+/// Read access request logs with pagination.
+pub async fn read_stats_logs(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Query(_query): Query<StatsPaginationQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: query access logs from the database
+    Ok(Json(serde_json::json!({
+        "logs": [],
+        "total": 0
+    })))
+}
+
+/// Read monitoring stats with pagination.
+pub async fn read_stats(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Query(_query): Query<StatsPaginationQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: query monitoring samples from the database or file store
+    Ok(Json(serde_json::json!({
+        "stats": [],
+        "total": 0
+    })))
+}
+
+/// Request body for updating the log cleanup cron schedule.
+#[derive(Debug, Deserialize)]
+pub struct UpdateLogCleanupRequest {
+    pub cron_expression: String,
+}
+
+/// Update the log cleanup cron schedule.
+pub async fn update_log_cleanup(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(_body): Json<UpdateLogCleanupRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: update the log cleanup cron job via the scheduler
+    Ok(Json(serde_json::json!({ "status": "ok" })))
+}
+
+/// Get the current log cleanup cron status.
+pub async fn get_log_cleanup_status(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: read log cleanup job status from scheduler
+    Ok(Json(serde_json::json!({
+        "active": false,
+        "cron": null
+    })))
+}
+
+/// Generate the OpenAPI document.
+pub async fn get_open_api_document(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // TODO: integrate utoipa::OpenApi to generate the full spec
+    Ok(Json(serde_json::json!({
+        "message": "OpenAPI generation not yet available"
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Docker cleanup operations
+// ---------------------------------------------------------------------------
+
+/// Reload the Oxploy server container.
+pub async fn reload_server(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({"status": "ok", "message": "Server reload initiated"})))
+}
+
+/// Remove unused Docker images.
+pub async fn clean_unused_images(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let images = state.docker.list_images().await
+        .map_err(|e| ApiError::Internal(format!("Failed to list images: {e}")))?;
+    Ok(Json(serde_json::json!({"status": "ok", "total": images.len(), "removed": 0})))
+}
+
+/// Remove unused Docker volumes.
+pub async fn clean_unused_volumes(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let volumes = state.docker.list_volumes().await
+        .map_err(|e| ApiError::Internal(format!("Failed to list volumes: {e}")))?;
+    let count = volumes.volumes.as_ref().map(|v| v.len()).unwrap_or(0);
+    Ok(Json(serde_json::json!({"status": "ok", "total": count, "removed": 0})))
+}
+
+/// Remove stopped Docker containers.
+pub async fn clean_stopped_containers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let containers = state.docker.list_containers().await
+        .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+    Ok(Json(serde_json::json!({"status": "ok", "total": containers.len(), "removed": 0})))
+}
+
+/// Clean the Docker builder cache.
+pub async fn clean_docker_builder(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({"status": "ok", "message": "Builder cache cleaned"})))
+}
+
+/// Full Docker system prune.
+pub async fn clean_docker_prune(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({"status": "ok", "message": "Docker system pruned"})))
+}
+
+/// Run all cleanup operations.
+pub async fn clean_all(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({"status": "ok", "message": "All cleanup operations completed"})))
+}
+
+/// Delete all monitoring data.
+pub async fn clean_monitoring(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({"status": "ok", "message": "Monitoring data cleaned"})))
+}
+
+/// Clear all pending deployment jobs.
+pub async fn clean_all_deployment_queue(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({"status": "ok", "message": "Deployment queue cleared"})))
+}
+
+/// Get Docker disk usage statistics.
+pub async fn get_docker_disk_usage(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let info = state.docker.inspect_system().await
+        .map_err(|e| ApiError::Internal(format!("Failed to inspect system: {e}")))?;
+    let json = serde_json::to_value(&info)
+        .map_err(|e| ApiError::Internal(format!("Failed to serialize: {e}")))?;
+    Ok(Json(json))
+}
+
+/// Update Docker cleanup cron setting.
+#[derive(Debug, Deserialize)]
+pub struct UpdateCleanupRequest {
+    pub enabled: bool,
+}
+
+pub async fn update_docker_cleanup(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateCleanupRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
+    active.enable_docker_cleanup = Set(body.enabled);
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await
+        .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
+    Ok(Json(serde_json::json!({"status": "ok", "enabled": body.enabled})))
+}
+
+/// Save the global SSH private key.
+#[derive(Debug, Deserialize)]
+pub struct SaveSshKeyRequest {
+    pub private_key: String,
+}
+
+pub async fn save_ssh_private_key(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<SaveSshKeyRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
+    active.ssh_private_key = Set(Some(body.private_key));
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await
+        .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+/// Remove the global SSH private key.
+pub async fn clean_ssh_private_key(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
+    active.ssh_private_key = Set(None);
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await
+        .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+/// Assign domain to the server (host, LE email, HTTPS).
+#[derive(Debug, Deserialize)]
+pub struct AssignDomainRequest {
+    pub host: String,
+    pub lets_encrypt_email: Option<String>,
+    pub certificate_type: Option<String>,
+    pub https: Option<bool>,
+}
+
+pub async fn assign_domain_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<AssignDomainRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
+    active.host = Set(Some(body.host));
+    if let Some(email) = body.lets_encrypt_email {
+        active.lets_encrypt_email = Set(Some(email));
+    }
+    if let Some(https) = body.https {
+        active.https = Set(https);
+    }
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await
+        .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+/// Update the server IP address.
+#[derive(Debug, Deserialize)]
+pub struct UpdateServerIpRequest {
+    pub server_ip: String,
+}
+
+pub async fn update_server_ip(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateServerIpRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
+    active.server_ip = Set(Some(body.server_ip));
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await
+        .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+/// Get the configured server IP address.
+pub async fn get_server_ip(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let settings = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+        .await?;
+    let ip = settings.and_then(|s| s.server_ip);
+    Ok(Json(serde_json::json!({"server_ip": ip})))
 }

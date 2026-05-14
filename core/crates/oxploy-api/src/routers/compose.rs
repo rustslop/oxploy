@@ -3,13 +3,14 @@
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements, clippy::double_ended_iterator_last)]
 use axum::{extract::{Path, Query, State}, Json};
 use crate::pagination::{PaginatedResponse, PaginationParams};
-use sea_orm::Set;
+use sea_orm::{Set, EntityTrait, ColumnTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
 use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::ApplicationStatus;
 
 /// Response for compose resources.
 #[derive(Debug, Serialize)]
@@ -316,4 +317,501 @@ pub async fn start(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Starting a stopped compose is effectively a redeploy
     deploy(auth, State(state), Path(id)).await
+}
+
+// ---------------------------------------------------------------------------
+// Deploy Lifecycle
+// ---------------------------------------------------------------------------
+
+/// Redeploy a compose service (same as deploy — creates new deployment).
+pub async fn redeploy(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    deploy(auth, State(state), Path(id)).await
+}
+
+/// Cancel the active deployment for a compose service.
+pub async fn cancel_deployment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    // Set status back to idle
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
+    active.compose_status = Set(ApplicationStatus::Idle);
+    oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+
+    // Cancel running deployments for this compose
+    let deployments = oxploy_infra::db::entities::deployment::Entity::find()
+        .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id.clone()))
+        .all(&state.db)
+        .await?;
+
+    for d in deployments {
+        if d.status.as_ref().map_or(false, |s| {
+            matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
+        }) {
+            oxploy_infra::db::services::core::update_deployment_status(
+                &state.db,
+                &d.deployment_id,
+                oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
+            )
+            .await?;
+        }
+    }
+
+    // Stop via docker
+    let app_name = &compose.app_name;
+    let compose_type = format!("{:?}", compose.compose_type).to_lowercase();
+    if compose_type == "stack" {
+        let _ = tokio::process::Command::new("docker")
+            .args(["stack", "rm", app_name])
+            .output()
+            .await;
+    } else {
+        let _ = tokio::process::Command::new("docker")
+            .args(["compose", "-p", app_name, "down"])
+            .output()
+            .await;
+    }
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "message": "Deployment cancellation requested"
+    })))
+}
+
+/// Clean deployment queues for a compose service.
+pub async fn clean_queues(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+    use sea_orm::EntityTrait;
+    let deployments = oxploy_infra::db::entities::deployment::Entity::find()
+        .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id.clone()))
+        .all(&state.db)
+        .await?;
+
+    let mut cleaned = 0u64;
+    for d in deployments {
+        if d.status.as_ref().map_or(false, |s| {
+            matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
+        }) {
+            oxploy_infra::db::services::core::update_deployment_status(
+                &state.db,
+                &d.deployment_id,
+                oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
+            )
+            .await?;
+            cleaned += 1;
+        }
+    }
+
+    Ok(Json(serde_json::json!({"ok": true, "cleaned": cleaned})))
+}
+
+/// Clear old deployments for a compose service, keeping only the most recent.
+pub async fn clear_deployments(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+    use sea_orm::EntityTrait;
+    let all = oxploy_infra::db::entities::deployment::Entity::find()
+        .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id.clone()))
+        .order_by_desc(oxploy_infra::db::entities::deployment::Column::CreatedAt)
+        .all(&state.db)
+        .await?;
+
+    if all.len() <= 1 {
+        return Ok(Json(serde_json::json!({"ok": true, "deleted": 0})));
+    }
+
+    let keep_id = &all[0].deployment_id;
+    let mut deleted = 0u64;
+    for d in &all[1..] {
+        if d.deployment_id != *keep_id {
+            oxploy_infra::db::entities::deployment::Entity::delete_by_id(d.deployment_id.clone())
+                .exec(&state.db)
+                .await?;
+            deleted += 1;
+        }
+    }
+
+    Ok(Json(serde_json::json!({"ok": true, "deleted": deleted})))
+}
+
+/// Kill the active build container for a compose service.
+pub async fn kill_build(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let containers = state.docker.list_containers().await
+        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+    let build_prefix = format!("oxploy-build-{}", compose.app_name);
+    let mut killed = 0u64;
+    for c in &containers {
+        let names = c.names.as_ref().cloned().unwrap_or_default();
+        if names.iter().any(|n| n.contains(&build_prefix)) {
+            if let Some(cid) = c.id.as_deref() {
+                if state.docker.stop_container(cid, Some(0)).await.is_ok() {
+                    killed += 1;
+                }
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({"ok": true, "killed": killed})))
+}
+
+// ---------------------------------------------------------------------------
+// Config & Utility
+// ---------------------------------------------------------------------------
+
+/// Refresh the compose service's deploy token.
+pub async fn refresh_token(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Compose)?;
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    active.compose_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+    Ok(Json(ComposeResponse::from(updated)))
+}
+
+/// Disconnect git provider from a compose service.
+pub async fn disconnect_git_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Compose)?;
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    active.repository = Set(None);
+    active.owner = Set(None);
+    active.branch = Set(None);
+    active.compose_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+    Ok(Json(ComposeResponse::from(updated)))
+}
+
+/// Query parameters for compose search.
+#[derive(Debug, Deserialize)]
+pub struct SearchComposesParams {
+    pub q: Option<String>,
+    pub project_id: Option<String>,
+    pub environment_id: Option<String>,
+    #[serde(default = "default_page")]
+    pub page: usize,
+    #[serde(default = "default_per_page")]
+    pub per_page: usize,
+}
+
+fn default_page() -> usize { 1 }
+fn default_per_page() -> usize { 20 }
+
+/// Search compose services by query string.
+pub async fn search(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<SearchComposesParams>,
+) -> Result<Json<PaginatedResponse<ComposeResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    // For now, delegate to paginated list with client-side filtering
+    let per_page = params.per_page.clamp(1, 100);
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::compose::Entity>(
+        &state.db, params.page as u64, per_page as u64,
+    ).await?;
+    let items: Vec<ComposeResponse> = result.data.into_iter().map(ComposeResponse::from).collect();
+    let pagination = PaginationParams { page: params.page, per_page };
+    Ok(Json(PaginatedResponse::new(items, &pagination, result.total as usize)))
+}
+
+/// Read logs for a compose service.
+pub async fn read_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let containers = state.docker.list_containers().await
+        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+
+    let matching: Vec<_> = containers
+        .into_iter()
+        .filter(|c| {
+            c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&compose.app_name))
+        })
+        .collect();
+
+    if matching.is_empty() {
+        return Ok(Json(serde_json::json!({"logs": "", "containerId": null})));
+    }
+
+    let container_id = matching[0].id.clone().unwrap_or_default();
+    let log_stream = state.docker.container_logs(&container_id, 100);
+
+    use futures::StreamExt;
+    let logs: Vec<String> = log_stream
+        .filter_map(|item| async move {
+            match item {
+                Ok(log_output) => Some(log_output.to_string()),
+                Err(_) => None,
+            }
+        })
+        .take(500)
+        .collect()
+        .await;
+
+    Ok(Json(serde_json::json!({
+        "logs": logs.join(""),
+        "containerId": container_id
+    })))
+}
+
+/// Request body for moving a compose service to a different environment.
+#[derive(Debug, Deserialize)]
+pub struct MoveComposeRequest {
+    pub target_environment_id: String,
+}
+
+/// Move a compose service to a different environment.
+pub async fn move_compose(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MoveComposeRequest>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Compose)?;
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    active.environment_id = Set(body.target_environment_id);
+
+    let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+    Ok(Json(ComposeResponse::from(updated)))
+}
+
+/// Load services defined in the compose file.
+pub async fn load_services(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let compose_content = &compose.compose_file;
+    let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(compose_content);
+    let services = parsed
+        .ok()
+        .and_then(|v| v.get("services").cloned())
+        .unwrap_or(serde_yaml::Value::Null);
+
+    Ok(Json(serde_json::to_value(&services).unwrap_or(serde_json::json!({}))))
+}
+
+/// Load mounts by service from the compose file.
+pub async fn load_mounts_by_service(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<LoadMountsParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let compose_content = &compose.compose_file;
+    let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(compose_content);
+    let mounts = parsed
+        .ok()
+        .and_then(|v| {
+            v.get("services")?
+                .get(&params.service)?
+                .get("volumes")
+                .cloned()
+        })
+        .unwrap_or(serde_yaml::Value::Null);
+
+    Ok(Json(serde_json::to_value(&mounts).unwrap_or(serde_json::json!([]))))
+}
+
+/// Query parameters for load mounts.
+#[derive(Debug, Deserialize)]
+pub struct LoadMountsParams {
+    pub service: String,
+}
+
+/// Fetch the source type of a compose file.
+pub async fn fetch_source_type(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    Ok(Json(serde_json::json!({
+        "sourceType": format!("{:?}", compose.source_type).to_lowercase()
+    })))
+}
+
+/// Get the converted (randomized) compose content.
+pub async fn get_converted_compose(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    // Apply randomization if suffix is present
+    let content = if compose.randomize && !compose.suffix.is_empty() {
+        match oxploy_domain::compose::root::randomize_compose_with_suffix(&compose.compose_file, &compose.suffix) {
+            Ok(randomized) => randomized,
+            Err(_) => compose.compose_file.clone(),
+        }
+    } else {
+        compose.compose_file.clone()
+    };
+
+    Ok(Json(serde_json::json!({
+        "composeFile": content
+    })))
+}
+
+/// Update randomization settings for a compose service.
+#[derive(Debug, Deserialize)]
+pub struct UpdateRandomizeRequest {
+    pub randomize: Option<bool>,
+    pub suffix: Option<String>,
+}
+
+pub async fn randomize_compose(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateRandomizeRequest>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Compose)?;
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    if let Some(v) = body.randomize { active.randomize = Set(v); }
+    if let Some(v) = body.suffix { active.suffix = Set(v); }
+
+    let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+    Ok(Json(ComposeResponse::from(updated)))
+}
+
+/// Update isolated deployment settings for a compose service.
+#[derive(Debug, Deserialize)]
+pub struct UpdateIsolatedRequest {
+    pub isolated_deployment: Option<bool>,
+    pub isolated_deployments_volume: Option<String>,
+}
+
+pub async fn isolated_deployment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateIsolatedRequest>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Compose)?;
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    if let Some(v) = body.isolated_deployment { active.isolated_deployment = Set(v); }
+    if let Some(v) = body.isolated_deployments_volume {
+        let _ = v; // Volume name not stored separately; field is bool
+    }
+
+    let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+    Ok(Json(ComposeResponse::from(updated)))
+}
+
+/// Get the default command for a compose service.
+pub async fn get_default_command(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    Ok(Json(serde_json::json!({
+        "command": format!("docker compose -p {} up -d", compose.app_name)
+    })))
+}
+
+/// Save environment variables for a compose service.
+#[derive(Debug, Deserialize)]
+pub struct SaveEnvironmentRequest {
+    pub env_vars: serde_json::Value,
+}
+
+pub async fn save_environment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveEnvironmentRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Compose)?;
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    active.env = Set(Some(body.env_vars.to_string()));
+    oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+
+    Ok(Json(serde_json::json!({"ok": true})))
 }

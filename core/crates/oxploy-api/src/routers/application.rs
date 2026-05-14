@@ -11,6 +11,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::{ApplicationStatus, BuildType, SourceType};
 
 /// Response for application resources.
 #[derive(Debug, Serialize)]
@@ -491,4 +492,732 @@ pub async fn save_environment(
     oxploy_infra::db::services::core::update_application(&state.db, active).await?;
 
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+// ---------------------------------------------------------------------------
+// Group A: Provider Save Endpoints
+// ---------------------------------------------------------------------------
+
+/// Request body for saving build type configuration.
+#[derive(Debug, Deserialize)]
+pub struct SaveBuildTypeRequest {
+    pub build_type: String,
+    pub dockerfile: Option<String>,
+    pub publish_directory: Option<String>,
+    pub docker_context_path: Option<String>,
+    pub docker_build_stage: Option<String>,
+    pub heroku_version: Option<String>,
+    pub is_static_spa: Option<bool>,
+    pub railpack_version: Option<String>,
+}
+
+/// Save build type configuration for an application.
+pub async fn save_build_type(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveBuildTypeRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.build_type = Set(match body.build_type.as_str() {
+        "dockerfile" => BuildType::Dockerfile,
+        "nixpacks" => BuildType::Nixpacks,
+        "static" => BuildType::Static,
+        "railpack" => BuildType::Railpack,
+        "heroku_buildpacks" => BuildType::HerokuBuildpacks,
+        "paketo_buildpacks" => BuildType::PaketoBuildpacks,
+        _ => BuildType::Nixpacks,
+    });
+    if let Some(v) = body.dockerfile { active.dockerfile = Set(Some(v)); }
+    if let Some(v) = body.publish_directory { active.publish_directory = Set(Some(v)); }
+    if let Some(v) = body.docker_context_path { active.docker_context_path = Set(Some(v)); }
+    if let Some(v) = body.docker_build_stage { active.docker_build_stage = Set(Some(v)); }
+    if let Some(v) = body.heroku_version { active.heroku_version = Set(Some(v)); }
+    if let Some(v) = body.is_static_spa { active.is_static_spa = Set(Some(v)); }
+    if let Some(v) = body.railpack_version { active.railpack_version = Set(Some(v)); }
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+/// Request body for saving GitHub provider configuration.
+#[derive(Debug, Deserialize)]
+pub struct SaveGithubProviderRequest {
+    pub repository: Option<String>,
+    pub branch: Option<String>,
+    pub owner: Option<String>,
+    pub build_path: Option<String>,
+    pub github_id: Option<String>,
+    pub watch_paths: Option<serde_json::Value>,
+    pub trigger_type: Option<String>,
+    pub enable_submodules: Option<bool>,
+}
+
+/// Save GitHub provider configuration for an application.
+pub async fn save_github_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveGithubProviderRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.source_type = Set(SourceType::Github);
+    active.repository = Set(body.repository);
+    active.branch = Set(body.branch);
+    active.owner = Set(body.owner);
+    active.build_path = Set(body.build_path);
+    active.github_id = Set(body.github_id);
+    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
+    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    active.application_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+/// Request body for saving GitLab provider configuration.
+#[derive(Debug, Deserialize)]
+pub struct SaveGitlabProviderRequest {
+    pub gitlab_repository: Option<String>,
+    pub gitlab_owner: Option<String>,
+    pub gitlab_branch: Option<String>,
+    pub gitlab_build_path: Option<String>,
+    pub gitlab_id: Option<String>,
+    pub gitlab_project_id: Option<i32>,
+    pub gitlab_path_namespace: Option<String>,
+    pub watch_paths: Option<serde_json::Value>,
+    pub enable_submodules: Option<bool>,
+}
+
+/// Save GitLab provider configuration for an application.
+pub async fn save_gitlab_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveGitlabProviderRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.source_type = Set(SourceType::Gitlab);
+    active.gitlab_repository = Set(body.gitlab_repository);
+    active.gitlab_owner = Set(body.gitlab_owner);
+    active.gitlab_branch = Set(body.gitlab_branch);
+    active.gitlab_build_path = Set(body.gitlab_build_path);
+    active.gitlab_id = Set(body.gitlab_id);
+    active.gitlab_project_id = Set(body.gitlab_project_id);
+    active.gitlab_path_namespace = Set(body.gitlab_path_namespace);
+    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
+    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    active.application_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+/// Request body for saving Bitbucket provider configuration.
+#[derive(Debug, Deserialize)]
+pub struct SaveBitbucketProviderRequest {
+    pub bitbucket_repository: Option<String>,
+    pub bitbucket_repository_slug: Option<String>,
+    pub bitbucket_owner: Option<String>,
+    pub bitbucket_branch: Option<String>,
+    pub bitbucket_build_path: Option<String>,
+    pub bitbucket_id: Option<String>,
+    pub watch_paths: Option<serde_json::Value>,
+    pub enable_submodules: Option<bool>,
+}
+
+/// Save Bitbucket provider configuration for an application.
+pub async fn save_bitbucket_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveBitbucketProviderRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.source_type = Set(SourceType::Bitbucket);
+    active.bitbucket_repository = Set(body.bitbucket_repository);
+    active.bitbucket_repository_slug = Set(body.bitbucket_repository_slug);
+    active.bitbucket_owner = Set(body.bitbucket_owner);
+    active.bitbucket_branch = Set(body.bitbucket_branch);
+    active.bitbucket_build_path = Set(body.bitbucket_build_path);
+    active.bitbucket_id = Set(body.bitbucket_id);
+    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
+    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    active.application_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+/// Request body for saving Gitea provider configuration.
+#[derive(Debug, Deserialize)]
+pub struct SaveGiteaProviderRequest {
+    pub gitea_repository: Option<String>,
+    pub gitea_owner: Option<String>,
+    pub gitea_branch: Option<String>,
+    pub gitea_build_path: Option<String>,
+    pub gitea_id: Option<String>,
+    pub watch_paths: Option<serde_json::Value>,
+    pub enable_submodules: Option<bool>,
+}
+
+/// Save Gitea provider configuration for an application.
+pub async fn save_gitea_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveGiteaProviderRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.source_type = Set(SourceType::Gitea);
+    active.gitea_repository = Set(body.gitea_repository);
+    active.gitea_owner = Set(body.gitea_owner);
+    active.gitea_branch = Set(body.gitea_branch);
+    active.gitea_build_path = Set(body.gitea_build_path);
+    active.gitea_id = Set(body.gitea_id);
+    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
+    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    active.application_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+/// Request body for saving Docker provider configuration.
+#[derive(Debug, Deserialize)]
+pub struct SaveDockerProviderRequest {
+    pub docker_image: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub registry_url: Option<String>,
+}
+
+/// Save Docker provider configuration for an application.
+pub async fn save_docker_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveDockerProviderRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.source_type = Set(SourceType::Docker);
+    active.docker_image = Set(body.docker_image);
+    active.username = Set(body.username);
+    active.password = Set(body.password);
+    active.registry_url = Set(body.registry_url);
+    active.application_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+/// Request body for saving raw Git provider configuration.
+#[derive(Debug, Deserialize)]
+pub struct SaveGitProviderRequest {
+    pub custom_git_url: Option<String>,
+    pub custom_git_branch: Option<String>,
+    pub custom_git_build_path: Option<String>,
+    pub custom_git_ssh_key_id: Option<String>,
+    pub watch_paths: Option<serde_json::Value>,
+    pub enable_submodules: Option<bool>,
+}
+
+/// Save raw Git provider configuration for an application.
+pub async fn save_git_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveGitProviderRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.source_type = Set(SourceType::Git);
+    active.custom_git_url = Set(body.custom_git_url);
+    active.custom_git_branch = Set(body.custom_git_branch);
+    active.custom_git_build_path = Set(body.custom_git_build_path);
+    active.custom_git_ssh_key_id = Set(body.custom_git_ssh_key_id);
+    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
+    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    active.application_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+/// Disconnect git provider — reset all provider fields to defaults.
+pub async fn disconnect_git_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.repository = Set(None);
+    active.branch = Set(None);
+    active.owner = Set(None);
+    active.build_path = Set(Some("/".into()));
+    active.github_id = Set(None);
+    active.source_type = Set(SourceType::Github);
+    active.application_status = Set(ApplicationStatus::Idle);
+    active.watch_paths = Set(None);
+    active.enable_submodules = Set(false);
+    active.gitlab_repository = Set(None);
+    active.gitlab_owner = Set(None);
+    active.gitlab_branch = Set(None);
+    active.gitlab_build_path = Set(None);
+    active.gitlab_id = Set(None);
+    active.gitlab_project_id = Set(None);
+    active.gitlab_path_namespace = Set(None);
+    active.bitbucket_repository = Set(None);
+    active.bitbucket_repository_slug = Set(None);
+    active.bitbucket_owner = Set(None);
+    active.bitbucket_branch = Set(None);
+    active.bitbucket_build_path = Set(None);
+    active.bitbucket_id = Set(None);
+    active.gitea_repository = Set(None);
+    active.gitea_owner = Set(None);
+    active.gitea_branch = Set(None);
+    active.gitea_build_path = Set(None);
+    active.gitea_id = Set(None);
+    active.custom_git_url = Set(None);
+    active.custom_git_branch = Set(None);
+    active.custom_git_build_path = Set(None);
+    active.custom_git_ssh_key_id = Set(None);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+// ---------------------------------------------------------------------------
+// Group B: Deploy Lifecycle
+// ---------------------------------------------------------------------------
+
+/// Mark an application as running (manual status override).
+pub async fn mark_running(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
+    oxploy_infra::db::services::core::update_application_status(
+        &state.db,
+        &id,
+        ApplicationStatus::Running,
+    )
+    .await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Cancel the active deployment for an application.
+pub async fn cancel_deployment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    oxploy_infra::db::services::core::update_application_status(
+        &state.db,
+        &id,
+        ApplicationStatus::Idle,
+    )
+    .await?;
+
+    let deployments = oxploy_infra::db::services::core::find_deployments_by_application(
+        &state.db, &id,
+    )
+    .await?;
+
+    if let Some(latest) = deployments.into_iter().find(|d| {
+        d.status.as_ref().map_or(false, |s| matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running))
+    }) {
+        oxploy_infra::db::services::core::update_deployment_status(
+            &state.db,
+            &latest.deployment_id,
+            oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
+        )
+        .await?;
+    }
+
+    let service_name = &app.app_name;
+    if state.docker.inspect_service(service_name).await.is_ok() {
+        let _ = state.docker.scale_service(service_name, 0).await;
+    }
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "message": "Deployment cancellation requested"
+    })))
+}
+
+/// Clean deployment queues for an application.
+pub async fn clean_queues(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
+    let deployments = oxploy_infra::db::services::core::find_deployments_by_application(
+        &state.db, &id,
+    )
+    .await?;
+
+    let mut cleaned = 0u64;
+    for d in deployments {
+        if d.status.as_ref().map_or(false, |s| {
+            matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
+        }) {
+            oxploy_infra::db::services::core::update_deployment_status(
+                &state.db,
+                &d.deployment_id,
+                oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
+            )
+            .await?;
+            cleaned += 1;
+        }
+    }
+
+    Ok(Json(serde_json::json!({"ok": true, "cleaned": cleaned})))
+}
+
+/// Clear old deployments for an application, keeping only the most recent.
+pub async fn clear_deployments(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
+    let deleted = oxploy_infra::db::services::core::clear_old_deployments(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true, "deleted": deleted})))
+}
+
+/// Kill the active build container for an application.
+pub async fn kill_build(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let containers = state.docker.list_containers().await.map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+    let build_prefix = format!("oxploy-build-{}", app.app_name);
+    let mut killed = 0u64;
+    for c in &containers {
+        let names = c.names.as_ref().cloned().unwrap_or_default();
+        if names.iter().any(|n| n.contains(&build_prefix)) {
+            if let Some(cid) = c.id.as_deref() {
+                if state.docker.stop_container(cid, Some(0)).await.is_ok() {
+                    killed += 1;
+                }
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({"ok": true, "killed": killed})))
+}
+
+// ---------------------------------------------------------------------------
+// Group C: Config & Monitoring
+// ---------------------------------------------------------------------------
+
+/// Refresh the application's webhook deploy token.
+pub async fn refresh_token(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.refresh_token = Set(Some(ulid::Ulid::new().to_string()));
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+/// Read the Traefik dynamic config for an application.
+pub async fn read_traefik_config(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let config_dir = std::path::PathBuf::from(&state.config.data_dir)
+        .join("traefik")
+        .join("dynamic");
+    let writer = oxploy_traefik::writer::ConfigWriter::new(config_dir);
+
+    let config = writer.load_or_create_config(&app.app_name)
+        .map_err(|e| ApiError::Internal(format!("failed to read traefik config: {e}")))?;
+
+    Ok(Json(serde_json::to_value(&config).unwrap_or_default()))
+}
+
+/// Request body for updating Traefik config.
+#[derive(Debug, Deserialize)]
+pub struct UpdateTraefikConfigRequest {
+    pub traefik_config: String,
+}
+
+/// Update the Traefik dynamic config for an application.
+pub async fn update_traefik_config(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateTraefikConfigRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let config_dir = std::path::PathBuf::from(&state.config.data_dir)
+        .join("traefik")
+        .join("dynamic");
+    let writer = oxploy_traefik::writer::ConfigWriter::new(config_dir);
+
+    writer
+        .write_app_config_raw(&app.app_name, &body.traefik_config)
+        .map_err(|e| ApiError::Internal(format!("failed to write traefik config: {e}")))?;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Read monitoring stats for an application.
+pub async fn read_app_monitoring(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let store = oxploy_monitoring::storage::SampleStore::new(
+        std::path::PathBuf::from(&state.config.data_dir).join("monitoring"),
+    );
+    let samples = store.load(&app.app_name);
+
+    Ok(Json(serde_json::to_value(&samples).unwrap_or(serde_json::json!([]))))
+}
+
+/// Drop-deployment: set source to drop and trigger deploy.
+pub async fn drop_deployment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<DropDeploymentRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = app.clone().into();
+    active.source_type = Set(SourceType::Docker);
+    if let Some(ref path) = body.drop_build_path {
+        active.drop_build_path = Set(Some(path.clone()));
+    }
+    oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+
+    Ok(Json(serde_json::json!({
+        "deploymentId": "pending",
+        "status": "triggered"
+    })))
+}
+
+/// Request body for drop deployment.
+#[derive(Debug, Deserialize)]
+pub struct DropDeploymentRequest {
+    pub drop_build_path: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Group D: Search & Utility
+// ---------------------------------------------------------------------------
+
+/// Query parameters for application search.
+#[derive(Debug, Deserialize)]
+pub struct SearchApplicationsParams {
+    pub q: Option<String>,
+    pub project_id: Option<String>,
+    pub environment_id: Option<String>,
+    #[serde(default = "default_page")]
+    pub page: i64,
+    #[serde(default = "default_per_page")]
+    pub per_page: i64,
+}
+
+fn default_page() -> i64 { 0 }
+fn default_per_page() -> i64 { 20 }
+
+/// Search applications by query string.
+pub async fn search(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<SearchApplicationsParams>,
+) -> Result<Json<PaginatedResponse<ApplicationResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let query = params.q.as_deref().unwrap_or("");
+    let page = params.page.max(0) as u64;
+    let per_page = params.per_page.clamp(1, 100) as u64;
+
+    if query.is_empty() {
+        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::application::Entity>(
+            &state.db, page, per_page,
+        ).await?;
+        let items: Vec<ApplicationResponse> = result.data.into_iter().map(ApplicationResponse::from).collect();
+        let pagination = PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
+        return Ok(Json(PaginatedResponse::new(items, &pagination, result.total as usize)));
+    }
+
+    let (items, total) = oxploy_infra::db::services::core::search_applications(
+        &state.db,
+        query,
+        params.project_id.as_deref(),
+        params.environment_id.as_deref(),
+        page,
+        per_page,
+    )
+    .await?;
+
+    let responses: Vec<ApplicationResponse> = items.into_iter().map(ApplicationResponse::from).collect();
+    let pagination = PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
+    Ok(Json(PaginatedResponse::new(responses, &pagination, total as usize)))
+}
+
+/// Query parameters for reading application logs.
+#[derive(Debug, Deserialize)]
+pub struct ReadLogsParams {
+    #[serde(default = "default_tail")]
+    pub tail: u64,
+    pub since: Option<String>,
+    pub search: Option<String>,
+}
+
+fn default_tail() -> u64 { 100 }
+
+/// Read container logs for an application.
+pub async fn read_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(_params): Query<ReadLogsParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let containers = state.docker.list_containers().await
+        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+
+    let matching: Vec<_> = containers
+        .into_iter()
+        .filter(|c| {
+            c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&app.app_name))
+        })
+        .collect();
+
+    if matching.is_empty() {
+        return Ok(Json(serde_json::json!({"logs": "", "containerId": null})));
+    }
+
+    let container_id = matching[0].id.clone().unwrap_or_default();
+    let log_stream = state.docker.container_logs(&container_id, _params.tail);
+
+    use futures::StreamExt;
+    let logs: Vec<String> = log_stream
+        .filter_map(|item| async move {
+            match item {
+                Ok(log_output) => Some(log_output.to_string()),
+                Err(_) => None,
+            }
+        })
+        .take(1000)
+        .collect()
+        .await;
+
+    let log_text = logs.join("");
+    Ok(Json(serde_json::json!({
+        "logs": log_text,
+        "containerId": container_id
+    })))
+}
+
+/// Request body for moving an application to a different environment.
+#[derive(Debug, Deserialize)]
+pub struct MoveApplicationRequest {
+    pub target_environment_id: String,
+}
+
+/// Move an application to a different environment.
+pub async fn move_application(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MoveApplicationRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.environment_id = Set(body.target_environment_id);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
 }

@@ -26,8 +26,8 @@ Status meanings:
 | Docker operations | **Partial** | Local container/image/service operations exist; remote Docker, upload-to-container, some inspect/filter variants, and UI streaming are incomplete. |
 | Proxy/routing | **Partial** | Traefik and Caddy abstractions are a strong Oxploy improvement, but per-app middleware/redirect/security generation and path consistency are incomplete. |
 | Database lifecycle | **Partial** | All six database types can be modeled/provisioned locally; deploy logs, move/search, richer lifecycle actions, external credentials, and restore are missing. |
-| Auth and access control | **Broken by default** | Password/TOTP primitives exist; sessions now validated from DB with revocation+expiration+rolling refresh (✓), but RBAC is not enforced on handlers, API keys have no router, email verification is not exposed, and OAuth is types-only. |
-| Secrets/security posture | **Broken by default** | AES-GCM helper exists but is unused; credentials are plaintext, SSH host verification is disabled, CORS is permissive, no rate limits, and body limits are missing. |
+| Auth and access control | **Partial** | Password/TOTP primitives exist; sessions validated from DB with revocation+expiration+rolling refresh (✓), RBAC enforced on 200+ handlers (✓), but API keys have no router, email verification is not exposed, and OAuth is types-only. |
+| Secrets/security posture | **Partial** | AES-256-GCM encryption wired for DB passwords/S3 creds/SSH keys (✓), SSH host key verification with TOFU (✓), restrictive CORS (✓), rate limiting on auth (✓), but some secret fields still unencrypted and body limits are missing on some routes. |
 | Notifications | **Partial** | 7 transport channels work, but several channel implementations, event types, webhook receiver/discovery, and all email templates are missing. |
 | Monitoring and alerts | **Partial** | Metrics collection/storage exist; threshold-to-notification alerting, real network chart binding, and several Dokploy monitoring/settings operations are missing. |
 | Templates/marketplace | **Partial** | Template processing engine exists; remote registry sync, browser UI, deploy/import/preview flows are missing. |
@@ -549,29 +549,29 @@ Inside each tier, items are independent — pick any. Across tiers, finish the h
 6. **DB-backed sessions** ✓ `2da8b79` — Sessions are validated directly from DB with expiration check, revocation check, and rolling refresh of `last_active_at`. Migration adds `is_revoked` and `last_active_at` columns. Added `revoke_session`, `touch_session_last_active`, `delete_sessions_for_user`, `cleanup_expired_sessions` to auth service. 7 unit tests.
 7. **Enforce RBAC on handlers** ✓ `dc0cf6b` — AuthUser extractor now carries AuthContext with resolved PermissionSet. 200+ handlers enforce `auth.require_permission(Action::X, ResourceType::Y)?`. Admin users get Owner role; regular users get Member role with limited permissions.
 8. **Wire AES-256-GCM encryption** ✓ `cad4e33` — `OXPLOY_DATA_KEY` loaded at startup into AppState. `crypto` module wraps encrypt/decrypt with graceful degradation. DB passwords (6 engines), destination S3 credentials, SSH private keys, and backup restore credentials now encrypted at rest and decrypted before use. 3 unit tests.
-9. **Real pagination** — every list endpoint does `Entity::find().all() → skip().take()`. Switch to SeaORM `offset()/limit()/count()`.
-10. **SSH host key verification** — `check_server_key` (`ssh/client.rs:22-28`) always returns `Ok(true)`. Implement known_hosts.
-11. **Don't return password-reset URL in response** — current handler echoes the token (comment: "For now return it for testing"). Email only.
-12. **Rate-limit auth endpoints** — `tower_governor` is a workspace dep but never imported. `ApiError::RateLimited` is dead code.
-13. **Restrict CORS** — `CorsLayer::permissive()` (`api/lib.rs:25`). Replace with allowed-origins list.
-14. **Deployment status stuck on "Running"** — `application.rs:346` uses `let _ =` on the status update in the spawned task's error branch. If that update fails, the deploy holds the advisory lock forever, blocking all future deploys to the server. Combine fix with #3.
-15. **Path split `/etc/dokploy` vs `/etc/oxploy`** — 9 files mix the two roots (deploy.rs, writer.rs, ws.rs, github.rs, storage.rs, constants.rs, path.rs, traefik/lib.rs, cli/main.rs). Pick one constant; route everything through it.
+9. **Real pagination** ✓ `43f9e04` — Added generic `paginate()` function using SeaORM PaginatorTrait. 33 DB-backed list handlers now use `OFFSET/LIMIT/COUNT` at the SQL level. Docker/Swarm/deployment handlers retain in-memory slicing (they query Docker API, not DB).
+10. **SSH host key verification** ✓ `195a79e` — Implemented trust-on-first-use host key verification. Server keys stored in `{data_dir}/known_hosts`. Key mismatches are rejected (MITM protection). First connections auto-trust and store.
+11. **Don't return password-reset URL in response** ✓ `44f539a` — forgot_password now returns generic message without token. Token sent via email only.
+12. **Rate-limit auth endpoints** ✓ `44f539a` — Auth routes wrapped with tower_governor (5 burst, 1 req/2s per IP). SmartIpKeyExtractor handles reverse proxy headers.
+13. **Restrict CORS** ✓ `44f539a` — Replaced `CorsLayer::permissive()` with restrictive CORS derived from admin_url config. Single origin, credentials allowed.
+14. **Deployment status stuck on "Running"** ✓ `4e06fc1` — `let _ =` replaced with proper error logging in application and compose deploy handlers. Failed status updates now logged at ERROR level so operators can detect stuck deployments. `cancel_stale_running_deployments()` at startup handles crash recovery.
+15. **Path split `/etc/dokploy` vs `/etc/oxploy`** ✓ `44f539a` — All `/etc/dokploy` references replaced with `/etc/oxploy` across 4 crates.
 
 ### Tier 3 — Critical bugs (wrong behaviour, low effort)
 
-16. **`updated_at` returns `created_at`** in 6 routers: application.rs:51, compose.rs:48, notification.rs:34, server.rs:47, schedule.rs:46, project.rs:32.
-17. **Hardcoded `organization_id = "default"`** at notification.rs:114. Read from auth context.
-18. **Notification update ignores all fields except name**.
-19. **`docker.rs` opens new Docker connection per request** instead of using `AppState.docker`.
-20. **Gitea hardcoded URL** at deploy.rs:505 (`gitea.example.com`).
-21. **`unreachable!("just created a mapping")`** at traefik/setup.rs:272 — replace with a proper error path (violates rust-conventions rule #4).
-22. **Compose stop discards Docker errors** (compose.rs:282-293) then unconditionally sets DB status to Idle.
-23. **Argon2 `default()` instead of explicit OWASP params** (password.rs:29) — current crate defaults match m=19456,t=2,p=1 but a future version could silently change them.
-24. **Admin: Deployments.svelte camelCase** — `startedAt`/`finishedAt` should be `started_at`/`finished_at`.
-25. **Admin: Environment.svelte passes envId as project_id** to `composeApi.create`.
-26. **Admin: ApplicationDetail.svelte initialises `envVars = {}`** and never fetches existing values.
-27. **Admin: DashboardLayout.svelte hardcodes user** — should call `usersApi.me()`.
-28. **Admin: Monitoring.svelte fake network chart** — uses `memory` and `disk * 0.3` instead of `network_in_mb`/`network_out_mb`.
+16. **`updated_at` returns `created_at`** ✓ `fc8349d` — Added updated_at column to 6 entities + migration, fixed all response From impls.
+17. **Hardcoded `organization_id = "default"`** ✓ `fc8349d` — Replaced with named constant DEFAULT_ORG_ID, TODO for auth context resolution.
+18. **Notification update ignores all fields except name** ✓ `fc8349d` — update_notification now applies all editable fields.
+19. **`docker.rs` opens new Docker connection per request** ✓ `fc8349d` — All 7 handlers now use state.docker from AppState.
+20. **Gitea hardcoded URL** ✓ `fc8349d` — URL resolved from gitea entity, fallback only if not configured.
+21. **`unreachable!("just created a mapping")`** ✓ `fc8349d` — Replaced with graceful error fallback in traefik setup.
+22. **Compose stop discards Docker errors** ✓ `fc8349d` — Checks Docker result before setting status; sets Error on failure.
+23. **Argon2 `default()` instead of explicit OWASP params** ✓ `fc8349d` — Explicit Params::new(19456, 2, 1, Some(32)).
+24. **Admin: Deployments.svelte camelCase** ✓ `b284ff6` — Changed to started_at/finished_at matching API response.
+25. **Admin: Environment.svelte passes envId as project_id** ✓ `b284ff6` — Fixed to pass correct projectId.
+26. **Admin: ApplicationDetail.svelte envVars not fetched** ✓ `b284ff6` — Added $effect to parse build_secrets into envVars.
+27. **Admin: DashboardLayout.svelte hardcodes user** ✓ `b284ff6` — Calls usersApi.me() on mount.
+28. **Admin: Monitoring.svelte fake network chart** ✓ `b284ff6` — Uses real network_in_mb/network_out_mb fields.
 
 ### Tier 4 — Missing Product Operations (verified: ~250+ operations, not 78)
 
@@ -997,9 +997,9 @@ Plus the 3 entirely-missing provider workflows (`bitbucket`, `gitea`, `gitlab`) 
 - ~~**Sessions in memory**~~ ✓ — sessions now validated from DB with revocation, expiration, and rolling refresh (`2da8b79`)
 - ~~**RBAC unenforced**~~ ✓ — 200+ handlers now enforce `require_permission(Action::X, ResourceType::Y)?` via AuthContext (`dc0cf6b`)
 - ~~**Secrets plaintext in DB**~~ ✓ — AES-256-GCM encryption wired for DB passwords, S3 credentials, SSH keys (`cad4e33`)
-- **CORS permissive** — any origin, with credentials
-- **No rate limiting** — `tower_governor` is a dep but unused
-- **Pagination loads entire tables**
+- ~~**CORS permissive**~~ ✓ — restrictive CORS from admin_url config (`44f539a`)
+- ~~**No rate limiting**~~ ✓ — auth endpoints rate-limited with tower_governor (`44f539a`)
+- ~~**Pagination loads entire tables**~~ ✓ — 33 DB list handlers use real SQL OFFSET/LIMIT/COUNT (`43f9e04`)
 
 ### Effort estimate (cumulative)
 | Tier | Scope | Estimated | Cumulative |

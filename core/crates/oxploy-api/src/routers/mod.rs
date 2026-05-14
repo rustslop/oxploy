@@ -159,6 +159,12 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/compose/{id}/isolated-deployment", post(compose::isolated_deployment))
         .route("/compose/{id}/default-command", get(compose::get_default_command))
         .route("/compose/{id}/save-environment", post(compose::save_environment))
+        .route("/compose/templates", get(compose::templates))
+        .route("/compose/templates/tags", get(compose::get_tags))
+        .route("/compose/templates/process", post(compose::process_template))
+        .route("/compose/templates/preview", post(compose::preview_template))
+        .route("/compose/templates/deploy", post(compose::deploy_template))
+        .route("/compose/import", post(compose::import_compose))
         // Deployments
         .route("/deployments", get(deployment::list_deployments))
         .route("/deployments/centralized", get(deployment::list_centralized))

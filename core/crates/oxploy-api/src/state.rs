@@ -41,6 +41,8 @@ pub struct AppState {
     pub docker: DockerClient,
     /// Pub/sub bus for real-time deployment events.
     pub event_bus: Arc<DeploymentEventBus>,
+    /// Optional cron scheduler handle for live schedule management.
+    pub scheduler: Option<Arc<oxploy_jobs::scheduler::JobScheduler>>,
 }
 
 impl AppState {
@@ -51,6 +53,7 @@ impl AppState {
             config: Arc::new(config),
             docker,
             event_bus: Arc::new(DeploymentEventBus::new()),
+            scheduler: None,
         }
     }
 

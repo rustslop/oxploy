@@ -768,6 +768,18 @@ pub async fn find_all_schedules(
     schedule::Entity::find().all(db).await
 }
 
+/// Find all enabled schedules.
+#[instrument(skip(db))]
+pub async fn find_enabled_schedules(
+    db: &DatabaseConnection,
+) -> Result<Vec<schedule::Model>, DbErr> {
+    use schedule::Column;
+    schedule::Entity::find()
+        .filter(Column::Enabled.eq(true))
+        .all(db)
+        .await
+}
+
 /// Update a schedule by primary key.
 #[instrument(skip(db, active))]
 pub async fn update_schedule(

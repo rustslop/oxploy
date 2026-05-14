@@ -21,7 +21,7 @@ Status meanings:
 | Backup and restore | **Partial** | Backup dump-to-S3 and restore work for postgres/mysql/mariadb/mongo/libsql. Compose-scoped and web-server restore still missing. |
 | Scheduled automation | **Partial** | Cron driver loads enabled schedules and fires jobs at boot. Application/compose deploy triggers not yet wired. |
 | Startup recovery | **Done** | `cancel_stale_running_deployments()` runs at boot to prevent advisory-lock deadlock after crash. |
-| Build types | **Partial** | Dockerfile, Nixpacks, and Static are usable; Railpack, Heroku, and Paketo return unsupported at runtime. |
+| Build types | **Partial** | Dockerfile, Nixpacks, and Static are usable; Railpack, Heroku, and Paketo return clear errors with API to query supported types. |
 | Git/provider integration | **Partial** | GitHub/GitLab/Gitea/Bitbucket clients and webhooks exist, but only GitHub has meaningful API surface; provider picker/branch/repo workflows are not wired in the admin UI. |
 | Docker operations | **Partial** | Local container/image/service operations exist; remote Docker, upload-to-container, some inspect/filter variants, and UI streaming are incomplete. |
 | Proxy/routing | **Partial** | Traefik and Caddy abstractions are a strong Oxploy improvement, but per-app middleware/redirect/security generation and path consistency are incomplete. |
@@ -542,7 +542,7 @@ Inside each tier, items are independent — pick any. Across tiers, finish the h
 2. **Cron driver** ✓ `111c875` — `tokio-cron-scheduler` instantiated, loads enabled schedules on boot, dispatches per type. API CRUD notifies live scheduler. Schedules page now fires jobs.
 3. **Startup deployment-cancellation** ✓ `3b1f3eb` — `cancel_stale_running_deployments()` runs at boot, bulk-cancels all Running deployments. Prevents advisory-lock deadlock after crash.
 4. **Remote Docker over SSH tunnel** ✓ `e45eaf7` — `DockerClient::connect_via_ssh()` uses russh direct-tcpip channel forwarding to tunnel local traffic to a remote Docker daemon. Enables multi-server deployment.
-5. **3 stub builders** — Railpack (`build.rs:265`), Heroku (`:282`), Paketo (`:301`) return `UnsupportedBuildType` at runtime. Either implement them or hide them in the UI.
+5. **3 stub builders** ✓ `ed809ee` — Stub builders (Railpack, Heroku, Paketo) now return clear actionable errors. Added `is_build_type_supported()` + `GET /settings/build-types` endpoint for admin UI to query supported types.
 
 ### Tier 2 — Security & correctness (must fix before exposing to users)
 

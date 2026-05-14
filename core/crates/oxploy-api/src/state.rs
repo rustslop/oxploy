@@ -80,8 +80,8 @@ impl AppState {
     #[allow(clippy::expect_used)]
     pub fn new_test(db: DatabaseConnection) -> Self {
         let config = AppConfig::default();
-        let docker = DockerClient::connect_defaults()
-            .expect("Test requires a running Docker daemon");
+        let docker =
+            DockerClient::connect_defaults().expect("Test requires a running Docker daemon");
         let mut state = Self::new(db, config, docker);
         // Tests get a generated encryption key.
         let key = oxploy_auth::parse_key(&oxploy_auth::generate_key()).expect("key gen");

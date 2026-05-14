@@ -2,12 +2,14 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::cast_precision_loss)]
 
-use axum::{extract::State, Json};
-use serde::Serialize;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use axum::{Json, extract::State};
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_monitoring::alert::{Alert, AlertEvaluator, AlertThreshold, dispatch_alerts};
+use oxploy_notifications::NotificationDispatcher;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
 pub struct HostStatsResponse {
@@ -59,4 +61,396 @@ pub async fn host_stats(
         total_disk_gb: metrics.disk_total_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         used_disk_gb: metrics.disk_used_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Alert threshold management
+// ---------------------------------------------------------------------------
+
+/// Response body for `GET /monitoring/alert-thresholds`.
+#[derive(Debug, Serialize)]
+pub struct AlertThresholdsResponse {
+    /// Current alert thresholds.
+    pub thresholds: AlertThreshold,
+}
+
+/// Request body for `PUT /monitoring/alert-thresholds`.
+#[derive(Debug, Deserialize)]
+pub struct UpdateAlertThresholdsRequest {
+    /// New alert thresholds (partial update supported — `None` fields are left unchanged).
+    pub thresholds: AlertThreshold,
+}
+
+/// Response body for `POST /monitoring/test-alert`.
+#[derive(Debug, Serialize)]
+pub struct TestAlertResponse {
+    /// Whether the test alert was dispatched successfully.
+    pub success: bool,
+    /// The alerts that would have been triggered based on current metrics.
+    pub triggered_alerts: Vec<Alert>,
+    /// Human-readable status message.
+    pub message: String,
+}
+
+/// Get the current alert thresholds.
+pub async fn get_alert_thresholds(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<AlertThresholdsResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+
+    let thresholds = load_thresholds().await?;
+
+    Ok(Json(AlertThresholdsResponse { thresholds }))
+}
+
+/// Update the alert thresholds.
+///
+/// Accepts a partial update: fields set to `None` in the request body
+/// are left at their current value.
+pub async fn update_alert_thresholds(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<UpdateAlertThresholdsRequest>,
+) -> Result<Json<AlertThresholdsResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Settings)?;
+
+    let current = load_thresholds().await?;
+    let merged = merge_thresholds(current, body.thresholds);
+    save_thresholds(&merged).await?;
+
+    tracing::info!(
+        cpu = ?merged.cpu_percent,
+        memory = ?merged.memory_percent,
+        disk = ?merged.disk_percent,
+        "alert thresholds updated"
+    );
+
+    Ok(Json(AlertThresholdsResponse { thresholds: merged }))
+}
+
+/// Send a test alert notification using current host metrics.
+///
+/// Evaluates the current metrics against the configured thresholds and
+/// dispatches a notification for any exceeded thresholds. If no thresholds
+/// are exceeded, sends a synthetic test alert anyway.
+pub async fn test_alert(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<TestAlertResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Settings)?;
+
+    let thresholds = load_thresholds().await?;
+    let metrics = oxploy_monitoring::metrics::collect_host()
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let mem_pct = if metrics.memory_total_bytes > 0 {
+        (metrics.memory_used_bytes as f64 / metrics.memory_total_bytes as f64) * 100.0
+    } else {
+        0.0
+    };
+    let disk_pct = if metrics.disk_total_bytes > 0 {
+        (metrics.disk_used_bytes as f64 / metrics.disk_total_bytes as f64) * 100.0
+    } else {
+        0.0
+    };
+
+    let mut triggered =
+        AlertEvaluator::check_thresholds(metrics.cpu_percent, mem_pct, disk_pct, &thresholds);
+
+    // If nothing exceeded, create a synthetic test alert so the user can verify
+    // the notification pipeline works.
+    if triggered.is_empty() {
+        triggered.push(Alert {
+            metric: "test".to_string(),
+            current_value: 0.0,
+            threshold: 0.0,
+            message: "This is a test alert from Oxploy monitoring.".to_string(),
+        });
+    }
+
+    let dispatcher = NotificationDispatcher::new();
+    match dispatch_alerts(&triggered, "test-server", &dispatcher).await {
+        Ok(()) => Ok(Json(TestAlertResponse {
+            success: true,
+            triggered_alerts: triggered,
+            message: "Test alert dispatched successfully.".to_string(),
+        })),
+        Err(e) => Ok(Json(TestAlertResponse {
+            success: false,
+            triggered_alerts: triggered,
+            message: format!("Test alert dispatched with errors: {e}"),
+        })),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Access log endpoints
+// ---------------------------------------------------------------------------
+
+/// Query parameters for access log listing.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessLogsQuery {
+    /// Filter by status code ranges (e.g. `["success","client"]`).
+    pub status: Option<Vec<String>>,
+    /// Search filter applied to request host (case-insensitive).
+    pub search: Option<String>,
+    /// Start of date range filter (ISO 8601).
+    pub start: Option<String>,
+    /// End of date range filter (ISO 8601).
+    pub end: Option<String>,
+    /// Page index (0-based).
+    pub page_index: Option<usize>,
+    /// Number of entries per page.
+    pub page_size: Option<usize>,
+    /// Sort field (`timestamp`, `status_code`, `duration_ms`).
+    pub sort_by: Option<String>,
+    /// Sort descending when true.
+    pub sort_desc: Option<bool>,
+}
+
+/// Response body for `GET /monitoring/access-logs`.
+#[derive(Debug, Serialize)]
+pub struct AccessLogsResponse {
+    /// Parsed access log entries for this page.
+    pub data: Vec<oxploy_monitoring::access_log::AccessLogEntry>,
+    /// Total number of entries matching the filter (before pagination).
+    pub total_count: usize,
+}
+
+/// Response body for `GET /monitoring/access-logs/summary`.
+#[derive(Debug, Serialize)]
+pub struct AccessLogsSummaryResponse {
+    /// Summary statistics.
+    pub summary: oxploy_monitoring::access_log::AccessLogSummary,
+}
+
+/// Read and parse Traefik access logs.
+///
+/// Reads the access log file from the Traefik dynamic config directory,
+/// parses each line as JSON, and returns the matching entries with
+/// optional filtering, searching, and pagination.
+pub async fn get_access_logs(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<AccessLogsQuery>,
+) -> Result<Json<AccessLogsResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+
+    let content = read_access_log_file().await?;
+    let mut entries = oxploy_monitoring::access_log::parse_access_logs(&content);
+
+    // Apply date range filter
+    if query.start.is_some() || query.end.is_some() {
+        entries = oxploy_monitoring::access_log::filter_by_date(
+            &entries,
+            query.start.as_deref(),
+            query.end.as_deref(),
+        );
+    }
+
+    // Apply search filter
+    if let Some(ref search) = query.search {
+        if !search.is_empty() {
+            entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
+        }
+    }
+
+    // Apply status filter
+    if let Some(ref statuses) = query.status {
+        if !statuses.is_empty() {
+            let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
+            entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
+        }
+    }
+
+    // Paginate and sort
+    let page_index = query.page_index.unwrap_or(0);
+    let page_size = query.page_size.unwrap_or(50).max(1).min(500);
+    let sort_by = query.sort_by.as_deref();
+    let sort_desc = query.sort_desc.unwrap_or(true);
+
+    let (data, total_count) = oxploy_monitoring::access_log::paginate_entries(
+        entries,
+        page_index,
+        page_size,
+        sort_by,
+        sort_desc,
+    );
+
+    Ok(Json(AccessLogsResponse { data, total_count }))
+}
+
+/// Get summary statistics from access logs.
+///
+/// Parses all access log entries and returns aggregated statistics including
+/// status code distribution, top paths, top hosts, and timing metrics.
+pub async fn get_access_logs_summary(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<AccessLogsQuery>,
+) -> Result<Json<AccessLogsSummaryResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+
+    let content = read_access_log_file().await?;
+    let mut entries = oxploy_monitoring::access_log::parse_access_logs(&content);
+
+    // Apply date range filter
+    if query.start.is_some() || query.end.is_some() {
+        entries = oxploy_monitoring::access_log::filter_by_date(
+            &entries,
+            query.start.as_deref(),
+            query.end.as_deref(),
+        );
+    }
+
+    // Apply search filter
+    if let Some(ref search) = query.search {
+        if !search.is_empty() {
+            entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
+        }
+    }
+
+    // Apply status filter
+    if let Some(ref statuses) = query.status {
+        if !statuses.is_empty() {
+            let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
+            entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
+        }
+    }
+
+    let summary = oxploy_monitoring::access_log::access_log_summary(&entries);
+
+    Ok(Json(AccessLogsSummaryResponse { summary }))
+}
+
+/// Read the Traefik access log file.
+///
+/// The access log file is located at `{traefik_dynamic_path}/access.log`.
+/// Returns an empty string if the file does not exist.
+async fn read_access_log_file() -> Result<String, ApiError> {
+    let config_dir =
+        std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_string());
+    let access_log_path =
+        std::path::Path::new(&config_dir).join("traefik").join("dynamic").join("access.log");
+
+    match tokio::fs::read_to_string(&access_log_path).await {
+        Ok(contents) => Ok(contents),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            tracing::debug!(path = %access_log_path.display(), "access log file not found");
+            Ok(String::new())
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, path = %access_log_path.display(), "failed to read access log");
+            Err(ApiError::Internal(format!(
+                "failed to read access log: {e}"
+            )))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers — threshold persistence via a simple JSON file in the data dir
+// ---------------------------------------------------------------------------
+
+/// Load thresholds from a JSON file in the data directory.
+///
+/// Falls back to default (no thresholds) if the file does not exist or is
+/// corrupt.
+async fn load_thresholds() -> Result<AlertThreshold, ApiError> {
+    let config_dir = std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_string());
+    let path = std::path::Path::new(&config_dir).join("alert-thresholds.json");
+
+    match tokio::fs::read_to_string(&path).await {
+        Ok(contents) => {
+            let thresholds: AlertThreshold = serde_json::from_str(&contents).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "failed to parse alert thresholds");
+                AlertThreshold::default()
+            });
+            Ok(thresholds)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AlertThreshold::default()),
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "failed to read alert thresholds");
+            Ok(AlertThreshold::default())
+        }
+    }
+}
+
+/// Save thresholds to a JSON file in the data directory.
+async fn save_thresholds(thresholds: &AlertThreshold) -> Result<(), ApiError> {
+    let config_dir = std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_string());
+    let dir = std::path::Path::new(&config_dir);
+
+    // Ensure the directory exists.
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to create config directory: {e}")))?;
+
+    let path = dir.join("alert-thresholds.json");
+    let contents = serde_json::to_string_pretty(thresholds)
+        .map_err(|e| ApiError::Internal(format!("failed to serialize thresholds: {e}")))?;
+
+    // Write atomically via temp file + rename.
+    let tmp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|e| ApiError::Internal(format!("failed to create temp file: {e}")))?;
+    tokio::fs::write(tmp.path(), &contents)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to write thresholds: {e}")))?;
+    tmp.persist(&path)
+        .map_err(|e| ApiError::Internal(format!("failed to persist thresholds: {e}")))?;
+
+    Ok(())
+}
+
+/// Merge new threshold values into existing ones.
+///
+/// For each field: if the new value is `Some`, it replaces the old value.
+/// If the new value is `None`, the old value is preserved.
+fn merge_thresholds(current: AlertThreshold, new: AlertThreshold) -> AlertThreshold {
+    AlertThreshold {
+        cpu_percent: new.cpu_percent.or(current.cpu_percent),
+        memory_percent: new.memory_percent.or(current.memory_percent),
+        disk_percent: new.disk_percent.or(current.disk_percent),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_merge_thresholds_all_new() {
+        let current = AlertThreshold::default();
+        let new = AlertThreshold::new().with_cpu(80.0).with_memory(90.0).with_disk(95.0);
+
+        let merged = merge_thresholds(current, new);
+        assert_eq!(merged.cpu_percent, Some(80.0));
+        assert_eq!(merged.memory_percent, Some(90.0));
+        assert_eq!(merged.disk_percent, Some(95.0));
+    }
+
+    #[test]
+    fn test_merge_thresholds_partial_update() {
+        let current = AlertThreshold::new().with_cpu(80.0).with_memory(85.0).with_disk(90.0);
+        let new = AlertThreshold::new().with_cpu(75.0);
+
+        let merged = merge_thresholds(current, new);
+        assert_eq!(merged.cpu_percent, Some(75.0));
+        assert_eq!(merged.memory_percent, Some(85.0)); // preserved
+        assert_eq!(merged.disk_percent, Some(90.0)); // preserved
+    }
+
+    #[test]
+    fn test_merge_thresholds_none_clears() {
+        // When the user explicitly sends `null` for a field, we preserve the old value.
+        // This is the "partial update" semantics.
+        let current = AlertThreshold::new().with_cpu(80.0);
+        let new = AlertThreshold::default();
+
+        let merged = merge_thresholds(current, new);
+        assert_eq!(merged.cpu_percent, Some(80.0));
+    }
 }

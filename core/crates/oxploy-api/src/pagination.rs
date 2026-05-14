@@ -72,7 +72,10 @@ impl PaginationParams {
 impl FromRequestParts<()> for PaginationParams {
     type Rejection = std::convert::Infallible;
 
-    fn from_request_parts(parts: &mut Parts, _state: &()) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &(),
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
         let query_str = parts.uri.query().unwrap_or("");
         let params = Self::from_query_str(query_str);
         std::future::ready(Ok(params))
@@ -102,26 +105,14 @@ impl<T> PaginatedResponse<T> {
         let total_pages = total.div_ceil(per_page);
         let offset = params.page.saturating_sub(1) * per_page;
         let data: Vec<T> = items.into_iter().skip(offset).take(per_page).collect();
-        Self {
-            data,
-            page: params.page,
-            per_page,
-            total,
-            total_pages,
-        }
+        Self { data, page: params.page, per_page, total, total_pages }
     }
 
     /// Create a paginated response from already-paginated data.
     pub fn new(data: Vec<T>, params: &PaginationParams, total: usize) -> Self {
         let per_page = params.per_page.clamp(1, MAX_PAGE_SIZE);
         let total_pages = total.div_ceil(per_page);
-        Self {
-            data,
-            page: params.page,
-            per_page,
-            total,
-            total_pages,
-        }
+        Self { data, page: params.page, per_page, total, total_pages }
     }
 }
 

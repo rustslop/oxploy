@@ -4,7 +4,10 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, Query, State}, Json};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 
@@ -83,19 +86,14 @@ pub async fn list_audit_logs(
     let mut find = oxploy_infra::db::entities::audit_log::Entity::find();
 
     if let Some(ref user_id) = query.user_id {
-        find = find.filter(
-            oxploy_infra::db::entities::audit_log::Column::UserId.eq(user_id),
-        );
+        find = find.filter(oxploy_infra::db::entities::audit_log::Column::UserId.eq(user_id));
     }
     if let Some(ref action) = query.action {
-        find = find.filter(
-            oxploy_infra::db::entities::audit_log::Column::Action.eq(action),
-        );
+        find = find.filter(oxploy_infra::db::entities::audit_log::Column::Action.eq(action));
     }
     if let Some(ref resource_type) = query.resource_type {
-        find = find.filter(
-            oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type),
-        );
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type));
     }
     if let Some(ref from_date) = query.from_date {
         if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date) {
@@ -132,13 +130,7 @@ pub async fn list_audit_logs(
     let items: Vec<AuditLogResponse> = data.into_iter().map(AuditLogResponse::from).collect();
     let total_pages = total.div_ceil(per_page as u64) as usize;
 
-    Ok(Json(PaginatedResponse {
-        data: items,
-        page,
-        per_page,
-        total: total as usize,
-        total_pages,
-    }))
+    Ok(Json(PaginatedResponse { data: items, page, per_page, total: total as usize, total_pages }))
 }
 
 /// Get a single audit log entry by ID.
@@ -172,19 +164,14 @@ pub async fn export_audit_logs(
     let mut find = oxploy_infra::db::entities::audit_log::Entity::find();
 
     if let Some(ref user_id) = query.user_id {
-        find = find.filter(
-            oxploy_infra::db::entities::audit_log::Column::UserId.eq(user_id),
-        );
+        find = find.filter(oxploy_infra::db::entities::audit_log::Column::UserId.eq(user_id));
     }
     if let Some(ref action) = query.action {
-        find = find.filter(
-            oxploy_infra::db::entities::audit_log::Column::Action.eq(action),
-        );
+        find = find.filter(oxploy_infra::db::entities::audit_log::Column::Action.eq(action));
     }
     if let Some(ref resource_type) = query.resource_type {
-        find = find.filter(
-            oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type),
-        );
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type));
     }
     if let Some(ref from_date) = query.from_date {
         if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date) {

@@ -2,9 +2,9 @@
 
 #![allow(clippy::use_self)]
 
+use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -62,15 +62,9 @@ impl IntoResponse for ApiError {
                 "Missing or invalid authentication",
                 "UNAUTHORIZED",
             ),
-            ApiError::Forbidden(d) => {
-                (StatusCode::FORBIDDEN, "Forbidden", d.as_str(), "FORBIDDEN")
-            }
-            ApiError::NotFound(d) => {
-                (StatusCode::NOT_FOUND, "Not Found", d.as_str(), "NOT_FOUND")
-            }
-            ApiError::Conflict(d) => {
-                (StatusCode::CONFLICT, "Conflict", d.as_str(), "CONFLICT")
-            }
+            ApiError::Forbidden(d) => (StatusCode::FORBIDDEN, "Forbidden", d.as_str(), "FORBIDDEN"),
+            ApiError::NotFound(d) => (StatusCode::NOT_FOUND, "Not Found", d.as_str(), "NOT_FOUND"),
+            ApiError::Conflict(d) => (StatusCode::CONFLICT, "Conflict", d.as_str(), "CONFLICT"),
             ApiError::Validation { .. } => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Validation Error",
@@ -120,10 +114,7 @@ impl From<garde::Report> for ApiError {
     fn from(report: garde::Report) -> Self {
         let mut fields = HashMap::new();
         for (path, error) in report.iter() {
-            fields
-                .entry(path.to_string())
-                .or_insert_with(Vec::new)
-                .push(error.to_string());
+            fields.entry(path.to_string()).or_insert_with(Vec::new).push(error.to_string());
         }
         ApiError::Validation { fields }
     }
@@ -167,6 +158,13 @@ impl From<oxploy_auth::AuthError> for ApiError {
                 ApiError::Internal(err.to_string())
             }
         }
+    }
+}
+
+impl From<oxploy_traefik::TraefikError> for ApiError {
+    fn from(err: oxploy_traefik::TraefikError) -> Self {
+        tracing::error!(error = %err, "traefik config error");
+        ApiError::Internal(format!("Traefik error: {err}"))
     }
 }
 

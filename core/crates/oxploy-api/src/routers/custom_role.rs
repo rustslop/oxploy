@@ -8,8 +8,8 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::extract::{Path, Query, State};
 use axum::Json;
+use axum::extract::{Path, Query, State};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 
@@ -120,19 +120,23 @@ fn validate_permissions(permissions: &[String]) -> Result<(), ApiError> {
 
         if ResourceType::from_str(resource_str).is_err() {
             return Err(ApiError::Validation {
-                fields: [
-                    ("permissions".to_owned(), vec![format!(
-                        "unknown resource type: \"{resource_str}\""
-                    )])].into_iter().collect(),
+                fields: [(
+                    "permissions".to_owned(),
+                    vec![format!("unknown resource type: \"{resource_str}\"")],
+                )]
+                .into_iter()
+                .collect(),
             });
         }
 
         if Action::from_str(action_str).is_err() {
             return Err(ApiError::Validation {
-                fields: [
-                    ("permissions".to_owned(), vec![format!(
-                        "unknown action: \"{action_str}\""
-                    )])].into_iter().collect(),
+                fields: [(
+                    "permissions".to_owned(),
+                    vec![format!("unknown action: \"{action_str}\"")],
+                )]
+                .into_iter()
+                .collect(),
             });
         }
     }
@@ -272,18 +276,9 @@ pub async fn get_statements(
 ) -> Result<Json<PermissionStatementsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Member)?;
 
-    let resource_types: Vec<String> = ResourceType::all()
-        .iter()
-        .map(|rt| rt.to_string())
-        .collect();
+    let resource_types: Vec<String> = ResourceType::all().iter().map(|rt| rt.to_string()).collect();
 
-    let actions: Vec<String> = Action::all()
-        .iter()
-        .map(|a| a.to_string())
-        .collect();
+    let actions: Vec<String> = Action::all().iter().map(|a| a.to_string()).collect();
 
-    Ok(Json(PermissionStatementsResponse {
-        resource_types,
-        actions,
-    }))
+    Ok(Json(PermissionStatementsResponse { resource_types, actions }))
 }

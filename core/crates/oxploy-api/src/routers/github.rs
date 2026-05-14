@@ -1,13 +1,16 @@
 //! GitHub-specific webhook and token endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, clippy::cast_sign_loss)]
-use axum::{extract::{Query, State}, Json};
-use serde::Serialize;
 use crate::error::ApiError;
-use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Query, State},
+};
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::Serialize;
 
 /// GitHub provider response item.
 #[derive(Debug, Serialize)]
@@ -25,14 +28,15 @@ pub async fn list_github_installations(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<GithubProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::git_provider::Entity>(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<GithubProviderResponse> = result.data
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::git_provider::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<GithubProviderResponse> = result
+        .data
         .into_iter()
         .filter(|p| {
-            matches!(
-                p.provider_type,
-                oxploy_infra::db::entities::enums::GitProviderType::Github
-            )
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
         })
         .map(|p| GithubProviderResponse {
             id: p.git_provider_id,
@@ -79,11 +83,7 @@ pub async fn github_webhook(
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    let ref_str = body
-        .payload
-        .get("ref")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let ref_str = body.payload.get("ref").and_then(|v| v.as_str()).unwrap_or("");
 
     // Extract branch from ref (e.g. "refs/heads/main" → "main")
     let branch = ref_str.strip_prefix("refs/heads/").unwrap_or(ref_str);
@@ -184,7 +184,8 @@ pub async fn github_webhook(
                 let docker = state.docker.clone();
                 let dep_id = deployment.deployment_id.clone();
                 tokio::spawn(async move {
-                    let deploy_future = Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
+                    let deploy_future =
+                        Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
                     match deploy_future.await {
                         Ok(_) => {
                             tracing::info!(deployment_id = %dep_id, "webhook deploy completed");
@@ -238,27 +239,19 @@ pub async fn refresh_github_token(
     let github_providers: Vec<_> = providers
         .into_iter()
         .filter(|p| {
-            matches!(
-                p.provider_type,
-                oxploy_infra::db::entities::enums::GitProviderType::Github
-            )
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
         })
         .collect();
 
     if github_providers.is_empty() {
-        return Err(ApiError::NotFound(
-            "No GitHub providers configured".to_string(),
-        ));
+        return Err(ApiError::NotFound("No GitHub providers configured".to_string()));
     }
 
     // Full token refresh requires the OAuth flow with GitHub's API.
     // The provider sub-tables (storing refresh_token, access_token, etc.)
     // need to be wired to the git_provider entity. For now, we acknowledge
     // the request and log which providers exist.
-    let provider_names: Vec<String> = github_providers
-        .iter()
-        .map(|p| p.name.clone())
-        .collect();
+    let provider_names: Vec<String> = github_providers.iter().map(|p| p.name.clone()).collect();
 
     tracing::info!(
         providers = ?provider_names,

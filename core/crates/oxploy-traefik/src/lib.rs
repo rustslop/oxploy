@@ -9,6 +9,7 @@
 
 pub mod error;
 pub mod labels;
+pub mod middleware;
 pub mod reader;
 pub mod setup;
 pub mod writer;

@@ -2,14 +2,17 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, Query, State}, Json};
-use crate::pagination::{PaginatedResponse, PaginationParams};
-use garde::Validate;
-use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
 pub struct OrganizationResponse {
@@ -22,13 +25,7 @@ pub struct OrganizationResponse {
 
 impl From<oxploy_infra::db::entities::organization::Model> for OrganizationResponse {
     fn from(m: oxploy_infra::db::entities::organization::Model) -> Self {
-        Self {
-            id: m.id,
-            name: m.name,
-            slug: m.slug,
-            logo: m.logo,
-            owner_id: m.owner_id,
-        }
+        Self { id: m.id, name: m.name, slug: m.slug, logo: m.logo, owner_id: m.owner_id }
     }
 }
 
@@ -47,9 +44,9 @@ pub async fn create_organization(
 ) -> Result<Json<OrganizationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Organization)?;
     body.validate()?;
-    let org = oxploy_infra::db::services::core::create_organization(
-        &state.db, body.name, body.owner_id,
-    ).await?;
+    let org =
+        oxploy_infra::db::services::core::create_organization(&state.db, body.name, body.owner_id)
+            .await?;
     Ok(Json(OrganizationResponse::from(org)))
 }
 
@@ -81,9 +78,9 @@ pub async fn update_organization(
 ) -> Result<Json<OrganizationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Organization)?;
     body.validate()?;
-    let org = oxploy_infra::db::services::core::update_organization(
-        &state.db, &id, body.name, body.slug,
-    ).await?;
+    let org =
+        oxploy_infra::db::services::core::update_organization(&state.db, &id, body.name, body.slug)
+            .await?;
     Ok(Json(OrganizationResponse::from(org)))
 }
 
@@ -93,7 +90,11 @@ pub async fn list_organizations(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<OrganizationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Organization)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::organization::Entity>(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<OrganizationResponse> = result.data.into_iter().map(OrganizationResponse::from).collect();
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::organization::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<OrganizationResponse> =
+        result.data.into_iter().map(OrganizationResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }

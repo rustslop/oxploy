@@ -1,16 +1,24 @@
 //! Server management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::option_map_or_none, clippy::unnecessary_lazy_evaluations)]
+#![allow(
+    missing_docs,
+    clippy::missing_errors_doc,
+    clippy::option_map_or_none,
+    clippy::unnecessary_lazy_evaluations
+)]
 
-use axum::{extract::{Path, Query, State}, Json};
-use crate::pagination::{PaginatedResponse, PaginationParams};
-use sea_orm::Set;
-use serde::{Deserialize, Serialize};
-use garde::Validate;
-use oxploy_domain::permissions::{Action, ResourceType};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
+use serde::{Deserialize, Serialize};
 
 /// Response for server resources.
 #[derive(Debug, Serialize)]
@@ -57,7 +65,10 @@ pub async fn list_servers(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ServerResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::server::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::server::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
     let items: Vec<ServerResponse> = result.data.into_iter().map(ServerResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
@@ -256,7 +267,10 @@ pub async fn get_server_metrics(
         std::path::PathBuf::from(&state.config.data_dir).join("monitoring"),
     );
     // Load metrics for all containers on this server
-    let all_containers = state.docker.list_containers().await
+    let all_containers = state
+        .docker
+        .list_containers()
+        .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
 
     let mut metrics = Vec::new();
@@ -325,7 +339,9 @@ pub async fn with_ssh_key(
     });
 
     if let Some(ref ssh_key_id) = server.ssh_key_id {
-        if let Ok(Some(key)) = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await {
+        if let Ok(Some(key)) =
+            oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await
+        {
             response["sshKeyName"] = serde_json::Value::String(key.name.clone());
             response["sshKeyId"] = serde_json::Value::String(ssh_key_id.clone());
         }
@@ -460,4 +476,86 @@ pub async fn build_servers(
         "status": "ok",
         "message": "Server build initiated"
     })))
+}
+
+/// Provision a remote server via SSH: install Docker, init Swarm, create network.
+pub async fn setup_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<oxploy_infra::server::provision::ProvisionResult>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let ssh_key_id = server
+        .ssh_key_id
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest(format!("server {id} has no SSH key configured")))?;
+
+    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
+
+    let known_hosts_path =
+        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
+    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
+        &server.ip_address,
+        server.port as u16,
+        &server.username,
+        &ssh_key.private_key,
+        None,
+        &known_hosts_path,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
+
+    let result = oxploy_infra::server::provision::provision_server(&client)
+        .await
+        .map_err(|e| ApiError::Internal(format!("server provisioning failed: {e}")))?;
+
+    Ok(Json(result))
+}
+
+/// Check prerequisites on a remote server via SSH (Docker version, Swarm status, etc.).
+pub async fn check_server_prerequisites(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<oxploy_infra::server::provision::PrerequisitesReport>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let ssh_key_id = server
+        .ssh_key_id
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest(format!("server {id} has no SSH key configured")))?;
+
+    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
+
+    let known_hosts_path =
+        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
+    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
+        &server.ip_address,
+        server.port as u16,
+        &server.username,
+        &ssh_key.private_key,
+        None,
+        &known_hosts_path,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
+
+    let report = oxploy_infra::server::provision::check_prerequisites(&client)
+        .await
+        .map_err(|e| ApiError::Internal(format!("prerequisites check failed: {e}")))?;
+
+    Ok(Json(report))
 }

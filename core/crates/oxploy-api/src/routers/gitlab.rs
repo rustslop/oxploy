@@ -4,8 +4,8 @@
 //! OAuth token exchange, and token refresh.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::extract::{Path, Query, State};
 use axum::Json;
+use axum::extract::{Path, Query, State};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -121,10 +121,7 @@ pub async fn list_repositories(
     let gitlab_providers: Vec<_> = providers
         .into_iter()
         .filter(|p| {
-            matches!(
-                p.provider_type,
-                oxploy_infra::db::entities::enums::GitProviderType::Gitlab
-            )
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitlab)
         })
         .collect();
 
@@ -141,10 +138,7 @@ pub async fn list_repositories(
     //       to fetch actual projects via `/api/v4/projects?membership=true`.
     //       For now, return a structured stub acknowledging the configured providers.
 
-    let provider_names: Vec<String> = gitlab_providers
-        .iter()
-        .map(|p| p.name.clone())
-        .collect();
+    let provider_names: Vec<String> = gitlab_providers.iter().map(|p| p.name.clone()).collect();
 
     tracing::info!(
         providers = ?provider_names,
@@ -172,17 +166,16 @@ pub async fn list_branches(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
-    let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &provider_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("GitLab provider {provider_id} not found")))?;
+    let provider =
+        oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &provider_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::NotFound(format!("GitLab provider {provider_id} not found"))
+            })?;
 
-    if !matches!(
-        provider.provider_type,
-        oxploy_infra::db::entities::enums::GitProviderType::Gitlab
-    ) {
-        return Err(ApiError::BadRequest(
-            "Provider is not a GitLab provider".to_owned(),
-        ));
+    if !matches!(provider.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitlab)
+    {
+        return Err(ApiError::BadRequest("Provider is not a GitLab provider".to_owned()));
     }
 
     // TODO: Once provider sub-tables store access_token and base_url,
@@ -247,17 +240,12 @@ pub async fn refresh_token(
     let gitlab_providers: Vec<_> = providers
         .into_iter()
         .filter(|p| {
-            matches!(
-                p.provider_type,
-                oxploy_infra::db::entities::enums::GitProviderType::Gitlab
-            )
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitlab)
         })
         .collect();
 
     if gitlab_providers.is_empty() {
-        return Err(ApiError::NotFound(
-            "No GitLab providers configured".to_owned(),
-        ));
+        return Err(ApiError::NotFound("No GitLab providers configured".to_owned()));
     }
 
     // TODO: Look up the GitLab provider's refresh_token and credentials from
@@ -265,10 +253,7 @@ pub async fn refresh_token(
     //         grant_type=refresh_token, refresh_token, client_id, client_secret
     //       Update the stored access_token and refresh_token on the provider record.
 
-    let provider_names: Vec<String> = gitlab_providers
-        .iter()
-        .map(|p| p.name.clone())
-        .collect();
+    let provider_names: Vec<String> = gitlab_providers.iter().map(|p| p.name.clone()).collect();
 
     tracing::info!(
         providers = ?provider_names,

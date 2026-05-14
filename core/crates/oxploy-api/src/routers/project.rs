@@ -2,14 +2,17 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, Query, State}, Json};
-use serde::{Deserialize, Serialize};
-use garde::Validate;
-use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 /// Response for project resources.
 #[derive(Debug, Serialize)]
@@ -42,7 +45,10 @@ pub async fn list_projects(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ProjectResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::project::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::project::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
     let items: Vec<ProjectResponse> = result.data.into_iter().map(ProjectResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
@@ -83,12 +89,8 @@ pub async fn create_project(
             }
         }
     };
-    let project = oxploy_infra::db::services::core::create_project(
-        &state.db,
-        body.name,
-        org_id,
-    )
-    .await?;
+    let project =
+        oxploy_infra::db::services::core::create_project(&state.db, body.name, org_id).await?;
 
     // Set description if provided.
     if body.description.is_some() {
@@ -155,4 +157,46 @@ pub async fn delete_project(
     auth.require_permission(Action::Delete, ResourceType::Project)?;
     oxploy_infra::db::services::core::delete_project(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Request body for duplicating a project.
+#[derive(Debug, Deserialize, Validate)]
+pub struct DuplicateProjectRequest {
+    /// Name for the new (duplicated) project.
+    #[garde(length(min = 1, max = 100))]
+    pub name: String,
+    /// Optional description override. If `None`, the source project's
+    /// description is copied.
+    #[garde(length(max = 500))]
+    pub description: Option<String>,
+}
+
+/// Duplicate a project.
+///
+/// Creates a new project with the same organization, environment variables,
+/// and (optionally) description as the source. A default "production"
+/// environment is created for the new project.
+pub async fn duplicate_project(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<DuplicateProjectRequest>,
+) -> Result<Json<ProjectResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Project)?;
+    body.validate()?;
+
+    // Verify the source project exists.
+    let source = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+
+    let new_project = oxploy_infra::db::services::core::duplicate_project(
+        &state.db,
+        &source.project_id,
+        body.name,
+        body.description,
+    )
+    .await?;
+
+    Ok(Json(ProjectResponse::from(new_project)))
 }

@@ -505,10 +505,23 @@ impl DockerClient {
         &self,
         image: &str,
     ) -> impl Stream<Item = Result<bollard::models::CreateImageInfo, bollard::errors::Error>> {
+        self.pull_image_with_auth(image, None)
+    }
+
+    /// Pull an image from a registry with optional authentication.
+    ///
+    /// Returns a stream of [`CreateImageInfo`] progress events.
+    /// When `auth` is provided, it is used to authenticate against private registries.
+    #[instrument(skip(self, auth))]
+    pub fn pull_image_with_auth(
+        &self,
+        image: &str,
+        auth: Option<bollard::auth::DockerCredentials>,
+    ) -> impl Stream<Item = Result<bollard::models::CreateImageInfo, bollard::errors::Error>> {
         let options = CreateImageOptionsBuilder::default()
             .from_image(image)
             .build();
-        self.docker.create_image(Some(options), None, None)
+        self.docker.create_image(Some(options), None, auth)
     }
 
     /// Pull an image from a registry, consuming the entire stream.
@@ -516,8 +529,54 @@ impl DockerClient {
     /// Blocks until the pull completes or an error occurs.
     #[instrument(skip(self))]
     pub async fn pull_image_blocking(&self, image: &str) -> Result<(), InfraError> {
+        self.pull_image_blocking_with_auth(image, None).await
+    }
+
+    /// Pull an image from a registry with optional auth, consuming the entire stream.
+    ///
+    /// Blocks until the pull completes or an error occurs.
+    #[instrument(skip(self, auth))]
+    pub async fn pull_image_blocking_with_auth(
+        &self,
+        image: &str,
+        auth: Option<bollard::auth::DockerCredentials>,
+    ) -> Result<(), InfraError> {
         use futures_util::StreamExt;
-        let mut stream = self.pull_image(image);
+        let mut stream = self.pull_image_with_auth(image, auth);
+        while let Some(result) = stream.next().await {
+            result.map_err(InfraError::Docker)?;
+        }
+        Ok(())
+    }
+
+    /// Push an image to a registry with optional authentication.
+    ///
+    /// Returns a stream of push progress events.
+    #[instrument(skip(self, auth))]
+    pub fn push_image(
+        &self,
+        image: &str,
+        auth: Option<bollard::auth::DockerCredentials>,
+    ) -> impl Stream<Item = Result<bollard::models::PushImageInfo, bollard::errors::Error>> {
+        use bollard::query_parameters::PushImageOptions;
+        let options = PushImageOptions {
+            tag: Some(image.to_string()),
+            platform: None,
+        };
+        self.docker.push_image(image, Some(options), auth)
+    }
+
+    /// Push an image to a registry with optional auth, consuming the entire stream.
+    ///
+    /// Blocks until the push completes or an error occurs.
+    #[instrument(skip(self, auth))]
+    pub async fn push_image_blocking(
+        &self,
+        image: &str,
+        auth: Option<bollard::auth::DockerCredentials>,
+    ) -> Result<(), InfraError> {
+        use futures_util::StreamExt;
+        let mut stream = self.push_image(image, auth);
         while let Some(result) = stream.next().await {
             result.map_err(InfraError::Docker)?;
         }
@@ -546,6 +605,24 @@ impl DockerClient {
         tag: &str,
         build_args: HashMap<String, String>,
     ) -> impl Stream<Item = Result<bollard::models::BuildInfo, bollard::errors::Error>> {
+        self.build_image_with_auth(dockerfile_path, tag, build_args, None)
+    }
+
+    /// Build a Docker image from a build context directory with optional registry auth.
+    ///
+    /// Creates a tar archive of `dockerfile_path`, then sends it to the Docker
+    /// daemon with the given tag, build arguments, and optional auth config
+    /// for pulling base images from private registries.
+    ///
+    /// Returns a stream of [`BuildInfo`] progress events.
+    #[instrument(skip(self, build_args, auth))]
+    pub fn build_image_with_auth(
+        &self,
+        dockerfile_path: &str,
+        tag: &str,
+        build_args: HashMap<String, String>,
+        auth: Option<bollard::auth::DockerCredentials>,
+    ) -> impl Stream<Item = Result<bollard::models::BuildInfo, bollard::errors::Error>> {
         let tar_data = build_tar_from_path(dockerfile_path);
 
         let options = BuildImageOptionsBuilder::default()
@@ -555,7 +632,15 @@ impl DockerClient {
             .rm(true)
             .build();
 
-        self.docker.build_image(options, None, Some(body_full(tar_data.into())))
+        let creds = auth.map(|c| {
+            let addr = c.serveraddress.clone().unwrap_or_default();
+            let mut map = HashMap::new();
+            map.insert(addr, c);
+            map
+        });
+
+        self.docker
+            .build_image(options, creds, Some(body_full(tar_data.into())))
     }
 
     /// Remove an image from the local daemon.

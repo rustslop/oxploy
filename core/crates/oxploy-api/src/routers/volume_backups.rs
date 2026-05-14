@@ -1,14 +1,17 @@
 //! Volume backup configuration endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, Query, State}, Json};
-use garde::Validate;
-use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
-use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 /// Response for volume backup resources.
 #[derive(Debug, Serialize)]
@@ -53,8 +56,12 @@ pub async fn list_volume_backups(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<VolumeBackupResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::VolumeBackup)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::volume_backup::Entity>(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<VolumeBackupResponse> = result.data.into_iter().map(VolumeBackupResponse::from).collect();
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::volume_backup::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<VolumeBackupResponse> =
+        result.data.into_iter().map(VolumeBackupResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 

@@ -73,10 +73,7 @@ impl SampleStore {
 
         let file_path = app_dir.join("data.jsonl");
 
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&file_path)?;
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&file_path)?;
 
         let line = serde_json::to_string(sample)?;
         writeln!(file, "{line}")?;
@@ -238,9 +235,7 @@ mod tests {
         }
 
         // Rotate to keep only 5.
-        store
-            .rotate("rotapp", 5)
-            .expect("rotate failed");
+        store.rotate("rotapp", 5).expect("rotate failed");
 
         let loaded = store.load("rotapp");
         assert_eq!(loaded.len(), 5);
@@ -259,9 +254,7 @@ mod tests {
             store.store("smallapp", &sample).expect("store failed");
         }
 
-        store
-            .rotate("smallapp", 100)
-            .expect("rotate failed");
+        store.rotate("smallapp", 100).expect("rotate failed");
 
         let loaded = store.load("smallapp");
         assert_eq!(loaded.len(), 3);
@@ -270,9 +263,7 @@ mod tests {
     #[test]
     fn test_rotate_nonexistent_file_noop() {
         let (_tmp, store) = make_temp_store();
-        store
-            .rotate("noexist", 10)
-            .expect("rotate on nonexistent file should succeed");
+        store.rotate("noexist", 10).expect("rotate on nonexistent file should succeed");
     }
 
     #[test]

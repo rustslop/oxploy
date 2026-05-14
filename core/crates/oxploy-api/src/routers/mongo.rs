@@ -1,18 +1,21 @@
 //! MongoDB database service endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, Query, State}, Json};
+use crate::crypto;
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
 use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use crate::crypto;
-use crate::error::ApiError;
-use crate::pagination::{PaginatedResponse, PaginationParams};
-use crate::extractors::AuthUser;
-use crate::state::AppState;
-use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_infra::db::entities::enums::ApplicationStatus;
 
 /// Response for MongoDB resources.
 #[derive(Debug, Serialize)]
@@ -53,7 +56,10 @@ pub async fn list_mongo(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<MongoResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Database)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::mongo::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::mongo::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
     let items: Vec<MongoResponse> = result.data.into_iter().map(MongoResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
@@ -136,14 +142,20 @@ pub async fn deploy_mongo(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
 
-    oxploy_infra::db::services::infra::update_mongo_status(&state.db, &id, ApplicationStatus::Running).await?;
+    oxploy_infra::db::services::infra::update_mongo_status(
+        &state.db,
+        &id,
+        ApplicationStatus::Running,
+    )
+    .await?;
 
     state.docker.pull_image_blocking(&item.docker_image).await?;
 
     let mut env: HashMap<String, String> = HashMap::new();
     env.insert("MONGO_INITDB_ROOT_USERNAME".into(), item.database_user.clone());
-    let db_password = crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let db_password =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     env.insert("MONGO_INITDB_ROOT_PASSWORD".into(), db_password);
     if let Some(ref extra_env) = item.env {
         for line in extra_env.lines() {
@@ -177,10 +189,7 @@ pub async fn deploy_mongo(
         }
         Err(_) => {
             state.docker.remove_container(&item.app_name, true).await?;
-            state
-                .docker
-                .create_and_start(&item.app_name, &item.docker_image, env, labels)
-                .await?;
+            state.docker.create_and_start(&item.app_name, &item.docker_image, env, labels).await?;
             oxploy_infra::db::services::infra::update_mongo_status(
                 &state.db,
                 &id,
@@ -204,7 +213,8 @@ pub async fn stop_mongo(
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
 
     state.docker.stop_container(&item.app_name, Some(30)).await?;
-    oxploy_infra::db::services::infra::update_mongo_status(&state.db, &id, ApplicationStatus::Idle).await?;
+    oxploy_infra::db::services::infra::update_mongo_status(&state.db, &id, ApplicationStatus::Idle)
+        .await?;
 
     Ok(Json(serde_json::json!({"status": "ok", "message": "MongoDB stopped"})))
 }
@@ -221,7 +231,8 @@ pub async fn start_mongo(
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
 
     state.docker.start_container_by_name(&item.app_name).await?;
-    oxploy_infra::db::services::infra::update_mongo_status(&state.db, &id, ApplicationStatus::Done).await?;
+    oxploy_infra::db::services::infra::update_mongo_status(&state.db, &id, ApplicationStatus::Done)
+        .await?;
 
     Ok(Json(serde_json::json!({"status": "ok", "message": "MongoDB started"})))
 }
@@ -258,7 +269,12 @@ pub async fn save_connection_mongo(
     Json(body): Json<SaveConnectionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Database)?;
-    oxploy_infra::db::services::infra::update_mongo_external_port(&state.db, &id, body.external_port).await?;
+    oxploy_infra::db::services::infra::update_mongo_external_port(
+        &state.db,
+        &id,
+        body.external_port,
+    )
+    .await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
 
@@ -334,12 +350,14 @@ pub async fn deploy_with_logs(
         format!("/var/lib/oxploy/deployments/mongo-{id}/log"),
         None,
         None,
-    ).await?;
+    )
+    .await?;
     let _ = oxploy_infra::db::services::core::update_deployment_status(
         &state.db,
         &deployment.deployment_id,
         oxploy_infra::db::entities::enums::DeploymentStatus::Done,
-    ).await;
+    )
+    .await;
     Ok(Json(serde_json::json!({
         "deploymentId": deployment.deployment_id,
         "status": "running"
@@ -365,7 +383,9 @@ pub async fn change_password(
     let mut active: oxploy_infra::db::entities::mongo::ActiveModel = existing.into();
     active.database_password = Set(body.new_password);
     use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await
+    active
+        .update(&state.db)
+        .await
         .map_err(|e| ApiError::Internal(format!("failed to update password: {e}")))?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -395,9 +415,15 @@ pub async fn reload(
     let db_entry = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
-    state.docker.stop_container(&db_entry.app_name, Some(10)).await
+    state
+        .docker
+        .stop_container(&db_entry.app_name, Some(10))
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to stop database: {e}")))?;
-    state.docker.start_container_by_name(&db_entry.app_name).await
+    state
+        .docker
+        .start_container_by_name(&db_entry.app_name)
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to start database: {e}")))?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -409,7 +435,9 @@ pub struct ReadLogsParams {
     pub tail: u64,
 }
 
-fn default_tail() -> u64 { 100 }
+fn default_tail() -> u64 {
+    100
+}
 
 pub async fn read_logs(
     auth: AuthUser,
@@ -425,7 +453,10 @@ pub async fn read_logs(
     use futures::StreamExt;
     let logs: Vec<String> = log_stream
         .filter_map(|item| async move {
-            match item { Ok(lo) => Some(lo.to_string()), Err(_) => None }
+            match item {
+                Ok(lo) => Some(lo.to_string()),
+                Err(_) => None,
+            }
         })
         .take(500)
         .collect()
@@ -452,7 +483,9 @@ pub async fn move_database(
     let mut active: oxploy_infra::db::entities::mongo::ActiveModel = existing.into();
     active.environment_id = Set(body.target_environment_id);
     use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await
+    active
+        .update(&state.db)
+        .await
         .map_err(|e| ApiError::Internal(format!("failed to move database: {e}")))?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

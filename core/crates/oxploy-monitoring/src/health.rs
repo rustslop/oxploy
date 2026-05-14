@@ -25,10 +25,7 @@ pub enum HealthStatus {
 /// Uses `docker inspect` to read the container's `State.Health.Status`.
 /// If no health check is configured, returns `HealthStatus::Unknown`.
 #[instrument(skip(docker), fields(container_id))]
-pub async fn check_container_health(
-    docker: &bollard::Docker,
-    container_id: &str,
-) -> HealthStatus {
+pub async fn check_container_health(docker: &bollard::Docker, container_id: &str) -> HealthStatus {
     match docker.inspect_container(container_id, None).await {
         Ok(inspect) => {
             let Some(state) = &inspect.state else {
@@ -67,18 +64,12 @@ fn extract_health_log_summary(health: &bollard::models::Health) -> String {
     if let Some(logs) = &health.log {
         if let Some(last) = logs.last() {
             let output = last.output.as_deref().unwrap_or("");
-            let exit_code = last
-                .exit_code
-                .map(|c| c.to_string())
-                .unwrap_or_default();
+            let exit_code = last.exit_code.map(|c| c.to_string()).unwrap_or_default();
             return format!("exit={exit_code} {output}");
         }
     }
 
-    let streak = health
-        .failing_streak
-        .map(|s| s.to_string())
-        .unwrap_or_default();
+    let streak = health.failing_streak.map(|s| s.to_string()).unwrap_or_default();
     format!("failing_streak={streak}")
 }
 
@@ -103,11 +94,8 @@ pub fn check_host_health() -> MonitorResult<HealthStatus> {
     let used_memory = sys.used_memory();
     let free_memory = total_memory.saturating_sub(used_memory);
 
-    let memory_free_percent = if total_memory > 0 {
-        (free_memory as f64 / total_memory as f64) * 100.0
-    } else {
-        100.0
-    };
+    let memory_free_percent =
+        if total_memory > 0 { (free_memory as f64 / total_memory as f64) * 100.0 } else { 100.0 };
 
     if memory_free_percent < 10.0 {
         let msg = format!(
@@ -117,22 +105,16 @@ pub fn check_host_health() -> MonitorResult<HealthStatus> {
     }
 
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    let (disk_total, disk_used) = disks.list().iter().fold(
-        (0u64, 0u64),
-        |(total, used), disk| {
-            let t = disk.total_space();
-            let a = disk.available_space();
-            (total + t, used + t.saturating_sub(a))
-        },
-    );
+    let (disk_total, disk_used) = disks.list().iter().fold((0u64, 0u64), |(total, used), disk| {
+        let t = disk.total_space();
+        let a = disk.available_space();
+        (total + t, used + t.saturating_sub(a))
+    });
 
     let disk_free = disk_total.saturating_sub(disk_used);
 
-    let disk_free_percent = if disk_total > 0 {
-        (disk_free as f64 / disk_total as f64) * 100.0
-    } else {
-        100.0
-    };
+    let disk_free_percent =
+        if disk_total > 0 { (disk_free as f64 / disk_total as f64) * 100.0 } else { 100.0 };
 
     if disk_free_percent < 5.0 {
         let msg = format!(

@@ -1,6 +1,8 @@
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
+pub mod access_log;
+pub mod alert;
 pub mod container_watcher;
 pub mod health;
 pub mod metrics;

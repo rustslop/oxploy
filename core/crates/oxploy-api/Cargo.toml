@@ -26,6 +26,7 @@ utoipa-swagger-ui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
+toml = { workspace = true }
 garde = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -43,6 +44,7 @@ rand = { workspace = true }
 chrono = { workspace = true }
 sha2 = { workspace = true }
 url = { workspace = true }
+tempfile = { workspace = true }
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }

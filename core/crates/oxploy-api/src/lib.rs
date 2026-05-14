@@ -110,7 +110,9 @@ async fn serve_admin_spa(
                 let mut response = axum::response::Response::new(Body::from(bytes));
                 response.headers_mut().insert(
                     http::header::CONTENT_TYPE,
-                    content_type.parse().unwrap_or_else(|_| http::HeaderValue::from_static("application/octet-stream")),
+                    content_type.parse().unwrap_or_else(|_| {
+                        http::HeaderValue::from_static("application/octet-stream")
+                    }),
                 );
                 if ext != "html" {
                     response.headers_mut().insert(

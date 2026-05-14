@@ -1,17 +1,26 @@
 //! Application management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements, clippy::double_ended_iterator_last, clippy::cast_sign_loss)]
+#![allow(
+    missing_docs,
+    clippy::missing_errors_doc,
+    clippy::items_after_statements,
+    clippy::double_ended_iterator_last,
+    clippy::cast_sign_loss
+)]
 
-use axum::{extract::{Path, Query, State}, Json};
-use sea_orm::Set;
-use serde::{Deserialize, Serialize};
-use garde::Validate;
-use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{ApplicationStatus, BuildType, SourceType};
+use sea_orm::Set;
+use serde::{Deserialize, Serialize};
 
 /// Response for application resources.
 #[derive(Debug, Serialize)]
@@ -62,8 +71,12 @@ pub async fn list_applications(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ApplicationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::application::Entity>(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<ApplicationResponse> = result.data.into_iter().map(ApplicationResponse::from).collect();
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::application::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<ApplicationResponse> =
+        result.data.into_iter().map(ApplicationResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
@@ -97,21 +110,16 @@ pub async fn create_application(
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     // Find the default environment for the project.
-    let envs = oxploy_infra::db::services::core::find_environments_by_project(
-        &state.db,
-        &body.project_id,
-    )
-    .await?;
+    let envs =
+        oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
+            .await?;
     let environment_id = envs
         .iter()
         .find(|e| e.is_default)
         .or_else(|| envs.first())
         .map(|e| e.environment_id.clone())
         .ok_or_else(|| {
-            ApiError::Internal(format!(
-                "no environment found for project {}",
-                body.project_id
-            ))
+            ApiError::Internal(format!("no environment found for project {}", body.project_id))
         })?;
 
     let app = oxploy_infra::db::services::core::create_application(
@@ -316,9 +324,8 @@ pub async fn deploy(
     if job.source_type == "gitea" {
         if let Some(ref gitea_id) = app.gitea_id {
             use sea_orm::EntityTrait;
-            if let Ok(Some(gitea)) = oxploy_infra::db::entities::gitea::Entity::find_by_id(gitea_id)
-                .one(&state.db)
-                .await
+            if let Ok(Some(gitea)) =
+                oxploy_infra::db::entities::gitea::Entity::find_by_id(gitea_id).one(&state.db).await
             {
                 job.gitea_url = Some(gitea.gitea_url);
             }
@@ -336,7 +343,8 @@ pub async fn deploy(
             "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
         )).await;
 
-        let deploy_future = Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
+        let deploy_future =
+            Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
         match deploy_future.await {
             Ok(_result) => {
                 tracing::info!(deployment_id = %deployment_id, "deploy completed");
@@ -533,13 +541,27 @@ pub async fn save_build_type(
         "paketo_buildpacks" => BuildType::PaketoBuildpacks,
         _ => BuildType::Nixpacks,
     });
-    if let Some(v) = body.dockerfile { active.dockerfile = Set(Some(v)); }
-    if let Some(v) = body.publish_directory { active.publish_directory = Set(Some(v)); }
-    if let Some(v) = body.docker_context_path { active.docker_context_path = Set(Some(v)); }
-    if let Some(v) = body.docker_build_stage { active.docker_build_stage = Set(Some(v)); }
-    if let Some(v) = body.heroku_version { active.heroku_version = Set(Some(v)); }
-    if let Some(v) = body.is_static_spa { active.is_static_spa = Set(Some(v)); }
-    if let Some(v) = body.railpack_version { active.railpack_version = Set(Some(v)); }
+    if let Some(v) = body.dockerfile {
+        active.dockerfile = Set(Some(v));
+    }
+    if let Some(v) = body.publish_directory {
+        active.publish_directory = Set(Some(v));
+    }
+    if let Some(v) = body.docker_context_path {
+        active.docker_context_path = Set(Some(v));
+    }
+    if let Some(v) = body.docker_build_stage {
+        active.docker_build_stage = Set(Some(v));
+    }
+    if let Some(v) = body.heroku_version {
+        active.heroku_version = Set(Some(v));
+    }
+    if let Some(v) = body.is_static_spa {
+        active.is_static_spa = Set(Some(v));
+    }
+    if let Some(v) = body.railpack_version {
+        active.railpack_version = Set(Some(v));
+    }
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(ApplicationResponse::from(updated)))
@@ -577,8 +599,12 @@ pub async fn save_github_provider(
     active.owner = Set(body.owner);
     active.build_path = Set(body.build_path);
     active.github_id = Set(body.github_id);
-    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
-    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    if let Some(v) = body.watch_paths {
+        active.watch_paths = Set(Some(v));
+    }
+    if let Some(v) = body.enable_submodules {
+        active.enable_submodules = Set(v);
+    }
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -620,8 +646,12 @@ pub async fn save_gitlab_provider(
     active.gitlab_id = Set(body.gitlab_id);
     active.gitlab_project_id = Set(body.gitlab_project_id);
     active.gitlab_path_namespace = Set(body.gitlab_path_namespace);
-    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
-    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    if let Some(v) = body.watch_paths {
+        active.watch_paths = Set(Some(v));
+    }
+    if let Some(v) = body.enable_submodules {
+        active.enable_submodules = Set(v);
+    }
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -661,8 +691,12 @@ pub async fn save_bitbucket_provider(
     active.bitbucket_branch = Set(body.bitbucket_branch);
     active.bitbucket_build_path = Set(body.bitbucket_build_path);
     active.bitbucket_id = Set(body.bitbucket_id);
-    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
-    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    if let Some(v) = body.watch_paths {
+        active.watch_paths = Set(Some(v));
+    }
+    if let Some(v) = body.enable_submodules {
+        active.enable_submodules = Set(v);
+    }
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -700,8 +734,12 @@ pub async fn save_gitea_provider(
     active.gitea_branch = Set(body.gitea_branch);
     active.gitea_build_path = Set(body.gitea_build_path);
     active.gitea_id = Set(body.gitea_id);
-    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
-    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    if let Some(v) = body.watch_paths {
+        active.watch_paths = Set(Some(v));
+    }
+    if let Some(v) = body.enable_submodules {
+        active.enable_submodules = Set(v);
+    }
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -770,8 +808,12 @@ pub async fn save_git_provider(
     active.custom_git_branch = Set(body.custom_git_branch);
     active.custom_git_build_path = Set(body.custom_git_build_path);
     active.custom_git_ssh_key_id = Set(body.custom_git_ssh_key_id);
-    if let Some(v) = body.watch_paths { active.watch_paths = Set(Some(v)); }
-    if let Some(v) = body.enable_submodules { active.enable_submodules = Set(v); }
+    if let Some(v) = body.watch_paths {
+        active.watch_paths = Set(Some(v));
+    }
+    if let Some(v) = body.enable_submodules {
+        active.enable_submodules = Set(v);
+    }
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -864,13 +906,13 @@ pub async fn cancel_deployment(
     )
     .await?;
 
-    let deployments = oxploy_infra::db::services::core::find_deployments_by_application(
-        &state.db, &id,
-    )
-    .await?;
+    let deployments =
+        oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
 
     if let Some(latest) = deployments.into_iter().find(|d| {
-        d.status.as_ref().map_or(false, |s| matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running))
+        d.status.as_ref().map_or(false, |s| {
+            matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
+        })
     }) {
         oxploy_infra::db::services::core::update_deployment_status(
             &state.db,
@@ -898,10 +940,8 @@ pub async fn clean_queues(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
-    let deployments = oxploy_infra::db::services::core::find_deployments_by_application(
-        &state.db, &id,
-    )
-    .await?;
+    let deployments =
+        oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
 
     let mut cleaned = 0u64;
     for d in deployments {
@@ -943,7 +983,11 @@ pub async fn kill_build(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let containers = state.docker.list_containers().await.map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+    let containers = state
+        .docker
+        .list_containers()
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
     let build_prefix = format!("oxploy-build-{}", app.app_name);
     let mut killed = 0u64;
     for c in &containers {
@@ -993,12 +1037,12 @@ pub async fn read_traefik_config(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let config_dir = std::path::PathBuf::from(&state.config.data_dir)
-        .join("traefik")
-        .join("dynamic");
+    let config_dir =
+        std::path::PathBuf::from(&state.config.data_dir).join("traefik").join("dynamic");
     let writer = oxploy_traefik::writer::ConfigWriter::new(config_dir);
 
-    let config = writer.load_or_create_config(&app.app_name)
+    let config = writer
+        .load_or_create_config(&app.app_name)
         .map_err(|e| ApiError::Internal(format!("failed to read traefik config: {e}")))?;
 
     Ok(Json(serde_json::to_value(&config).unwrap_or_default()))
@@ -1022,9 +1066,8 @@ pub async fn update_traefik_config(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let config_dir = std::path::PathBuf::from(&state.config.data_dir)
-        .join("traefik")
-        .join("dynamic");
+    let config_dir =
+        std::path::PathBuf::from(&state.config.data_dir).join("traefik").join("dynamic");
     let writer = oxploy_traefik::writer::ConfigWriter::new(config_dir);
 
     writer
@@ -1100,8 +1143,12 @@ pub struct SearchApplicationsParams {
     pub per_page: i64,
 }
 
-fn default_page() -> i64 { 0 }
-fn default_per_page() -> i64 { 20 }
+fn default_page() -> i64 {
+    0
+}
+fn default_per_page() -> i64 {
+    20
+}
 
 /// Search applications by query string.
 pub async fn search(
@@ -1115,11 +1162,14 @@ pub async fn search(
     let per_page = params.per_page.clamp(1, 100) as u64;
 
     if query.is_empty() {
-        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::application::Entity>(
-            &state.db, page, per_page,
-        ).await?;
-        let items: Vec<ApplicationResponse> = result.data.into_iter().map(ApplicationResponse::from).collect();
-        let pagination = PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
+        let result = oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::application::Entity,
+        >(&state.db, page, per_page)
+        .await?;
+        let items: Vec<ApplicationResponse> =
+            result.data.into_iter().map(ApplicationResponse::from).collect();
+        let pagination =
+            PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
         return Ok(Json(PaginatedResponse::new(items, &pagination, result.total as usize)));
     }
 
@@ -1133,7 +1183,8 @@ pub async fn search(
     )
     .await?;
 
-    let responses: Vec<ApplicationResponse> = items.into_iter().map(ApplicationResponse::from).collect();
+    let responses: Vec<ApplicationResponse> =
+        items.into_iter().map(ApplicationResponse::from).collect();
     let pagination = PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
     Ok(Json(PaginatedResponse::new(responses, &pagination, total as usize)))
 }
@@ -1147,7 +1198,9 @@ pub struct ReadLogsParams {
     pub search: Option<String>,
 }
 
-fn default_tail() -> u64 { 100 }
+fn default_tail() -> u64 {
+    100
+}
 
 /// Read container logs for an application.
 pub async fn read_logs(
@@ -1161,14 +1214,15 @@ pub async fn read_logs(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let containers = state.docker.list_containers().await
+    let containers = state
+        .docker
+        .list_containers()
+        .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
 
     let matching: Vec<_> = containers
         .into_iter()
-        .filter(|c| {
-            c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&app.app_name))
-        })
+        .filter(|c| c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&app.app_name)))
         .collect();
 
     if matching.is_empty() {

@@ -12,12 +12,10 @@
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, COOKIE, SEC_WEBSOCKET_PROTOCOL};
 use axum::http::request::Parts;
-use oxploy_auth::{
-    extract_session_token, hash_session_token, AuthContext, MemberRole,
-};
-use std::str::FromStr;
+use oxploy_auth::{AuthContext, MemberRole, extract_session_token, hash_session_token};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::auth as auth_service;
+use std::str::FromStr;
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -156,12 +154,9 @@ impl FromRequestParts<AppState> for MaybeAuthUser {
 
 /// Resolve a DB user's `role` field into an [`AuthContext`].
 fn resolve_auth_context(user_id: String, role: &str) -> AuthContext {
-    let member_role = if role == "admin" {
-        MemberRole::Owner
-    } else {
-        MemberRole::Member
-    };
-    let uid = oxploy_domain::id::UserId::parse(&user_id).unwrap_or_else(|_| oxploy_domain::id::UserId::new());
+    let member_role = if role == "admin" { MemberRole::Owner } else { MemberRole::Member };
+    let uid = oxploy_domain::id::UserId::parse(&user_id)
+        .unwrap_or_else(|_| oxploy_domain::id::UserId::new());
     AuthContext::from_role(uid, member_role)
 }
 
@@ -174,9 +169,7 @@ async fn try_api_key_from_ws_protocol(
 
     let Some(header_value) = header else { return Ok(None) };
 
-    let key = header_value
-        .strip_prefix("bearer.")
-        .or_else(|| header_value.strip_prefix("Bearer."));
+    let key = header_value.strip_prefix("bearer.").or_else(|| header_value.strip_prefix("Bearer."));
 
     let Some(key) = key else { return Ok(None) };
 
@@ -192,9 +185,7 @@ async fn try_api_key_from_auth_header(
 
     let Some(header_value) = header else { return Ok(None) };
 
-    let key = header_value
-        .strip_prefix("Bearer ")
-        .or_else(|| header_value.strip_prefix("bearer "));
+    let key = header_value.strip_prefix("Bearer ").or_else(|| header_value.strip_prefix("bearer "));
 
     let Some(key) = key else { return Ok(None) };
 
@@ -209,13 +200,7 @@ async fn authenticate_api_key(
     // Extract prefix (first 8 chars after "oxploy_" prefix)
     let prefix = raw_key
         .strip_prefix("oxploy_")
-        .map(|s| {
-            if s.len() >= 8 {
-                &s[..8]
-            } else {
-                s
-            }
-        })
+        .map(|s| if s.len() >= 8 { &s[..8] } else { s })
         .unwrap_or(raw_key);
 
     let Some(api_key_model) = auth_service::find_api_key_by_prefix(db, prefix).await? else {
@@ -235,14 +220,11 @@ async fn authenticate_api_key(
 
     // Look up the user and resolve permissions.
     let user_id = api_key_model.reference_id;
-    let user = auth_service::find_user_by_id(db, &user_id)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
+    let user = auth_service::find_user_by_id(db, &user_id).await?.ok_or(ApiError::Unauthorized)?;
     let ctx = AuthContext::api_key_context(
-        oxploy_domain::id::UserId::parse(&user_id).unwrap_or_else(|_| oxploy_domain::id::UserId::new()),
-        MemberRole::from_str(&user.role)
-            .unwrap_or(MemberRole::Member)
-            .permission_set(),
+        oxploy_domain::id::UserId::parse(&user_id)
+            .unwrap_or_else(|_| oxploy_domain::id::UserId::new()),
+        MemberRole::from_str(&user.role).unwrap_or(MemberRole::Member).permission_set(),
     );
 
     Ok(Some(AuthUser { ctx }))
@@ -256,10 +238,7 @@ async fn try_session_cookie(
     parts: &Parts,
     db: &sea_orm::DatabaseConnection,
 ) -> Result<Option<AuthUser>, ApiError> {
-    let cookie_header = parts
-        .headers
-        .get(COOKIE)
-        .and_then(|v| v.to_str().ok());
+    let cookie_header = parts.headers.get(COOKIE).and_then(|v| v.to_str().ok());
 
     let Some(cookie_header) = cookie_header else { return Ok(None) };
 
@@ -292,9 +271,8 @@ async fn try_session_cookie(
     });
 
     // Resolve the user's role into an AuthContext.
-    let user = auth_service::find_user_by_id(db, &session.user_id)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
+    let user =
+        auth_service::find_user_by_id(db, &session.user_id).await?.ok_or(ApiError::Unauthorized)?;
     let ctx = resolve_auth_context(session.user_id, &user.role);
 
     Ok(Some(AuthUser { ctx }))

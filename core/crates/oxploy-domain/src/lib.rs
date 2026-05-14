@@ -45,10 +45,12 @@ pub mod id;
 pub mod path;
 pub mod permission_resolver;
 pub mod permissions;
+pub mod preview;
 pub mod swarm;
 pub mod traefik;
 pub mod types;
 pub mod validate;
+pub mod watch_paths;
 
 // Re-export the most commonly used types at crate root
 pub use build_type::BuildType;
@@ -61,6 +63,10 @@ pub use git_branch::{is_valid_branch_name, validate_branch_name};
 pub use id::*;
 pub use path::OxployPath;
 pub use permissions::{Action, Permission, PermissionSet, ResourceAccess, ResourceType};
+pub use preview::{
+    PreviewDeploymentConfig, PreviewLifecycle,
+    generate_preview_subdomain, should_destroy_preview,
+};
 pub use permission_resolver::{
     CustomPermission, CustomPermissionMode, PermissionResolver, ResolvedPermissionMap,
     resolve_permissions, resolve_permissions_with_mode,
@@ -77,3 +83,4 @@ pub use validate::{
     validate_hostname, validate_app_name, validate_port, validate_cron,
     validate_email, validate_docker_image,
 };
+pub use watch_paths::should_deploy;

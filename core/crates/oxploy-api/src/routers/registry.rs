@@ -2,14 +2,17 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, Query, State}, Json};
-use crate::pagination::{PaginatedResponse, PaginationParams};
-use serde::{Deserialize, Serialize};
-use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
 pub struct RegistryResponse {
@@ -30,7 +33,8 @@ impl From<oxploy_infra::db::entities::registry::Model> for RegistryResponse {
             image_prefix: m.image_prefix,
             username: m.username,
             registry_url: m.registry_url,
-            registry_type: format!("{:?}", m.registry_type).to_lowercase()
+            registry_type: format!("{:?}", m.registry_type)
+                .to_lowercase()
                 .replace("selfhosted", "self-hosted"),
             organization_id: m.organization_id,
         }
@@ -57,13 +61,19 @@ pub async fn list_registries(
         per_page: query.per_page.unwrap_or(50).clamp(1, 200),
     };
     if let Some(org_id) = query.organization_id {
-        let regs = oxploy_infra::db::services::infra::find_registries_by_organization(&state.db, &org_id).await?;
+        let regs =
+            oxploy_infra::db::services::infra::find_registries_by_organization(&state.db, &org_id)
+                .await?;
         let items: Vec<RegistryResponse> = regs.into_iter().map(RegistryResponse::from).collect();
         let total = items.len();
         Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
     } else {
-        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::registry::Entity>(&state.db, params.page as u64, params.limit()).await?;
-        let items: Vec<RegistryResponse> = result.data.into_iter().map(RegistryResponse::from).collect();
+        let result = oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::registry::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?;
+        let items: Vec<RegistryResponse> =
+            result.data.into_iter().map(RegistryResponse::from).collect();
         Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
     }
 }
@@ -118,7 +128,8 @@ pub async fn create_registry(
         body.registry_url,
         rt,
         body.organization_id,
-    ).await?;
+    )
+    .await?;
     Ok(Json(RegistryResponse::from(reg)))
 }
 

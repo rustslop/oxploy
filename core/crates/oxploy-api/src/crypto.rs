@@ -15,7 +15,10 @@ const ENC_PREFIX: &str = "enc:";
 /// # Errors
 ///
 /// Returns an error if encryption fails (invalid key, etc).
-pub fn encrypt_value(key: Option<&Vec<u8>>, plaintext: &str) -> Result<String, oxploy_auth::AuthError> {
+pub fn encrypt_value(
+    key: Option<&Vec<u8>>,
+    plaintext: &str,
+) -> Result<String, oxploy_auth::AuthError> {
     let Some(k) = key else {
         return Ok(plaintext.to_owned());
     };

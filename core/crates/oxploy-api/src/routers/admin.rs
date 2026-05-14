@@ -1,13 +1,13 @@
 //! Admin setup and management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::State, Json};
-use serde::{Deserialize, Serialize};
+use crate::error::ApiError;
+use crate::state::AppState;
+use axum::{Json, extract::State};
 use garde::Validate;
 use oxploy_auth::hash_password;
 use oxploy_infra::db::services::auth as auth_service;
-use crate::error::ApiError;
-use crate::state::AppState;
+use serde::{Deserialize, Serialize};
 
 /// Request body for initial admin setup.
 #[derive(Debug, Deserialize, Validate)]
@@ -57,13 +57,10 @@ pub async fn admin_setup(
         "credentials".to_owned(),
         ulid::Ulid::new().to_string(),
         Some(hash),
-    ).await?;
+    )
+    .await?;
 
     tracing::info!(user_id = %user.id, email = %body.email, "Admin user created via setup endpoint");
 
-    Ok(Json(AdminSetupResponse {
-        user_id: user.id,
-        email: body.email,
-        is_admin: true,
-    }))
+    Ok(Json(AdminSetupResponse { user_id: user.id, email: body.email, is_admin: true }))
 }

@@ -14,4 +14,5 @@ pub mod error;
 pub mod git;
 pub mod process;
 pub mod s3;
+pub mod server;
 pub mod ssh;

@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_infra::db::services::infra::{
+    find_backup_by_id, find_destination_by_id,
+    find_postgres_by_id, find_mysql_by_id, find_mariadb_by_id,
+    find_mongo_by_id, find_libsql_by_id,
+};
 
 /// Response for backup resources.
 #[derive(Debug, Serialize)]
@@ -128,4 +133,194 @@ pub async fn delete_backup(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     oxploy_infra::db::services::infra::delete_backup(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Request body for triggering a restore.
+#[derive(Debug, Deserialize)]
+pub struct RestoreBackupRequest {
+    /// Specific S3 key to restore. If empty, restores the latest backup.
+    pub s3_key: Option<String>,
+}
+
+/// Response for a restore operation.
+#[derive(Debug, Serialize)]
+pub struct RestoreResponse {
+    pub ok: bool,
+    pub backup_id: String,
+    pub s3_key: String,
+    pub message: String,
+}
+
+/// Trigger a restore from a specific backup.
+///
+/// POST /api/v1/backups/{id}/restore
+///
+/// Looks up the backup record, finds the associated database entity for
+/// credentials, constructs an S3Service from the destination, and spawns
+/// a restore job via `tokio::spawn`.
+pub async fn restore_backup(
+    _auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<RestoreBackupRequest>,
+) -> Result<Json<RestoreResponse>, ApiError> {
+    // 1. Load backup record
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+
+    // 2. Load destination for S3 config
+    let destination = find_destination_by_id(&state.db, &backup.destination_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("destination {} not found", backup.destination_id)))?;
+
+    // 3. Resolve the S3 key (use provided key, or list and pick latest)
+    let s3_key = match body.s3_key {
+        Some(key) if !key.is_empty() => key,
+        _ => resolve_latest_s3_key(&backup).await?,
+    };
+
+    // 4. Load database credentials from the linked entity
+    let (database_type, database_user, database_password) =
+        resolve_database_credentials(&state.db, &backup).await?;
+
+    // 5. Determine service name for container lookup
+    let service_name = backup
+        .service_name
+        .unwrap_or_else(|| backup.app_name.clone());
+
+    // 6. Build and spawn the restore job
+    let db = state.db.clone();
+    let job = oxploy_jobs::job::RestoreJob {
+        backup_id: backup.backup_id.clone(),
+        destination_id: backup.destination_id.clone(),
+        app_name: backup.app_name.clone(),
+        database_type,
+        service_name,
+        database: backup.database.clone(),
+        prefix: backup.prefix.clone(),
+        s3_key: s3_key.clone(),
+        server_id: None,
+        log_path: None,
+        database_user,
+        database_password,
+    };
+
+    let backup_id_clone = backup.backup_id.clone();
+    let _s3_key_clone = s3_key.clone();
+
+    tokio::spawn(async move {
+        let endpoint = if destination.endpoint.is_empty() {
+            None
+        } else {
+            Some(destination.endpoint.as_str())
+        };
+        let s3 = oxploy_infra::s3::S3Service::new(
+            endpoint,
+            &destination.region,
+            &destination.bucket,
+            &destination.access_key,
+            &destination.secret_access_key,
+        )
+        .await;
+
+        match s3 {
+            Ok(s3) => {
+                if let Err(e) = oxploy_jobs::restore::run_restore(&db, &s3, job).await {
+                    tracing::error!(backup_id = %backup_id_clone, error = %e, "restore job failed");
+                }
+            }
+            Err(e) => {
+                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for restore");
+            }
+        }
+    });
+
+    Ok(Json(RestoreResponse {
+        ok: true,
+        backup_id: backup.backup_id,
+        s3_key,
+        message: "restore job started".to_owned(),
+    }))
+}
+
+/// Resolve the latest S3 backup key for a backup config.
+///
+/// Currently requires the caller to provide `s3_key` explicitly.
+/// Future: list objects under the backup prefix and return the most recent.
+#[allow(dead_code)]
+async fn resolve_latest_s3_key(
+    _backup: &oxploy_infra::db::entities::backup::Model,
+) -> Result<String, ApiError> {
+    Err(ApiError::BadRequest(
+        "s3_key is required — automatic latest-key resolution not yet implemented".to_owned(),
+    ))
+}
+
+/// Resolve database credentials from the linked entity in the backup record.
+async fn resolve_database_credentials(
+    db: &sea_orm::DatabaseConnection,
+    backup: &oxploy_infra::db::entities::backup::Model,
+) -> Result<(oxploy_jobs::job::DatabaseRestoreType, String, String), ApiError> {
+    use oxploy_jobs::job::DatabaseRestoreType;
+
+    // Check each FK in order of specificity
+    if let Some(ref pg_id) = backup.postgres_id {
+        let pg = find_postgres_by_id(db, pg_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("postgres {pg_id} not found")))?;
+        return Ok((
+            DatabaseRestoreType::Postgres,
+            pg.database_user,
+            pg.database_password,
+        ));
+    }
+
+    if let Some(ref mysql_id) = backup.mysql_id {
+        let mysql = find_mysql_by_id(db, mysql_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("mysql {mysql_id} not found")))?;
+        return Ok((
+            DatabaseRestoreType::Mysql,
+            String::new(), // MySQL uses root password, not user
+            mysql.database_root_password,
+        ));
+    }
+
+    if let Some(ref mariadb_id) = backup.mariadb_id {
+        let mariadb = find_mariadb_by_id(db, mariadb_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("mariadb {mariadb_id} not found")))?;
+        return Ok((
+            DatabaseRestoreType::Mariadb,
+            mariadb.database_user,
+            mariadb.database_password,
+        ));
+    }
+
+    if let Some(ref mongo_id) = backup.mongo_id {
+        let mongo = find_mongo_by_id(db, mongo_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("mongo {mongo_id} not found")))?;
+        return Ok((
+            DatabaseRestoreType::Mongo,
+            mongo.database_user,
+            mongo.database_password,
+        ));
+    }
+
+    if let Some(ref libsql_id) = backup.libsql_id {
+        let _libsql = find_libsql_by_id(db, libsql_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("libsql {libsql_id} not found")))?;
+        return Ok((
+            DatabaseRestoreType::Libsql,
+            String::new(),
+            String::new(),
+        ));
+    }
+
+    Err(ApiError::BadRequest(
+        "backup record has no linked database entity".to_owned(),
+    ))
 }

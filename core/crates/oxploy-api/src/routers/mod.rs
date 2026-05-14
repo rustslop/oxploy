@@ -130,6 +130,7 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         // Backups
         .route("/backups", get(backup::list_backups).post(backup::create_backup))
         .route("/backups/{id}", get(backup::get_backup).delete(backup::delete_backup))
+        .route("/backups/{id}/restore", post(backup::restore_backup))
         // Schedules
         .route("/schedules", get(schedule::list_schedules).post(schedule::create_schedule))
         .route("/schedules/{id}", get(schedule::get_schedule).patch(schedule::update_schedule).delete(schedule::delete_schedule))

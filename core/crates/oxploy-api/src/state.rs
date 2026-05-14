@@ -17,6 +17,8 @@ pub struct AppConfig {
     pub data_dir: String,
     /// Admin SPA static files directory.
     pub admin_dir: std::path::PathBuf,
+    /// Public URL of the admin UI (used for password-reset links, CORS, etc.).
+    pub admin_url: String,
 }
 
 impl Default for AppConfig {
@@ -26,7 +28,16 @@ impl Default for AppConfig {
             secret: "change-me-in-production".into(),
             data_dir: "/var/lib/oxploy".into(),
             admin_dir: std::path::PathBuf::from("/usr/local/share/oxploy/admin"),
+            admin_url: "http://localhost:3000".into(),
         }
+    }
+}
+
+impl AppConfig {
+    /// Return the public admin URL (for password-reset links, CORS origins, etc.).
+    #[must_use]
+    pub fn admin_url(&self) -> &str {
+        &self.admin_url
     }
 }
 

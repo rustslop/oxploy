@@ -41,7 +41,7 @@ use crate::state::AppState;
 const PING_INTERVAL_SECS: u64 = 45;
 
 /// Data directory used for deployment and drawer log files.
-const DATA_DIR: &str = "/etc/dokploy";
+const DATA_DIR: &str = "/etc/oxploy";
 
 // ---------------------------------------------------------------------------
 // Query parameter types

@@ -2,7 +2,7 @@
 //!
 //! Maps to: dokploy/server/utils/monitoring.ts — monitoring data persistence.
 //!
-//! Free tier: rolling JSONL files at `/etc/dokploy/monitoring/{appName}/data.jsonl`,
+//! Free tier: rolling JSONL files at `/etc/oxploy/monitoring/{appName}/data.jsonl`,
 //! capped at 288 points (24 h at 5 min cadence).
 
 use std::io;
@@ -43,7 +43,7 @@ pub struct MonitoringSample {
 /// to the most recent `max_points` entries.
 #[derive(Debug, Clone)]
 pub struct SampleStore {
-    /// Base directory for all monitoring data (e.g. `/etc/dokploy/monitoring`).
+    /// Base directory for all monitoring data (e.g. `/etc/oxploy/monitoring`).
     base_dir: PathBuf,
 }
 

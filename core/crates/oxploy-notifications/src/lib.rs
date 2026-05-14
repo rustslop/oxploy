@@ -10,6 +10,7 @@
 pub mod channels;
 pub mod dispatcher;
 pub mod error;
+pub mod templates;
 pub mod types;
 
 pub use channels::{
@@ -18,4 +19,5 @@ pub use channels::{
 };
 pub use dispatcher::NotificationDispatcher;
 pub use error::NotificationError;
+pub use templates::{EmailRenderer, EmailTemplate};
 pub use types::{NotificationChannel, NotificationEvent, NotificationMessage, Severity};

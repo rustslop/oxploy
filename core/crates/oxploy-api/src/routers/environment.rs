@@ -58,14 +58,11 @@ pub async fn create_environment(
 pub async fn list_environments(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path(project_id): Path<String>,
+    _project_id: Path<String>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<EnvironmentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Environment)?;
-    let envs = oxploy_infra::db::services::core::find_environments_by_project(
-        &state.db, &project_id,
-    ).await?;
-    let items: Vec<EnvironmentResponse> = envs.into_iter().map(EnvironmentResponse::from).collect();
-    let total = items.len();
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::environment::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<EnvironmentResponse> = result.data.into_iter().map(EnvironmentResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }

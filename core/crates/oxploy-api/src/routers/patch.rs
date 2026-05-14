@@ -46,8 +46,9 @@ pub async fn list_patches(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PatchResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let patches = oxploy_infra::db::services::infra::find_all_patches(&state.db).await?;
-    let items: Vec<PatchResponse> = patches.into_iter().map(PatchResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::patch::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<PatchResponse> = result.data.into_iter().map(PatchResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a patch.

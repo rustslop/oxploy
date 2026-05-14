@@ -25,9 +25,8 @@ pub async fn list_github_installations(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<GithubProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-
-    let github_providers: Vec<GithubProviderResponse> = providers
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::git_provider::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<GithubProviderResponse> = result.data
         .into_iter()
         .filter(|p| {
             matches!(
@@ -42,9 +41,7 @@ pub async fn list_github_installations(
             created_at: p.created_at,
         })
         .collect();
-
-    let total = github_providers.len();
-    Ok(Json(PaginatedResponse::from_slice(github_providers, &params, total)))
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for a GitHub webhook payload.

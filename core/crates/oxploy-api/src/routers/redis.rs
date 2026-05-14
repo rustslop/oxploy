@@ -50,8 +50,9 @@ pub async fn list_redis(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<RedisResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Redis)?;
-    let items = oxploy_infra::db::services::infra::find_all_redis(&state.db).await?;
-    let items: Vec<RedisResponse> = items.into_iter().map(RedisResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::redis::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<RedisResponse> = result.data.into_iter().map(RedisResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a Redis service.

@@ -5,7 +5,7 @@
 use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use garde::Validate;
-use crate::pagination::PaginatedResponse;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -35,35 +35,16 @@ impl From<oxploy_infra::db::entities::project::Model> for ProjectResponse {
     }
 }
 
-/// Optional query parameters for listing projects.
-#[derive(Debug, Deserialize)]
-pub struct ListProjectsQuery {
-    pub organization_id: Option<String>,
-    #[serde(default)]
-    pub page: Option<usize>,
-    #[serde(default)]
-    pub per_page: Option<usize>,
-}
-
 /// List projects, optionally filtered by organization, with pagination.
 pub async fn list_projects(
     auth: AuthUser,
     State(state): State<AppState>,
-    Query(query): Query<ListProjectsQuery>,
+    Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ProjectResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
-    let projects = if let Some(org_id) = query.organization_id {
-        oxploy_infra::db::services::core::find_projects_by_organization(&state.db, &org_id).await?
-    } else {
-        oxploy_infra::db::services::core::find_all_projects(&state.db).await?
-    };
-    let total = projects.len();
-    let mapped: Vec<ProjectResponse> = projects.into_iter().map(ProjectResponse::from).collect();
-    let params = crate::pagination::PaginationParams {
-        page: query.page.unwrap_or(1).max(1),
-        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
-    };
-    Ok(Json(PaginatedResponse::from_slice(mapped, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::project::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<ProjectResponse> = result.data.into_iter().map(ProjectResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a project.

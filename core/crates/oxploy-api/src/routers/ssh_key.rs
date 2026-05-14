@@ -60,14 +60,16 @@ pub async fn list_ssh_keys(
 ) -> Result<Json<PaginatedResponse<SshKeyResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::SshKey)?;
     let params = query.pagination();
-    let keys = if let Some(org_id) = query.organization_id {
-        oxploy_infra::db::services::infra::find_ssh_keys_by_organization(&state.db, &org_id).await?
+    if let Some(org_id) = query.organization_id {
+        let keys = oxploy_infra::db::services::infra::find_ssh_keys_by_organization(&state.db, &org_id).await?;
+        let items: Vec<SshKeyResponse> = keys.into_iter().map(SshKeyResponse::from).collect();
+        let total = items.len();
+        Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
     } else {
-        oxploy_infra::db::services::infra::find_all_ssh_keys(&state.db).await?
-    };
-    let items: Vec<SshKeyResponse> = keys.into_iter().map(SshKeyResponse::from).collect();
-    let total = items.len();
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::ssh_key::Entity>(&state.db, params.page as u64, params.limit()).await?;
+        let items: Vec<SshKeyResponse> = result.data.into_iter().map(SshKeyResponse::from).collect();
+        Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    }
 }
 
 pub async fn get_ssh_key(

@@ -41,9 +41,9 @@ pub async fn list_ports(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PortResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let items = oxploy_infra::db::services::infra::find_ports_by_application(&state.db, "")
-        .await?;
-    let items: Vec<PortResponse> = items.into_iter().map(PortResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::port::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<PortResponse> = result.data.into_iter().map(PortResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a port.

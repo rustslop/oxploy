@@ -93,8 +93,7 @@ pub async fn list_organizations(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<OrganizationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Organization)?;
-    let orgs = oxploy_infra::db::services::core::find_all_organizations(&state.db).await?;
-    let items: Vec<OrganizationResponse> = orgs.into_iter().map(OrganizationResponse::from).collect();
-    let total = items.len();
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::organization::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<OrganizationResponse> = result.data.into_iter().map(OrganizationResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }

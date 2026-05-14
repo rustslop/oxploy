@@ -56,10 +56,9 @@ pub async fn list_schedules(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ScheduleResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Schedule)?;
-    let schedules = oxploy_infra::db::services::core::find_all_schedules(&state.db).await?;
-    let items: Vec<ScheduleResponse> = schedules.into_iter().map(ScheduleResponse::from).collect();
-    let total = items.len();
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::schedule::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<ScheduleResponse> = result.data.into_iter().map(ScheduleResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a schedule.

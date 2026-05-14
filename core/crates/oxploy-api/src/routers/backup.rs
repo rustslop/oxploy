@@ -49,10 +49,9 @@ pub async fn list_backups(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<BackupResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Backup)?;
-    let backups = oxploy_infra::db::services::infra::find_all_backups(&state.db).await?;
-    let items: Vec<BackupResponse> = backups.into_iter().map(BackupResponse::from).collect();
-    let total = items.len();
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::backup::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<BackupResponse> = result.data.into_iter().map(BackupResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a backup.

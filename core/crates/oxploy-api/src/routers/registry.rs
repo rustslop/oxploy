@@ -52,18 +52,20 @@ pub async fn list_registries(
     Query(query): Query<ListRegistryQuery>,
 ) -> Result<Json<PaginatedResponse<RegistryResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Registry)?;
-    let regs = if let Some(org_id) = query.organization_id {
-        oxploy_infra::db::services::infra::find_registries_by_organization(&state.db, &org_id).await?
-    } else {
-        oxploy_infra::db::services::infra::find_all_registries(&state.db).await?
-    };
-    let items: Vec<RegistryResponse> = regs.into_iter().map(RegistryResponse::from).collect();
-    let total = items.len();
     let params = PaginationParams {
         page: query.page.unwrap_or(1).max(1),
         per_page: query.per_page.unwrap_or(50).clamp(1, 200),
     };
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    if let Some(org_id) = query.organization_id {
+        let regs = oxploy_infra::db::services::infra::find_registries_by_organization(&state.db, &org_id).await?;
+        let items: Vec<RegistryResponse> = regs.into_iter().map(RegistryResponse::from).collect();
+        let total = items.len();
+        Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    } else {
+        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::registry::Entity>(&state.db, params.page as u64, params.limit()).await?;
+        let items: Vec<RegistryResponse> = result.data.into_iter().map(RegistryResponse::from).collect();
+        Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    }
 }
 
 pub async fn get_registry(

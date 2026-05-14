@@ -25,6 +25,10 @@
 		HardDrive,
 		Radio,
 		Lock,
+		Cpu,
+		MemoryStick,
+		Activity,
+		ShieldAlert,
 	} from "lucide-svelte";
 	import {
 		Card,
@@ -72,12 +76,14 @@
 		mountsApi,
 		portsApi,
 		securityApi,
+		usersApi,
 		type Application,
 		type Deployment,
 		type Domain,
 		type Mount,
 		type Port,
 		type SecurityRule,
+		type User,
 	} from "$lib/api/client";
 
 	let { params }: { params: { projectId: string; envId: string; serviceId: string } } = $props();
@@ -90,6 +96,10 @@
 	let showAddDomain = $state(false);
 	let showDeleteDomain = $state(false);
 	let domainToDelete = $state<Domain | null>(null);
+
+	// Build type selector
+	const buildTypes = ["Dockerfile", "Nixpacks", "Static", "Railpack", "Heroku", "Paketo"] as const;
+	type BuildType = (typeof buildTypes)[number];
 
 	// Domain form state
 	let newDomainHost = $state("");
@@ -139,6 +149,26 @@
 	let newSecurityType = $state("read_only");
 	let newSecurityValue = $state("");
 
+	// Resources state
+	let memoryLimit = $state(0);
+	let cpuLimit = $state(0);
+	let restartPolicy = $state("none");
+	let healthCheckPath = $state("");
+	let privileged = $state(false);
+	let resourcesInitialized = $state(false);
+
+	// Initialize resources from app data
+	$effect(() => {
+		if (app && !resourcesInitialized) {
+			memoryLimit = app.memory_limit ?? 0;
+			cpuLimit = app.cpu_limit ?? 0;
+			restartPolicy = app.restart_policy ?? "none";
+			healthCheckPath = app.health_check_path ?? "";
+			privileged = app.privileged ?? false;
+			resourcesInitialized = true;
+		}
+	});
+
 	const appQuery = useQuery(() => applicationsApi.get(serviceId));
 	const deploymentsQuery = useQuery(() => deploymentsApi.listByApp(serviceId));
 	const domainsQuery = useQuery(() => domainsApi.listByApp(serviceId));
@@ -147,6 +177,7 @@
 	const securityQuery = useQuery(() => securityApi.list(serviceId));
 	const previewQuery = useQuery(() => previewDeploymentApi.listByApp(serviceId));
 	const rollbacksQuery = useQuery(() => rollbackApi.list());
+	const currentUserQuery = useQuery(() => usersApi.me());
 
 	const app = $derived(appQuery.data as Application | null);
 	const deployments = $derived((deploymentsQuery.data as Deployment[] | null) || []);
@@ -156,6 +187,8 @@
 	const mounts = $derived((mountsQuery.data as Mount[] | null) || []);
 	const ports = $derived((portsQuery.data as Port[] | null) || []);
 	const securityRules = $derived((securityQuery.data as SecurityRule[] | null) || []);
+	const currentUser = $derived(currentUserQuery.data as User | null);
+	const canEdit = $derived(currentUser?.is_admin === true);
 
 	const deployMut = useMutation(
 		(_v: void) => applicationsApi.deploy(serviceId),
@@ -195,6 +228,11 @@
 				deploymentsQuery.refetch();
 			},
 		},
+	);
+
+	const updateBuildTypeMut = useMutation(
+		(buildType: string) => applicationsApi.update(serviceId, { build_type: buildType }),
+		{ onSuccess: () => appQuery.refetch() },
 	);
 
 	const deleteMut = useMutation(
@@ -317,6 +355,23 @@
 	const deleteSecurityMut = useMutation(
 		(ruleId: string) => securityApi.delete(ruleId),
 		{ onSuccess: () => securityQuery.refetch() },
+	);
+
+	const saveResourcesMut = useMutation(
+		(_v: void) =>
+			applicationsApi.update(serviceId, {
+				memory_limit: memoryLimit || null,
+				cpu_limit: cpuLimit || null,
+				restart_policy: restartPolicy === "none" ? null : restartPolicy,
+				health_check_path: healthCheckPath || null,
+				privileged: privileged || null,
+			}),
+		{
+			onSuccess: () => {
+				appQuery.refetch();
+				resourcesInitialized = false;
+			},
+		},
 	);
 
 	function statusColor(status: string): string {
@@ -532,6 +587,7 @@
 			<TabsPrimitive.Trigger value="mounts" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Mounts</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="ports" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Ports</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="security" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Security</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="resources" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Resources</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="deployments" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Deployments</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="preview" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Preview</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="rollbacks" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Rollbacks</TabsPrimitive.Trigger>
@@ -560,9 +616,35 @@
 								<span>{statusLabel(app?.application_status || '')}</span>
 							</div>
 						</div>
-						<div class="flex justify-between text-sm">
+						<div class="flex justify-between text-sm items-center">
 							<span class="text-muted-foreground">Build Type</span>
-							<Badge variant="secondary">{app?.build_type || "-"}</Badge>
+							{#if canEdit}
+								<div class="flex items-center gap-2">
+									<select
+										class="h-8 text-xs rounded-md border border-input bg-background px-2"
+										value={app?.build_type || ""}
+										onchange={(e) => {
+											const val = (e.target as HTMLSelectElement).value;
+											updateBuildTypeMut.mutate(val);
+										}}
+									>
+										{#each buildTypes as bt}
+											<option value={bt} selected={app?.build_type === bt}>{bt}</option>
+										{/each}
+									</select>
+									{#if updateBuildTypeMut.isPending}
+										<span class="text-xs text-muted-foreground">Saving...</span>
+									{/if}
+									{#if updateBuildTypeMut.isSuccess}
+										<span class="text-xs text-emerald-600">Saved</span>
+									{/if}
+									{#if updateBuildTypeMut.isError}
+										<span class="text-xs text-red-500" title={updateBuildTypeMut.error ?? ""}>Failed</span>
+									{/if}
+								</div>
+							{:else}
+								<Badge variant="secondary">{app?.build_type || "-"}</Badge>
+							{/if}
 						</div>
 						<div class="flex justify-between text-sm">
 							<span class="text-muted-foreground">Source Type</span>
@@ -955,6 +1037,108 @@
 			</Card>
 		</TabsPrimitive.Content>
 
+
+			<!-- Resources Tab -->
+			<TabsPrimitive.Content value="resources" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Resources</CardTitle>
+						<CardDescription class="text-sm text-muted-foreground">Configure CPU, memory, restart policy, health checks, and container capabilities.</CardDescription>
+					</CardHeader>
+					<CardContent class="space-y-6">
+						<div class="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
+							Remember to redeploy the application after changing resources for the changes to take effect.
+						</div>
+
+						<div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+							<div class="space-y-2">
+								<div class="flex items-center gap-2">
+									<Label for="memory-limit" class="text-sm font-medium">Memory Limit</Label>
+									<span class="text-xs text-muted-foreground">(MB)</span>
+								</div>
+								<Input
+									id="memory-limit"
+									type="number"
+									min={0}
+									step={256}
+									placeholder="512"
+									bind:value={memoryLimit}
+								/>
+								<p class="text-xs text-muted-foreground">Memory limit in megabytes. Leave at 0 for unlimited.</p>
+							</div>
+
+							<div class="space-y-2">
+								<div class="flex items-center gap-2">
+									<Label for="cpu-limit" class="text-sm font-medium">CPU Limit</Label>
+									<span class="text-xs text-muted-foreground">(cores)</span>
+								</div>
+								<Input
+									id="cpu-limit"
+									type="number"
+									min={0}
+									step={0.25}
+									placeholder="1.0"
+									bind:value={cpuLimit}
+								/>
+								<p class="text-xs text-muted-foreground">CPU limit in cores. 0.5 = half a core. Leave at 0 for unlimited.</p>
+							</div>
+
+							<div class="space-y-2">
+								<Label class="text-sm font-medium">Restart Policy</Label>
+								<select
+									class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+									value={restartPolicy}
+									onchange={(e) => restartPolicy = (e.target as HTMLSelectElement).value}
+								>
+									<option value="">Select restart policy</option>
+									<option value="none" selected={restartPolicy === "none"}>No restart</option>
+									<option value="on-failure" selected={restartPolicy === "on-failure"}>On failure</option>
+									<option value="always" selected={restartPolicy === "always"}>Always</option>
+									<option value="unless-stopped" selected={restartPolicy === "unless-stopped"}>Unless stopped</option>
+								</select>
+								<p class="text-xs text-muted-foreground">Controls when the container is restarted after exiting.</p>
+							</div>
+
+							<div class="space-y-2">
+								<Label for="health-check-path" class="text-sm font-medium">Health Check Path</Label>
+								<Input
+									id="health-check-path"
+									placeholder="/health"
+									bind:value={healthCheckPath}
+								/>
+								<p class="text-xs text-muted-foreground">HTTP path for health checks (e.g., /health, /api/healthz).</p>
+							</div>
+						</div>
+
+						<div class="flex items-center justify-between rounded-lg border p-4">
+							<div class="space-y-0.5">
+								<Label for="privileged-toggle" class="text-sm font-medium">Privileged Mode</Label>
+								<p class="text-xs text-muted-foreground">Give the container full access to the host system. This is a security risk and should only be enabled when necessary.</p>
+							</div>
+							<button
+								id="privileged-toggle"
+								type="button"
+								role="switch"
+								aria-checked={privileged}
+								class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 {privileged ? 'bg-primary' : 'bg-input'}"
+								onclick={() => (privileged = !privileged)}
+							>
+								<span class="pointer-events-none block size-4 rounded-full bg-background shadow-lg ring-0 transition-transform {privileged ? 'translate-x-4' : 'translate-x-0'}"></span>
+							</button>
+						</div>
+
+						<div class="flex justify-end">
+							<Button
+								onclick={() => saveResourcesMut.mutate()}
+								disabled={saveResourcesMut.isPending}
+							>
+								<Save class="mr-2 size-4" />
+								{saveResourcesMut.isPending ? "Saving..." : "Save Resources"}
+							</Button>
+						</div>
+					</CardContent>
+				</Card>
+			</TabsPrimitive.Content>
 		<!-- Deployments Tab -->
 		<TabsPrimitive.Content value="deployments" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<Card>

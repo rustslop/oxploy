@@ -16,12 +16,15 @@
 		Package,
 		Bell,
 		ShieldCheck,
+		Shield,
 		Tag,
 		Database,
 		Boxes,
 		Bot,
 		Activity,
 		FileText,
+		Globe,
+		FileCode2,
 	} from "lucide-svelte";
 	import {
 		SidebarGroup,
@@ -49,6 +52,8 @@
 		{ title: "Schedules", url: "/dashboard/schedules", icon: Clock },
 		{ title: "Swarm", url: "/dashboard/swarm", icon: PieChart },
 		{ title: "Access Logs", url: "/dashboard/access-logs", icon: FileText },
+		{ title: "Requests", url: "/dashboard/requests", icon: Globe },
+		{ title: "Traefik", url: "/dashboard/traefik", icon: FileCode2 },
 	];
 
 	const settingsItems: NavItem[] = [
@@ -65,6 +70,7 @@
 		{ title: "Certificates", url: "/dashboard/settings/certificates", icon: ShieldCheck },
 		{ title: "Cluster", url: "/dashboard/settings/cluster", icon: Boxes },
 		{ title: "Notifications", url: "/dashboard/settings/notifications", icon: Bell },
+		{ title: "Two-Factor Auth", url: "/dashboard/settings/2fa", icon: Shield },
 	];
 
 	function isActive(itemUrl: string): boolean {

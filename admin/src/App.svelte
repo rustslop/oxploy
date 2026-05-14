@@ -19,6 +19,9 @@
 	import Schedules from "./lib/pages/Schedules.svelte";
 	import Swarm from "./lib/pages/Swarm.svelte";
 	import AccessLogs from "./lib/pages/AccessLogs.svelte";
+	import Requests from "./lib/pages/Requests.svelte";
+	import Traefik from "./lib/pages/Traefik.svelte";
+	import AcceptInvitation from "./lib/pages/AcceptInvitation.svelte";
 	import WebServer from "./lib/pages/settings/WebServer.svelte";
 	import Profile from "./lib/pages/settings/Profile.svelte";
 	import Servers from "./lib/pages/settings/Servers.svelte";
@@ -33,6 +36,7 @@
 	import Cluster from "./lib/pages/settings/Cluster.svelte";
 	import Notifications from "./lib/pages/settings/Notifications.svelte";
 	import TwoFactor from "./lib/pages/settings/TwoFactor.svelte";
+	import AuditLogs from "./lib/pages/settings/AuditLogs.svelte";
 	import Environment from "./lib/pages/project/Environment.svelte";
 	import ApplicationDetail from "./lib/pages/project/ApplicationDetail.svelte";
 	import ComposeDetail from "./lib/pages/project/ComposeDetail.svelte";
@@ -69,6 +73,8 @@
 		"/dashboard/schedules": Schedules,
 		"/dashboard/swarm": Swarm,
 		"/dashboard/access-logs": AccessLogs,
+		"/dashboard/requests": Requests,
+		"/dashboard/traefik": Traefik,
 		"/dashboard/settings/server": WebServer,
 		"/dashboard/settings/profile": Profile,
 		"/dashboard/settings/servers": Servers,
@@ -83,6 +89,8 @@
 		"/dashboard/settings/cluster": Cluster,
 		"/dashboard/settings/notifications": Notifications,
 		"/dashboard/settings/2fa": TwoFactor,
+		"/dashboard/settings/audit-logs": AuditLogs,
+		"/accept-invitation": AcceptInvitation,
 		"*": Login,
 	};
 

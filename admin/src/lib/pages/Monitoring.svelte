@@ -11,6 +11,7 @@
 	import { Card, CardContent, CardHeader, CardTitle } from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import { monitoringApi, type HostStats, type ContainerStats } from "$lib/api/client";
+	import { useQuery } from "$lib/api/use-query.svelte";
 
 	import { Line } from "svelte-chartjs";
 	import {
@@ -38,9 +39,7 @@
 		Filler,
 	);
 
-	// ── Polling state ─────────────────────────────────────────────────────
-
-	const MAX_DATA_POINTS = 60;
+	// ── Data point interface ─────────────────────────────────────────────
 
 	interface DataPoint {
 		timestamp: number;
@@ -52,26 +51,36 @@
 		network_out_mb: number;
 	}
 
+	// ── State ────────────────────────────────────────────────────────────
+
+	const MAX_DATA_POINTS = 60;
 	let dataPoints = $state<DataPoint[]>([]);
-	let pollInterval = $state(2000);
-	let timerHandle: ReturnType<typeof setInterval> | undefined = $state();
 	let isPolling = $state(true);
+	let loading = $state(true);
+	let error = $state<string | null>(null);
+	let latestHostStats = $state<HostStats | null>(null);
 
-	// ── Refresh rate options ──────────────────────────────────────────────
+	// ── WebSocket state ──────────────────────────────────────────────────
 
-	const refreshOptions = [
-		{ value: "2000", label: "2s" },
-		{ value: "5000", label: "5s" },
-		{ value: "10000", label: "10s" },
-	] as const;
+	let wsStatus = $state<"connecting" | "connected" | "disconnected">("disconnected");
+	let statsWs: WebSocket | null = $state(null);
 
-	function handleRefreshChange(e: Event) {
-		pollInterval = Number((e.target as HTMLSelectElement).value);
-	}
+	// ── Container stats ─────────────────────────────────────────────────
 
-	function togglePolling() {
-		isPolling = !isPolling;
-	}
+	let containerStats = $state<ContainerStats[]>([]);
+	let containerStatsLoading = $state(true);
+
+	const containerStatsQuery = useQuery(() => monitoringApi.containerStats(), 5_000);
+
+	$effect(() => {
+		if (containerStatsQuery.data) {
+			containerStats = containerStatsQuery.data;
+			containerStatsLoading = false;
+		}
+		if (containerStatsQuery.isLoading) {
+			containerStatsLoading = true;
+		}
+	});
 
 	// ── Derived chart data ────────────────────────────────────────────────
 
@@ -106,7 +115,7 @@
 		datasets: [
 			{
 				label: "Memory Usage",
-				data: dataPoints.map((dp) => dp.network_in_mb),
+				data: dataPoints.map((dp) => dp.memory),
 				borderColor: "#22c55e",
 				backgroundColor: "rgba(34, 197, 94, 0.1)",
 				fill: true,
@@ -276,13 +285,9 @@
 		dataPoints.length > 0 ? dataPoints[dataPoints.length - 1] : null,
 	);
 
-	// ── Initial load + polling ───────────────────────────────────────────
+	// ── Initial load via HTTP, then switch to WebSocket ──────────────────
 
-	let loading = $state(true);
-	let error = $state<string | null>(null);
-	let latestHostStats = $state<HostStats | null>(null);
-
-	async function fetchStats() {
+	async function fetchStatsOnce() {
 		try {
 			const data = await monitoringApi.hostStats();
 			latestHostStats = data;
@@ -295,7 +300,7 @@
 				network_in_mb: (data as unknown as { network_in_mb: number }).network_in_mb ?? 0,
 				network_out_mb: (data as unknown as { network_out_mb: number }).network_out_mb ?? 0,
 			};
-			dataPoints = [...dataPoints.slice(-(MAX_DATA_POINTS - 1)), point];
+			dataPoints = [point];
 			error = null;
 		} catch (e) {
 			error = e instanceof Error ? e.message : "Failed to fetch stats";
@@ -304,17 +309,92 @@
 		}
 	}
 
-	$effect(() => {
-		if (isPolling) {
-			fetchStats();
-			timerHandle = setInterval(fetchStats, pollInterval);
-		} else {
-			if (timerHandle) clearInterval(timerHandle);
-			timerHandle = undefined;
+	// ── WebSocket connection for live stats ──────────────────────────────
+
+	function connectStatsWebSocket() {
+		if (statsWs && (statsWs.readyState === WebSocket.CONNECTING || statsWs.readyState === WebSocket.OPEN)) {
+			return;
 		}
 
+		wsStatus = "connecting";
+		const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+		const url = `${protocol}//${window.location.host}/ws/listen-docker-stats-monitoring`;
+		statsWs = new WebSocket(url);
+
+		statsWs.onopen = () => {
+			wsStatus = "connected";
+		};
+
+		statsWs.onmessage = (event) => {
+			try {
+				const frame = JSON.parse(typeof event.data === "string" ? event.data : String(event.data));
+				// Frame format: {"ts":"...","cpu_pct":12.4,"mem_pct":3.8,"mem_used":"412MiB","mem_total":"10.2GiB","net_in":"1.2MB","net_out":"450KB","block_in":"0B","block_out":"4.0MB"}
+				const point: DataPoint = {
+					timestamp: new Date(frame.ts).getTime(),
+					cpu: frame.cpu_pct ?? 0,
+					memory: frame.mem_pct ?? 0,
+					disk: latestHostStats?.disk_percent ?? 0,
+					uptime: latestHostStats?.uptime_seconds ?? 0,
+					network_in_mb: parseDataSize(frame.net_in ?? "0B"),
+					network_out_mb: parseDataSize(frame.net_out ?? "0B"),
+				};
+				dataPoints = [...dataPoints.slice(-(MAX_DATA_POINTS - 1)), point];
+				error = null;
+			} catch {
+				// Ignore malformed frames
+			}
+		};
+
+		statsWs.onclose = () => {
+			wsStatus = "disconnected";
+		};
+
+		statsWs.onerror = () => {
+			wsStatus = "disconnected";
+		};
+	}
+
+	function disconnectStatsWebSocket() {
+		statsWs?.close();
+		statsWs = null;
+		wsStatus = "disconnected";
+	}
+
+	function parseDataSize(s: string): number {
+		// Parse strings like "1.2MB", "450KB", "0B"
+		const match = s.match(/^([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+		if (!match) return 0;
+		const val = parseFloat(match[1]);
+		const unit = match[2].toUpperCase();
+		switch (unit) {
+			case "TB": return val * 1024 * 1024;
+			case "GB": return val * 1024;
+			case "MB": return val;
+			case "KB": return val / 1024;
+			default: return val / (1024 * 1024);
+		}
+	}
+
+	function togglePolling() {
+		isPolling = !isPolling;
+		if (isPolling) {
+			connectStatsWebSocket();
+		} else {
+			disconnectStatsWebSocket();
+		}
+	}
+
+	// ── Lifecycle: initial HTTP fetch, then WebSocket ───────────────────
+
+	$effect(() => {
+		fetchStatsOnce().then(() => {
+			if (isPolling) {
+				connectStatsWebSocket();
+			}
+		});
+
 		return () => {
-			if (timerHandle) clearInterval(timerHandle);
+			disconnectStatsWebSocket();
 		};
 	});
 
@@ -332,27 +412,6 @@
 		if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
 		return `${Math.round(mb)} MB`;
 	}
-
-	// ── Container stats ─────────────────────────────────────────────────
-
-	let containerStats = $state<ContainerStats[]>([]);
-	let containerStatsLoading = $state(true);
-
-	async function fetchContainerStats() {
-		try {
-			containerStats = await monitoringApi.containerStats();
-		} catch {
-			containerStats = [];
-		} finally {
-			containerStatsLoading = false;
-		}
-	}
-
-	$effect(() => {
-		if (isPolling) {
-			fetchContainerStats();
-		}
-	});
 </script>
 
 <div class="w-full">
@@ -368,24 +427,16 @@
 					</p>
 				</div>
 				<div class="flex items-center gap-3">
-					<select
-						class="h-8 rounded-lg border border-input bg-transparent px-2.5 text-sm shadow-xs focus:outline-none focus:ring-2 focus:ring-ring"
-						bind:value={pollInterval}
-					>
-						{#each refreshOptions as opt}
-							<option value={opt.value}>{opt.label}</option>
-						{/each}
-					</select>
 					<Button variant="outline" size="sm" onclick={togglePolling}>
 						<RefreshCw class="size-3.5 {isPolling ? 'animate-spin' : ''}" />
 						{isPolling ? "Pause" : "Resume"}
 					</Button>
 					<div class="flex items-center gap-2 text-xs text-muted-foreground">
 						<span
-							class="size-2 rounded-full {latestHostStats ? 'bg-emerald-500' : loading ? 'bg-amber-500' : 'bg-red-500'}"
+							class="size-2 rounded-full {wsStatus === 'connected' ? 'bg-emerald-500' : loading ? 'bg-amber-500' : 'bg-red-500'}"
 							aria-hidden="true"
 						></span>
-						{latestHostStats ? "Live" : loading ? "Loading..." : "Offline"}
+						{wsStatus === "connected" ? "Live" : wsStatus === "connecting" ? "Connecting..." : isPolling ? "Reconnecting..." : "Paused"}
 					</div>
 				</div>
 			</div>
@@ -478,7 +529,7 @@
 						<p class="text-sm font-medium">Unable to load server stats</p>
 						<p class="text-xs text-muted-foreground mt-1">{error}</p>
 					</div>
-					<Button variant="outline" onclick={() => fetchStats()}>
+					<Button variant="outline" onclick={() => fetchStatsOnce()}>
 						Retry
 					</Button>
 				</div>

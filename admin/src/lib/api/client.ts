@@ -268,6 +268,15 @@ export interface Application {
 	repo_url: string | null;
 	branch: string | null;
 	build_secrets: string | null;
+	docker_image: string | null;
+	registry_url: string | null;
+	git_source_id: string | null;
+	cpu_limit: number | null;
+	memory_limit: number | null;
+	restart_policy: string | null;
+	health_check_path: string | null;
+	privileged: boolean | null;
+	network_mode: string | null;
 	created_at: string;
 	updated_at: string;
 }
@@ -286,7 +295,7 @@ export const applicationsApi = {
 			body: JSON.stringify(body),
 		}),
 
-	update: (id: string, body: { name?: string; description?: string; build_type?: string; source_type?: string; repo_url?: string; branch?: string; env_vars?: Record<string, string>; build_secrets?: string }) =>
+	update: (id: string, body: Partial<Application>) =>
 		apiFetch<Application>(`/applications/${id}`, {
 			method: "PATCH",
 			body: JSON.stringify(body),
@@ -551,6 +560,63 @@ export interface ContainerStats {
 export const monitoringApi = {
 	hostStats: () => apiFetch<HostStats>("/monitoring/host"),
 	containerStats: () => apiFetch<ContainerStats[]>("/monitoring/containers"),
+};
+
+// ── Access Logs ─────────────────────────────────────────────────────────
+
+export interface AccessLog {
+	id: string;
+	time: string;
+	service: string;
+	method: string;
+	path: string;
+	status: number;
+	latency: number;
+	ip: string;
+}
+
+export interface AccessLogSummary {
+	total_requests: number;
+	success_rate: number;
+	error_count: number;
+	avg_latency_ms: number;
+	top_services: Array<{ service: string; count: number }>;
+	status_distribution: Record<string, number>;
+}
+
+export interface AccessLogParams {
+	status?: string;
+	search?: string;
+	startDate?: string;
+	endDate?: string;
+	page?: number;
+	perPage?: number;
+	sort?: string;
+}
+
+export interface AccessLogResponse {
+	data: AccessLog[];
+	page: number;
+	per_page: number;
+	total: number;
+	total_pages: number;
+}
+
+export const accessLogsApi = {
+	list: (params?: AccessLogParams) => {
+		const qs = new URLSearchParams();
+		if (params?.status) qs.set("status", params.status);
+		if (params?.search) qs.set("search", params.search);
+		if (params?.startDate) qs.set("startDate", params.startDate);
+		if (params?.endDate) qs.set("endDate", params.endDate);
+		if (params?.page) qs.set("page", String(params.page));
+		if (params?.perPage) qs.set("perPage", String(params.perPage));
+		if (params?.sort) qs.set("sort", params.sort);
+		const query = qs.toString();
+		return apiFetch<AccessLogResponse>(`/monitoring/access-logs${query ? `?${query}` : ""}`);
+	},
+
+	summary: () => apiFetch<AccessLogSummary>("/monitoring/access-logs/summary"),
 };
 
 // ── Schedules ─────────────────────────────────────────────────────────
@@ -1058,13 +1124,19 @@ export const domainsApi = {
 export const clusterApi = {
 	status: () => apiFetch<{ nodes: number; managers: number; workers: number }>("/cluster/status"),
 
-	join: (body: { remote_address: string; join_token: string }) =>
+	join: (body: { remote_address: string; remote_port?: number; join_token: string }) =>
 		apiFetch<void>("/cluster/join", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
 
 	leave: () => apiFetch<void>("/cluster/leave", { method: "POST" }),
+
+	leaveNode: (nodeId: string) =>
+		apiFetch<void>(`/cluster/nodes/${nodeId}/leave`, { method: "DELETE" }),
+
+	removeNode: (nodeId: string) =>
+		apiFetch<void>(`/cluster/nodes/${nodeId}`, { method: "DELETE" }),
 };
 
 // ── AI ────────────────────────────────────────────────────────────────
@@ -1176,6 +1248,19 @@ export const serverSettingsApi = {
 		apiFetch<ServerSettings>("/settings", {
 			method: "PATCH",
 			body: JSON.stringify(body),
+		}),
+
+	getTraefikConfig: () => apiFetch<{ config: string }>("/settings/traefik/config"),
+
+	updateTraefikConfig: (config: string) =>
+		apiFetch<{ config: string }>("/settings/traefik/config", {
+			method: "PUT",
+			body: JSON.stringify({ config }),
+		}),
+
+	reloadTraefik: () =>
+		apiFetch<{ ok: boolean }>("/settings/reload-traefik", {
+			method: "POST",
 		}),
 };
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { z } from "zod";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Button } from "$lib/components/ui/button";
@@ -7,6 +8,44 @@
 	import { Label } from "$lib/components/ui/label";
 	import { Separator } from "$lib/components/ui/separator";
 	import { usersApi, authApi } from "$lib/api/client";
+
+	// ---------------------------------------------------------------------------
+	// Validation schemas
+	// ---------------------------------------------------------------------------
+
+	const profileSchema = z.object({
+		firstName: z.string().min(1, "First name is required"),
+		lastName: z.string().min(1, "Last name is required"),
+		email: z.string().min(1, "Email is required").email("Email must be a valid email"),
+	});
+
+	type ProfileValues = z.infer<typeof profileSchema>;
+
+	const passwordBaseSchema = z.object({
+		currentPassword: z.string().min(1, "Current password is required"),
+		newPassword: z.string().min(8, "Password must be at least 8 characters"),
+		confirmPassword: z.string().min(1, "Please confirm your new password"),
+	});
+
+	const passwordSchema = passwordBaseSchema.refine(
+		(data) => data.newPassword === data.confirmPassword,
+		{
+			message: "Passwords do not match",
+			path: ["confirmPassword"],
+		},
+	);
+
+	type PasswordValues = z.infer<typeof passwordBaseSchema>;
+
+	const disable2FASchema = z.object({
+		disable2FAPassword: z.string().min(1, "Password is required to disable 2FA"),
+	});
+
+	type Disable2FAValues = z.infer<typeof disable2FASchema>;
+
+	// ---------------------------------------------------------------------------
+	// State
+	// ---------------------------------------------------------------------------
 
 	let firstName = $state("");
 	let lastName = $state("");
@@ -17,6 +56,13 @@
 	let showDisable2FA = $state(false);
 	let disable2FAPassword = $state("");
 
+	let profileErrors = $state<Partial<Record<keyof ProfileValues, string>>>({});
+	let profileTouched = $state<Partial<Record<keyof ProfileValues, boolean>>>({});
+	let passwordErrors = $state<Partial<Record<keyof PasswordValues, string>>>({});
+	let passwordTouched = $state<Partial<Record<keyof PasswordValues, boolean>>>({});
+	let disable2FAErrors = $state<Partial<Record<keyof Disable2FAValues, string>>>({});
+	let disable2FATouched = $state<Partial<Record<keyof Disable2FAValues, boolean>>>({});
+
 	const user = useQuery(() => usersApi.me());
 
 	$effect(() => {
@@ -26,6 +72,46 @@
 			email = user.data.email ?? "";
 		}
 	});
+
+	// ---------------------------------------------------------------------------
+	// Derived
+	// ---------------------------------------------------------------------------
+
+	const profileFormValues = $derived<ProfileValues>({ firstName, lastName, email });
+	const passwordFormValues = $derived<PasswordValues>({ currentPassword, newPassword, confirmPassword });
+	const disable2FAFormValues = $derived<Disable2FAValues>({ disable2FAPassword });
+
+	const isPasswordFormValid = $derived(passwordSchema.safeParse(passwordFormValues).success);
+
+	const isDisable2FAValid = $derived(disable2FASchema.safeParse(disable2FAFormValues).success);
+
+	// ---------------------------------------------------------------------------
+	// Validation helpers
+	// ---------------------------------------------------------------------------
+
+	function validateProfileField(field: keyof ProfileValues): string | undefined {
+		const result = profileSchema.shape[field].safeParse(profileFormValues[field]);
+		if (!result.success) return result.error.errors[0].message;
+		return undefined;
+	}
+
+	function validatePasswordField(field: keyof PasswordValues): string | undefined {
+		if (field === "confirmPassword") {
+			const result = passwordSchema.safeParse(passwordFormValues);
+			if (!result.success) {
+				const match = result.error.issues.find((i) => i.path[0] === field);
+				if (match) return match.message;
+			}
+			return undefined;
+		}
+		const result = passwordBaseSchema.shape[field].safeParse(passwordFormValues[field]);
+		if (!result.success) return result.error.errors[0].message;
+		return undefined;
+	}
+
+	// ---------------------------------------------------------------------------
+	// Mutations
+	// ---------------------------------------------------------------------------
 
 	const updateMut = useMutation(
 		(body: { first_name?: string; last_name?: string; email?: string }) =>
@@ -41,6 +127,8 @@
 				currentPassword = "";
 				newPassword = "";
 				confirmPassword = "";
+				passwordErrors = {};
+				passwordTouched = {};
 			},
 		},
 	);
@@ -52,11 +140,29 @@
 				user.refetch();
 				showDisable2FA = false;
 				disable2FAPassword = "";
+				disable2FAErrors = {};
+				disable2FATouched = {};
 			},
 		},
 	);
 
+	// ---------------------------------------------------------------------------
+	// Submit handlers
+	// ---------------------------------------------------------------------------
+
 	function handleSave() {
+		const result = profileSchema.safeParse(profileFormValues);
+		if (!result.success) {
+			const fieldErrors: Partial<Record<keyof ProfileValues, string>> = {};
+			for (const issue of result.error.issues) {
+				const field = issue.path[0] as keyof ProfileValues;
+				if (!fieldErrors[field]) fieldErrors[field] = issue.message;
+			}
+			profileErrors = fieldErrors;
+			profileTouched = { firstName: true, lastName: true, email: true };
+			return;
+		}
+		profileErrors = {};
 		updateMut.mutate({
 			first_name: firstName.trim(),
 			last_name: lastName.trim(),
@@ -65,7 +171,18 @@
 	}
 
 	function handleChangePassword() {
-		if (!newPassword || newPassword !== confirmPassword || !currentPassword) return;
+		const result = passwordSchema.safeParse(passwordFormValues);
+		if (!result.success) {
+			const fieldErrors: Partial<Record<keyof PasswordValues, string>> = {};
+			for (const issue of result.error.issues) {
+				const field = issue.path[0] as keyof PasswordValues;
+				if (!fieldErrors[field]) fieldErrors[field] = issue.message;
+			}
+			passwordErrors = fieldErrors;
+			passwordTouched = { currentPassword: true, newPassword: true, confirmPassword: true };
+			return;
+		}
+		passwordErrors = {};
 		passwordMut.mutate({
 			current_password: currentPassword,
 			new_password: newPassword,
@@ -73,7 +190,18 @@
 	}
 
 	function handleDisable2FA() {
-		if (!disable2FAPassword) return;
+		const result = disable2FASchema.safeParse(disable2FAFormValues);
+		if (!result.success) {
+			const fieldErrors: Partial<Record<keyof Disable2FAValues, string>> = {};
+			for (const issue of result.error.issues) {
+				const field = issue.path[0] as keyof Disable2FAValues;
+				if (!fieldErrors[field]) fieldErrors[field] = issue.message;
+			}
+			disable2FAErrors = fieldErrors;
+			disable2FATouched = { disable2FAPassword: true };
+			return;
+		}
+		disable2FAErrors = {};
 		disable2FAMut.mutate({ password: disable2FAPassword });
 	}
 </script>
@@ -91,21 +219,46 @@
 				</div>
 			{:else}
 				<div class="flex flex-col gap-6 max-w-2xl">
+					<!-- Personal Information -->
 					<div class="flex flex-col gap-4">
 						<h2 class="text-sm font-semibold">Personal Information</h2>
 						<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
 							<div class="flex flex-col gap-2">
 								<Label for="firstName">First name</Label>
-								<Input id="firstName" bind:value={firstName} placeholder="John" />
+								<Input id="firstName" bind:value={firstName} placeholder="John"
+									onblur={() => {
+										profileTouched.firstName = true;
+										profileErrors.firstName = validateProfileField("firstName");
+									}}
+								/>
+								{#if profileTouched.firstName && profileErrors.firstName}
+									<p class="text-xs text-destructive">{profileErrors.firstName}</p>
+								{/if}
 							</div>
 							<div class="flex flex-col gap-2">
 								<Label for="lastName">Last name</Label>
-								<Input id="lastName" bind:value={lastName} placeholder="Doe" />
+								<Input id="lastName" bind:value={lastName} placeholder="Doe"
+									onblur={() => {
+										profileTouched.lastName = true;
+										profileErrors.lastName = validateProfileField("lastName");
+									}}
+								/>
+								{#if profileTouched.lastName && profileErrors.lastName}
+									<p class="text-xs text-destructive">{profileErrors.lastName}</p>
+								{/if}
 							</div>
 						</div>
 						<div class="flex flex-col gap-2">
 							<Label for="email">Email</Label>
-							<Input id="email" type="email" bind:value={email} placeholder="john@example.com" />
+							<Input id="email" type="email" bind:value={email} placeholder="john@example.com"
+								onblur={() => {
+									profileTouched.email = true;
+									profileErrors.email = validateProfileField("email");
+								}}
+							/>
+							{#if profileTouched.email && profileErrors.email}
+								<p class="text-xs text-destructive">{profileErrors.email}</p>
+							{/if}
 						</div>
 						<div class="flex items-center gap-2">
 							<Button
@@ -117,25 +270,53 @@
 							{#if updateMut.isSuccess}
 								<span class="text-xs text-emerald-600">Saved</span>
 							{/if}
+							{#if updateMut.isError}
+								<span class="text-xs text-red-500">{updateMut.error ?? "Failed to save"}</span>
+							{/if}
 						</div>
 					</div>
 
 					<Separator />
 
+					<!-- Change Password -->
 					<div class="flex flex-col gap-4">
 						<h2 class="text-sm font-semibold">Change Password</h2>
 						<div class="flex flex-col gap-3 max-w-sm">
 							<div class="flex flex-col gap-2">
 								<Label for="currentPw">Current password</Label>
-								<Input id="currentPw" type="password" bind:value={currentPassword} />
+								<Input id="currentPw" type="password" bind:value={currentPassword}
+									onblur={() => {
+										passwordTouched.currentPassword = true;
+										passwordErrors.currentPassword = validatePasswordField("currentPassword");
+									}}
+								/>
+								{#if passwordTouched.currentPassword && passwordErrors.currentPassword}
+									<p class="text-xs text-destructive">{passwordErrors.currentPassword}</p>
+								{/if}
 							</div>
 							<div class="flex flex-col gap-2">
 								<Label for="newPw">New password</Label>
-								<Input id="newPw" type="password" bind:value={newPassword} />
+								<Input id="newPw" type="password" bind:value={newPassword}
+									onblur={() => {
+										passwordTouched.newPassword = true;
+										passwordErrors.newPassword = validatePasswordField("newPassword");
+									}}
+								/>
+								{#if passwordTouched.newPassword && passwordErrors.newPassword}
+									<p class="text-xs text-destructive">{passwordErrors.newPassword}</p>
+								{/if}
 							</div>
 							<div class="flex flex-col gap-2">
 								<Label for="confirmPw">Confirm password</Label>
-								<Input id="confirmPw" type="password" bind:value={confirmPassword} />
+								<Input id="confirmPw" type="password" bind:value={confirmPassword}
+									onblur={() => {
+										passwordTouched.confirmPassword = true;
+										passwordErrors.confirmPassword = validatePasswordField("confirmPassword");
+									}}
+								/>
+								{#if passwordTouched.confirmPassword && passwordErrors.confirmPassword}
+									<p class="text-xs text-destructive">{passwordErrors.confirmPassword}</p>
+								{/if}
 							</div>
 						</div>
 						{#if passwordMut.isError}
@@ -145,7 +326,7 @@
 							<span class="text-xs text-emerald-600">Password updated</span>
 						{/if}
 						<div class="flex items-center gap-2">
-							<Button variant="outline" class="w-fit" disabled={!newPassword || newPassword !== confirmPassword || !currentPassword || passwordMut.isPending} onclick={handleChangePassword}>
+							<Button variant="outline" class="w-fit" disabled={!isPasswordFormValid || passwordMut.isPending} onclick={handleChangePassword}>
 								{passwordMut.isPending ? "Updating..." : "Update password"}
 							</Button>
 						</div>
@@ -153,6 +334,7 @@
 
 					{#if user.data?.two_factor_enabled}
 						<Separator />
+						<!-- Two-Factor Authentication -->
 						<div class="flex flex-col gap-3">
 							<h2 class="text-sm font-semibold">Two-Factor Authentication</h2>
 							<p class="text-xs text-muted-foreground">
@@ -161,12 +343,24 @@
 							{#if showDisable2FA}
 								<div class="flex flex-col gap-3 max-w-sm rounded-lg border p-4">
 									<p class="text-sm">Enter your password to disable 2FA:</p>
-									<Input type="password" bind:value={disable2FAPassword} placeholder="Password" />
+									<div class="flex flex-col gap-2">
+										<Input type="password" bind:value={disable2FAPassword} placeholder="Password"
+											onblur={() => {
+												disable2FATouched.disable2FAPassword = true;
+												disable2FAErrors.disable2FAPassword = disable2FASchema.shape.disable2FAPassword.safeParse(disable2FAPassword).success
+													? undefined
+													: "Password is required to disable 2FA";
+											}}
+										/>
+										{#if disable2FATouched.disable2FAPassword && disable2FAErrors.disable2FAPassword}
+											<p class="text-xs text-destructive">{disable2FAErrors.disable2FAPassword}</p>
+										{/if}
+									</div>
 									{#if disable2FAMut.isError}
 										<p class="text-xs text-red-500">{disable2FAMut.error ?? "Failed to disable 2FA"}</p>
 									{/if}
 									<div class="flex items-center gap-2">
-										<Button variant="destructive" onclick={handleDisable2FA} disabled={!disable2FAPassword || disable2FAMut.isPending}>
+										<Button variant="destructive" onclick={handleDisable2FA} disabled={!isDisable2FAValid || disable2FAMut.isPending}>
 											{disable2FAMut.isPending ? "Disabling..." : "Confirm Disable"}
 										</Button>
 										<Button variant="outline" onclick={() => { showDisable2FA = false; disable2FAPassword = ""; }}>Cancel</Button>

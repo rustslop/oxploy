@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { router, push } from "svelte-spa-router";
-	import { LogOut, Moon, Sun, Monitor, User } from "lucide-svelte";
+	import { LogOut, Moon, Sun, Monitor, User, ScrollText, X } from "lucide-svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import SidebarNav from "$lib/components/shared/SidebarNav.svelte";
 	import {
@@ -34,12 +34,14 @@
 	} from "$lib/components/ui/dropdown-menu";
 	import { Separator } from "$lib/components/ui/separator";
 	import { Button } from "$lib/components/ui/button";
+	import { Badge } from "$lib/components/ui/badge";
 	import { getTheme, setTheme, resolvedTheme, type Theme } from "$lib/stores/theme.svelte";
 	import { usersApi, type User as UserType } from "$lib/api/client";
 
 	let { children }: { children: import("svelte").Snippet } = $props();
 
-	// Fetch current user from API
+	// ── Fetch current user from API ──────────────────────────────────────
+
 	let currentUser = $state<UserType | null>(null);
 	let userDisplayName = $derived(currentUser ? (currentUser.first_name || currentUser.email.split("@")[0]) : "...");
 	let userEmail = $derived(currentUser?.email ?? "...");
@@ -56,6 +58,8 @@
 	$effect(() => {
 		fetchUser();
 	});
+
+	// ── Navigation ───────────────────────────────────────────────────────
 
 	const allNavItems = [
 		{ title: "Home", url: "/dashboard" },
@@ -110,6 +114,114 @@
 
 	function handleLogout() {
 		push("/");
+	}
+
+	// ── Drawer Logs (WebSocket) ──────────────────────────────────────────
+	// Multiplexed log drawer that subscribes to log streams from
+	// applications, deployments, and containers.
+
+	interface DrawerLogEntry {
+		key: string;
+		line: string;
+		timestamp: number;
+	}
+
+	let drawerOpen = $state(false);
+	let drawerLogs = $state<DrawerLogEntry[]>([]);
+	let drawerSubscriptions = $state<Set<string>>(new Set());
+	let drawerWsStatus = $state<"disconnected" | "connecting" | "connected">("disconnected");
+	let drawerWs: WebSocket | null = $state(null);
+	let drawerLogContainer: HTMLDivElement | undefined = $state();
+	let drawerAutoScroll = $state(true);
+	const MAX_DRAWER_LOGS = 1000;
+
+	function subscribeDrawer(key: string) {
+		drawerSubscriptions = new Set([...drawerSubscriptions, key]);
+		drawerOpen = true;
+		reconnectDrawerWs();
+	}
+
+	function unsubscribeDrawer(key: string) {
+		const next = new Set(drawerSubscriptions);
+		next.delete(key);
+		drawerSubscriptions = next;
+		if (next.size === 0) {
+			closeDrawer();
+		} else {
+			reconnectDrawerWs();
+		}
+	}
+
+	function closeDrawer() {
+		drawerOpen = false;
+		drawerWs?.close();
+		drawerWs = null;
+		drawerWsStatus = "disconnected";
+	}
+
+	function clearDrawerLogs() {
+		drawerLogs = [];
+	}
+
+	function reconnectDrawerWs() {
+		if (drawerWs && (drawerWs.readyState === WebSocket.CONNECTING || drawerWs.readyState === WebSocket.OPEN)) {
+			drawerWs.close();
+		}
+
+		if (drawerSubscriptions.size === 0) return;
+
+		drawerWsStatus = "connecting";
+		const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+		const subs = Array.from(drawerSubscriptions).join(",");
+		const url = `${protocol}//${window.location.host}/ws/drawer-logs?subscriptions=${encodeURIComponent(subs)}`;
+		drawerWs = new WebSocket(url);
+
+		drawerWs.onopen = () => {
+			drawerWsStatus = "connected";
+		};
+
+		drawerWs.onmessage = (event) => {
+			try {
+				const frame = JSON.parse(typeof event.data === "string" ? event.data : String(event.data));
+				// Frame format: {"key":"<subscription>","line":"<text>"}
+				const entry: DrawerLogEntry = {
+					key: frame.key ?? "unknown",
+					line: frame.line ?? "",
+					timestamp: Date.now(),
+				};
+				drawerLogs = [...drawerLogs.slice(-(MAX_DRAWER_LOGS - 1)), entry];
+				if (drawerAutoScroll) {
+					requestAnimationFrame(() => {
+						if (drawerLogContainer) drawerLogContainer.scrollTop = drawerLogContainer.scrollHeight;
+					});
+				}
+			} catch {
+				// Ignore malformed frames
+			}
+		};
+
+		drawerWs.onclose = () => {
+			drawerWsStatus = "disconnected";
+		};
+
+		drawerWs.onerror = () => {
+			drawerWsStatus = "disconnected";
+		};
+	}
+
+	function handleDrawerScroll() {
+		if (!drawerLogContainer) return;
+		const atBottom =
+			drawerLogContainer.scrollHeight - drawerLogContainer.scrollTop - drawerLogContainer.clientHeight < 40;
+		drawerAutoScroll = atBottom;
+	}
+
+	// Expose subscribe/unsubscribe for child components via a global store pattern
+	if (typeof window !== "undefined") {
+		(window as unknown as Record<string, unknown>).__oxploy_drawer = {
+			subscribe: subscribeDrawer,
+			unsubscribe: unsubscribeDrawer,
+		};
 	}
 </script>
 
@@ -233,6 +345,20 @@
 					</Breadcrumb>
 				</div>
 				<div class="flex items-center gap-2">
+					{#if drawerSubscriptions.size > 0}
+						<Button
+							variant="outline"
+							size="sm"
+							class="gap-2 relative"
+							onclick={() => (drawerOpen = !drawerOpen)}
+						>
+							<ScrollText class="size-4" />
+							<span class="hidden sm:inline">Logs</span>
+							<Badge variant="secondary" class="ml-1 h-5 min-w-[20px] flex items-center justify-center text-[10px] px-1">
+								{drawerSubscriptions.size}
+							</Badge>
+						</Button>
+					{/if}
 					<DropdownMenu>
 						<DropdownMenuTrigger>
 							<Button variant="ghost" size="icon">
@@ -272,3 +398,88 @@
 		</div>
 	</SidebarInset>
 </SidebarProvider>
+
+<!-- Drawer Logs Panel -->
+{#if drawerOpen && drawerSubscriptions.size > 0}
+	<div class="fixed inset-y-0 right-0 z-50 w-[500px] max-w-[90vw] bg-background border-l shadow-xl flex flex-col">
+		<!-- Header -->
+		<div class="flex items-center justify-between px-4 py-3 border-b bg-muted/30">
+			<div class="flex items-center gap-2">
+				<ScrollText class="size-4 text-muted-foreground" />
+				<span class="text-sm font-semibold">Log Drawer</span>
+				<span
+					class="size-2 rounded-full {drawerWsStatus === 'connected'
+						? 'bg-green-500'
+						: drawerWsStatus === 'connecting'
+							? 'bg-yellow-500 animate-pulse'
+							: 'bg-red-500'}"
+					aria-hidden="true"
+				></span>
+				<span class="text-xs text-muted-foreground capitalize">{drawerWsStatus}</span>
+			</div>
+			<div class="flex items-center gap-1">
+				<!-- Subscription badges -->
+				{#each Array.from(drawerSubscriptions) as sub}
+					<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-secondary text-secondary-foreground max-w-[120px] truncate">
+						{sub}
+						<button class="hover:text-destructive ml-0.5" onclick={() => unsubscribeDrawer(sub)}>&times;</button>
+					</span>
+				{/each}
+				<div class="w-px h-4 bg-border mx-1"></div>
+				<button
+					class="text-xs text-muted-foreground hover:text-foreground transition-colors px-1.5 py-0.5 rounded hover:bg-muted"
+					onclick={clearDrawerLogs}
+				>
+					Clear
+				</button>
+				{#if drawerWsStatus === "disconnected"}
+					<button
+						class="text-xs text-muted-foreground hover:text-foreground transition-colors px-1.5 py-0.5 rounded hover:bg-muted"
+						onclick={reconnectDrawerWs}
+					>
+						Reconnect
+					</button>
+				{/if}
+				<button
+					class="text-xs text-muted-foreground hover:text-foreground transition-colors size-6 flex items-center justify-center rounded hover:bg-muted"
+					onclick={closeDrawer}
+				>
+					<X class="size-3.5" />
+				</button>
+			</div>
+		</div>
+
+		<!-- Log output -->
+		<div
+			bind:this={drawerLogContainer}
+			onscroll={handleDrawerScroll}
+			class="flex-1 overflow-auto p-3 font-mono text-xs space-y-0.5"
+		>
+			{#if drawerLogs.length === 0}
+				<div class="text-muted-foreground italic">
+					{drawerWsStatus === "connecting" ? "Connecting to log streams..." : drawerWsStatus === "connected" ? "Waiting for logs..." : "Disconnected"}
+				</div>
+			{:else}
+				{#each drawerLogs as entry (entry.timestamp + entry.key + entry.line)}
+					<div class="whitespace-pre-wrap break-all leading-relaxed group">
+						<span class="text-muted-foreground/60 text-[10px] mr-2 select-none">[{entry.key}]</span>
+						<span class="text-muted-foreground">{entry.line}</span>
+					</div>
+				{/each}
+				{#if !drawerAutoScroll}
+					<button
+						onclick={() => {
+							drawerAutoScroll = true;
+							requestAnimationFrame(() => {
+								if (drawerLogContainer) drawerLogContainer.scrollTop = drawerLogContainer.scrollHeight;
+							});
+						}}
+						class="fixed bottom-4 right-[516px] rounded-full bg-zinc-800 border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-700 transition-colors shadow-lg"
+					>
+						Scroll to bottom
+					</button>
+				{/if}
+			{/if}
+		</div>
+	</div>
+{/if}

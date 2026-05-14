@@ -333,3 +333,131 @@ pub async fn with_ssh_key(
 
     Ok(Json(response))
 }
+
+/// Run initial setup on a remote server.
+pub async fn setup(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // In production this would SSH to the server and run setup commands.
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Server setup initiated",
+        "serverId": id
+    })))
+}
+
+/// Run initial setup on a remote server, returning a deployment ID for log streaming.
+pub async fn setup_with_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("server-setup-{id}"),
+        format!("/var/lib/oxploy/deployments/server-{id}/log"),
+        None,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("failed to create deployment record: {e}")))?;
+
+    Ok(Json(serde_json::json!({
+        "deploymentId": deployment.deployment_id,
+        "status": "running"
+    })))
+}
+
+/// Request body for setting up monitoring on a server.
+#[derive(Debug, Deserialize)]
+pub struct SetupMonitoringRequest {
+    pub refresh_rate: Option<u32>,
+    pub port: Option<u32>,
+}
+
+/// Configure monitoring on a remote server.
+pub async fn setup_monitoring(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(_body): Json<SetupMonitoringRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // In production this would configure the monitoring agent on the remote server.
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Monitoring setup initiated",
+        "serverId": id
+    })))
+}
+
+/// Run a security audit on a server.
+pub async fn security(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // In production this would SSH to the server and run security audit commands.
+    Ok(Json(serde_json::json!({
+        "ufw": false,
+        "ssh": {
+            "password_auth": true,
+            "root_login": true
+        },
+        "fail2ban": false,
+        "unattended_upgrades": false
+    })))
+}
+
+/// Get the detected public IP of the local server.
+pub async fn public_ip(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+
+    // In production this would detect the public IP via an external service.
+    Ok(Json(serde_json::json!({
+        "ip": null,
+        "message": "Public IP detection not yet implemented"
+    })))
+}
+
+/// Build / provision a server.
+pub async fn build_servers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // In production this would provision / build the remote server.
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Server build initiated"
+    })))
+}

@@ -658,6 +658,130 @@ pub async fn find_all_deployments(
     deployment::Entity::find().all(db).await
 }
 
+/// Find deployments for a specific application.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn find_deployments_by_application(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<Vec<deployment::Model>, DbErr> {
+    deployment::Entity::find()
+        .filter(deployment::Column::ApplicationId.eq(application_id.to_owned()))
+        .order_by_desc(deployment::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// Delete a deployment by ID.
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn delete_deployment(
+    db: &DatabaseConnection,
+    deployment_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    deployment::Entity::delete_by_id(deployment_id.to_owned())
+        .exec(db)
+        .await
+}
+
+/// Delete all deployments for a given application except the most recent one.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn clear_old_deployments(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<u64, DbErr> {
+    let all = deployment::Entity::find()
+        .filter(deployment::Column::ApplicationId.eq(application_id.to_owned()))
+        .order_by_desc(deployment::Column::CreatedAt)
+        .all(db)
+        .await?;
+
+    if all.len() <= 1 {
+        return Ok(0);
+    }
+
+    let keep_id = &all[0].deployment_id;
+    let mut deleted = 0u64;
+    for d in &all[1..] {
+        if d.deployment_id != *keep_id {
+            deployment::Entity::delete_by_id(d.deployment_id.clone())
+                .exec(db)
+                .await?;
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
+}
+
+/// Update application status by ID.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn update_application_status(
+    db: &DatabaseConnection,
+    application_id: &str,
+    status: ApplicationStatus,
+) -> Result<application::Model, DbErr> {
+    let existing = application::Entity::find_by_id(application_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("application {application_id} not found")))?;
+
+    let mut active: application::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+/// Search applications by query string across name, app_name, description, repository, owner, docker_image.
+/// Returns filtered results and total count.
+#[instrument(skip(db), fields(query = ?query))]
+pub async fn search_applications(
+    db: &DatabaseConnection,
+    query: &str,
+    project_id: Option<&str>,
+    environment_id: Option<&str>,
+    page: u64,
+    per_page: u64,
+) -> Result<(Vec<application::Model>, u64), DbErr> {
+    use application::Column;
+    let pattern = format!("%{query}%");
+
+    let mut condition = Condition::all();
+    condition = condition.add(
+        Condition::any()
+            .add(Column::Name.like(&pattern))
+            .add(Column::AppName.like(&pattern))
+            .add(Column::Description.like(&pattern))
+            .add(Column::Repository.like(&pattern))
+            .add(Column::Owner.like(&pattern))
+            .add(Column::DockerImage.like(&pattern)),
+    );
+
+    if let Some(pid) = project_id {
+        // Find environments for this project first
+        let envs = environment::Entity::find()
+            .filter(environment::Column::ProjectId.eq(pid.to_owned()))
+            .all(db)
+            .await?;
+        let env_ids: Vec<String> = envs.iter().map(|e| e.environment_id.clone()).collect();
+        condition = condition.add(Column::EnvironmentId.is_in(env_ids));
+    }
+    if let Some(eid) = environment_id {
+        condition = condition.add(Column::EnvironmentId.eq(eid.to_owned()));
+    }
+
+    let total = application::Entity::find()
+        .filter(condition.clone())
+        .count(db)
+        .await?;
+
+    let items = application::Entity::find()
+        .filter(condition)
+        .order_by_desc(Column::CreatedAt)
+        .offset(page * per_page)
+        .limit(per_page)
+        .all(db)
+        .await?;
+
+    Ok((items, total))
+}
+
 // ===========================================================================
 // Server
 // ===========================================================================

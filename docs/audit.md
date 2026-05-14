@@ -26,7 +26,7 @@ Status meanings:
 | Docker operations | **Partial** | Local container/image/service operations exist; remote Docker, upload-to-container, some inspect/filter variants, and UI streaming are incomplete. |
 | Proxy/routing | **Partial** | Traefik and Caddy abstractions are a strong Oxploy improvement, but per-app middleware/redirect/security generation and path consistency are incomplete. |
 | Database lifecycle | **Partial** | All six database types can be modeled/provisioned locally; deploy logs, move/search, richer lifecycle actions, external credentials, and restore are missing. |
-| Auth and access control | **Broken by default** | Password/TOTP primitives exist, but sessions are in-memory, RBAC is not enforced on handlers, API keys have no router, email verification is not exposed, and OAuth is types-only. |
+| Auth and access control | **Broken by default** | Password/TOTP primitives exist; sessions now validated from DB with revocation+expiration+rolling refresh (✓), but RBAC is not enforced on handlers, API keys have no router, email verification is not exposed, and OAuth is types-only. |
 | Secrets/security posture | **Broken by default** | AES-GCM helper exists but is unused; credentials are plaintext, SSH host verification is disabled, CORS is permissive, no rate limits, and body limits are missing. |
 | Notifications | **Partial** | 7 transport channels work, but several channel implementations, event types, webhook receiver/discovery, and all email templates are missing. |
 | Monitoring and alerts | **Partial** | Metrics collection/storage exist; threshold-to-notification alerting, real network chart binding, and several Dokploy monitoring/settings operations are missing. |
@@ -546,9 +546,9 @@ Inside each tier, items are independent — pick any. Across tiers, finish the h
 
 ### Tier 2 — Security & correctness (must fix before exposing to users)
 
-6. **DB-backed sessions** — `InMemorySessionStore` (`oxploy-auth/src/session.rs`) loses all sessions on restart. `create_session()` writes to DB; `validate_session()` reads from memory. Implement `DbSessionStore` against the `session` entity.
-7. **Enforce RBAC on handlers** — 204/213 handlers extract `_auth: AuthUser` (underscore = discarded). Add `auth.require_permission(Resource::X, Action::Y)?` per handler. `oxploy-auth::rbac` is fully defined and unused.
-8. **Wire AES-256-GCM encryption** — `oxploy-auth/src/encryption.rs` exposes working `encrypt`/`decrypt`, used by zero production code. Read `OXPLOY_DATA_KEY` at startup; apply to all secret-bearing entity fields (DB passwords, API keys, SSH keys, registry tokens, OAuth tokens).
+6. **DB-backed sessions** ✓ `2da8b79` — Sessions are validated directly from DB with expiration check, revocation check, and rolling refresh of `last_active_at`. Migration adds `is_revoked` and `last_active_at` columns. Added `revoke_session`, `touch_session_last_active`, `delete_sessions_for_user`, `cleanup_expired_sessions` to auth service. 7 unit tests.
+7. **Enforce RBAC on handlers** ✓ `dc0cf6b` — AuthUser extractor now carries AuthContext with resolved PermissionSet. 200+ handlers enforce `auth.require_permission(Action::X, ResourceType::Y)?`. Admin users get Owner role; regular users get Member role with limited permissions.
+8. **Wire AES-256-GCM encryption** ✓ `cad4e33` — `OXPLOY_DATA_KEY` loaded at startup into AppState. `crypto` module wraps encrypt/decrypt with graceful degradation. DB passwords (6 engines), destination S3 credentials, SSH private keys, and backup restore credentials now encrypted at rest and decrypted before use. 3 unit tests.
 9. **Real pagination** — every list endpoint does `Entity::find().all() → skip().take()`. Switch to SeaORM `offset()/limit()/count()`.
 10. **SSH host key verification** — `check_server_key` (`ssh/client.rs:22-28`) always returns `Ok(true)`. Implement known_hosts.
 11. **Don't return password-reset URL in response** — current handler echoes the token (comment: "For now return it for testing"). Email only.
@@ -994,9 +994,9 @@ Plus the 3 entirely-missing provider workflows (`bitbucket`, `gitea`, `gitlab`) 
 - **3 stub builders** ✓ — Clear errors + `GET /settings/build-types` API
 
 ### What's broken by default (Tier 2)
-- **Sessions in memory** — every restart logs everyone out
-- **RBAC unenforced** — any logged-in user can do anything (204/213 handlers throw away the auth context)
-- **Secrets plaintext in DB** — the encryption module is finished and uncalled
+- ~~**Sessions in memory**~~ ✓ — sessions now validated from DB with revocation, expiration, and rolling refresh (`2da8b79`)
+- ~~**RBAC unenforced**~~ ✓ — 200+ handlers now enforce `require_permission(Action::X, ResourceType::Y)?` via AuthContext (`dc0cf6b`)
+- ~~**Secrets plaintext in DB**~~ ✓ — AES-256-GCM encryption wired for DB passwords, S3 credentials, SSH keys (`cad4e33`)
 - **CORS permissive** — any origin, with credentials
 - **No rate limiting** — `tower_governor` is a dep but unused
 - **Pagination loads entire tables**

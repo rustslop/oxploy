@@ -10,6 +10,7 @@ use crate::pagination::PaginatedResponse;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for application resources.
 #[derive(Debug, Serialize)]
@@ -65,10 +66,11 @@ pub struct ListApplicationsQuery {
 
 /// List applications, optionally filtered by environment, with pagination.
 pub async fn list_applications(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListApplicationsQuery>,
 ) -> Result<Json<PaginatedResponse<ApplicationResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let apps = if let Some(env_id) = query.environment_id {
         oxploy_infra::db::services::core::find_applications_by_environment(&state.db, &env_id).await?
     } else {
@@ -106,10 +108,11 @@ pub struct CreateApplicationRequest {
 
 /// Create a new application.
 pub async fn create_application(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     // Find the default environment for the project.
     let envs = oxploy_infra::db::services::core::find_environments_by_project(
@@ -159,10 +162,11 @@ pub async fn create_application(
 
 /// Get an application by ID.
 pub async fn get_application(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -192,11 +196,12 @@ pub struct UpdateApplicationRequest {
 
 /// Update an application by ID.
 pub async fn update_application(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -256,20 +261,22 @@ pub async fn update_application(
 
 /// Delete an application by ID.
 pub async fn delete_application(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
     oxploy_infra::db::services::core::delete_application(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Deploy an application (spawn a background deploy job).
 pub async fn deploy(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -364,10 +371,11 @@ pub async fn deploy(
 
 /// Stop an application (scale Swarm service to 0 replicas).
 pub async fn stop(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -392,10 +400,11 @@ pub async fn stop(
 
 /// Start an application (scale Swarm service back to configured replicas).
 pub async fn start(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -420,20 +429,21 @@ pub async fn start(
 
 /// Redeploy an application (trigger a new deploy).
 pub async fn redeploy(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Redeploy is the same as deploy — creates a new deployment and runs the pipeline.
-    deploy(_auth, State(state), Path(id)).await
+    deploy(auth, State(state), Path(id)).await
 }
 
 /// Reload an application (force restart the Swarm service).
 pub async fn reload(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -464,11 +474,12 @@ pub struct SaveEnvironmentRequest {
 
 /// Save environment variables for an application.
 pub async fn save_environment(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;

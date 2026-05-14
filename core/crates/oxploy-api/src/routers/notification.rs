@@ -9,6 +9,7 @@ use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for notification resources.
 #[derive(Debug, Serialize)]
@@ -38,10 +39,11 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
 
 /// List all notifications.
 pub async fn list_notifications(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<NotificationResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Notification)?;
     let notifications = oxploy_infra::db::services::infra::find_all_notifications(&state.db).await?;
     let items: Vec<NotificationResponse> = notifications.into_iter().map(NotificationResponse::from).collect();
     let total = items.len();
@@ -85,10 +87,11 @@ pub struct CreateNotificationRequest {
 
 /// Create a new notification.
 pub async fn create_notification(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateNotificationRequest>,
 ) -> Result<Json<NotificationResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
 
@@ -120,10 +123,11 @@ pub async fn create_notification(
 
 /// Get a notification by ID.
 pub async fn get_notification(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<NotificationResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Notification)?;
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -143,11 +147,12 @@ pub struct UpdateNotificationRequest {
 
 /// Update a notification by ID.
 pub async fn update_notification(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateNotificationRequest>,
 ) -> Result<Json<NotificationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Notification)?;
     let existing = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -163,10 +168,11 @@ pub async fn update_notification(
 
 /// Delete a notification by ID.
 pub async fn delete_notification(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Notification)?;
     oxploy_infra::db::services::infra::delete_notification(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -175,10 +181,11 @@ pub async fn delete_notification(
 ///
 /// Test a notification channel by sending a test message.
 pub async fn test_notification(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Notification)?;
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;

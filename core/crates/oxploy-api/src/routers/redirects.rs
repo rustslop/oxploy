@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for redirect resources.
 #[derive(Debug, Serialize)]
@@ -37,10 +38,11 @@ impl From<oxploy_infra::db::entities::redirect::Model> for RedirectResponse {
 
 /// List all redirects.
 pub async fn list_redirects(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<RedirectResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let items = oxploy_infra::db::services::infra::find_redirects_by_application(&state.db, "")
         .await?;
     let items: Vec<RedirectResponse> = items.into_iter().map(RedirectResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -61,10 +63,11 @@ pub struct CreateRedirectRequest {
 
 /// Create a new redirect.
 pub async fn create_redirect(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateRedirectRequest>,
 ) -> Result<Json<RedirectResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     let item = oxploy_infra::db::services::infra::create_redirect(
         &state.db,
@@ -79,10 +82,11 @@ pub async fn create_redirect(
 
 /// Get a redirect by ID.
 pub async fn get_redirect(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RedirectResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let item = oxploy_infra::db::services::infra::find_redirect_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
@@ -91,10 +95,11 @@ pub async fn get_redirect(
 
 /// Delete a redirect by ID.
 pub async fn delete_redirect(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
     oxploy_infra::db::services::infra::delete_redirect(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

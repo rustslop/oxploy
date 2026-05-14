@@ -9,6 +9,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
 
 /// Response for Postgres resources.
@@ -47,10 +48,11 @@ impl From<oxploy_infra::db::entities::postgres::Model> for PostgresResponse {
 
 /// List all Postgres services.
 pub async fn list_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PostgresResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let items = oxploy_infra::db::services::infra::find_all_postgres(&state.db).await?;
     let items: Vec<PostgresResponse> = items.into_iter().map(PostgresResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -78,10 +80,11 @@ pub struct CreatePostgresRequest {
 
 /// Create a new Postgres service.
 pub async fn create_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreatePostgresRequest>,
 ) -> Result<Json<PostgresResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Database)?;
     body.validate()?;
     let docker_image = body.docker_image.unwrap_or_else(|| "postgres:16-alpine".to_string());
     let item = oxploy_infra::db::services::infra::create_postgres(
@@ -100,10 +103,11 @@ pub async fn create_postgres(
 
 /// Get a Postgres service by ID.
 pub async fn get_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<PostgresResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
@@ -112,10 +116,11 @@ pub async fn get_postgres(
 
 /// Delete a Postgres service by ID.
 pub async fn delete_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Database)?;
     oxploy_infra::db::services::infra::delete_postgres(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -125,10 +130,11 @@ pub async fn delete_postgres(
 /// Pulls the Docker image, creates (or updates) the container with the
 /// appropriate database environment variables, and sets status to "done".
 pub async fn deploy_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
@@ -195,10 +201,11 @@ pub async fn deploy_postgres(
 
 /// Stop a Postgres service.
 pub async fn stop_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
@@ -214,10 +221,11 @@ pub async fn stop_postgres(
 
 /// Start a Postgres service.
 pub async fn start_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
@@ -239,11 +247,12 @@ pub struct SaveEnvironmentRequest {
 
 /// Save environment variables for a Postgres service.
 pub async fn save_environment_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     oxploy_infra::db::services::infra::update_postgres_env(&state.db, &id, body.env).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
 }
@@ -256,11 +265,12 @@ pub struct SaveConnectionRequest {
 
 /// Save connection details for a Postgres service.
 pub async fn save_connection_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveConnectionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     oxploy_infra::db::services::infra::update_postgres_external_port(&state.db, &id, body.external_port).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
@@ -273,11 +283,12 @@ pub struct ChangeStatusRequest {
 
 /// Change status of a Postgres service.
 pub async fn change_status_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<ChangeStatusRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     let status = match body.application_status.as_str() {
         "idle" => ApplicationStatus::Idle,
         "running" => ApplicationStatus::Running,
@@ -297,10 +308,11 @@ pub async fn change_status_postgres(
 ///
 /// Returns a single snapshot of container resource usage (CPU, memory, network I/O).
 pub async fn stats_postgres(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;

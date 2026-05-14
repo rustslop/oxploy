@@ -12,6 +12,7 @@ use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use oxploy_auth::{hash_password, verify_password};
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response returned for individual user resources.
 #[derive(Debug, Serialize)]
@@ -46,7 +47,8 @@ pub async fn get_current_user(
     State(state): State<AppState>,
     auth: crate::extractors::AuthUser,
 ) -> Result<Json<UserResponse>, ApiError> {
-    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id)
+    auth.require_permission(Action::Read, ResourceType::User)?;
+    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
         .await?
         .ok_or(ApiError::Unauthorized)?;
     Ok(Json(UserResponse::from(user)))
@@ -54,9 +56,11 @@ pub async fn get_current_user(
 
 /// List all users.
 pub async fn list_users(
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<UserResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::User)?;
     let users = oxploy_infra::db::services::auth::find_all_users(&state.db).await?;
     let items: Vec<UserResponse> = users.into_iter().map(UserResponse::from).collect();
     let total = items.len();
@@ -78,9 +82,11 @@ pub struct CreateUserRequest {
 
 /// Create a new user.
 pub async fn create_user(
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateUserRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::User)?;
     body.validate()?;
     let user = oxploy_infra::db::services::auth::create_user(
         &state.db,
@@ -112,9 +118,11 @@ pub async fn create_user(
 
 /// Get a user by ID.
 pub async fn get_user(
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<UserResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::User)?;
     let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -136,10 +144,12 @@ pub struct UpdateUserRequest {
 
 /// Update a user by ID.
 pub async fn update_user(
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateUserRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::User)?;
     body.validate()?;
     let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
         .await?
@@ -162,9 +172,11 @@ pub async fn update_user(
 
 /// Delete a user by ID.
 pub async fn delete_user(
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::User)?;
     oxploy_infra::db::services::auth::delete_user(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -187,7 +199,7 @@ pub async fn update_profile(
     Json(body): Json<UpdateProfileRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
     body.validate()?;
-    let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id)
+    let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
@@ -203,7 +215,7 @@ pub async fn update_profile(
     }
 
     let updated =
-        oxploy_infra::db::services::auth::update_user(&state.db, &auth.user_id, active).await?;
+        oxploy_infra::db::services::auth::update_user(&state.db, &auth.user_id(), active).await?;
     Ok(Json(UserResponse::from(updated)))
 }
 
@@ -222,9 +234,10 @@ pub async fn change_password(
     auth: AuthUser,
     Json(body): Json<ChangePasswordRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::User)?;
     body.validate()?;
     let account =
-        oxploy_infra::db::services::auth::find_credentials_account_by_user(&state.db, &auth.user_id)
+        oxploy_infra::db::services::auth::find_credentials_account_by_user(&state.db, &auth.user_id())
             .await?
             .ok_or(ApiError::Unauthorized)?;
 

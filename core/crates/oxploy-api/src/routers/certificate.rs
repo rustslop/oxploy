@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use oxploy_domain::permissions::{Action, ResourceType};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -49,10 +50,11 @@ impl ListCertificatesQuery {
 }
 
 pub async fn list_certificates(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListCertificatesQuery>,
 ) -> Result<Json<PaginatedResponse<CertificateResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Certificate)?;
     let params = query.pagination();
     let certs = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::infra::find_certificates_by_organization(&state.db, &org_id).await?
@@ -65,10 +67,11 @@ pub async fn list_certificates(
 }
 
 pub async fn get_certificate(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<CertificateResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Certificate)?;
     let cert = oxploy_infra::db::services::infra::find_certificate_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
@@ -76,10 +79,11 @@ pub async fn get_certificate(
 }
 
 pub async fn delete_certificate(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Certificate)?;
     oxploy_infra::db::services::infra::delete_certificate(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for port resources.
 #[derive(Debug, Serialize)]
@@ -35,10 +36,11 @@ impl From<oxploy_infra::db::entities::port::Model> for PortResponse {
 
 /// List all ports.
 pub async fn list_ports(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PortResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let items = oxploy_infra::db::services::infra::find_ports_by_application(&state.db, "")
         .await?;
     let items: Vec<PortResponse> = items.into_iter().map(PortResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -61,10 +63,11 @@ pub struct CreatePortRequest {
 
 /// Create a new port.
 pub async fn create_port(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreatePortRequest>,
 ) -> Result<Json<PortResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     use oxploy_infra::db::entities::enums::{ProtocolType, PublishModeType};
 
@@ -91,10 +94,11 @@ pub async fn create_port(
 
 /// Get a port by ID.
 pub async fn get_port(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<PortResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let item = oxploy_infra::db::services::infra::find_port_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("port {id} not found")))?;
@@ -103,10 +107,11 @@ pub async fn get_port(
 
 /// Delete a port by ID.
 pub async fn delete_port(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
     oxploy_infra::db::services::infra::delete_port(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

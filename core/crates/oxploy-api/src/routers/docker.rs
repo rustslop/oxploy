@@ -2,6 +2,7 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 use axum::{extract::{Path, Query, State}, Json};
+use oxploy_domain::permissions::{Action, ResourceType};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -9,10 +10,11 @@ use crate::state::AppState;
 
 /// List all Docker containers (including stopped).
 pub async fn list_containers(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(_state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
     let client = oxploy_infra::docker::DockerClient::connect_defaults()
         .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
@@ -26,10 +28,11 @@ pub async fn list_containers(
 
 /// Inspect a Docker container by ID.
 pub async fn inspect_container(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(_state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
     let client = oxploy_infra::docker::DockerClient::connect_defaults()
         .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
@@ -44,10 +47,11 @@ pub async fn inspect_container(
 
 /// Start a stopped container.
 pub async fn start_container(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(_state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
     let client = oxploy_infra::docker::DockerClient::connect_defaults()
         .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
@@ -60,10 +64,11 @@ pub async fn start_container(
 
 /// Stop a running container.
 pub async fn stop_container(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(_state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
     let client = oxploy_infra::docker::DockerClient::connect_defaults()
         .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
@@ -76,10 +81,11 @@ pub async fn stop_container(
 
 /// Restart a container.
 pub async fn restart_container(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(_state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
     let client = oxploy_infra::docker::DockerClient::connect_defaults()
         .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
@@ -94,10 +100,11 @@ pub async fn restart_container(
 
 /// List all Docker images.
 pub async fn list_images(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(_state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
     let client = oxploy_infra::docker::DockerClient::connect_defaults()
         .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
@@ -111,10 +118,11 @@ pub async fn list_images(
 
 /// List all Docker networks.
 pub async fn list_networks(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(_state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
     let client = oxploy_infra::docker::DockerClient::connect_defaults()
         .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
@@ -128,10 +136,11 @@ pub async fn list_networks(
 
 /// List all Docker volumes.
 pub async fn list_volumes(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(_state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
     let client = oxploy_infra::docker::DockerClient::connect_defaults()
         .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 

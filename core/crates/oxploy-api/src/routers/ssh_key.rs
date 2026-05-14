@@ -9,6 +9,7 @@ use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 #[derive(Debug, Serialize)]
 pub struct SshKeyResponse {
@@ -52,10 +53,11 @@ impl ListSshKeysQuery {
 }
 
 pub async fn list_ssh_keys(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListSshKeysQuery>,
 ) -> Result<Json<PaginatedResponse<SshKeyResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::SshKey)?;
     let params = query.pagination();
     let keys = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::infra::find_ssh_keys_by_organization(&state.db, &org_id).await?
@@ -68,10 +70,11 @@ pub async fn list_ssh_keys(
 }
 
 pub async fn get_ssh_key(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<SshKeyResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::SshKey)?;
     let key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("ssh_key {id} not found")))?;
@@ -79,10 +82,11 @@ pub async fn get_ssh_key(
 }
 
 pub async fn delete_ssh_key(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::SshKey)?;
     oxploy_infra::db::services::infra::delete_ssh_key(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -100,10 +104,11 @@ pub struct CreateSshKeyRequest {
 }
 
 pub async fn create_ssh_key(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateSshKeyRequest>,
 ) -> Result<Json<SshKeyResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::SshKey)?;
     body.validate()?;
     let org_id = body.organization_id.unwrap_or_else(|| "default".to_string());
     let key = oxploy_infra::db::services::infra::create_ssh_key(

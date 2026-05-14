@@ -9,6 +9,7 @@ use crate::pagination::PaginatedResponse;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for project resources.
 #[derive(Debug, Serialize)]
@@ -46,10 +47,11 @@ pub struct ListProjectsQuery {
 
 /// List projects, optionally filtered by organization, with pagination.
 pub async fn list_projects(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListProjectsQuery>,
 ) -> Result<Json<PaginatedResponse<ProjectResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Project)?;
     let projects = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::core::find_projects_by_organization(&state.db, &org_id).await?
     } else {
@@ -81,6 +83,7 @@ pub async fn create_project(
     State(state): State<AppState>,
     Json(body): Json<CreateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Project)?;
     body.validate()?;
     let org_id = match body.organization_id {
         Some(id) => id,
@@ -92,7 +95,7 @@ pub async fn create_project(
                 let org = oxploy_infra::db::services::core::create_organization(
                     &state.db,
                     "Default Organization".to_string(),
-                    auth.user_id,
+                    auth.user_id(),
                 )
                 .await?;
                 org.id
@@ -123,10 +126,11 @@ pub async fn create_project(
 
 /// Get a project by ID.
 pub async fn get_project(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Project)?;
     let project = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
@@ -144,11 +148,12 @@ pub struct UpdateProjectRequest {
 
 /// Update a project by ID.
 pub async fn update_project(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Project)?;
     body.validate()?;
     let project = oxploy_infra::db::services::core::update_project(
         &state.db,
@@ -162,10 +167,11 @@ pub async fn update_project(
 
 /// Delete a project by ID.
 pub async fn delete_project(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Project)?;
     oxploy_infra::db::services::core::delete_project(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

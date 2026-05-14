@@ -7,6 +7,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// GitHub provider response item.
 #[derive(Debug, Serialize)]
@@ -19,10 +20,11 @@ pub struct GithubProviderResponse {
 
 /// List GitHub App installations.
 pub async fn list_github_installations(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<GithubProviderResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
 
     let github_providers: Vec<GithubProviderResponse> = providers
@@ -58,8 +60,10 @@ pub struct GithubWebhookRequest {
 /// pushed repository and triggers a deploy for each.
 pub async fn github_webhook(
     State(state): State<AppState>,
+    auth: AuthUser,
     Json(body): Json<GithubWebhookRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
     tracing::info!(github_event = %body.event, "received GitHub webhook");
 
     if body.event != "push" {
@@ -226,9 +230,10 @@ pub struct GithubTokenRefreshResponse {
 /// Requires the provider to have a refresh_token stored. If the provider
 /// does not have OAuth credentials configured, returns an error.
 pub async fn refresh_github_token(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<GithubTokenRefreshResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
     // List all GitHub providers to check for OAuth configuration
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
 

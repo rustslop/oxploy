@@ -13,6 +13,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for tag resources.
 #[derive(Debug, serde::Serialize)]
@@ -56,10 +57,11 @@ impl ListTagsQuery {
 /// List all tags, optionally filtered by organization.
 #[instrument(skip(state))]
 pub async fn list_tags(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListTagsQuery>,
 ) -> Result<Json<PaginatedResponse<TagResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let params = query.pagination();
     let tags = if let Some(org_id) = &query.organization_id {
         oxploy_infra::db::services::infra::find_tags_by_organization(&state.db, org_id).await?
@@ -85,10 +87,11 @@ pub struct CreateTagRequest {
 /// Create a new tag.
 #[instrument(skip(state))]
 pub async fn create_tag(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateTagRequest>,
 ) -> Result<Json<TagResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     let created = oxploy_infra::db::services::infra::create_tag(
         &state.db,
@@ -103,10 +106,11 @@ pub async fn create_tag(
 /// Delete a tag by ID.
 #[instrument(skip(state))]
 pub async fn delete_tag(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
     oxploy_infra::db::services::infra::delete_tag(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true, "id": id})))
 }
@@ -120,11 +124,12 @@ pub struct AssignTagRequest {
 /// Assign a tag to a project.
 #[instrument(skip(state))]
 pub async fn assign_tag(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<AssignTagRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
     let project_id = body.project_id;
     oxploy_infra::db::services::infra::assign_tag_to_project(&state.db, project_id.clone(), id.clone())
         .await?;
@@ -144,11 +149,12 @@ pub struct UnassignTagRequest {
 /// Unassign a tag from a project.
 #[instrument(skip(state))]
 pub async fn unassign_tag(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UnassignTagRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
     let project_id = body.project_id;
     oxploy_infra::db::services::infra::unassign_tag_from_project(
         &state.db,

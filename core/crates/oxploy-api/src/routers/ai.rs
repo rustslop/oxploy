@@ -9,6 +9,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::infra as svc;
 
 /// Response for a single AI provider resource.
@@ -39,10 +40,11 @@ impl From<oxploy_infra::db::entities::ai::Model> for AiResponse {
 
 /// List all AI provider configurations.
 pub async fn list_ai(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<AiResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
     let ais: Vec<AiResponse> = svc::find_all_ais(&state.db).await?.into_iter().map(AiResponse::from).collect();
     let total = ais.len();
     Ok(Json(PaginatedResponse::from_slice(ais, &params, total)))
@@ -67,10 +69,11 @@ pub struct CreateAiRequest {
 
 /// Create a new AI configuration.
 pub async fn create_ai(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateAiRequest>,
 ) -> Result<Json<AiResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Settings)?;
     body.validate()?;
     let created = svc::create_ai(
         &state.db,
@@ -87,10 +90,11 @@ pub async fn create_ai(
 
 /// Get an AI configuration by ID.
 pub async fn get_ai(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<AiResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
     let found = svc::find_ai_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("AI configuration {id} not found")))?;
@@ -114,11 +118,12 @@ pub struct UpdateAiRequest {
 
 /// Update an AI configuration by ID.
 pub async fn update_ai(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateAiRequest>,
 ) -> Result<Json<AiResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Settings)?;
     body.validate()?;
     let updated = svc::update_ai(
         &state.db,
@@ -135,10 +140,11 @@ pub async fn update_ai(
 
 /// Delete an AI configuration by ID.
 pub async fn delete_ai(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Settings)?;
     let result = svc::delete_ai(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": result.rows_affected > 0, "id": id})))
 }

@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for destination resources.
 #[derive(Debug, Serialize)]
@@ -39,10 +40,11 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
 
 /// List all destinations by organization ID.
 pub async fn list_destinations(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DestinationResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Destination)?;
     let destinations = oxploy_infra::db::services::infra::find_all_destinations(&state.db).await?;
     let items: Vec<DestinationResponse> = destinations.into_iter().map(DestinationResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -68,10 +70,11 @@ pub struct CreateDestinationRequest {
 
 /// Create a new destination.
 pub async fn create_destination(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateDestinationRequest>,
 ) -> Result<Json<DestinationResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Destination)?;
     body.validate()?;
     let destination = oxploy_infra::db::services::infra::create_destination(
         &state.db,
@@ -90,10 +93,11 @@ pub async fn create_destination(
 
 /// Get a destination by ID.
 pub async fn get_destination(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<DestinationResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Destination)?;
     let destination = oxploy_infra::db::services::infra::find_destination_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
@@ -102,10 +106,11 @@ pub async fn get_destination(
 
 /// Delete a destination by ID.
 pub async fn delete_destination(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Destination)?;
     oxploy_infra::db::services::infra::delete_destination(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -115,10 +120,11 @@ pub async fn delete_destination(
 /// Attempts to connect to the S3-compatible storage using the stored
 /// credentials and performs a list operation to verify connectivity.
 pub async fn test_destination(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Destination)?;
     let destination = oxploy_infra::db::services::infra::find_destination_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;

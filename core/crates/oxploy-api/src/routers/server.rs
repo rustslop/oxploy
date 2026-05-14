@@ -7,6 +7,7 @@ use crate::pagination::{PaginatedResponse, PaginationParams};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -51,10 +52,11 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
 
 /// List all servers.
 pub async fn list_servers(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ServerResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
     let servers = oxploy_infra::db::services::core::find_all_servers(&state.db).await?;
     let items: Vec<ServerResponse> = servers.into_iter().map(ServerResponse::from).collect();
     let total = items.len();
@@ -82,10 +84,11 @@ pub struct CreateServerRequest {
 
 /// Create a new server.
 pub async fn create_server(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateServerRequest>,
 ) -> Result<Json<ServerResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
     body.validate()?;
     let server = oxploy_infra::db::services::core::create_server(
         &state.db,
@@ -111,10 +114,11 @@ pub async fn create_server(
 
 /// Get a server by ID.
 pub async fn get_server(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ServerResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
     let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
@@ -133,11 +137,12 @@ pub struct UpdateServerRequest {
 
 /// Update a server by ID.
 pub async fn update_server(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateServerRequest>,
 ) -> Result<Json<ServerResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
     let existing = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
@@ -165,20 +170,22 @@ pub async fn update_server(
 
 /// Delete a server by ID.
 pub async fn delete_server(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Server)?;
     oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Test the SSH connection to a server.
 pub async fn test_connection(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
     let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;

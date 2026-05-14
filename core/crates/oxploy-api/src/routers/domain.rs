@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use oxploy_domain::permissions::{Action, ResourceType};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -81,10 +82,11 @@ impl ListDomainsQuery {
 }
 
 pub async fn list_domains(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListDomainsQuery>,
 ) -> Result<Json<PaginatedResponse<DomainResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Domain)?;
     let params = query.pagination();
     let domains = if let Some(app_id) = query.application_id {
         oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id).await?
@@ -97,10 +99,11 @@ pub async fn list_domains(
 }
 
 pub async fn get_domain(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<DomainResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Domain)?;
     let dom = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
@@ -108,20 +111,22 @@ pub async fn get_domain(
 }
 
 pub async fn delete_domain(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Domain)?;
     oxploy_infra::db::services::infra::delete_domain(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Create a new domain.
 pub async fn create_domain(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateDomainRequest>,
 ) -> Result<Json<DomainResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Domain)?;
     if body.host.is_empty() {
         return Err(ApiError::BadRequest("host is required".into()));
     }

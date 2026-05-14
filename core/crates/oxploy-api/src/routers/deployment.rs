@@ -8,6 +8,7 @@ use crate::pagination::PaginatedResponse;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 #[derive(Debug, Serialize)]
 pub struct DeploymentResponse {
@@ -58,10 +59,11 @@ pub struct ListDeploymentsQuery {
 
 /// List deployments, optionally filtered by application or compose, with pagination.
 pub async fn list_deployments(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListDeploymentsQuery>,
 ) -> Result<Json<PaginatedResponse<DeploymentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
     let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
     let filtered: Vec<_> = deps
         .into_iter()
@@ -86,10 +88,11 @@ pub async fn list_deployments(
 
 /// Get a deployment by ID.
 pub async fn get_deployment(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<DeploymentResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
     let dep = oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;

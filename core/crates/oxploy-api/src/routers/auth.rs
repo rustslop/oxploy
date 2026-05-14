@@ -165,7 +165,7 @@ pub async fn enroll_2fa(
     Json(body): Json<Enroll2faRequest>,
 ) -> Result<Json<Enroll2faResponse>, ApiError> {
     body.validate()?;
-    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id)
+    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id())
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
@@ -223,7 +223,7 @@ pub async fn verify_2fa(
     Json(body): Json<Verify2faRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     body.validate()?;
-    let tf = auth_service::find_two_factor_by_user(&state.db, &auth.user_id)
+    let tf = auth_service::find_two_factor_by_user(&state.db, &auth.user_id())
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
@@ -234,11 +234,11 @@ pub async fn verify_2fa(
     }
 
     let update = user::ActiveModel {
-        id: Set(auth.user_id.clone()),
+        id: Set(auth.user_id().clone()),
         two_factor_enabled: Set(Some(true)),
         ..Default::default()
     };
-    auth_service::update_user(&state.db, &auth.user_id, update).await?;
+    auth_service::update_user(&state.db, &auth.user_id(), update).await?;
 
     Ok(Json(serde_json::json!({"enabled": true})))
 }
@@ -303,7 +303,7 @@ pub async fn disable_2fa(
     Json(body): Json<Disable2faRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     body.validate()?;
-    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id)
+    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id())
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
@@ -319,11 +319,11 @@ pub async fn disable_2fa(
     }
 
     let update = user::ActiveModel {
-        id: Set(auth.user_id.clone()),
+        id: Set(auth.user_id().clone()),
         two_factor_enabled: Set(Some(false)),
         ..Default::default()
     };
-    auth_service::update_user(&state.db, &auth.user_id, update).await?;
+    auth_service::update_user(&state.db, &auth.user_id(), update).await?;
 
     Ok(Json(serde_json::json!({"disabled": true})))
 }
@@ -483,7 +483,7 @@ pub async fn generate_backup_codes(
     Json(body): Json<BackupCodesRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     body.validate()?;
-    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id)
+    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id())
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
@@ -498,7 +498,7 @@ pub async fn generate_backup_codes(
         return Err(ApiError::Unauthorized);
     }
 
-    let tf = auth_service::find_two_factor_by_user(&state.db, &auth.user_id)
+    let tf = auth_service::find_two_factor_by_user(&state.db, &auth.user_id())
         .await?
         .ok_or_else(|| ApiError::BadRequest("2FA not enrolled".into()))?;
 

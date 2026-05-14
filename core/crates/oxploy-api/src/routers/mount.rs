@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for mount resources.
 #[derive(Debug, Serialize)]
@@ -43,10 +44,11 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
 
 /// List all mounts.
 pub async fn list_mounts(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<MountResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let items = oxploy_infra::db::services::infra::find_mounts_by_application(&state.db, "")
         .await?;
     let items: Vec<MountResponse> = items.into_iter().map(MountResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -77,10 +79,11 @@ pub struct CreateMountRequest {
 
 /// Create a new mount.
 pub async fn create_mount(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateMountRequest>,
 ) -> Result<Json<MountResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     use oxploy_infra::db::entities::enums::{MountType, ServiceType};
 
@@ -118,10 +121,11 @@ pub async fn create_mount(
 
 /// Get a mount by ID.
 pub async fn get_mount(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<MountResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let item = oxploy_infra::db::services::infra::find_mount_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mount {id} not found")))?;
@@ -130,10 +134,11 @@ pub async fn get_mount(
 
 /// Delete a mount by ID.
 pub async fn delete_mount(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
     oxploy_infra::db::services::infra::delete_mount(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

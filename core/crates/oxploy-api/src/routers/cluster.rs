@@ -4,6 +4,7 @@
 use axum::{extract::State, Json};
 use garde::Validate;
 use serde::Serialize;
+use oxploy_domain::permissions::{Action, ResourceType};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -25,9 +26,10 @@ pub struct ClusterStatusResponse {
 
 /// Get cluster status.
 pub async fn cluster_status(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<ClusterStatusResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
     let info = state.docker.inspect_system().await?;
 
     let Some(ref swarm) = info.swarm else {
@@ -69,10 +71,11 @@ pub struct JoinClusterRequest {
 
 /// Join a Docker Swarm cluster.
 pub async fn join_cluster(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<JoinClusterRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
     body.validate()?;
     state.docker.join_swarm(&body.remote_address, &body.join_token).await?;
 
@@ -84,9 +87,10 @@ pub async fn join_cluster(
 
 /// Leave the Docker Swarm cluster.
 pub async fn leave_cluster(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
     state.docker.leave_swarm(false).await?;
 
     Ok(Json(serde_json::json!({

@@ -71,6 +71,7 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
     // Rate-limit auth endpoints: 5 requests per second burst, replenish 1 per 2 s.
     // Uses `SmartIpKeyExtractor` so it works behind Traefik (reads
     // x-forwarded-for / x-real-ip headers before falling back to peer IP).
+    #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
     let auth_governor_conf = std::sync::Arc::new(
         tower_governor::governor::GovernorConfigBuilder::default()
             .per_second(2)

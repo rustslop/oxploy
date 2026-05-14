@@ -4,7 +4,7 @@
 //! secure password storage. All errors are handled gracefully without
 //! panicking.
 
-#![allow(clippy::redundant_closure)]
+#![allow(clippy::expect_used, clippy::redundant_closure)]
 
 use argon2::{
     Algorithm, Argon2, Params, Version,

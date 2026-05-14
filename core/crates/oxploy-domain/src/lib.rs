@@ -34,6 +34,7 @@
 #![allow(clippy::doc_markdown)]
 
 pub mod build_type;
+pub mod cdn;
 pub mod compose;
 pub mod constants;
 pub mod entity;
@@ -42,6 +43,7 @@ pub mod error;
 pub mod git_branch;
 pub mod id;
 pub mod path;
+pub mod permission_resolver;
 pub mod permissions;
 pub mod swarm;
 pub mod traefik;
@@ -50,6 +52,7 @@ pub mod validate;
 
 // Re-export the most commonly used types at crate root
 pub use build_type::BuildType;
+pub use cdn::{CdnProvider, detect_cdn};
 pub use compose::{parse_compose, serialize_compose, ComposeSpecification};
 pub use constants::CLEANUP_CRON;
 pub use env::{EnvPair, EnvResolver, EnvScopes, EnvValue};
@@ -58,6 +61,10 @@ pub use git_branch::{is_valid_branch_name, validate_branch_name};
 pub use id::*;
 pub use path::OxployPath;
 pub use permissions::{Action, Permission, PermissionSet, ResourceAccess, ResourceType};
+pub use permission_resolver::{
+    CustomPermission, CustomPermissionMode, PermissionResolver, ResolvedPermissionMap,
+    resolve_permissions, resolve_permissions_with_mode,
+};
 pub use types::*;
 pub use entity::{
     Application, ComposeProject, Deployment, Server, Project, Environment,

@@ -14,9 +14,11 @@ use crate::db::entities::enums::{
     ShellType, SqldNode,
 };
 use crate::db::entities::{
-    ai, backup, certificate, destination, domain, git_provider, libsql, mariadb, mongo, mount, mysql,
-    notification, patch, port, postgres, preview_deployment, project_tag, redirect, redis,
-    registry, rollback, schedule, security, ssh_key, tag, volume_backup, web_server_settings,
+    ai, backup, certificate, custom_notification, destination, discord, domain, email_notification,
+    git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount, mysql, ntfy,
+    notification, patch, port, postgres, preview_deployment, project_tag, pushover, redirect,
+    redis, registry, resend, rollback, schedule, security, slack, ssh_key, tag, teams,
+    telegram, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -2124,4 +2126,458 @@ pub async fn find_projects_by_tag(
         .filter(project_tag::Column::TagId.eq(tag_id))
         .all(db)
         .await
+}
+
+// ===========================================================================
+// Notification channel entities
+// ===========================================================================
+
+// ---- Slack ----
+
+#[instrument(skip(db))]
+pub async fn create_slack(
+    db: &DatabaseConnection,
+    webhook_url: String,
+    channel: Option<String>,
+) -> Result<slack::Model, DbErr> {
+    let model = slack::ActiveModel {
+        slack_id: Set(generate_id()),
+        webhook_url: Set(webhook_url),
+        channel: Set(channel),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(slack_id = %id))]
+pub async fn update_slack(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+    channel: Option<String>,
+) -> Result<slack::Model, DbErr> {
+    let existing = slack::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("slack {id} not found")))?;
+    let mut active: slack::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.channel = Set(channel);
+    active.update(db).await
+}
+
+// ---- Telegram ----
+
+#[instrument(skip(db))]
+pub async fn create_telegram(
+    db: &DatabaseConnection,
+    bot_token: String,
+    chat_id: String,
+    message_thread_id: Option<String>,
+) -> Result<telegram::Model, DbErr> {
+    let model = telegram::ActiveModel {
+        telegram_id: Set(generate_id()),
+        bot_token: Set(bot_token),
+        chat_id: Set(chat_id),
+        message_thread_id: Set(message_thread_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(telegram_id = %id))]
+pub async fn update_telegram(
+    db: &DatabaseConnection,
+    id: String,
+    bot_token: String,
+    chat_id: String,
+    message_thread_id: Option<String>,
+) -> Result<telegram::Model, DbErr> {
+    let existing = telegram::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("telegram {id} not found")))?;
+    let mut active: telegram::ActiveModel = existing.into();
+    active.bot_token = Set(bot_token);
+    active.chat_id = Set(chat_id);
+    active.message_thread_id = Set(message_thread_id);
+    active.update(db).await
+}
+
+// ---- Discord ----
+
+#[instrument(skip(db))]
+pub async fn create_discord(
+    db: &DatabaseConnection,
+    webhook_url: String,
+    decoration: Option<bool>,
+) -> Result<discord::Model, DbErr> {
+    let model = discord::ActiveModel {
+        discord_id: Set(generate_id()),
+        webhook_url: Set(webhook_url),
+        decoration: Set(decoration),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(discord_id = %id))]
+pub async fn update_discord(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+    decoration: Option<bool>,
+) -> Result<discord::Model, DbErr> {
+    let existing = discord::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("discord {id} not found")))?;
+    let mut active: discord::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.decoration = Set(decoration);
+    active.update(db).await
+}
+
+// ---- Email (SMTP) ----
+
+#[instrument(skip(db))]
+pub async fn create_email(
+    db: &DatabaseConnection,
+    smtp_server: String,
+    smtp_port: i32,
+    username: String,
+    password: String,
+    from_address: String,
+    to_addresses: serde_json::Value,
+) -> Result<email_notification::Model, DbErr> {
+    let model = email_notification::ActiveModel {
+        email_id: Set(generate_id()),
+        smtp_server: Set(smtp_server),
+        smtp_port: Set(smtp_port),
+        username: Set(username),
+        password: Set(password),
+        from_address: Set(from_address),
+        to_addresses: Set(to_addresses),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(email_id = %id))]
+pub async fn update_email(
+    db: &DatabaseConnection,
+    id: String,
+    smtp_server: String,
+    smtp_port: i32,
+    username: String,
+    password: String,
+    from_address: String,
+    to_addresses: serde_json::Value,
+) -> Result<email_notification::Model, DbErr> {
+    let existing = email_notification::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("email {id} not found")))?;
+    let mut active: email_notification::ActiveModel = existing.into();
+    active.smtp_server = Set(smtp_server);
+    active.smtp_port = Set(smtp_port);
+    active.username = Set(username);
+    active.password = Set(password);
+    active.from_address = Set(from_address);
+    active.to_addresses = Set(to_addresses);
+    active.update(db).await
+}
+
+// ---- Resend ----
+
+#[instrument(skip(db))]
+pub async fn create_resend(
+    db: &DatabaseConnection,
+    api_key: String,
+    from_address: String,
+    to_addresses: serde_json::Value,
+) -> Result<resend::Model, DbErr> {
+    let model = resend::ActiveModel {
+        resend_id: Set(generate_id()),
+        api_key: Set(api_key),
+        from_address: Set(from_address),
+        to_addresses: Set(to_addresses),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(resend_id = %id))]
+pub async fn update_resend(
+    db: &DatabaseConnection,
+    id: String,
+    api_key: String,
+    from_address: String,
+    to_addresses: serde_json::Value,
+) -> Result<resend::Model, DbErr> {
+    let existing = resend::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("resend {id} not found")))?;
+    let mut active: resend::ActiveModel = existing.into();
+    active.api_key = Set(api_key);
+    active.from_address = Set(from_address);
+    active.to_addresses = Set(to_addresses);
+    active.update(db).await
+}
+
+// ---- Gotify ----
+
+#[instrument(skip(db))]
+pub async fn create_gotify(
+    db: &DatabaseConnection,
+    server_url: String,
+    app_token: String,
+    priority: i32,
+    decoration: Option<bool>,
+) -> Result<gotify::Model, DbErr> {
+    let model = gotify::ActiveModel {
+        gotify_id: Set(generate_id()),
+        server_url: Set(server_url),
+        app_token: Set(app_token),
+        priority: Set(priority),
+        decoration: Set(decoration),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(gotify_id = %id))]
+pub async fn update_gotify(
+    db: &DatabaseConnection,
+    id: String,
+    server_url: String,
+    app_token: String,
+    priority: i32,
+    decoration: Option<bool>,
+) -> Result<gotify::Model, DbErr> {
+    let existing = gotify::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("gotify {id} not found")))?;
+    let mut active: gotify::ActiveModel = existing.into();
+    active.server_url = Set(server_url);
+    active.app_token = Set(app_token);
+    active.priority = Set(priority);
+    active.decoration = Set(decoration);
+    active.update(db).await
+}
+
+// ---- Ntfy ----
+
+#[instrument(skip(db))]
+pub async fn create_ntfy(
+    db: &DatabaseConnection,
+    server_url: String,
+    topic: String,
+    access_token: Option<String>,
+    priority: i32,
+) -> Result<ntfy::Model, DbErr> {
+    let model = ntfy::ActiveModel {
+        ntfy_id: Set(generate_id()),
+        server_url: Set(server_url),
+        topic: Set(topic),
+        access_token: Set(access_token),
+        priority: Set(priority),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(ntfy_id = %id))]
+pub async fn update_ntfy(
+    db: &DatabaseConnection,
+    id: String,
+    server_url: String,
+    topic: String,
+    access_token: Option<String>,
+    priority: i32,
+) -> Result<ntfy::Model, DbErr> {
+    let existing = ntfy::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("ntfy {id} not found")))?;
+    let mut active: ntfy::ActiveModel = existing.into();
+    active.server_url = Set(server_url);
+    active.topic = Set(topic);
+    active.access_token = Set(access_token);
+    active.priority = Set(priority);
+    active.update(db).await
+}
+
+// ---- Mattermost ----
+
+#[instrument(skip(db))]
+pub async fn create_mattermost(
+    db: &DatabaseConnection,
+    webhook_url: String,
+    channel: Option<String>,
+    username: Option<String>,
+) -> Result<mattermost::Model, DbErr> {
+    let model = mattermost::ActiveModel {
+        mattermost_id: Set(generate_id()),
+        webhook_url: Set(webhook_url),
+        channel: Set(channel),
+        username: Set(username),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mattermost_id = %id))]
+pub async fn update_mattermost(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+    channel: Option<String>,
+    username: Option<String>,
+) -> Result<mattermost::Model, DbErr> {
+    let existing = mattermost::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mattermost {id} not found")))?;
+    let mut active: mattermost::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.channel = Set(channel);
+    active.username = Set(username);
+    active.update(db).await
+}
+
+// ---- Custom (webhook) ----
+
+#[instrument(skip(db))]
+pub async fn create_custom_notification(
+    db: &DatabaseConnection,
+    endpoint: String,
+    headers: Option<serde_json::Value>,
+) -> Result<custom_notification::Model, DbErr> {
+    let model = custom_notification::ActiveModel {
+        custom_id: Set(generate_id()),
+        endpoint: Set(endpoint),
+        headers: Set(headers),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(custom_id = %id))]
+pub async fn update_custom_notification(
+    db: &DatabaseConnection,
+    id: String,
+    endpoint: String,
+    headers: Option<serde_json::Value>,
+) -> Result<custom_notification::Model, DbErr> {
+    let existing = custom_notification::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("custom {id} not found")))?;
+    let mut active: custom_notification::ActiveModel = existing.into();
+    active.endpoint = Set(endpoint);
+    active.headers = Set(headers);
+    active.update(db).await
+}
+
+// ---- Lark ----
+
+#[instrument(skip(db))]
+pub async fn create_lark(
+    db: &DatabaseConnection,
+    webhook_url: String,
+) -> Result<lark::Model, DbErr> {
+    let model = lark::ActiveModel {
+        lark_id: Set(generate_id()),
+        webhook_url: Set(webhook_url),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(lark_id = %id))]
+pub async fn update_lark(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+) -> Result<lark::Model, DbErr> {
+    let existing = lark::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("lark {id} not found")))?;
+    let mut active: lark::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.update(db).await
+}
+
+// ---- Teams ----
+
+#[instrument(skip(db))]
+pub async fn create_teams(
+    db: &DatabaseConnection,
+    webhook_url: String,
+) -> Result<teams::Model, DbErr> {
+    let model = teams::ActiveModel {
+        teams_id: Set(generate_id()),
+        webhook_url: Set(webhook_url),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(teams_id = %id))]
+pub async fn update_teams(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+) -> Result<teams::Model, DbErr> {
+    let existing = teams::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("teams {id} not found")))?;
+    let mut active: teams::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.update(db).await
+}
+
+// ---- Pushover ----
+
+#[instrument(skip(db))]
+pub async fn create_pushover(
+    db: &DatabaseConnection,
+    user_key: String,
+    api_token: String,
+    priority: i32,
+    retry: Option<i32>,
+    expire: Option<i32>,
+) -> Result<pushover::Model, DbErr> {
+    let model = pushover::ActiveModel {
+        pushover_id: Set(generate_id()),
+        user_key: Set(user_key),
+        api_token: Set(api_token),
+        priority: Set(priority),
+        retry: Set(retry),
+        expire: Set(expire),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(pushover_id = %id))]
+pub async fn update_pushover(
+    db: &DatabaseConnection,
+    id: String,
+    user_key: String,
+    api_token: String,
+    priority: i32,
+    retry: Option<i32>,
+    expire: Option<i32>,
+) -> Result<pushover::Model, DbErr> {
+    let existing = pushover::Entity::find_by_id(&id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("pushover {id} not found")))?;
+    let mut active: pushover::ActiveModel = existing.into();
+    active.user_key = Set(user_key);
+    active.api_token = Set(api_token);
+    active.priority = Set(priority);
+    active.retry = Set(retry);
+    active.expire = Set(expire);
+    active.update(db).await
+}
+
+// ---- Notification FK linker ----
+
+/// Link a channel entity FK to a notification record.
+pub async fn link_notification_channel(
+    db: &DatabaseConnection,
+    notification_id: &str,
+    channel_id: &str,
+    notification_type: NotificationType,
+) -> Result<notification::Model, DbErr> {
+    let existing = notification::Entity::find_by_id(notification_id).one(db).await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("notification {notification_id} not found")))?;
+    let mut active: notification::ActiveModel = existing.into();
+    active.updated_at = Set(now_rfc3339());
+    match notification_type {
+        NotificationType::Slack => active.slack_id = Set(Some(channel_id.to_string())),
+        NotificationType::Telegram => active.telegram_id = Set(Some(channel_id.to_string())),
+        NotificationType::Discord => active.discord_id = Set(Some(channel_id.to_string())),
+        NotificationType::Email => active.email_id = Set(Some(channel_id.to_string())),
+        NotificationType::Resend => active.resend_id = Set(Some(channel_id.to_string())),
+        NotificationType::Gotify => active.gotify_id = Set(Some(channel_id.to_string())),
+        NotificationType::Ntfy => active.ntfy_id = Set(Some(channel_id.to_string())),
+        NotificationType::Mattermost => active.mattermost_id = Set(Some(channel_id.to_string())),
+        NotificationType::Custom => active.custom_id = Set(Some(channel_id.to_string())),
+        NotificationType::Lark => active.lark_id = Set(Some(channel_id.to_string())),
+        NotificationType::Pushover => active.pushover_id = Set(Some(channel_id.to_string())),
+        NotificationType::Teams => active.teams_id = Set(Some(channel_id.to_string())),
+    }
+    active.update(db).await
 }

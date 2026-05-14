@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use oxploy_domain::cdn::{CdnProvider, detect_cdn};
 use oxploy_domain::permissions::{Action, ResourceType};
 use crate::state::AppState;
 
@@ -169,4 +170,44 @@ pub async fn create_domain(
 
     tracing::info!(host = %domain.host, "domain created");
     Ok(Json(DomainResponse::from(domain)))
+}
+
+/// Response body for the CDN detection endpoint.
+#[derive(Debug, Serialize)]
+pub struct DetectCdnResponse {
+    /// The detected CDN provider (or `"unknown"` if none matched).
+    pub provider: CdnProvider,
+    /// Human-readable display name.
+    pub display_name: String,
+    /// Warning message to display to the user (empty if not behind a CDN).
+    pub warning_message: String,
+    /// Whether the IP belongs to a CDN.
+    pub is_cdn: bool,
+}
+
+/// Query parameters for the CDN detection endpoint.
+#[derive(Debug, Deserialize)]
+pub struct DetectCdnQuery {
+    /// IPv4 address to check.
+    pub ip: String,
+}
+
+/// Detect whether an IP address belongs to a known CDN provider.
+pub async fn detect_cdn_provider(
+    _auth: AuthUser,
+    Query(query): Query<DetectCdnQuery>,
+) -> Result<Json<DetectCdnResponse>, ApiError> {
+    if query.ip.trim().is_empty() {
+        return Err(ApiError::BadRequest("ip query parameter is required".into()));
+    }
+
+    let provider = detect_cdn(&query.ip);
+    let response = DetectCdnResponse {
+        display_name: provider.display_name().to_string(),
+        warning_message: provider.warning_message().to_string(),
+        is_cdn: provider.is_cdn(),
+        provider,
+    };
+
+    Ok(Json(response))
 }

@@ -13,6 +13,7 @@ use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use oxploy_auth::{hash_password, verify_password};
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_domain::permission_resolver::{resolve_permissions, ResolvedPermissionMap};
 
 /// Response returned for individual user resources.
 #[derive(Debug, Serialize)]
@@ -255,4 +256,16 @@ pub async fn change_password(
     oxploy_infra::db::services::auth::update_credentials_account(&state.db, active).await?;
 
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Get the resolved permission map for the currently authenticated user.
+///
+/// Returns the full `"resource_type:action" -> bool` map derived from the
+/// user's role and any custom permissions.
+pub async fn get_permissions(
+    auth: crate::extractors::AuthUser,
+) -> Result<Json<ResolvedPermissionMap>, ApiError> {
+    let role = auth.member_role().to_string();
+    let resolver = resolve_permissions(&role, &[]);
+    Ok(Json(resolver.to_map()))
 }

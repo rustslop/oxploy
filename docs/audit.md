@@ -20,7 +20,7 @@ Status meanings:
 | Remote/multi-server operation | **Missing** | No SSH-tunneled Docker and no remote shell executor equivalent to Dokploy's `execAsyncRemote`; multi-server fleets cannot run deploy/backup/setup shell work. |
 | Backup and restore | **Partial** | Backup dump-to-S3 and restore work for postgres/mysql/mariadb/mongo/libsql. Compose-scoped and web-server restore still missing. |
 | Scheduled automation | **Partial** | Cron driver loads enabled schedules and fires jobs at boot. Application/compose deploy triggers not yet wired. |
-| Startup recovery | **Missing** | Restart leaves in-flight deployments stuck and can keep advisory locks blocking future deploys. |
+| Startup recovery | **Done** | `cancel_stale_running_deployments()` runs at boot to prevent advisory-lock deadlock after crash. |
 | Build types | **Partial** | Dockerfile, Nixpacks, and Static are usable; Railpack, Heroku, and Paketo return unsupported at runtime. |
 | Git/provider integration | **Partial** | GitHub/GitLab/Gitea/Bitbucket clients and webhooks exist, but only GitHub has meaningful API surface; provider picker/branch/repo workflows are not wired in the admin UI. |
 | Docker operations | **Partial** | Local container/image/service operations exist; remote Docker, upload-to-container, some inspect/filter variants, and UI streaming are incomplete. |
@@ -540,7 +540,7 @@ Inside each tier, items are independent — pick any. Across tiers, finish the h
 
 1. **Restore subsystem** ✓ `1bf6013` — `oxploy-jobs::restore` implemented for postgres/mysql/mariadb/mongo/libsql. S3 download → `docker exec` pipe restore. API endpoint: `POST /backups/{id}/restore`. Web-server restore deferred (Dokploy-specific self-backup). Plan: `docs/audit-plans/tier1-restore-subsystem.md`.
 2. **Cron driver** ✓ `111c875` — `tokio-cron-scheduler` instantiated, loads enabled schedules on boot, dispatches per type. API CRUD notifies live scheduler. Schedules page now fires jobs.
-3. **Startup deployment-cancellation** — add a boot-time pass that resets `Running` deploys to `Cancelled`. Required to break the advisory-lock-after-crash deadlock (see #14).
+3. **Startup deployment-cancellation** ✓ `3b1f3eb` — `cancel_stale_running_deployments()` runs at boot, bulk-cancels all Running deployments. Prevents advisory-lock deadlock after crash.
 4. **Remote Docker over SSH tunnel** — `DockerClient` only supports local Unix socket / TCP. Until SSH-tunneled Docker exists, oxploy can only deploy to its own host.
 5. **3 stub builders** — Railpack (`build.rs:265`), Heroku (`:282`), Paketo (`:301`) return `UnsupportedBuildType` at runtime. Either implement them or hide them in the UI.
 

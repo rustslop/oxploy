@@ -815,3 +815,243 @@ pub async fn save_environment(
 
     Ok(Json(serde_json::json!({"ok": true})))
 }
+
+// ---------------------------------------------------------------------------
+// Template Subsystem
+// ---------------------------------------------------------------------------
+
+/// List available templates (local catalog).
+pub async fn templates(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    let templates_dir = std::path::PathBuf::from(&state.config.data_dir).join("templates");
+    let mut templates = Vec::new();
+
+    if templates_dir.exists() {
+        let entries = std::fs::read_dir(&templates_dir)
+            .map_err(|e| ApiError::Internal(format!("failed to read templates dir: {e}")))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map_or(false, |e| e == "json") {
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&content) {
+                        templates.push(meta);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({"templates": templates})))
+}
+
+/// Get tags for a template (placeholder for remote registry).
+#[derive(Debug, Deserialize)]
+pub struct GetTagsParams {
+    pub template_id: Option<String>,
+}
+
+pub async fn get_tags(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Query(params): Query<GetTagsParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    // Tags would come from remote registry; return empty for now
+    Ok(Json(serde_json::json!({
+        "tags": [],
+        "templateId": params.template_id
+    })))
+}
+
+/// Process a template — resolve variables and return the result.
+#[derive(Debug, Deserialize)]
+pub struct ProcessTemplateRequest {
+    pub metadata: serde_json::Value,
+    pub variables: std::collections::HashMap<String, String>,
+    pub server_ip: Option<String>,
+    pub project_name: Option<String>,
+}
+
+pub async fn process_template(
+    auth: AuthUser,
+    Json(body): Json<ProcessTemplateRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+
+    let schema = oxploy_templates::helpers::Schema {
+        server_ip: body.server_ip.unwrap_or_else(|| "localhost".into()),
+        project_name: body.project_name.unwrap_or_else(|| "default".into()),
+    };
+
+    let env = oxploy_templates::processors::TemplateEnv::Object(
+        body.variables
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::Value::String(v)))
+            .collect(),
+    );
+
+    let template = oxploy_templates::processors::CompleteTemplate {
+        metadata: body.metadata,
+        variables: std::collections::HashMap::new(),
+        config: oxploy_templates::processors::TemplateConfig {
+            isolated: None,
+            domains: vec![],
+            env,
+            mounts: None,
+        },
+    };
+
+    let processed = oxploy_templates::processors::process_template(&template, &schema);
+
+    Ok(Json(serde_json::json!({
+        "envs": processed.envs,
+        "domains": processed.domains.len(),
+        "mounts": processed.mounts.len()
+    })))
+}
+
+/// Preview a template — process and return the full compose content.
+#[derive(Debug, Deserialize)]
+pub struct PreviewTemplateRequest {
+    pub compose_content: String,
+    pub variables: std::collections::HashMap<String, String>,
+    pub server_ip: Option<String>,
+    pub project_name: Option<String>,
+}
+
+pub async fn preview_template(
+    auth: AuthUser,
+    Json(body): Json<PreviewTemplateRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+
+    let schema = oxploy_templates::helpers::Schema {
+        server_ip: body.server_ip.unwrap_or_else(|| "localhost".into()),
+        project_name: body.project_name.unwrap_or_else(|| "default".into()),
+    };
+
+    // Process variables in the compose content
+    let mut resolved = body.compose_content;
+    for (key, value) in &body.variables {
+        resolved = resolved.replace(&format!("${{{key}}}"), value);
+    }
+    // Also process built-in helpers
+    resolved = oxploy_templates::helpers::process_value(
+        &resolved,
+        &body.variables,
+        &schema,
+    );
+
+    Ok(Json(serde_json::json!({
+        "resolvedCompose": resolved
+    })))
+}
+
+/// Deploy a template — create compose from template and deploy.
+#[derive(Debug, Deserialize)]
+pub struct DeployTemplateRequest {
+    pub name: String,
+    pub project_id: String,
+    pub compose_content: String,
+    pub variables: Option<std::collections::HashMap<String, String>>,
+    pub server_ip: Option<String>,
+}
+
+pub async fn deploy_template(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<DeployTemplateRequest>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Compose)?;
+
+    // Resolve variables in the compose content
+    let mut resolved = body.compose_content;
+    if let Some(ref vars) = body.variables {
+        let schema = oxploy_templates::helpers::Schema {
+            server_ip: body.server_ip.unwrap_or_else(|| "localhost".into()),
+            project_name: body.name.clone(),
+        };
+        for (key, value) in vars {
+            resolved = resolved.replace(&format!("${{{key}}}"), value);
+        }
+        resolved = oxploy_templates::helpers::process_value(&resolved, vars, &schema);
+    }
+
+    // Find the default environment for the project
+    let envs = oxploy_infra::db::services::core::find_environments_by_project(
+        &state.db,
+        &body.project_id,
+    )
+    .await?;
+    let environment_id = envs
+        .iter()
+        .find(|e| e.is_default)
+        .or_else(|| envs.first())
+        .map(|e| e.environment_id.clone())
+        .ok_or_else(|| {
+            ApiError::Internal(format!("no environment found for project {}", body.project_id))
+        })?;
+
+    let compose = oxploy_infra::db::services::core::create_compose(
+        &state.db,
+        body.name.clone(),
+        body.name,
+        environment_id,
+        resolved,
+    )
+    .await?;
+
+    Ok(Json(ComposeResponse::from(compose)))
+}
+
+/// Import a compose service from external source.
+#[derive(Debug, Deserialize)]
+pub struct ImportComposeRequest {
+    pub name: String,
+    pub project_id: String,
+    pub compose_content: String,
+    pub source_url: Option<String>,
+}
+
+pub async fn import_compose(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<ImportComposeRequest>,
+) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Compose)?;
+
+    let envs = oxploy_infra::db::services::core::find_environments_by_project(
+        &state.db,
+        &body.project_id,
+    )
+    .await?;
+    let environment_id = envs
+        .iter()
+        .find(|e| e.is_default)
+        .or_else(|| envs.first())
+        .map(|e| e.environment_id.clone())
+        .ok_or_else(|| {
+            ApiError::Internal(format!("no environment found for project {}", body.project_id))
+        })?;
+
+    let mut compose = oxploy_infra::db::services::core::create_compose(
+        &state.db,
+        body.name.clone(),
+        body.name,
+        environment_id,
+        body.compose_content,
+    )
+    .await?;
+
+    // Set source URL if provided
+    if let Some(ref url) = body.source_url {
+        let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.into();
+        active.repository = Set(Some(url.clone()));
+        compose = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+    }
+
+    Ok(Json(ComposeResponse::from(compose)))
+}

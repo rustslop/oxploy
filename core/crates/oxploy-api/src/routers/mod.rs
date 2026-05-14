@@ -52,10 +52,19 @@ use crate::ws;
 
 /// Build the `/api/v1` router with all resource groups.
 pub fn build_api_v1(state: &AppState) -> Router<AppState> {
-    Router::new()
-        // Health (public, no auth)
-        .merge(health::router())
-        // Auth
+    // Rate-limit auth endpoints: 5 requests per second burst, replenish 1 per 2 s.
+    // Uses `SmartIpKeyExtractor` so it works behind Traefik (reads
+    // x-forwarded-for / x-real-ip headers before falling back to peer IP).
+    let auth_governor_conf = std::sync::Arc::new(
+        tower_governor::governor::GovernorConfigBuilder::default()
+            .per_second(2)
+            .burst_size(5)
+            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .finish()
+            .expect("auth rate-limit config"),
+    );
+
+    let auth_routes = Router::new()
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
@@ -66,6 +75,13 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/auth/2fa/challenge", post(auth::challenge_2fa))
         .route("/auth/2fa/disable", post(auth::disable_2fa))
         .route("/auth/2fa/backup-codes", post(auth::generate_backup_codes))
+        .layer(tower_governor::GovernorLayer::new(auth_governor_conf));
+
+    Router::new()
+        // Health (public, no auth)
+        .merge(health::router())
+        // Auth (rate-limited)
+        .merge(auth_routes)
         // Users
         .route("/users/me", get(user::get_current_user))
         .route("/users/profile", patch(user::update_profile))

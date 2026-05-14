@@ -4286,6 +4286,7 @@ dependencies = [
  "tower_governor",
  "tracing",
  "ulid",
+ "url",
  "utoipa",
  "utoipa-swagger-ui",
 ]

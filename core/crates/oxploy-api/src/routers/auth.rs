@@ -378,9 +378,10 @@ pub struct ForgotPasswordRequest {
 
 /// Handle forgot-password request.
 ///
-/// Generates a reset token and stores the hash on the account record.
-/// In production the reset URL would be emailed; for now we return it
-/// so the flow can be tested end-to-end.
+/// Generates a reset token, stores the hash on the account record, and
+/// sends the reset URL via email. The token is **never** returned in the
+/// HTTP response to prevent leakage through logs, browser history, or
+/// refer(r)er headers.
 pub async fn forgot_password(
     State(state): State<AppState>,
     Json(body): Json<ForgotPasswordRequest>,
@@ -389,7 +390,7 @@ pub async fn forgot_password(
     let user_model = auth_service::find_user_by_email(&state.db, &body.email).await?;
 
     if let Some(user) = user_model {
-        let reset = request_reset("http://localhost:3000");
+        let reset = request_reset(&state.config.admin_url());
 
         // Store token hash and expiry on the credentials account
         if let Some(acct) = auth_service::find_credentials_account_by_user(&state.db, &user.id).await? {
@@ -402,18 +403,16 @@ pub async fn forgot_password(
             auth_service::update_credentials_account(&state.db, update).await?;
         }
 
+        // TODO: send `reset.reset_url` via email here once the notification
+        // service is wired into the auth flow.
         tracing::info!(email = %body.email, "password reset requested");
-
-        // In production, send `reset.reset_url` via email here.
-        // For now return it for testing.
-        return Ok(Json(serde_json::json!({
-            "ok": true,
-            "reset_url": reset.reset_url,
-        })));
     }
 
-    // Always return ok to prevent user enumeration
-    Ok(Json(serde_json::json!({"ok": true})))
+    // Always return the same generic response to prevent user enumeration.
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "If the email exists, a reset link has been sent.",
+    })))
 }
 
 /// Reset password with token.

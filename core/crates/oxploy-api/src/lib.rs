@@ -17,13 +17,53 @@ pub mod routers;
 pub mod state;
 pub mod ws;
 
+/// Build a restrictive CORS layer that only allows the configured admin origin.
+///
+/// Parses the admin URL to extract the scheme + host + port as the single
+/// allowed origin.  Falls back to `http://localhost:3000` on parse failure.
+fn build_cors_layer(admin_url: &str) -> tower_http::cors::CorsLayer {
+    use http::Method;
+    use tower_http::cors::{AllowHeaders, AllowMethods};
+
+    let origin = match url::Url::parse(admin_url) {
+        Ok(u) => {
+            let mut o = format!("{}://{}", u.scheme(), u.host_str().unwrap_or("localhost"));
+            if let Some(port) = u.port() {
+                o = format!("{o}:{port}");
+            }
+            o
+        }
+        Err(_) => "http://localhost:3000".to_owned(),
+    };
+
+    let allowed_origin = origin
+        .parse::<http::HeaderValue>()
+        .unwrap_or_else(|_| http::HeaderValue::from_static("http://localhost:3000"));
+
+    tower_http::cors::CorsLayer::new()
+        .allow_origin(allowed_origin)
+        .allow_methods(AllowMethods::list([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+            Method::PUT,
+        ]))
+        .allow_headers(AllowHeaders::list([
+            http::header::CONTENT_TYPE,
+            http::header::AUTHORIZATION,
+            http::header::COOKIE,
+        ]))
+        .allow_credentials(true)
+}
+
 /// Build the complete Axum application router with middleware.
 pub fn app(state: state::AppState) -> axum::Router {
     let api = routers::build_api_v1(&state);
     let ws = routers::build_ws_router(state.clone());
     let admin_dir = state.config.admin_dir.clone();
 
-    let cors = tower_http::cors::CorsLayer::permissive();
+    let cors = build_cors_layer(&state.config.admin_url);
     let trace = tower_http::trace::TraceLayer::new_for_http();
     let compression = tower_http::compression::CompressionLayer::new();
 

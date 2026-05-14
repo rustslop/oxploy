@@ -21,8 +21,8 @@ use crate::error::TraefikError;
 // ConfigWriter — high-level application config manager
 // ---------------------------------------------------------------------------
 
-/// Default Traefik config root directory (matches Dokploy's `/etc/dokploy/traefik/`).
-pub const DEFAULT_TRAEFIK_DIR: &str = "/etc/dokploy/traefik";
+/// Default Traefik config root directory.
+pub const DEFAULT_TRAEFIK_DIR: &str = "/etc/oxploy/traefik";
 
 /// Sub-directory inside the Traefik root that holds per-app dynamic configs.
 pub const DYNAMIC_DIR_NAME: &str = "dynamic";
@@ -51,7 +51,7 @@ pub const DYNAMIC_DIR_NAME: &str = "dynamic";
 /// Maps to: `dokploy/packages/server/src/utils/traefik/application.ts`
 #[derive(Debug, Clone)]
 pub struct ConfigWriter {
-    /// Path to the base Traefik directory (e.g. `/etc/dokploy/traefik/`).
+    /// Path to the base Traefik directory (e.g. `/etc/oxploy/traefik/`).
     traefik_dir: PathBuf,
 }
 
@@ -59,7 +59,7 @@ impl ConfigWriter {
     /// Create a new [`ConfigWriter`] rooted at the given directory.
     ///
     /// The `traefik_dir` should be the parent that contains the `dynamic/`
-    /// sub-directory (e.g. `/etc/dokploy/traefik/`).
+    /// sub-directory (e.g. `/etc/oxploy/traefik/`).
     #[must_use]
     pub fn new(traefik_dir: impl Into<PathBuf>) -> Self {
         Self { traefik_dir: traefik_dir.into() }
@@ -67,7 +67,7 @@ impl ConfigWriter {
 
     /// Create a [`ConfigWriter`] using the default Traefik directory.
     ///
-    /// Equivalent to `ConfigWriter::new("/etc/dokploy/traefik")`.
+    /// Equivalent to `ConfigWriter::new("/etc/oxploy/traefik")`.
     #[must_use]
     pub fn new_default() -> Self {
         Self::new(DEFAULT_TRAEFIK_DIR)

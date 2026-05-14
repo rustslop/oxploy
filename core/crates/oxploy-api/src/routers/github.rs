@@ -137,7 +137,7 @@ pub async fn github_webhook(
         let deployment = oxploy_infra::db::services::core::create_deployment(
             &state.db,
             format!("GitHub push to {branch}"),
-            format!("/etc/dokploy/logs/{app_name}/deploy.log"),
+            format!("/etc/oxploy/logs/{app_name}/deploy.log"),
             Some(app.application_id.clone()),
             None,
         )

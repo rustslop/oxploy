@@ -23,6 +23,9 @@ pub struct ServeArgs {
     /// Admin SPA directory.
     #[arg(long, default_value = "/usr/local/share/oxploy/admin")]
     pub admin_dir: String,
+    /// Public URL of the admin UI (for password-reset links, CORS, etc.).
+    #[arg(long, env = "OXPLOY_ADMIN_URL", default_value = "http://localhost:3000")]
+    pub admin_url: String,
     /// Skip infrastructure verification (for docker-compose dev).
     #[arg(long)]
     pub no_setup: bool,
@@ -35,6 +38,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         secret: args.secret.clone(),
         data_dir: args.data_dir.clone(),
         admin_dir: std::path::PathBuf::from(&args.admin_dir),
+        admin_url: args.admin_url.clone(),
     };
 
     tracing::info!(

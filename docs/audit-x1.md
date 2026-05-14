@@ -1,215 +1,112 @@
-# Audit X1 — Dokploy Feature Inventory vs Oxploy Implementation Status
+# Audit X1 — Dokploy Capability Inventory vs Oxploy Implementation Status
 
-> Line-by-line code review of all routers, admin SPA pages, backend infra crates, and Dokploy comparison files. Identifies what's done, what's partial, what's missing, and what's broken.
+> Capability review of Dokploy user workflows vs. Oxploy implementation status. This audit intentionally does **not** require matching Dokploy's TypeScript/Next/tRPC file structure, because Oxploy is a Rust/Axum/SeaORM rewrite. A same-named file, CRUD wrapper, entity, or route is evidence only when it participates in an end-to-end capability.
 
 ---
 
 ## Summary Scorecard
 
-**Audit lens: parity vs. `dokploy/` — what's missing, broken, or wrong, not file/LOC vanity.**
+**Audit lens: feature parity vs. `dokploy/`, not file/LOC/router-count parity.**
 
-| Area | Dokploy | Oxploy Status | Detail |
-|------|--------|---------------|--------|
-| API Routers | 48 | **Partial** (42 routers + 3 extras = 45 files, 163 routes) | Missing 6 dokploy routers (see §1); 3 extras (auth, health, monitoring) |
-| DB Schema | 41 | **Done** (63 entities, 11 migrations) | More entities than Dokploy (notification channels split, org/RBAC tables) |
-| Services / CRUD | 42 | **Done** (205 functions across 3 service files) | `auth.rs`(21), `core.rs`(42), `infra.rs`(142) |
-| Docker Client | 1 | **Done** (694 lines, 37 methods) | bollard wrapper: containers, images, services, exec, networks |
-| Git Client | 1 | **Done** (395 lines, 21 functions) | git2: clone, branch, push, pull, SSH/HTTPS auth |
-| SSH Client | 1 | **Done** (341 lines, 14 functions) | russh: exec, PTY, SFTP |
-| S3 Client | 1 | **Done** (~296 lines, 9 functions) | aws-sdk-s3: put/get/delete/list/copy |
-| Build Pipeline | 10 | **Partial** (3/6 builders working) | Dockerfile, Nixpacks, Static done; Railpack, Heroku, Paketo stubs |
-| Deploy Pipeline | 4 | **Done** (1,126 lines) | Full app+compose deploy with Swarm, advisory locks, Traefik |
-| Git Providers | 7 | **Done** (4 clients + webhooks + tests) | GitHub, GitLab, Gitea, Bitbucket |
-| Traefik | 8 | **Done** (1,590 lines) | Writer, reader, labels, setup |
-| WebSocket | 6 | **Done** (773 lines, 6 endpoints) | terminal, logs, exec, stats, deployment, drawer |
-| Database Adapters | 7 | **Done** (all 6 DBs + deploy, 60 endpoints) | Postgres, MySQL, MariaDB, Mongo, Redis, LibSQL — Docker container provisioning |
-| Notification Channels | 8 | **Done** (7 channels + dispatcher) | Slack, Telegram, Discord, Email, Gotify, Ntfy, Webhook |
-| Compose Subsystem | 9 | **Done** (9 modules) | Parse, validate, randomize, serialize |
-| Monitoring | 1 (Go) | **Done** (4 modules) | Health, metrics, watcher, storage |
-| Auth System | better-auth | **Done** (16 modules) | Password, session, RBAC, 2FA, API keys, banning, lockout, impersonation |
-| Templates | 1 | **Done** (6 modules + 30 tests) | Helpers, compose, dockerfile, nginx, traefik, processors |
-| Admin Pages | 37 | **Partial** (30 pages) | Missing settings pages: audit-logs, billing, invoices, license, per-server config, sso, whitelabeling. Missing dashboard pages: requests, traefik. |
-| Notification events | 8 | **Partial** (5/8) | Missing: `build-success`, `dokploy-backup`, `dokploy-restart` |
-| Restore subsystem | 7 engines | **Missing** (0) | Backup → S3 works; **no restore from S3** for any engine (postgres/mysql/mariadb/mongo/libsql/compose/web-server) |
-| Cron driver | enterprise.ts | **Stub** | `tokio-cron-scheduler` listed in stack but never instantiated — schedule.rs exists but nothing fires |
-| Startup recovery | cancel-deployments.ts | **Missing** | Restart leaves Running deploys locked forever via advisory lock |
-| Remote Docker (SSH tunnel) | servers/remote-docker.ts | **Missing** | Oxploy can only deploy to its own host |
-| Tests | 48 vitest | **Partial** (15 Rust integration files + 8 E2E + ~39 inline unit test modules) | Providers, auth, notifications good; compose/env/docker missing |
-| **Deep Audit** | — | **17 critical issues found** | Fake pagination, zero RBAC, in-memory sessions, encryption unwired, permissive CORS, **~250+ missing endpoints**, 3 unconnected WS, mock AccessLogs, `/etc/dokploy` path split, `unreachable!()` panic, **patches stored but never applied**, **no remote-shell exec (44 dokploy call sites)**, **0 email templates**, **3/14 crates have `deny(unsafe_code)`**, **no body limits on any route**, **5.7% tracing coverage**, **590 unwrap/expect outside tests** |
+Status meanings:
+- **Full:** user-visible workflow works end to end across API, persistence, jobs, infra, and UI where applicable.
+- **Partial:** useful primitives exist, but the workflow is missing wiring, UI, background jobs, security, or remote/multi-server behavior.
+- **Missing:** no usable Oxploy capability yet.
+- **Broken by default:** capability exists but is unsafe or operationally invalid in normal deployment.
+
+| Capability Area | Oxploy Status | Capability Reality |
+|-----------------|---------------|--------------------|
+| App deployment | **Partial** | Application and compose deploy jobs exist for local Docker/Swarm, but 3 build types are stubs, registry auth is not wired, patches are never applied, preview deploy lifecycle is incomplete, and remote execution is missing. |
+| Remote/multi-server operation | **Missing** | No SSH-tunneled Docker and no remote shell executor equivalent to Dokploy's `execAsyncRemote`; multi-server fleets cannot run deploy/backup/setup shell work. |
+| Backup and restore | **Partial** | Backup dump-to-S3 works for several DB engines, but restore is missing for every engine and compose/web-server backups. |
+| Scheduled automation | **Missing** | Schedule records and UI exist, but no cron driver fires jobs. |
+| Startup recovery | **Missing** | Restart leaves in-flight deployments stuck and can keep advisory locks blocking future deploys. |
+| Build types | **Partial** | Dockerfile, Nixpacks, and Static are usable; Railpack, Heroku, and Paketo return unsupported at runtime. |
+| Git/provider integration | **Partial** | GitHub/GitLab/Gitea/Bitbucket clients and webhooks exist, but only GitHub has meaningful API surface; provider picker/branch/repo workflows are not wired in the admin UI. |
+| Docker operations | **Partial** | Local container/image/service operations exist; remote Docker, upload-to-container, some inspect/filter variants, and UI streaming are incomplete. |
+| Proxy/routing | **Partial** | Traefik and Caddy abstractions are a strong Oxploy improvement, but per-app middleware/redirect/security generation and path consistency are incomplete. |
+| Database lifecycle | **Partial** | All six database types can be modeled/provisioned locally; deploy logs, move/search, richer lifecycle actions, external credentials, and restore are missing. |
+| Auth and access control | **Broken by default** | Password/TOTP primitives exist, but sessions are in-memory, RBAC is not enforced on handlers, API keys have no router, email verification is not exposed, and OAuth is types-only. |
+| Secrets/security posture | **Broken by default** | AES-GCM helper exists but is unused; credentials are plaintext, SSH host verification is disabled, CORS is permissive, no rate limits, and body limits are missing. |
+| Notifications | **Partial** | 7 transport channels work, but several channel implementations, event types, webhook receiver/discovery, and all email templates are missing. |
+| Monitoring and alerts | **Partial** | Metrics collection/storage exist; threshold-to-notification alerting, real network chart binding, and several Dokploy monitoring/settings operations are missing. |
+| Templates/marketplace | **Partial** | Template processing engine exists; remote registry sync, browser UI, deploy/import/preview flows are missing. |
+| Audit/compliance | **Missing** | Audit-log entity exists, but no middleware writes audit rows and no UI/API reads them. |
+| Admin UI | **Partial** | Many pages exist and call real APIs, but several core workflows are mock, read-only, not connected to available APIs, or missing pages entirely. |
+| Tests | **Partial** | Provider/auth/notification coverage exists; compose/env/docker/build/traefik/template parity tests and many admin tests are missing. |
+| Oxploy-only advantages | **Preserve** | Multi-proxy abstraction, `oxploy setup`, stronger password hashing, encryption module, split notification entities, and typed ULIDs are real design improvements. |
+| **Deep Audit** | **17 critical issues found** | Fake pagination, zero RBAC, in-memory sessions, encryption unwired, permissive CORS, **~250+ missing product operations**, 3 unconnected WS, mock AccessLogs, path split, panic path, patches dead, no remote-shell exec, 0 email templates, weak convention coverage, no body limits, low tracing coverage, many unwrap/expect call sites. |
 
 > **Architecture note (added):** Dokploy is a **4-app architecture**: `apps/dokploy` (Next.js + tRPC), `apps/api` (Hono + Inngest deployment runner), `apps/schedules` (Hono + BullMQ + 3 cron workers + Redis), `apps/monitoring` (Go + alert thresholds). Oxploy collapses `api` + `schedules` into the single `oxploy-jobs` crate (apalis + Postgres) — but the cron + worker logic is a stub, and there is no equivalent of the dokploy job-runner concurrency-by-server architecture.
 
 ---
 
-## 1. API Routers (48 Dokploy → 42 implemented + 3 extras)
+## 1. Public API Capability Surface
 
-**Status: 42 of 48 dokploy router *files* implemented. But router-file existence is misleading: ~80% of dokploy procedures inside those routers are missing. See Tier 4 in the Plan for real endpoint gap (~250+ procedures, not 78 as previously claimed).**
+**Status: broad route coverage, shallow capability parity.** Oxploy exposes many same-domain HTTP routes, but router presence is not a parity signal. The important question is whether Dokploy workflows are available end to end. By that standard, the audited surface still has a **~250+ product-operation gap** across the core product areas, before optional cloud billing.
 
-| # | Dokploy Router | Oxploy Router | Endpoints | Status |
-|---|---------------|---------------|-----------|--------|
-| 1 | `admin.ts` | `admin.rs` | POST /admin/setup | **Full** |
-| 2 | `ai.ts` | `ai.rs` | 5 CRUD endpoints | **Full** |
-| 3 | `application.ts` | `application.rs` | 11 endpoints (CRUD + deploy/stop/start/redeploy/reload/save-env) | **Full** |
-| 4 | `audit-log.ts` | *(no router)* | — | **Missing** — entity exists, nothing writes to it, no read API |
-| 5 | `backup.ts` | `backup.rs` | 4 CRUD endpoints | **Full** |
-| 6 | `bitbucket.ts` | *(no router; client exists in providers crate)* | — | **Missing** |
-| 7 | `certificate.ts` | `certificate.rs` | 3 endpoints (list/get/delete) | **Full** |
-| 8 | `cluster.ts` | `cluster.rs` | 3 endpoints (status/join/leave) — real Swarm inspect | **Full** |
-| 9 | `compose.ts` | `compose.rs` | 7 endpoints (CRUD + deploy/stop/start) | **Full** |
-| 10 | `custom-role.ts` | *(no router)* | — | **Missing** — beyond built-in Owner/Admin/Member |
-| 11 | `deployment.ts` | `deployment.rs` | 2 endpoints (list/get) | **Full** |
-| 12 | `destination.ts` | `destination.rs` | 5 endpoints (CRUD + test — real S3 list_objects) | **Full** |
-| 13 | `docker.ts` | `docker.rs` | 8+ endpoints — real bollard Docker API calls | **Full** |
-| 14 | `domain.ts` | `domain.rs` | 4 endpoints | **Full** |
-| 15 | `environment.ts` | `environment.rs` | 2 endpoints | **Full** |
-| 16 | `git-provider.ts` | `git_provider.rs` | 4 endpoints | **Full** |
-| 17 | `gitea.ts` | *(no router; client exists in providers crate)* | — | **Missing** |
-| 18 | `github.ts` | `github.rs` | 3 endpoints (installations/webhook/refresh) | **Full** |
-| 19 | `gitlab.ts` | *(no router; client exists in providers crate)* | — | **Missing** |
-| 20 | `libsql.ts` | `libsql.rs` | 10 endpoints (CRUD + deploy/stop/start/save-env/save-conn/stats) | **Full** |
-| 21 | `license-key.ts` | *(no router)* | — | **Missing** (cloud/enterprise) |
-| 22 | `mariadb.ts` | `mariadb.rs` | 10 endpoints | **Full** |
-| 23 | `mongo.ts` | `mongo.rs` | 10 endpoints | **Full** |
-| 24 | `mount.ts` | `mount.rs` | 4 endpoints | **Full** |
-| 25 | `mysql.ts` | `mysql.rs` | 10 endpoints | **Full** |
-| 26 | `notification.ts` | `notification.rs` | 6 endpoints (CRUD + test — real message dispatch) | **Full** |
-| 27 | `organization.ts` | `organization.rs` | 4 endpoints | **Full** |
-| 28 | `patch.ts` | `patch.rs` | 5 endpoints | **Full** |
-| 29 | `port.ts` | `port.rs` | 4 endpoints | **Full** |
-| 30 | `postgres.ts` | `postgres.rs` | 10 endpoints | **Full** |
-| 31 | `preview-deployment.ts` | `preview_deployment.rs` | 4 endpoints | **Full** |
-| 32 | `project.ts` | `project.rs` | 5 endpoints — auto-creates default org | **Full** |
-| 33 | `redirects.ts` | `redirects.rs` | 4 endpoints | **Full** |
-| 34 | `redis.ts` | `redis.rs` | 10 endpoints | **Full** |
-| 35 | `registry.ts` | `registry.rs` | 4 endpoints | **Full** |
-| 36 | `rollbacks.ts` | `rollbacks.rs` | 5 endpoints (CRUD + restore) | **Full** |
-| 37 | `schedule.ts` | `schedule.rs` | 5 endpoints | **Full** (but cron driver missing — see §13) |
-| 38 | `security.ts` | `security.rs` | 4 endpoints | **Full** |
-| 39 | `server.ts` | `server.rs` | 6 endpoints (CRUD + test — real TCP/SSH test) | **Full** |
-| 40 | `settings.ts` | `settings.rs` | 2 endpoints (get/patch — admin-only) | **Full** |
-| 41 | `ssh-key.ts` | `ssh_key.rs` | 4 endpoints | **Full** |
-| 42 | `sso.ts` | *(no router; entity exists)* | — | **Missing** (cloud/enterprise) |
-| 43 | `stripe.ts` | *(cloud-only)* | — | **Intentionally skipped** |
-| 44 | `swarm.ts` | `swarm.rs` | 3 endpoints | **Full** |
-| 45 | `tag.ts` | `tag.rs` | 5 endpoints (CRUD + assign/unassign) | **Full** |
-| 46 | `user.ts` | `user.rs` | 8 endpoints (me/profile/change-pw/CRUD) | **Full** |
-| 47 | `volume-backups.ts` | `volume_backups.rs` | 4 endpoints | **Full** |
-| 48 | `whitelabeling.ts` | *(no router)* | — | **Missing** (cloud/enterprise) |
-
-**Oxploy extras** (not in Dokploy routers list):
-- `auth.rs` — explicit login/logout/register/2FA/password-reset (Dokploy uses `better-auth` embedded routes)
-- `health.rs` — health check endpoint
-- `monitoring.rs` — monitoring API
-
-**Missing Oxploy routers for Dokploy equivalents:**
-
-| Router | Cloud-gated? | Notes |
-|--------|--------------|-------|
-| `bitbucket` | no | provider client exists in `oxploy-providers`, just no router layer |
-| `gitea` | no | same |
-| `gitlab` | no | same |
-| `audit_log` | no | entity exists; needs middleware that writes audit rows + read endpoints |
-| `custom_role` | no | beyond built-in Owner/Admin/Member |
-| `sso` | yes (enterprise) | OIDC/SAML provider config |
-| `license_key` | yes (enterprise) | license validation |
-| `whitelabeling` | yes (enterprise) | brand/theme overrides |
-| `stripe` | yes (cloud-only) | billing |
+| Capability Area | API Capability Status | Notes |
+|-----------------|-----------------------|-------|
+| Admin bootstrap | **Full** | Initial admin setup exists. |
+| Projects/environments | **Partial** | CRUD exists, but environment/project duplication and several UI/API workflows are missing. |
+| Applications | **Partial** | CRUD and basic deploy controls exist; missing provider-save workflows, build-type changes, deploy cancellation/queue cleanup, Traefik config read/update, logs/search/move, token refresh, monitoring read, patch application, preview lifecycle, registry auth. |
+| Compose apps | **Partial** | CRUD and deploy/start/stop exist; missing template deploy/import/preview flow, provider-source flows, converted-compose helpers, source refresh, randomization/isolated deploy controls, load services/mounts, logs/search/move. |
+| Databases | **Partial** | Local provisioning/start/stop/stats exist for six engines; missing restore, richer lifecycle actions, logs, move/search, version/password rebuild paths, and external credential workflows. |
+| Backups | **Partial** | Backup records and dump-to-S3 jobs exist; manual backup operations, backup file listing, and all restore-with-logs workflows are missing. |
+| Deployments | **Partial** | Basic list/get exists; missing queue list, centralized views, kill/remove deployment, read logs, and cancellation semantics. |
+| Servers | **Partial** | CRUD/test exist; missing remote setup/provisioning, monitoring setup, server metrics/time/public IP, security validation, default commands, and SSH-key enriched reads. |
+| Docker | **Partial** | Local Docker operations exist; missing several container lookup variants, upload-to-container, config retrieval, and remote Docker transport. |
+| Proxy/web-server settings | **Partial** | Core proxy generation exists; settings mutation surface, Traefik request/log/browser/stats operations, and editable web-server UI are largely missing. |
+| Git providers | **Partial** | GitHub route exists; GitLab/Gitea/Bitbucket clients exist without equivalent product API/UI flows. |
+| Notifications | **Partial** | Some transport CRUD/test works; most per-channel CRUD/test surfaces, webhook receiver, provider discovery, missing channels, missing events, and templates are absent. |
+| Auth/account | **Partial / broken by default** | Login/register/TOTP work; session persistence, RBAC enforcement, API-key router, email verification route, OAuth token exchange, rate limiting, and secure reset delivery are incomplete. |
+| Audit logs | **Missing** | Entity exists, but no write middleware, read API, or UI. |
+| Custom roles | **Missing** | Permission model exists, but no custom-role product workflow or resolver service. |
+| SSO/license/whitelabeling/billing | **Missing / enterprise-cloud** | Entities or placeholders exist in places, but no usable enterprise/cloud workflow. |
+| WebSocket streaming | **Partial** | Backend streaming endpoints exist; admin consumes only terminal/deployment/container terminal, leaving logs/stats/drawer streams unused. |
+| Health/monitoring API | **Partial** | Health and metrics endpoints exist; alert-threshold dispatch and several Dokploy monitoring/settings operations are missing. |
 
 ---
 
-## 2. Database Schema / Entities
+## 2. Data Model / Persistence
 
-### Dokploy DB Schema (41 files → 62 Oxploy entity modules)
+### Dokploy Data Shapes → Oxploy Entities
 
-**Status: COMPLETE — Oxploy has MORE entities than Dokploy (split notification types, org members, API keys, 2FA, invitations, etc.) — 62 entity modules total**
+**Status: strong persistence coverage, not feature completion.** Oxploy models nearly all Dokploy resource types and adds useful entities for organizations, API keys, 2FA, invitations, and split notification channels. This means data can be stored; it does **not** mean the related workflows are exposed, enforced, or wired into jobs/UI.
 
-| # | Dokploy Schema | Oxploy Entity | Status |
-|---|---------------|---------------|--------|
-| 1 | `account.ts` | `account.rs` | Done |
-| 2 | `ai.ts` | `ai.rs` | Done |
-| 3 | `application.ts` | `application.rs` | Done |
-| 4 | `audit-log.ts` | `audit_log.rs` | Done |
-| 5 | `backups.ts` | `backup.rs` | Done |
-| 6 | `bitbucket.ts` | `bitbucket.rs` | Done |
-| 7 | `certificate.ts` | `certificate.rs` | Done |
-| 8 | `compose.ts` | `compose.rs` | Done |
-| 9 | `deployment.ts` | `deployment.rs` | Done |
-| 10 | `destination.ts` | `destination.rs` | Done |
-| 11 | `domain.ts` | `domain.rs` | Done |
-| 12 | `environment.ts` | `environment.rs` | Done |
-| 13 | `git-provider.ts` | `git_provider.rs` | Done |
-| 14 | `gitea.ts` | `gitea.rs` | Done |
-| 15 | `github.ts` | `github.rs` | Done |
-| 16 | `gitlab.ts` | `gitlab.rs` | Done |
-| 17 | `libsql.ts` | `libsql.rs` | Done |
-| 18 | `mariadb.ts` | `mariadb.rs` | Done |
-| 19 | `mongo.ts` | `mongo.rs` | Done |
-| 20 | `mount.ts` | `mount.rs` | Done |
-| 21 | `mysql.ts` | `mysql.rs` | Done |
-| 22 | `notification.ts` | `notification.rs` + split channel entities | Done (enhanced) |
-| 23 | `patch.ts` | `patch.rs` | Done |
-| 24 | `port.ts` | `port.rs` | Done |
-| 25 | `postgres.ts` | `postgres.rs` | Done |
-| 26 | `preview-deployments.ts` | `preview_deployment.rs` | Done |
-| 27 | `project.ts` | `project.rs` | Done |
-| 28 | `redirects.ts` | `redirect.rs` | Done |
-| 29 | `redis.ts` | `redis.rs` | Done |
-| 30 | `registry.ts` | `registry.rs` | Done |
-| 31 | `rollbacks.ts` | `rollback.rs` | Done |
-| 32 | `schedule.ts` | `schedule.rs` | Done |
-| 33 | `security.ts` | `security.rs` | Done |
-| 34 | `server.ts` | `server.rs` | Done |
-| 35 | `session.ts` | `session.rs` | Done |
-| 36 | `ssh-key.ts` | `ssh_key.rs` | Done |
-| 37 | `sso.ts` | `sso_provider.rs` | Done |
-| 38 | `tag.ts` | `tag.rs` + `project_tag.rs` | Done (enhanced) |
-| 39 | `user.ts` | `user.rs` | Done |
-| 40 | `volume-backups.ts` | `volume_backup.rs` | Done |
-| 41 | `web-server-settings.ts` | `web_server_settings.rs` | Done |
-
-**Oxploy entities with no Dokploy equivalent (ADDED):**
-- `api_key.rs` — API key management with rate limiting
-- `custom_notification.rs` — Custom webhook notifications
-- `discord.rs` — Discord channel config (split from notification)
-- `email_notification.rs` — Email channel config
-- `enums.rs` — Shared enum types
-- `gotify.rs` — Gotify channel config
-- `invitation.rs` — Organization invitations
-- `lark.rs` — Lark/Feishu channel
-- `mattermost.rs` — Mattermost channel
-- `member.rs` — Organization members
-- `ntfy.rs` — ntfy channel config
-- `organization.rs` — Organizations
-- `organization_role.rs` — Org role definitions
-- `pushover.rs` — Pushover channel
-- `resend.rs` — Resend email channel
-- `slack.rs` — Slack channel config
-- `teams.rs` — Microsoft Teams channel
-- `telegram.rs` — Telegram channel config
-- `two_factor.rs` — 2FA secrets
-- `verification.rs` — Email verification tokens
+| Data Capability | Oxploy Coverage | Capability Caveat |
+|-----------------|-----------------|-------------------|
+| Users, accounts, sessions | Modeled, including richer auth-adjacent records such as API keys, 2FA, verification, invitations, members, organizations, and roles | Session validation is still in-memory; API keys and verification are not fully exposed as product workflows. |
+| Projects, environments, apps, compose, deployments | Modeled | Some key workflows are missing or broken: duplication, provider-source wiring, logs/search/move, preview lifecycle, and deployment recovery. |
+| Servers, SSH keys, registries, destinations, certificates | Modeled | Server provisioning, remote Docker/shell execution, registry auth in builds, and certificate automation are incomplete. |
+| Database engines | Postgres, MySQL, MariaDB, Mongo, Redis, and LibSQL are modeled | Local provisioning exists, but restore, richer lifecycle actions, external credentials, logs, and move/search operations are missing. |
+| Domains, ports, mounts, redirects, security, proxy settings | Modeled | Per-app Traefik middleware/redirect/security generation and editable web-server settings are incomplete. |
+| Notifications | Modeled more granularly than Dokploy with separate channel records | Several channel implementations, events, webhook receiver/discovery, and templates are missing. |
+| Backups, volume backups, rollbacks, schedules, patches, preview deployments | Modeled | Backup upload works, but restore, cron execution, patch application, and preview lifecycle are missing or partial. |
+| Audit logs, SSO, whitelabeling, license/cloud data | Modeled or partially modeled | Audit logging has no writer/reader workflow; SSO/license/whitelabeling/billing are not usable product capabilities. |
+| Oxploy-only data improvements | Split notification entities, org/RBAC tables, typed ULID IDs, API key/2FA/invitation entities | Preserve these as implementation advantages, but do not count them as Dokploy parity until exposed and enforced. |
 
 ---
 
 ## 3. Services / Business Logic
 
-### Dokploy Services (42 files) → Oxploy DB Services + Routers
+### Dokploy Services → Oxploy DB Services + Workflow Code
 
-**Status: DONE — 205 CRUD service functions across 3 service files. Every entity has create/find/list/update/delete.**
+**Status: CRUD primitives are broad; workflow parity is partial.** The service layer can create/find/list/update/delete most records, but CRUD is not the product capability. A deploy, backup, restore, permission check, notification, or server setup is only complete when the route, service, job, infra command, security checks, and UI path are all wired.
 
-| Service File | Lines | Functions | Coverage |
-|-------------|-------|-----------|----------|
-| `services/auth.rs` | 977 | 21 | user, account, session, api_key, two_factor CRUD |
-| `services/core.rs` | 1,393 | 42 | organization, project, environment, application, compose, deployment, server, schedule CRUD |
-| `services/infra.rs` | 2,098 | 142 pub (144 total) | registry, ssh_key, destination, backup, certificate, domain, git_provider, notification, tag, ai, postgres, mysql, mariadb, mongo, redis, libsql, mount, port, security, redirect, patch, rollback, preview_deployment, volume_backup, web_server_settings |
+| Primitive Area | Coverage | Capability Caveat |
+|---------------|----------|-------------------|
+| Auth records | User/account/session/API key/2FA records have CRUD helpers | Session validation still uses memory; API keys have no router; RBAC is not enforced. |
+| Core records | Organization/project/environment/application/compose/deployment/server/schedule records have CRUD helpers | Schedules do not fire, deployment recovery is missing, and org/permission context is underused. |
+| Infra records | Registry, SSH key, destination, backup, certificate, domain, provider, notification, database, patch, rollback, preview, and web-server records have CRUD helpers | Many records are dead or partial data until the corresponding deploy/restore/patch/notification/proxy workflows call them. |
 
-Business logic that Dokploy puts in service files lives in Oxploy's routers + job crates.
+Business logic that Dokploy puts in service files is split across Oxploy routers, crates, and jobs. The audit therefore scores capabilities by workflow, not by service-file count.
 
 ---
 
 ## 4. Builders / Build Types
 
-### Dokploy (10 files) → Oxploy
+### Dokploy Build Capabilities → Oxploy
 
 **Status: PARTIAL — Build dispatch exists in jobs crate, individual builders not fully implemented.**
 
@@ -232,56 +129,46 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ## 5. Git Providers
 
-### Dokploy (7 files) → Oxploy Providers Crate
+### Dokploy Provider Capabilities → Oxploy Providers + API/UI
 
-**Status: DONE — All providers and webhooks implemented with tests.**
+**Status: provider clients/webhooks are strong; product integration is partial.** GitHub/GitLab/Gitea/Bitbucket clients exist and have tests, but only GitHub has meaningful API surface today, and the admin source-picker workflows still use text inputs instead of provider-backed repository/branch selection.
 
-| # | Dokploy Provider | Oxploy Module | Lines | Tests | Status |
-|---|-----------------|---------------|-------|-------|--------|
-| 1 | `github.ts` | `providers::github` | 367 | `client_github.rs`, `webhook_github.rs` | Done |
-| 2 | `gitlab.ts` | `providers::gitlab` | 459 | `client_gitlab.rs`, `webhook_gitlab.rs` | Done |
-| 3 | `gitea.ts` | `providers::gitea` | 372 | `client_gitea.rs`, `webhook_gitea.rs` | Done |
-| 4 | `bitbucket.ts` | `providers::bitbucket` | 416 | `client_bitbucket.rs`, `webhook_bitbucket.rs` | Done |
-| 5 | `git.ts` | `oxploy-infra::git` | 395 | — | Done |
-| 6 | `raw.ts` | Raw compose provider | — | — | Partial |
-| 7 | `docker.ts` | `providers::registry` | — | `webhook_registry.rs` | Done |
+| Provider Capability | Low-Level Client/Webhook | Product API/UI Workflow |
+|--------------------|--------------------------|-------------------------|
+| GitHub | Done | Partial: route exists, but source form is under-wired. |
+| GitLab | Done | Missing: client exists, no equivalent router/workflow. |
+| Gitea | Done | Missing: client exists, no equivalent router/workflow; deploy path also has a hardcoded URL bug. |
+| Bitbucket | Done | Missing: client exists, no equivalent router/workflow. |
+| Raw Git/HTTPS/SSH | Partial | Partial: clone exists, but source selection and credential flows are incomplete. |
+| Registry/Docker source | Partial | Partial: registry auth is not connected to build pull/push behavior. |
 
 **Shared modules:**
-- `providers::webhook` (~200 lines) — `GitProvider` detection, `WebhookEvent` parsing (Push, PullRequest, Tag, Deployment)
+- `providers::webhook` — `GitProvider` detection, `WebhookEvent` parsing (Push, PullRequest, Tag, Deployment)
 - `providers::error` — Provider error types
 
 ---
 
 ## 6. Traefik Integration
 
-### Dokploy (8 files) → Oxploy Traefik Crate + Domain Traefik Types
+### Dokploy Proxy/Routing Capabilities → Oxploy Proxy Crates
 
-**Status: DONE — Config writer, reader, labels, setup all implemented. Domain types for dynamic config exist.**
+**Status: core proxy generation is strong; full routing capability is partial.** Oxploy is ahead of Dokploy by abstracting Traefik and Caddy behind `ReverseProxy`, but per-app middleware/redirect/security generation, editable web-server settings, and path consistency still need work.
 
-| # | Dokploy Module | Oxploy Module | Lines | Status |
-|---|---------------|---------------|-------|--------|
-| 1 | `application.ts` | `oxploy-domain::traefik` | 529 | Done (TraefikDynamicConfig, Router, Service, Middleware, TLS) |
-| 2 | `domain.ts` | Domain routing rules in domain types | — | Done |
-| 3 | `file-types.ts` | `oxploy-traefik::labels` | 267 | Done (Docker label generation) |
-| 4 | `middleware.ts` | Middleware types in `oxploy-domain::traefik` | — | Done (TraefikMiddleware) |
-| 5 | `redirect.ts` | Redirect middleware types | — | Partial |
-| 6 | `security.ts` | Security middleware types | — | Partial |
-| 7 | `types.ts` | `oxploy-domain::traefik` | — | Done |
-| 8 | `web-server.ts` | `oxploy-traefik::setup` | 475 | Done |
-
-**Oxploy traefik crate (1,590 lines):**
-- `writer.rs` (623 lines) — Atomic YAML config writer with tempfile::NamedTempFile::persist
-- `setup.rs` (475 lines) — Traefik directory init, default configs (acme.json, traefik.yml)
-- `labels.rs` (267 lines) — Docker/Compose label generation from domain types
-- `reader.rs` (135 lines) — Config file reader and directory listing
+| Proxy Capability | Oxploy Coverage | Capability Caveat |
+|------------------|-----------------|-------------------|
+| Dynamic config model | Traefik routers/services/middleware/TLS domain types exist | Needs end-to-end coverage for every Dokploy app/domain/security case. |
+| Docker/Compose labels | Label generation exists | Must be verified against app, compose, redirects, security, and custom middleware workflows. |
+| Config writer/reader | Atomic write/read primitives exist | Path split between `/etc/dokploy` and `/etc/oxploy` can make generated configs unreadable by other components. |
+| Proxy setup | Traefik setup primitives exist; Caddy support is an Oxploy-specific improvement | Editable web-server settings and several settings/system operations are missing. |
+| Redirect/security middleware | Domain types exist | Per-app generation is incomplete. |
 
 ---
 
 ## 7. WebSocket Endpoints
 
-### Dokploy (6 endpoints) → Oxploy
+### Dokploy Realtime Capabilities → Oxploy WebSockets
 
-**Status: DONE — All 6 WebSocket endpoints implemented in `ws.rs` (773 lines).**
+**Status: backend streams exist; admin consumption is partial.** All six backend WebSocket endpoints exist, but only three are connected from the admin UI. The capability is therefore not complete from a user workflow perspective.
 
 | # | Dokploy WS | Endpoint | Oxploy | Status |
 |---|-----------|----------|--------|--------|
@@ -296,9 +183,9 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ## 8. Compose Subsystem
 
-### Dokploy (9 modules) → Oxploy Domain
+### Dokploy Compose Capabilities → Oxploy Domain + Jobs + UI
 
-**Status: COMPLETE — All compose modules implemented.**
+**Status: compose parsing/modeling is complete; compose product flow is partial.** The domain model can parse, validate, randomize, and serialize compose files. Missing capability sits higher up: template deploy/import, service/mount discovery, converted-compose helpers, isolated deployment, logs/search/move, and richer UI controls.
 
 | # | Dokploy Module | Oxploy Module | Status |
 |---|---------------|---------------|--------|
@@ -355,19 +242,19 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ## 10. Database Adapters
 
-### Dokploy (7 files) → Oxploy
+### Dokploy Database Capabilities → Oxploy
 
-**Status: FULL — All 6 database types have complete Docker-based provisioning with deploy/stop/start/stats.**
+**Status: local provisioning is strong; database lifecycle parity is partial.** Oxploy can model and locally provision the six database engines. Dokploy-level capability still needs restore, deploy logs, move/search, version/password/rebuild flows, external credentials, and remote execution support.
 
 | # | Database | Oxploy Router | Endpoints | Status |
 |---|----------|---------------|-----------|--------|
-| 1 | PostgreSQL | `postgres.rs` | 10 (CRUD + deploy/stop/start/save-env/save-conn/change-status/stats) | **Full** — Docker image pull, container create+start, env var injection |
-| 2 | MySQL | `mysql.rs` | 10 | **Full** — Same Docker-backed pattern |
-| 3 | MariaDB | `mariadb.rs` | 10 | **Full** — Same Docker-backed pattern |
-| 4 | MongoDB | `mongo.rs` | 10 | **Full** — Same Docker-backed pattern |
-| 5 | Redis | `redis.rs` | 10 | **Full** — Same Docker-backed pattern |
-| 6 | libsql | `libsql.rs` | 10 | **Full** — Same Docker-backed pattern |
-| 7 | Deploy logic | `databases::deploy.rs` | — | **Full** — Database-specific env vars, container lifecycle |
+| 1 | PostgreSQL | `postgres.rs` | 10 (CRUD + deploy/stop/start/save-env/save-conn/change-status/stats) | **Partial** — local container lifecycle works; restore/logs/move/search/rebuild gaps remain. |
+| 2 | MySQL | `mysql.rs` | 10 | **Partial** — Same shape. |
+| 3 | MariaDB | `mariadb.rs` | 10 | **Partial** — Same shape. |
+| 4 | MongoDB | `mongo.rs` | 10 | **Partial** — Same shape. |
+| 5 | Redis | `redis.rs` | 10 | **Partial** — Same shape. |
+| 6 | libsql | `libsql.rs` | 10 | **Partial** — Same shape. |
+| 7 | Deploy logic | `databases::deploy.rs` | — | **Partial** — Database-specific env/container lifecycle exists, but remote execution and restore are missing. |
 
 **Infra databases directory:**
 - `mod.rs`
@@ -378,7 +265,7 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ## 11. Auth System
 
-### Dokploy (better-auth) → Oxploy Auth Crate (18 modules, ~3,573 lines)
+### Dokploy Auth Capabilities → Oxploy Auth Crate
 
 **Status: well-implemented as a *library*; under-wired into routers, and no permission resolver.**
 
@@ -388,25 +275,25 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 | Session storage | `session::InMemorySessionStore` | **No — in-memory only**; SeaORM-backed store missing | Yes (broken) |
 | Cookie auth (`__Host-oxploy_session`) | `cookie` | Yes | Yes |
 | Password hashing (argon2id) | `password` | Yes | Yes |
-| RBAC types (Action × ResourceType × Permission) | `rbac` (546 lines) | Yes | **No — 204/213 handlers discard `_auth`** |
+| RBAC types (Action × ResourceType × Permission) | `rbac` | Yes | **No — 204/213 handlers discard `_auth`** |
 | RBAC permission resolver service | — | **No — equivalent of dokploy `services/permission.ts` missing** | n/a |
 | Impersonation | `impersonation` | Yes | Yes |
 | Account lockout | `lockout` | Yes | Yes |
 | Password reset | `reset` | Yes (but returns URL in body — see Tier 2 #11) | Yes (broken) |
 | 2FA TOTP | `totp` | Yes (secret/QR/verify) | **Yes** (enroll/verify/challenge/disable/backup-codes — 5 endpoints) |
 | 2FA recovery codes | `recovery` | Yes | Yes |
-| 2FA challenge flow | `challenge` (140 lines) | Yes | Yes |
+| 2FA challenge flow | `challenge` | Yes | Yes |
 | User banning | `banning` | Yes | Yes |
-| API Keys | `api_key` (386 lines, generate/hash/verify/CRUD/rate-limiter) | Yes | **No router** |
-| Email verification | `verification` (272 lines, tokens for email/reset/invitation) | Yes | **No `/auth/verify-email` endpoint** |
-| OAuth/SSO | `oauth` (125 lines) | **Types only — no token exchange impl** | No |
+| API Keys | `api_key` | Yes: generate/hash/verify/CRUD/rate-limiter | **No router** |
+| Email verification | `verification` | Yes: tokens for email/reset/invitation | **No `/auth/verify-email` endpoint** |
+| OAuth/SSO | `oauth` | **Types only — no token exchange impl** | No |
 | Encryption (AES-256-GCM) | `encryption` | Yes | **No production caller** (Tier 2 #8) |
 | WS auth | `ws_auth` | Yes | Yes |
 | Rate limiting | `tower_governor` | **Dependency listed, never imported** | No |
 
 **Test coverage:** `tests/rbac_matrix.rs` exists.
 
-> **Correction:** prior audit revisions marked TOTP/Verification as "Partial — entity exists." The library is fully implemented (TOTP 230 lines, Verification 272 lines) and TOTP is wired into 5 endpoints. Verification is not wired into a router endpoint. API Keys are fully built but not exposed. `cookie.rs` and `challenge.rs` were missed from the prior 16-module count (real total: 18).
+> **Correction:** prior audit revisions marked TOTP/Verification as "Partial — entity exists." The library implementation is much more complete than that: TOTP is wired into 5 endpoints, verification token logic exists but lacks a router endpoint, and API keys are built but not exposed. `cookie.rs` and `challenge.rs` were also missed from the prior module inventory.
 
 ---
 
@@ -414,15 +301,15 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ### Dokploy (Go service) → Oxploy Monitoring Crate
 
-**Status: DONE — 4 modules fully implemented.**
+**Status: metrics primitives exist; monitoring parity is partial.** Oxploy can collect/store host and container metrics, but alert thresholds do not dispatch notifications and the admin chart wiring is partly wrong.
 
-| Module | Oxploy | Lines | Status |
-|--------|--------|-------|--------|
-| Container stats watcher | `container_watcher.rs` | ~150 | Done — Docker event subscription, live state map |
-| Health checks | `health.rs` | 159 | Done — Container + host health (memory <10%, disk <5%) |
-| Metrics collection | `metrics.rs` | 367 | Done — Container CPU%, memory, network I/O; host stats |
-| Storage (JSONL rolling) | `storage.rs` | ~200 | Done — 288 points (24h @ 5min), rolling retention |
-| Alert thresholds | — | — | **Missing** — No threshold → notification dispatch |
+| Capability | Oxploy | Status |
+|------------|--------|--------|
+| Container stats watcher | `container_watcher.rs` | Primitive exists: Docker event subscription, live state map |
+| Health checks | `health.rs` | Primitive exists: container + host health |
+| Metrics collection | `metrics.rs` | Primitive exists: container CPU%, memory, network I/O; host stats |
+| Storage/retention | `storage.rs` | Primitive exists: rolling JSONL retention |
+| Alert thresholds | — | **Missing**: no threshold-to-notification dispatch |
 
 ---
 
@@ -434,16 +321,16 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 | Job Type | Oxploy | Status |
 |----------|--------|--------|
-| Deploy (Application) | `deploy.rs` | **Done** — advisory lock → env resolve → git clone → build → Swarm create/update → Traefik config → status update |
-| Deploy (Compose) | `deploy.rs` | **Done** — Parse YAML → randomize → deploy via docker stack/compose |
+| Deploy (Application) | `deploy.rs` | **Partial** — local advisory lock → env resolve → git clone → build → Swarm create/update → Traefik config → status update; missing remote exec, registry auth, patch application, cancellation/cleanup parity |
+| Deploy (Compose) | `deploy.rs` | **Partial** — parse YAML → randomize → deploy via docker stack/compose; missing remote exec, template/import flow, richer service/mount helpers |
 | Deploy (Preview) | `deploy.rs` | Partial — Structure exists, PR webhook → ephemeral env not wired |
-| Build | `build.rs` | **Done** — 3/6 builders work (Dockerfile, Nixpacks, Static); Railpack/Heroku/Paketo return `UnsupportedBuildType` |
-| Backup | `backup.rs` | **Done** — DB dump → S3 upload → rotate old backups |
+| Build | `build.rs` | **Partial** — 3/6 builders work (Dockerfile, Nixpacks, Static); Railpack/Heroku/Paketo return `UnsupportedBuildType` |
+| Backup | `backup.rs` | **Partial** — DB dump → S3 upload → rotate old backups; restore and remote shell execution are missing |
 | **Restore** | — | **Missing — parity blocker** — no S3-backup → restore for any of 6 DBs or compose volumes |
-| Cleanup | `cleanup.rs` | **Done** — Remove stopped containers, prune images |
+| Cleanup | `cleanup.rs` | **Partial** — local stopped-container/image cleanup exists; Dokploy cleanup/settings operation parity is incomplete |
 | **Scheduler** | `scheduler.rs` | **Stub — parity blocker** — `tokio-cron-scheduler` (in stack table) never instantiated; Schedules page exists but nothing fires |
 | **Startup recovery** | — | **Missing — parity blocker** — dokploy `utils/startup/cancel-deployments.ts` resets in-flight deploys on boot. Without it, a single failed deploy + restart leaves the advisory lock held → server permanently locked |
-| Advisory lock | `layer.rs` | **Done** — `pg_try_advisory_xact_lock` per server |
+| Advisory lock | `layer.rs` | Primitive exists — `pg_try_advisory_xact_lock` per server |
 
 ---
 
@@ -451,7 +338,7 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ### Dokploy (dockerode) → Oxploy (bollard)
 
-**Status: local Docker complete; remote Docker (SSH-tunnel) missing — parity blocker for multi-server fleets.**
+**Status: local Docker capability is broad; multi-server Docker capability is missing.**
 
 | Feature | Oxploy | Status |
 |---------|--------|--------|
@@ -493,7 +380,7 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ### Dokploy (TOML templates) → Oxploy Templates Crate
 
-**Status: DONE — All template modules implemented.**
+**Status: template engine exists; marketplace/deploy capability is partial.** Parsing and generation helpers are implemented, but Dokploy's user-facing template browser, remote registry sync, import/preview/deploy operations, and compose integration are missing.
 
 | Module | Oxploy | Status |
 |--------|--------|--------|
@@ -511,7 +398,7 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ### Dokploy Pages → Oxploy Admin (30 pages, 37 routes)
 
-**Status: WELL-IMPLEMENTED — Most pages have real functionality, forms, CRUD, and data binding. ~190 API methods defined in admin client.**
+**Status: useful admin shell, but workflow parity is partial.** Many pages are real and several API bindings exist, but a page with CRUD controls is not the same as a complete Dokploy workflow. Critical gaps include mock access logs, read-only web-server settings, missing provider-backed repo/branch selection, unconnected WebSockets, missing invitation/requests/Traefik/audit pages, and several property-name/data-loading bugs.
 
 | # | Dokploy Page Area | Oxploy Page | Key Features | Real API | CRUD | Real-time |
 |---|-------------------|-------------|-------------|----------|------|-----------|
@@ -583,11 +470,11 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 | Feature | Oxploy | Status |
 |---------|--------|--------|
-| S3 client wrapper | `oxploy-infra::s3` (~296 lines) | **Done** |
-| Multi-provider support (S3, R2, MinIO) | `s3.rs` | **Done** |
-| CRUD operations | put/get/delete/head/list/copy | **Done** |
-| File upload/download | `upload_file`/`download_file` | **Done** |
-| Backup storage integration | `oxploy-jobs::backup` | **Done** |
+| S3 client wrapper | `oxploy-infra::s3` | Primitive exists |
+| Multi-provider support (S3, R2, MinIO) | `s3.rs` | Primitive exists |
+| CRUD operations | put/get/delete/head/list/copy | Primitive exists |
+| File upload/download | `upload_file`/`download_file` | Primitive exists |
+| Backup storage integration | `oxploy-jobs::backup` | Partial capability: upload/rotation works; restore is missing |
 
 ---
 
@@ -595,32 +482,32 @@ Business logic that Dokploy puts in service files lives in Oxploy's routers + jo
 
 ### Dokploy Utils → Oxploy
 
-| Feature | Oxploy | Lines | Status |
-|---------|--------|-------|--------|
-| Git clone (git2) | `oxploy-infra::git::operations` | 395 (21 fn) | **Done** — clone, branch, push, pull, SSH/HTTPS |
-| SSH client (russh) | `oxploy-infra::ssh::client` | 341 (14 fn) | **Done** — exec, PTY, SFTP |
-| Environment resolver | `oxploy-domain::env` | 660 | **Done** |
-| Path validation | `oxploy-domain::path` | — | **Done** |
-| Build type dispatch | `oxploy-domain::build_type` | 378 | **Done** |
-| Swarm spec types | `oxploy-domain::swarm` | 343 | **Done** |
-| Permissions model | `oxploy-domain::permissions` | 660 | **Done** |
-| ULID types | `oxploy-domain::id` | — | **Done** (35+ newtypes) |
-| Validation (garde) | `oxploy-domain::validate` | — | **Done** |
-| Traefik types | `oxploy-domain::traefik` | 529 | **Done** |
-| Access logging | — | — | **Missing** — dokploy `utils/access-log/{handler,types,utils}.ts`; Oxploy admin page is mock |
-| Watch paths | — | — | **Missing** — dokploy `utils/watch-paths/should-deploy.ts` triggers redeploy on path patterns |
-| GPU setup | — | — | **Missing** — dokploy `utils/gpu-setup.ts`; no NVIDIA passthrough |
-| Server provisioning | — | — | **Missing** — no SSH-driven Docker/Traefik install |
-| Cluster file upload | — | — | **Missing** — dokploy `utils/cluster/upload.ts` distributes files cluster-wide |
-| AI provider selector | — | — | **Missing** — dokploy `utils/ai/select-ai-provider.ts`; oxploy router exists but has no selector logic |
-| Process abstraction | — | — | **Missing** — dokploy `utils/process/{execAsync,spawnAsync,ExecError}.ts` is the unified shell layer used by 30+ call sites; oxploy uses `tokio::process::Command` ad-hoc, blocking the path to `execAsyncRemote` for SSH-tunneled commands |
-| HubSpot tracking | — | — | **Missing (cloud-only)** — dokploy `utils/tracking/hubspot.ts` |
+| Capability | Oxploy | Status |
+|------------|--------|--------|
+| Git clone/pull/push | `oxploy-infra::git::operations` | Primitive exists: clone, branch, push, pull, SSH/HTTPS |
+| SSH client | `oxploy-infra::ssh::client` | Primitive exists: exec, PTY, SFTP; host-key verification is unsafe |
+| Environment resolver | `oxploy-domain::env` | Primitive exists |
+| Path validation | `oxploy-domain::path` | Primitive exists, but product paths are split between `/etc/dokploy` and `/etc/oxploy` |
+| Build type dispatch | `oxploy-domain::build_type` | Primitive exists; several builders are runtime stubs |
+| Swarm spec types | `oxploy-domain::swarm` | Primitive exists |
+| Permissions model | `oxploy-domain::permissions` | Primitive exists; resolver/enforcement is missing |
+| ULID types | `oxploy-domain::id` | Oxploy improvement |
+| Validation (garde) | `oxploy-domain::validate` | Primitive exists |
+| Traefik types | `oxploy-domain::traefik` | Primitive exists |
+| Access logging | — | **Missing** — dokploy `utils/access-log/{handler,types,utils}.ts`; Oxploy admin page is mock |
+| Watch paths | — | **Missing** — dokploy `utils/watch-paths/should-deploy.ts` triggers redeploy on path patterns |
+| GPU setup | — | **Missing** — dokploy `utils/gpu-setup.ts`; no NVIDIA passthrough |
+| Server provisioning | — | **Missing** — no SSH-driven Docker/Traefik install |
+| Cluster file upload | — | **Missing** — dokploy `utils/cluster/upload.ts` distributes files cluster-wide |
+| AI provider selector | — | **Missing** — dokploy `utils/ai/select-ai-provider.ts`; oxploy router exists but has no selector logic |
+| Process abstraction | — | **Missing** — dokploy `utils/process/{execAsync,spawnAsync,ExecError}.ts` is the unified shell layer used by 30+ call sites; oxploy uses `tokio::process::Command` ad-hoc, blocking the path to `execAsyncRemote` for SSH-tunneled commands |
+| HubSpot tracking | — | **Missing (cloud-only)** — dokploy `utils/tracking/hubspot.ts` |
 
 ---
 
 ## 20. Test Coverage
 
-### Dokploy Tests (48 vitest files) → Oxploy
+### Dokploy Test Intent → Oxploy Test Coverage
 
 **Status: PARTIAL — Some provider tests exist, most test parity targets not yet written. ~39 source files contain inline `#[cfg(test)]` unit test modules.**
 
@@ -686,9 +573,9 @@ Inside each tier, items are independent — pick any. Across tiers, finish the h
 27. **Admin: DashboardLayout.svelte hardcodes user** — should call `usersApi.me()`.
 28. **Admin: Monitoring.svelte fake network chart** — uses `memory` and `disk * 0.3` instead of `network_in_mb`/`network_out_mb`.
 
-### Tier 4 — Missing endpoints (verified: ~250+ procedures, not 78)
+### Tier 4 — Missing Product Operations (verified: ~250+ operations, not 78)
 
-Per-router gap, measured against `dokploy/apps/dokploy/server/api/routers/{name}.ts`. The number after "→" is **oxploy implemented / dokploy total**.
+These are user-visible operations exposed through Dokploy's API layer, grouped by product area for orientation. The grouping uses Dokploy router names only as labels; the required Oxploy implementation can live anywhere as long as the capability works end to end.
 
 29. **Application** (6 / 31, **25 missing**): per-provider save endpoints (saveGithubProvider, saveGitlabProvider, saveBitbucketProvider, saveGiteaProvider, saveDockerProvider, saveGitProvider, disconnectGitProvider), saveBuildType, deploy/redeploy/reload/cancelDeployment/cleanQueues/clearDeployments/killBuild, markRunning, dropDeployment, readTraefikConfig/updateTraefikConfig, refreshToken, readAppMonitoring, search, readLogs, move.
 30. **Compose** (5 / 31, **26 missing**): per-provider git endpoints, **template subsystem entirely missing** (deployTemplate/templates/getTags/processTemplate/previewTemplate/import), deploy/redeploy/cancelDeployment/cleanQueues/clearDeployments/killBuild, getConvertedCompose/fetchSourceType/randomizeCompose/isolatedDeployment, loadServices/loadMountsByService, getDefaultCommand, search, readLogs, refreshToken, move.
@@ -696,21 +583,21 @@ Per-router gap, measured against `dokploy/apps/dokploy/server/api/routers/{name}
 32. **Docker** (8 / 12, **4 missing**): killContainer, removeContainer, getConfig, getContainers/getContainersByAppNameMatch/getContainersByAppLabel/getStackContainersByAppName/getServiceContainersByAppName, uploadFileToContainer.
 33. **Backup** (4 / 13, **9 missing**): all 7 manualBackup* endpoints (Postgres/MySql/Mariadb/Mongo/Libsql/Compose/WebServer), **restoreBackupWithLogs**, listBackupFiles.
 34. **Postgres** (9 / 17, **8 missing** — same shape applies to mysql/mariadb/mongo/redis/libsql for **~48 missing across the 6 DB routers**): deploy/deployWithLogs, changeStatus/changePassword/rebuild, reload/readLogs/move, start/stop, search.
-35. **Settings** (2 / 53, **51 missing — by far the worst gap**): every cleanup/Traefik/GPU/health/version/log/request/domain/WebSocket/stats/monitoring procedure plus all settings mutations.
+35. **Settings** (2 / 53, **51 missing — by far the worst gap**): every cleanup/Traefik/GPU/health/version/log/request/domain/WebSocket/stats/monitoring operation plus all settings mutations.
 36. **Deployment** (2 / 9, **7 missing**): all/allByCompose/allByServer/allCentralized, queueList, killProcess/removeDeployment, readLogs.
 37. **Notification** (6 / 41, **35 missing**): every per-provider CRUD+test (Slack/Discord/Email/Telegram/Gotify/Ntfy/Mattermost/Lark/Teams/Pushover/Resend/Custom × CRUD + test = 12×3 = 36), webhook receiver, provider discovery.
-38. **Provider routers** (3 entire routers, ~15 procedures): `bitbucket`, `gitea`, `gitlab` — clients exist in `oxploy-providers`, no router layer.
+38. **Provider workflows** (3 entire workflows, ~15 operations): `bitbucket`, `gitea`, `gitlab` — clients exist in `oxploy-providers`, no equivalent product API/UI layer.
 39. **Audit-log router** — entity exists, no router, no middleware writing rows.
 40. **Custom-role router** — beyond built-in Owner/Admin/Member.
 
-**Verified total gap: ~250+ procedures across the 9 surveyed routers alone.** The "78" estimate in earlier audits undercounted by ~3×.
+**Verified total gap: ~250+ product operations across the 9 surveyed areas alone.** The "78" estimate in earlier audits undercounted by ~3×.
 
 ### Tier 5 — Feature gaps (Dokploy has, Oxploy doesn't — broader than endpoints)
 
-41. **Patches stored but never applied** — `patch.rs` router is CRUD only (161 lines). The dokploy `services/patch-repo.ts` clones the repo and runs `git apply` via `execAsync`/`execAsyncRemote`. Oxploy's deploy pipeline never invokes this. The patch entity is dead data.
+41. **Patches stored but never applied** — `patch.rs` is CRUD only. The dokploy `services/patch-repo.ts` clones the repo and runs `git apply` via `execAsync`/`execAsyncRemote`. Oxploy's deploy pipeline never invokes this. The patch entity is dead data.
 42. **Email templates** — dokploy ships **9 React Email templates** (`build-failed`, `build-success`, `database-backup`, `docker-cleanup`, `dokploy-backup`, `dokploy-restart`, `invitation`, `verify-email`, `volume-backup`) under `packages/server/src/emails/emails/`. Oxploy has `lettre` set up (`channels/email.rs`) but **zero templates** — `minijinja` listed in CLAUDE.md is not used in any crate.
 43. **CDN provider detection** — dokploy `services/cdn.ts` recognises Cloudflare/CloudFront IP ranges and warns users when their domain points to a CDN. Oxploy has no equivalent. Routine misconfiguration.
-44. **Permission resolver service** — dokploy `services/permission.ts` returns a per-user/-org permission map by combining better-auth statements + license validation. Oxploy has `Action`/`ResourceType`/`Permission` enums in `oxploy-domain::permissions` (660 lines) but no resolver service that combines them with role assignments and exposes `can(user, action, resource)` to handlers. Even if Tier 2 #7 (RBAC enforcement) gets done, there's no API for it.
+44. **Permission resolver service** — dokploy `services/permission.ts` returns a per-user/-org permission map by combining better-auth statements + license validation. Oxploy has `Action`/`ResourceType`/`Permission` enums in `oxploy-domain::permissions` but no resolver service that combines them with role assignments and exposes `can(user, action, resource)` to handlers. Even if Tier 2 #7 (RBAC enforcement) gets done, there's no API for it.
 45. **Enterprise resource gating** — dokploy distinguishes `enterpriseOnlyResources` (volume/deployment/envVars/server/registry/certificate/backup/etc.) — for static roles, permission checks on these resources are bypassed; only checked when using custom roles + valid license. Oxploy's RBAC has no enterprise gating concept.
 46. **3 missing notification events** — `build-success`, `dokploy-backup` (control-plane self-backup), `dokploy-restart`.
 47. **5 missing notification channels** — Lark, Mattermost, Teams, Pushover, Resend (entities exist, channel impls don't).
@@ -726,7 +613,7 @@ Per-router gap, measured against `dokploy/apps/dokploy/server/api/routers/{name}
 
 ### Tier 5b — Critical infra gap underlying many of the above
 
-57. **`execAsyncRemote` (SSH-tunneled shell exec)** — dokploy's `utils/process/execAsyncRemote` is invoked **44 times** across backup, deploy, patch-repo, server-setup, cluster, restore, monitoring-setup. Without an oxploy equivalent, none of these features can run against remote servers. This is broader than "no remote Docker" — every shell command (mysqldump, pg_dump, curl, sh -c) needs SSH-tunnelled execution to support multi-server fleets. Build a `oxploy-infra::ssh::exec_remote(server, cmd) -> output` and route all current `tokio::process::Command` calls through a `ProcessExecutor` trait that picks local vs remote.
+57. **`execAsyncRemote` (SSH-tunneled shell exec)** — Dokploy's `utils/process/execAsyncRemote` is invoked **44 times** across backup, deploy, patch-repo, server-setup, cluster, restore, monitoring-setup. Without an Oxploy equivalent, none of these capabilities can run against remote servers. This is broader than "no remote Docker" — every shell command (mysqldump, pg_dump, curl, sh -c) needs SSH-tunnelled execution to support multi-server fleets. Build a `oxploy-infra::ssh::exec_remote(server, cmd) -> output` and route all current `tokio::process::Command` calls through a `ProcessExecutor` trait that picks local vs remote.
 
 ### Tier 6 — Admin SPA fixes & gaps
 
@@ -776,28 +663,30 @@ These are oxploy-specific improvements not present in dokploy. Treat as enhancem
 
 ---
 
-## Crate-by-Crate Status
+## Capability Map by Crate
+
+This table maps where Oxploy primitives live. It is **not** a parity score by crate: a crate can be well-written while the product workflow remains partial.
 
 | Crate | Status | Notes |
 |-------|--------|-------|
-| `oxploy-cli` | Good | serve / migrate / setup-admin / config; missing reset-password, reset-2fa, wait-for-db, openapi, doctor |
-| `oxploy-api` | Mostly done | 42 routers + 3 extras + 6 WS; ~250+ procedure gap in core routers, ~275 total audited missing procedures (Tier 4 + §24) |
-| `oxploy-domain` | Done | enums, entities, RBAC, compose/*, env, swarm, traefik |
-| `oxploy-infra` | Mostly done | Docker (no SSH-tunnel), SSH (no host-key check), Git, S3, DB services, 63 entities, 11 migrations |
+| `oxploy-cli` | Partial workflow coverage | serve / migrate / setup-admin / setup / config exist; missing reset-password, reset-2fa, wait-for-db, openapi, doctor |
+| `oxploy-api` | Broad shell, partial capability | Many routes exist, but a ~250+ product-operation gap remains in core areas (Tier 4 + §24), and RBAC/body limits/rate limits are not enforced. |
+| `oxploy-domain` | Strong primitives | enums, entities, RBAC model, compose/env/swarm/traefik types; permission resolver and workflow wiring are elsewhere and incomplete. |
+| `oxploy-infra` | Strong primitives, remote gap | Docker (no SSH tunnel), SSH (unsafe host-key check), Git, S3, DB services, entities, migrations. |
 | `oxploy-jobs` | **Partial — blocker crate** | deploy/build/backup/cleanup work; **restore missing**, **cron stub**, **startup recovery missing** |
 | `oxploy-auth` | Mostly done | password/session/rbac/api_key/totp/encryption/banning/lockout/recovery/reset/impersonation/ws_auth/oauth (types only); RBAC enforced nowhere, sessions in-memory, encryption unwired |
-| `oxploy-providers` | Done (clients) / Missing (routers) | github/gitlab/gitea/bitbucket clients exist; only github router exists in `oxploy-api` |
-| `oxploy-traefik` | Done | writer / setup / labels / reader |
-| `oxploy-monitoring` | Done | container_watcher / health / metrics / storage; no alert-threshold dispatch |
+| `oxploy-providers` | Strong primitives, partial workflow | github/gitlab/gitea/bitbucket clients exist; only GitHub has meaningful API/UI flow. |
+| `oxploy-traefik` | Strong primitives | writer / setup / labels / reader; path split and middleware/security/redirect workflow gaps remain. |
+| `oxploy-monitoring` | Partial capability | container_watcher / health / metrics / storage exist; no alert-threshold dispatch. |
 | `oxploy-notifications` | Partial | 7/12 channels, 5/8 events |
 | `oxploy-templates` | Engine done | no remote registry sync, no marketplace UI |
-| `oxploy-proxy` | Done (NEW) | `ReverseProxy` trait — multi-proxy abstraction (oxploy ahead of dokploy) |
-| `oxploy-caddy` | Done (NEW) | Caddy implementation of `ReverseProxy` — alternative to Traefik |
-| `oxploy-test-support` | Good | containers / db / helpers / fixtures |
+| `oxploy-proxy` | Oxploy advantage | `ReverseProxy` trait — multi-proxy abstraction (oxploy ahead of dokploy) |
+| `oxploy-caddy` | Oxploy advantage | Caddy implementation of `ReverseProxy` — alternative to Traefik |
+| `oxploy-test-support` | Test primitive | containers / db / helpers / fixtures |
 
 ---
 
-## 21. Deep Audit: Critical Code Issues (Line-by-Line Review)
+## 21. Deep Audit: Critical Code Issues
 
 ### 21.1 Fake Pagination (Systemic)
 
@@ -929,7 +818,7 @@ Note: The compose **deploy** handler in `jobs/deploy.rs` correctly checks `outpu
 
 ## 23. Deep Audit: Admin SPA Bugs & Gaps
 
-### 23.1 Mock Data Pages (Line-by-line review of all 30 admin SPA pages + API client)
+### 23.1 Mock Data Pages
 
 | Page | Issue | Severity |
 |------|-------|----------|
@@ -985,24 +874,24 @@ Only `Login.svelte` uses Zod. All other forms (Projects, Servers, SSH Keys, Git 
 
 ---
 
-## 24. Deep Audit: Missing Backend Endpoints (~275)
+## 24. Deep Audit: Missing Backend Product Operations (~275)
 
-### Priority Routers — verified counts (replaces prior estimates)
+### Priority Product Areas — verified counts (replaces prior estimates)
 
-| Router | Dokploy procedures | Oxploy HTTP routes | Missing | Notes |
-|--------|--------------------|--------------------|---------|-------|
-| `application.ts` | **31** | 6 | **25** | per-provider git connectors, deploy/cancel/clean-queues/kill-build, refresh-token, traefik-config, monitoring, logs, search, move |
-| `compose.ts` | **31** | 5 | **26** | template subsystem entirely missing (deployTemplate/templates/getTags/processTemplate/previewTemplate/import), per-provider git, deploy/cancel, getConvertedCompose, randomizeCompose, isolatedDeployment, loadServices, getDefaultCommand |
-| `server.ts` | **18** | 6 | **12** | setup/setupWithLogs/setupMonitoring (parity blocker), validate, security, withSSHKey, buildServers, getServerTime, publicIp, getServerMetrics |
-| `docker.ts` | **12** | 8 | **4** | killContainer, removeContainer, container introspection (5 variants), uploadFileToContainer |
-| `backup.ts` | **13** | 4 | **9** | manualBackup × 7 engines + restoreBackupWithLogs + listBackupFiles |
-| `postgres.ts` (representative for all 6 DBs) | **17** | 9 | **8 each = ~48 across 6 DBs** | deploy/deployWithLogs, changeStatus/changePassword/rebuild, reload/readLogs/move, start/stop, search |
-| `deployment.ts` | **9** | 2 | **7** | all/allByCompose/allByServer/allCentralized, queueList, killProcess, removeDeployment, readLogs |
-| `notification.ts` | **41** | 6 | **35** | per-provider CRUD+test for 12 channels (Slack/Discord/Email/Telegram/Gotify/Ntfy/Mattermost/Lark/Teams/Pushover/Resend/Custom), webhook receiver, provider discovery |
-| `settings.ts` | **53** | 2 | **51** | every cleanup/Traefik/GPU/health/version/log/request/domain/WebSocket/stats/monitoring procedure plus all settings mutations — single largest gap |
-| **Subtotal (9 routers)** | **~225** | ~48 | **~225** | |
+| Product Area | Dokploy product operations | Oxploy exposed operations | Missing | Notes |
+|--------------|----------------------------|---------------------------|---------|-------|
+| Application management | **31** | 6 | **25** | per-provider git connectors, deploy/cancel/clean-queues/kill-build, refresh-token, traefik-config, monitoring, logs, search, move |
+| Compose management | **31** | 5 | **26** | template subsystem entirely missing (deployTemplate/templates/getTags/processTemplate/previewTemplate/import), per-provider git, deploy/cancel, getConvertedCompose, randomizeCompose, isolatedDeployment, loadServices, getDefaultCommand |
+| Server management | **18** | 6 | **12** | setup/setupWithLogs/setupMonitoring (parity blocker), validate, security, withSSHKey, buildServers, getServerTime, publicIp, getServerMetrics |
+| Docker operations | **12** | 8 | **4** | killContainer, removeContainer, container introspection (5 variants), uploadFileToContainer |
+| Backup operations | **13** | 4 | **9** | manualBackup × 7 engines + restoreBackupWithLogs + listBackupFiles |
+| Database operations | **17 per engine** | 9 per engine | **8 each = ~48 across 6 DBs** | deploy/deployWithLogs, changeStatus/changePassword/rebuild, reload/readLogs/move, start/stop, search |
+| Deployment operations | **9** | 2 | **7** | all/allByCompose/allByServer/allCentralized, queueList, killProcess, removeDeployment, readLogs |
+| Notification operations | **41** | 6 | **35** | per-provider CRUD+test for 12 channels (Slack/Discord/Email/Telegram/Gotify/Ntfy/Mattermost/Lark/Teams/Pushover/Resend/Custom), webhook receiver, provider discovery |
+| Settings/system operations | **53** | 2 | **51** | every cleanup/Traefik/GPU/health/version/log/request/domain/WebSocket/stats/monitoring operation plus all settings mutations — single largest gap |
+| **Subtotal (9 product areas)** | **~225** | ~48 | **~225** | |
 
-Plus the 3 entirely-missing provider routers (`bitbucket`, `gitea`, `gitlab`) = ~15 procedures, the 5 enterprise routers = ~25, audit-log + custom-role = ~10. **Real grand total: ~275 missing procedures across the surveyed surface.** Prior "~78" estimate undercounted by **~3.5×**.
+Plus the 3 entirely-missing provider workflows (`bitbucket`, `gitea`, `gitlab`) = ~15 operations, the 5 enterprise/cloud workflows = ~25, audit-log + custom-role = ~10. **Real grand total: ~275 missing product operations across the surveyed surface.** Prior "~78" estimate undercounted by **~3.5×**.
 
 ---
 
@@ -1070,7 +959,7 @@ Plus the 3 entirely-missing provider routers (`bitbucket`, `gitea`, `gitlab`) = 
 | 4 | 3/6 builders return `UnsupportedBuildType` | MEDIUM | Railpack, Heroku, Paketo are stubs. |
 | 5 | Encryption implemented but not wired | HIGH | `oxploy-auth/src/encryption.rs` has working AES-256-GCM, but zero production code calls it. `OXPLOY_DATA_KEY` never read at runtime. All secrets stored plaintext in DB. |
 | 6 | Scheduler is empty stub | HIGH | Equivalent of dokploy `apps/schedules` (BullMQ + 3 workers + cron). 50-line stub. |
-| 7 | **Patches stored but never applied** | HIGH | `patch.rs` (161 lines) is CRUD only. Dokploy's `services/patch-repo.ts` clones the repo, runs `git apply`, then deploys. Oxploy's deploy pipeline never invokes any patch logic. The patch entity is dead data. |
+| 7 | **Patches stored but never applied** | HIGH | `patch.rs` is CRUD only. Dokploy's `services/patch-repo.ts` clones the repo, runs `git apply`, then deploys. Oxploy's deploy pipeline never invokes any patch logic. The patch entity is dead data. |
 | 8 | Backup dump→S3 pipeline functional | LOW | Backup job is fully implemented (4 DB backends, S3 upload, rotation). |
 | 9 | Restore subsystem missing entirely | HIGH | Dokploy `utils/restore/` has 7 engines. Oxploy has 0. |
 | 10 | Traefik middleware generation incomplete | MEDIUM | Per-app middleware/redirect/security config not generated. |
@@ -1078,7 +967,7 @@ Plus the 3 entirely-missing provider routers (`bitbucket`, `gitea`, `gitlab`) = 
 | 12 | OAuth token exchange not implemented | LOW | `oauth.rs` has types only, no HTTP client for provider token exchange. |
 | 13 | **No email templates** | MEDIUM | Dokploy ships 9 React Email templates. Oxploy has `lettre` set up; `minijinja` (planned in CLAUDE.md) is not used; **zero templates exist**. |
 | 14 | **CDN provider detection missing** | LOW | Dokploy `services/cdn.ts` warns when domain points to Cloudflare/CloudFront IP. Oxploy: not implemented. |
-| 15 | **Permission resolver service missing** | HIGH | `oxploy-domain::permissions` has Action/ResourceType/Permission enums (660 lines) but no `services::permission` equivalent that resolves a user's effective permissions for a request. RBAC enforcement (Tier 2 #7) needs this first. |
+| 15 | **Permission resolver service missing** | HIGH | `oxploy-domain::permissions` has Action/ResourceType/Permission enums but no `services::permission` equivalent that resolves a user's effective permissions for a request. RBAC enforcement (Tier 2 #7) needs this first. |
 | 16 | **Enterprise resource gating missing** | LOW | Dokploy `enterpriseOnlyResources` set + `hasValidLicense` bypass — oxploy RBAC has no analogue. Required if oxploy ever ships an enterprise tier. |
 | 17 | No ACME/Let's Encrypt client (oxploy-side) | LOW | Traefik handles ACME natively via the static config oxploy generates — not a real gap, just clarifying. |
 
@@ -1086,7 +975,7 @@ Plus the 3 entirely-missing provider routers (`bitbucket`, `gitea`, `gitlab`) = 
 
 ## Overall Assessment
 
-**The shape is right; the load-bearing pieces aren't.** Oxploy reproduces dokploy's data model (63 entities ↔ 41 schemas, with extras), router surface (42 of 48), and most of the deploy pipeline. But the things that turn that surface into a working platform — restore, cron, startup recovery, remote Docker, RBAC enforcement, encrypted secrets at rest, real session persistence — are absent or stubs. You can fork it, run `cargo build`, click around, and demo a deployment to localhost. You cannot operate it as a Dokploy replacement.
+**The architecture has strong primitives, but feature parity is not close.** Because Oxploy is a Rust rewrite, matching Dokploy's files or route names is not the target. The target is operational capability. Today Oxploy has a good data model, useful infra crates, and a plausible local deploy path, but the workflows that make Dokploy operable — restore, cron, startup recovery, remote/multi-server execution, RBAC enforcement, encrypted secrets at rest, persistent sessions, provider workflows, template marketplace, and audit logs — are absent, unsafe, or stubs. You can demo parts of Oxploy locally. You cannot operate it as a Dokploy replacement yet.
 
 ### What's actually solid
 - Domain layer: entities, RBAC definitions, env resolver, swarm specs, traefik types, ULID newtypes
@@ -1097,7 +986,7 @@ Plus the 3 entirely-missing provider routers (`bitbucket`, `gitea`, `gitlab`) = 
 - Notifications transport layer (7 channels make real HTTP/SMTP)
 - Admin SPA shape (30 pages with real API binding, 8 E2E specs)
 
-### What's structurally missing (Tier 1)
+### What Blocks Parity (Tier 1)
 - **Restore** — backups go in, never come out
 - **Cron** — schedules exist as DB rows; nothing fires them
 - **Startup recovery** — one bad deploy + one restart = permanently locked server
@@ -1118,9 +1007,9 @@ Plus the 3 entirely-missing provider routers (`bitbucket`, `gitea`, `gitlab`) = 
 | 1 | Parity blockers (restore, cron, startup, remote Docker, builders) | 4–5 weeks | 5w |
 | 2 | Security & correctness | 2–3 weeks | 8w |
 | 3 | Critical bugs | 1 week | 9w |
-| 4 | ~275 missing procedures | 8–12 weeks | 18w |
+| 4 | ~275 missing product operations | 8–12 weeks | 18w |
 | 5 | Feature gaps (events, alerts, access logs, watch-paths, registry auth, preview, templates) | 3 weeks | 21w |
 | 6 | Admin SPA gaps & polish | 1–2 weeks | 22w |
 | 7 | Cloud / enterprise (cfg-gated, optional for OSS) | n/a | — |
 
-**Working estimate: ~13 weeks to "you could replace Dokploy with this for a single-team self-host" if Tier 4 scope is trimmed. With current verified endpoint gap (~275 procedures), expect ~22 weeks to multi-tenant/multi-server parity, enterprise/cloud gated separately.**
+**Working estimate: ~13 weeks to "you could replace Dokploy with this for a single-team self-host" if Tier 4 scope is trimmed. With the current verified product-operation gap (~275 operations), expect ~22 weeks to multi-tenant/multi-server parity, enterprise/cloud gated separately.**

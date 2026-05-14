@@ -128,6 +128,7 @@ async fn handle_terminal(mut socket: WebSocket, state: AppState, query: Terminal
                     &server.username,
                     &key.private_key,
                     None,
+                    &oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir),
                 )
                 .await
             }

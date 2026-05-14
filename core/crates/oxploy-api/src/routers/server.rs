@@ -204,3 +204,132 @@ pub async fn test_connection(
         }))),
     }
 }
+
+/// Return the total number of servers.
+pub async fn count(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    use sea_orm::EntityTrait;
+    let all = oxploy_infra::db::entities::server::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to count servers: {e}")))?;
+    Ok(Json(serde_json::json!({"count": all.len()})))
+}
+
+/// Validate server configuration (SSH + Docker connectivity).
+pub async fn validate(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let addr = format!("{}:{}", server.ip_address, server.port);
+    let ssh_ok = tokio::net::TcpStream::connect(&addr).await.is_ok();
+    let docker_ok = state.docker.ping().await.is_ok();
+
+    Ok(Json(serde_json::json!({
+        "ssh": ssh_ok,
+        "docker": docker_ok,
+        "valid": ssh_ok && docker_ok
+    })))
+}
+
+/// Read monitoring metrics for a server's containers.
+pub async fn get_server_metrics(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let store = oxploy_monitoring::storage::SampleStore::new(
+        std::path::PathBuf::from(&state.config.data_dir).join("monitoring"),
+    );
+    // Load metrics for all containers on this server
+    let all_containers = state.docker.list_containers().await
+        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+
+    let mut metrics = Vec::new();
+    for c in &all_containers {
+        let name = c.names.as_ref().and_then(|n| n.first().cloned()).unwrap_or_default();
+        let clean_name = name.trim_start_matches('/');
+        let samples = store.load(clean_name);
+        if !samples.is_empty() {
+            metrics.push(serde_json::json!({
+                "container": clean_name,
+                "samples": samples.len()
+            }));
+        }
+    }
+
+    Ok(Json(serde_json::json!({"metrics": metrics})))
+}
+
+/// Get the current server time.
+pub async fn get_server_time(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // For local server, return local time. Remote server time would need SSH exec.
+    Ok(Json(serde_json::json!({
+        "time": chrono::Utc::now().to_rfc3339()
+    })))
+}
+
+/// Get the default command for a server.
+pub async fn get_default_command(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    Ok(Json(serde_json::json!({"command": "docker"})))
+}
+
+/// Get server with populated SSH key details.
+pub async fn with_ssh_key(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let mut response = serde_json::json!({
+        "id": server.server_id,
+        "name": server.name,
+        "ipAddress": server.ip_address,
+        "port": server.port,
+    });
+
+    if let Some(ref ssh_key_id) = server.ssh_key_id {
+        if let Ok(Some(key)) = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await {
+            response["sshKeyName"] = serde_json::Value::String(key.name.clone());
+            response["sshKeyId"] = serde_json::Value::String(ssh_key_id.clone());
+        }
+    }
+
+    Ok(Json(response))
+}

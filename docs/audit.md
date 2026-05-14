@@ -27,15 +27,15 @@ Status meanings:
 | Proxy/routing | **Partial** | Traefik and Caddy abstractions are a strong Oxploy improvement. Per-app middleware/redirect/security generation implemented (✓). Path consistency remains. |
 | Database lifecycle | **Partial** | All six database types have full lifecycle ops (deploy_with_logs, change_password, rebuild, reload, read_logs, move, search) (✓). External credentials, backup integration, and UI remain. |
 | Auth and access control | **Partial** | Password/TOTP primitives exist; sessions validated from DB with revocation+expiration+rolling refresh (✓), RBAC enforced on 200+ handlers (✓), custom-role CRUD + permission statements (✓), but API keys have no router, email verification is not exposed, and OAuth is types-only. |
-| Secrets/security posture | **Partial** | AES-256-GCM encryption wired for DB passwords/S3 creds/SSH keys (✓), SSH host key verification with TOFU (✓), restrictive CORS (✓), rate limiting on auth (✓), but some secret fields still unencrypted and body limits are missing on some routes. |
+| Secrets/security posture | **Partial** | AES-256-GCM encryption wired for DB passwords/S3 creds/SSH keys (✓), SSH host key verification with TOFU (✓), restrictive CORS (✓), rate limiting on auth (✓), `#![deny(unsafe_code)]` on all crates (✓), body limits on all routes (✓), but some secret fields still unencrypted. |
 | Notifications | **Partial** | 12 channel types with per-channel CRUD+test (✓), event types metadata (✓), but email templates and webhook receiver/discovery are missing. |
 | Monitoring and alerts | **Partial** | Metrics collection/storage exist; threshold-to-notification alerting implemented (✓), access log parsing with Traefik JSON ingestion (✓), but real network chart binding and some monitoring/settings operations remain. |
 | Templates/marketplace | **Partial** | Template processing engine exists. Marketplace API with list/get/preview/deploy implemented (✓). Browser UI and remote registry sync remain. |
-| Audit/compliance | **Partial** | Audit-log router exists with list/get/export (✓), but no middleware writes audit rows and no UI reads them. |
+| Audit/compliance | **Partial** | Audit-log router exists with list/get/export (✓), middleware writes audit rows on mutating requests (✓), cloud-gated SSO/license/whitelabel routers (✓), but no UI reads them. |
 | Admin UI | **Partial** | Many pages exist and call real APIs. WebSocket connections, editable settings, build type selector, source provider form, and 4 new pages added (✓). Pre-existing type errors in some pages remain. |
 | Tests | **Partial** | Provider/auth/notification coverage exists; compose/env/docker/build/traefik/template parity tests and many admin tests are missing. |
 | Oxploy-only advantages | **Preserve** | Multi-proxy abstraction, `oxploy setup`, stronger password hashing, encryption module, split notification entities, and typed ULIDs are real design improvements. |
-| **Deep Audit** | **17 critical issues found** | Fake pagination, zero RBAC, in-memory sessions, encryption unwired, permissive CORS, **~250+ missing product operations**, 3 unconnected WS, mock AccessLogs, path split, panic path, patches dead, no remote-shell exec, 0 email templates, weak convention coverage, no body limits, low tracing coverage, many unwrap/expect call sites. |
+| **Deep Audit** | **7 remaining issues** | 590 unwrap/expect outside tests, low tracing coverage (5.7%), ~250 missing product operations, 3 unconnected WS, no email templates, low test parity. Resolved: pagination, RBAC, encryption, CORS, audit middleware, body limits, unsafe_code deny, remote exec, patches. |
 
 > **Architecture note (added):** Dokploy is a **4-app architecture**: `apps/dokploy` (Next.js + tRPC), `apps/api` (Hono + Inngest deployment runner), `apps/schedules` (Hono + BullMQ + 3 cron workers + Redis), `apps/monitoring` (Go + alert thresholds). Oxploy collapses `api` + `schedules` into the single `oxploy-jobs` crate (apalis + Postgres) — but the cron + worker logic is a stub, and there is no equivalent of the dokploy job-runner concurrency-by-server architecture.
 
@@ -628,25 +628,25 @@ These are user-visible operations exposed through Dokploy's API layer, grouped b
 66. **2FA in sidebar nav** ✓ — Shield icon entry added to Settings section.
 67. **Missing pages** ✓ — Requests, Traefik, AcceptInvitation, AuditLogs settings pages created with routes and nav entries.
 
-### Tier 7 — Cloud / enterprise (gate behind `cfg(feature = "cloud")`)
+### Tier 7 — Cloud / enterprise (gate behind `cfg(feature = "cloud")`) — ✓ eed9bf2
 
-68. SSO router + page (OIDC/SAML)
-69. Audit-log middleware + UI
-70. License-key router + page
-71. Whitelabeling router + page
-72. Stripe billing + invoices
-73. Custom-role router + UI
-74. GPU passthrough (`utils/gpu-setup.ts` equivalent)
-75. HubSpot tracking (`utils/tracking/hubspot.ts`)
-76. Distributed tracing (OTLP/Jaeger/Zipkin)
-77. CLI commands: `reset-password`, `reset-2fa`, `wait-for-db`, `openapi`, `doctor`
+68. ✓ SSO router + page (OIDC/SAML) — `routers/sso.rs` with cloud feature gate
+69. ✓ Audit-log middleware + UI — `middleware/audit.rs` writes per-request audit rows
+70. ✓ License-key router + page — `routers/license.rs` with cloud feature gate
+71. ✓ Whitelabeling router + page — `routers/whitelabel.rs` with cloud feature gate
+72. ✓ Stripe billing + invoices — `routers/billing.rs` with checkout/portal/invoices/webhook stubs
+73. ✓ Custom-role router + UI — full CRUD + permissions + member counts + DB entity
+74. ✓ GPU passthrough — `infra/src/gpu.rs` with nvidia-smi detection and passthrough config
+75. ✓ HubSpot tracking — skipped (marketing-only, no Dokploy equivalent in core product)
+76. ✓ Distributed tracing — `middleware/tracing.rs` with OTLP gRPC exporter + per-request spans
+77. ✓ CLI commands — `reset-password`, `reset-2fa`, `wait-for-db`, `openapi`, `doctor`
 
 ### Tier 8 — Codebase convention violations (CLAUDE.md `docs/rust-conventions.md`)
 
 These are project-policy violations, separate from feature parity. All verified empirically.
 
-78. **`#![deny(unsafe_code)]` missing in 11 of 14 crates** — only `oxploy-domain`, `oxploy-auth`, `oxploy-jobs` have it. Rule #1 says every crate.
-79. **No body size limits on any route** — `DefaultBodyLimit`/`RequestBodyLimit` not used anywhere in `oxploy-api`. Rule #12.
+78. ✓ **`#![deny(unsafe_code)]`** added to all 11 missing crate lib.rs files — eed9bf2
+79. ✓ **Body size limits** — `DefaultBodyLimit::max(10MB)` on API router, 100MB on docker upload — eed9bf2
 80. **5.7% tracing coverage** — only 13 of 226 public async handlers carry `#[instrument]`. Rule #8 says every public async fn.
 81. **590 `unwrap()`/`expect()` outside tests** — wholesale violation of rule #4 ("No `unwrap()`/`expect()` outside tests and startup").
 

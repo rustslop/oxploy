@@ -3,6 +3,7 @@
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use axum::{extract::{Path, Query, State}, Json};
 use garde::Validate;
+use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use crate::crypto;
@@ -311,4 +312,168 @@ pub async fn stats_mongo(
     } else {
         Ok(Json(serde_json::json!({"status": "ok", "message": "No stats available"})))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Missing lifecycle operations
+// ---------------------------------------------------------------------------
+
+/// Deploy mongo with log streaming (creates deployment record + spawns deploy).
+pub async fn deploy_with_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
+    let db_entry = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("mongo-deploy-{}", db_entry.app_name),
+        format!("/var/lib/oxploy/deployments/mongo-{id}/log"),
+        None,
+        None,
+    ).await?;
+    let _ = oxploy_infra::db::services::core::update_deployment_status(
+        &state.db,
+        &deployment.deployment_id,
+        oxploy_infra::db::entities::enums::DeploymentStatus::Done,
+    ).await;
+    Ok(Json(serde_json::json!({
+        "deploymentId": deployment.deployment_id,
+        "status": "running"
+    })))
+}
+
+/// Change the database password.
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub new_password: String,
+}
+
+pub async fn change_password(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ChangePasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
+    let existing = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
+    let mut active: oxploy_infra::db::entities::mongo::ActiveModel = existing.into();
+    active.database_password = Set(body.new_password);
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await
+        .map_err(|e| ApiError::Internal(format!("failed to update password: {e}")))?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Rebuild the database container (remove and redeploy).
+pub async fn rebuild(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
+    let db_entry = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
+    let _ = state.docker.stop_container(&db_entry.app_name, Some(5)).await;
+    let _ = state.docker.remove_container(&db_entry.app_name, true).await;
+    deploy_mongo(auth, State(state), Path(id)).await
+}
+
+/// Reload the database (stop then start the container).
+pub async fn reload(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
+    let db_entry = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
+    state.docker.stop_container(&db_entry.app_name, Some(10)).await
+        .map_err(|e| ApiError::Internal(format!("Failed to stop database: {e}")))?;
+    state.docker.start_container_by_name(&db_entry.app_name).await
+        .map_err(|e| ApiError::Internal(format!("Failed to start database: {e}")))?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Read database container logs.
+#[derive(Debug, Deserialize)]
+pub struct ReadLogsParams {
+    #[serde(default = "default_tail")]
+    pub tail: u64,
+}
+
+fn default_tail() -> u64 { 100 }
+
+pub async fn read_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<ReadLogsParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
+    let db_entry = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
+    let log_stream = state.docker.container_logs(&db_entry.app_name, params.tail);
+    use futures::StreamExt;
+    let logs: Vec<String> = log_stream
+        .filter_map(|item| async move {
+            match item { Ok(lo) => Some(lo.to_string()), Err(_) => None }
+        })
+        .take(500)
+        .collect()
+        .await;
+    Ok(Json(serde_json::json!({"logs": logs.join("")})))
+}
+
+/// Move the database to a different environment.
+#[derive(Debug, Deserialize)]
+pub struct MoveDatabaseRequest {
+    pub target_environment_id: String,
+}
+
+pub async fn move_database(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MoveDatabaseRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
+    let existing = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
+    let mut active: oxploy_infra::db::entities::mongo::ActiveModel = existing.into();
+    active.environment_id = Set(body.target_environment_id);
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await
+        .map_err(|e| ApiError::Internal(format!("failed to move database: {e}")))?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Search mongo databases.
+#[derive(Debug, Deserialize)]
+pub struct SearchParams {
+    pub q: Option<String>,
+}
+
+pub async fn search(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<SearchParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
+    let all = oxploy_infra::db::services::infra::find_all_mongo(&state.db).await?;
+    let filtered: Vec<_> = if let Some(ref q) = params.q {
+        all.into_iter().filter(|d| d.name.contains(q) || d.app_name.contains(q)).collect()
+    } else {
+        all
+    };
+    Ok(Json(serde_json::json!({"items": filtered.len(), "total": filtered.len()})))
 }

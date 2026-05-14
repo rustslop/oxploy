@@ -16,7 +16,6 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_infra::db::entities::enums::NotificationType;
 use sea_orm::{EntityTrait, Set};
 use serde::{Deserialize, Serialize};
 

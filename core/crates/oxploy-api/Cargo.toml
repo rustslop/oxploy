@@ -52,5 +52,9 @@ serde_json = { workspace = true }
 tower = { workspace = true }
 tokio = { workspace = true }
 
+[features]
+default = []
+cloud = []
+
 [lints]
 workspace = true

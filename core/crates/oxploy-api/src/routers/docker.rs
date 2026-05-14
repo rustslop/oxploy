@@ -227,8 +227,8 @@ pub async fn get_config(
 /// Upload a file to a container (stub — requires bollard archive API).
 pub async fn upload_file_to_container(
     auth: AuthUser,
-    State(state): State<AppState>,
-    Path(id): Path<String>,
+    State(_state): State<AppState>,
+    Path(_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
     Ok(Json(serde_json::json!({

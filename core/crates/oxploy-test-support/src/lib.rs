@@ -6,6 +6,7 @@
 //! - HTTP test helpers for Axum router tests
 //! - Test data fixtures
 
+#![deny(unsafe_code)]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::useless_conversion)]
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 #![warn(missing_docs)]

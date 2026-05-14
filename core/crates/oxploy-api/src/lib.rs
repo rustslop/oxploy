@@ -1,6 +1,7 @@
 //! Axum application builder: health check, API v1 routes, WebSocket routes,
 //! and admin SPA static file serving.
 
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 #![allow(
     clippy::similar_names,
@@ -12,6 +13,7 @@
 pub mod crypto;
 pub mod error;
 pub mod extractors;
+pub mod middleware;
 pub mod pagination;
 pub mod routers;
 pub mod state;
@@ -58,8 +60,16 @@ fn build_cors_layer(admin_url: &str) -> tower_http::cors::CorsLayer {
 }
 
 /// Build the complete Axum application router with middleware.
+///
+/// When the `cloud` feature is enabled, the audit-log middleware is applied
+/// to the API v1 routes to record all mutating operations.
 pub fn app(state: state::AppState) -> axum::Router {
     let api = routers::build_api_v1(&state);
+
+    // Conditionally apply the audit-log layer for enterprise (cloud) builds.
+    #[cfg(feature = "cloud")]
+    let api = api.layer(middleware::AuditLogLayer);
+
     let ws = routers::build_ws_router(state.clone());
     let admin_dir = state.config.admin_dir.clone();
 

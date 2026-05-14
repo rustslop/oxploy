@@ -969,6 +969,7 @@ mod tests {
             log_path: String::new(),
             ssh_key_path: None,
             git_token: None,
+            gitea_url: None,
         }
     }
 

@@ -14,6 +14,7 @@ pub mod bitbucket;
 pub mod certificate;
 pub mod compose;
 pub mod custom_notification;
+pub mod custom_role;
 pub mod deployment;
 pub mod destination;
 pub mod discord;

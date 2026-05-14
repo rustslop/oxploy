@@ -23,7 +23,7 @@ use oxploy_infra::db::services::infra::{
     find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
 };
 use serde::{Deserialize, Serialize};
-use tracing::{instrument, warn};
+use tracing::instrument;
 
 /// Response for backup resources.
 #[derive(Debug, Serialize)]

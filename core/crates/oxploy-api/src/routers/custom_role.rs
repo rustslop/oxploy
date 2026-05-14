@@ -18,6 +18,7 @@ use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::services::core as db_core;
 
 // ---------------------------------------------------------------------------
 // Response types
@@ -38,6 +39,15 @@ pub struct CustomRoleResponse {
     pub member_count: usize,
     /// ISO 8601 creation timestamp.
     pub created_at: String,
+}
+
+/// Role permissions response.
+#[derive(Debug, Clone, Serialize)]
+pub struct RolePermissionsResponse {
+    /// Unique role identifier.
+    pub id: String,
+    /// Granted permissions in `"resource_type:action"` format.
+    pub permissions: Vec<String>,
 }
 
 /// Member summary returned by `members_by_role`.
@@ -66,7 +76,23 @@ pub struct PermissionStatementsResponse {
 // Request types
 // ---------------------------------------------------------------------------
 
-/// Request body for creating or updating a custom role.
+/// Request body for creating a new custom role.
+#[derive(Debug, Deserialize, Validate)]
+pub struct CreateRoleRequest {
+    /// Role name (1–255 characters, required for creation).
+    #[garde(length(min = 1, max = 255))]
+    pub name: String,
+    /// Optional description (max 500 characters).
+    #[garde(length(max = 500))]
+    pub description: Option<String>,
+    /// Permissions in `"resource_type:action"` format.
+    /// Each string must match `<resource>:<action>` where both halves
+    /// are valid [`ResourceType`] and [`Action`] values.
+    #[garde(length(max = 500))]
+    pub permissions: Vec<String>,
+}
+
+/// Request body for updating an existing custom role.
 #[derive(Debug, Deserialize, Validate)]
 pub struct UpsertRoleRequest {
     /// Role name (1–255 characters).
@@ -78,22 +104,57 @@ pub struct UpsertRoleRequest {
     /// Permissions in `"resource_type:action"` format.
     /// Each string must match `<resource>:<action>` where both halves
     /// are valid [`ResourceType`] and [`Action`] values.
-    #[garde(length(max = 500))]
-    pub permissions: Option<Vec<String>>,
+    /// Pass `null` to leave unchanged, or an empty array to clear.
+    #[garde(skip)]
+    #[serde(default, deserialize_with = "deserialize_optional_vec")]
+    pub permissions: Option<Option<Vec<String>>>,
 }
 
-/// Request body specifically for role creation (name is required).
+/// Request body for updating role permissions.
 #[derive(Debug, Deserialize, Validate)]
-pub struct CreateRoleRequest {
-    /// Role name (1–255 characters, required for creation).
-    #[garde(length(min = 1, max = 255))]
-    pub name: String,
-    /// Optional description.
-    #[garde(length(max = 500))]
-    pub description: Option<String>,
+pub struct UpdatePermissionsRequest {
     /// Permissions in `"resource_type:action"` format.
     #[garde(length(max = 500))]
     pub permissions: Vec<String>,
+}
+
+/// Deserialize `null`, missing, or array to `Option<Option<Vec<String>>>`.
+///
+/// - JSON `null` or missing field -> `None` (don't change)
+/// - JSON `[]` or `["a:b"]` -> `Some(Some(vec))` (set to value)
+fn deserialize_optional_vec<'de, D, T>(deserializer: D) -> Result<Option<Option<Vec<T>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    use serde::de;
+
+    struct OptionalVecVisitor<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: serde::Deserialize<'de>> de::Visitor<'de> for OptionalVecVisitor<T> {
+        type Value = Option<Option<Vec<T>>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("null, or an array of strings")
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D: de::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            Vec::<T>::deserialize(deserializer).map(|v| Some(Some(v)))
+        }
+    }
+
+    deserializer.deserialize_any(OptionalVecVisitor(std::marker::PhantomData))
 }
 
 // ---------------------------------------------------------------------------
@@ -143,6 +204,27 @@ fn validate_permissions(permissions: &[String]) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Convert a DB custom_role model into an API response, including member count.
+async fn model_to_response(
+    db: &sea_orm::DatabaseConnection,
+    model: &oxploy_infra::db::entities::custom_role::Model,
+) -> Result<CustomRoleResponse, ApiError> {
+    let permissions: Vec<String> = serde_json::from_value(model.permissions.clone()).unwrap_or_default();
+
+    let member_count = db_core::count_members_by_role(db, &model.id)
+        .await
+        .unwrap_or(0) as usize;
+
+    Ok(CustomRoleResponse {
+        id: model.id.clone(),
+        name: model.name.clone(),
+        description: model.description.clone(),
+        permissions,
+        member_count,
+        created_at: model.created_at.and_utc().to_rfc3339(),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
@@ -152,17 +234,20 @@ fn validate_permissions(permissions: &[String]) -> Result<(), ApiError> {
 /// `GET /api/v1/custom-roles`
 pub async fn list_roles(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<CustomRoleResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Member)?;
 
-    // TODO: Replace stub with DB query once custom_role entity is implemented.
-    // let result = oxploy_infra::db::services::infra::paginate::<
-    //     oxploy_infra::db::entities::custom_role::Entity,
-    // >(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<CustomRoleResponse> = Vec::new();
-    Ok(Json(PaginatedResponse::new(items, &params, 0)))
+    let all_roles = db_core::find_all_custom_roles(&state.db).await?;
+    let total = all_roles.len();
+
+    let mut items = Vec::new();
+    for role in &all_roles {
+        items.push(model_to_response(&state.db, role).await?);
+    }
+
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Create a new custom role. Admin only.
@@ -170,26 +255,25 @@ pub async fn list_roles(
 /// `POST /api/v1/custom-roles`
 pub async fn create_role(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Json(body): Json<CreateRoleRequest>,
 ) -> Result<Json<CustomRoleResponse>, ApiError> {
     auth.require_admin()?;
     body.validate()?;
     validate_permissions(&body.permissions)?;
 
-    // TODO: Replace stub with DB insert once custom_role entity is implemented.
-    // let role = oxploy_infra::db::services::core::create_custom_role(
-    //     &state.db, &body.name, body.description.as_deref(), &body.permissions,
-    // ).await?;
-    let role = CustomRoleResponse {
-        id: ulid::Ulid::new().to_string(),
-        name: body.name,
-        description: body.description,
-        permissions: body.permissions,
-        member_count: 0,
-        created_at: chrono::Utc::now().to_rfc3339(),
-    };
-    Ok(Json(role))
+    let role = db_core::create_custom_role(
+        &state.db,
+        body.name,
+        body.description,
+        body.permissions,
+        // TODO: derive organization_id from the authenticated user's context
+        "default".to_owned(),
+    )
+    .await?;
+
+    let response = model_to_response(&state.db, &role).await?;
+    Ok(Json(response))
 }
 
 /// Update an existing custom role (name and/or permissions).
@@ -197,34 +281,36 @@ pub async fn create_role(
 /// `PATCH /api/v1/custom-roles/{id}`
 pub async fn update_role(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpsertRoleRequest>,
 ) -> Result<Json<CustomRoleResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Member)?;
     body.validate()?;
 
-    if let Some(ref perms) = body.permissions {
+    // Validate permissions if provided
+    if let Some(Some(ref perms)) = body.permissions {
         validate_permissions(perms)?;
     }
 
-    // TODO: Replace stub with DB update once custom_role entity is implemented.
-    // let existing = oxploy_infra::db::services::core::find_custom_role_by_id(&state.db, &id)
-    //     .await?
-    //     .ok_or_else(|| ApiError::NotFound(format!("custom role {id} not found")))?;
-    // let role = oxploy_infra::db::services::core::update_custom_role(
-    //     &state.db, &id, body.name, body.description, body.permissions,
-    // ).await?;
+    let role = db_core::update_custom_role(
+        &state.db,
+        &id,
+        body.name,
+        body.description,
+        body.permissions.flatten(),
+    )
+    .await
+    .map_err(|e| {
+        if matches!(e, sea_orm::DbErr::RecordNotFound(_)) {
+            ApiError::NotFound(format!("custom role {id} not found"))
+        } else {
+            ApiError::from(e)
+        }
+    })?;
 
-    let role = CustomRoleResponse {
-        id: id.clone(),
-        name: body.name.unwrap_or_default(),
-        description: body.description,
-        permissions: body.permissions.unwrap_or_default(),
-        member_count: 0,
-        created_at: chrono::Utc::now().to_rfc3339(),
-    };
-    Ok(Json(role))
+    let response = model_to_response(&state.db, &role).await?;
+    Ok(Json(response))
 }
 
 /// Delete a custom role. Must have no assigned members. Admin only.
@@ -232,21 +318,25 @@ pub async fn update_role(
 /// `DELETE /api/v1/custom-roles/{id}`
 pub async fn delete_role(
     auth: AuthUser,
-    State(_state): State<AppState>,
-    Path(_id): Path<String>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    // TODO: Replace stub with DB delete once custom_role entity is implemented.
+    // Verify the role exists
+    db_core::find_custom_role_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("custom role {id} not found")))?;
+
     // Verify no members are assigned to this role before deletion.
-    // let member_count = oxploy_infra::db::services::core::count_members_by_role(&state.db, &id)
-    //     .await?;
-    // if member_count > 0 {
-    //     return Err(ApiError::Conflict(format!(
-    //         "cannot delete role {id}: {member_count} member(s) are still assigned"
-    //     )));
-    // }
-    // oxploy_infra::db::services::core::delete_custom_role(&state.db, &id).await?;
+    let member_count = db_core::count_members_by_role(&state.db, &id).await?;
+    if member_count > 0 {
+        return Err(ApiError::Conflict(format!(
+            "cannot delete role {id}: {member_count} member(s) are still assigned"
+        )));
+    }
+
+    db_core::delete_custom_role(&state.db, &id).await?;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -256,16 +346,90 @@ pub async fn delete_role(
 /// `GET /api/v1/custom-roles/{id}/members`
 pub async fn members_by_role(
     auth: AuthUser,
-    State(_state): State<AppState>,
-    Path(_id): Path<String>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
 ) -> Result<Json<Vec<MemberSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Member)?;
 
-    // TODO: Replace stub with DB query once custom_role entity is implemented.
-    // let members = oxploy_infra::db::services::core::find_members_by_role(&state.db, &id)
-    //     .await?;
-    let members: Vec<MemberSummary> = Vec::new();
-    Ok(Json(members))
+    // Verify the role exists
+    db_core::find_custom_role_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("custom role {id} not found")))?;
+
+    let members = db_core::find_members_by_role(&state.db, &id).await?;
+
+    let mut summaries = Vec::new();
+    for member in &members {
+        // Look up the user to get email and display name
+        let user = match oxploy_infra::db::services::auth::find_user_by_id(&state.db, &member.user_id).await? {
+            Some(u) => u,
+            None => continue,
+        };
+
+        summaries.push(MemberSummary {
+            id: member.id.clone(),
+            user_id: member.user_id.clone(),
+            email: user.email,
+            display_name: None,
+        });
+    }
+
+    Ok(Json(summaries))
+}
+
+/// Get the permissions for a specific custom role.
+///
+/// `GET /api/v1/custom-roles/{id}/permissions`
+pub async fn get_role_permissions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<RolePermissionsResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Member)?;
+
+    let role = db_core::find_custom_role_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("custom role {id} not found")))?;
+
+    let permissions: Vec<String> =
+        serde_json::from_value(role.permissions).unwrap_or_default();
+
+    Ok(Json(RolePermissionsResponse { id: role.id, permissions }))
+}
+
+/// Update the permissions for a specific custom role.
+///
+/// `PUT /api/v1/custom-roles/{id}/permissions`
+pub async fn update_role_permissions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdatePermissionsRequest>,
+) -> Result<Json<RolePermissionsResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Member)?;
+    body.validate()?;
+    validate_permissions(&body.permissions)?;
+
+    let role = db_core::update_custom_role(
+        &state.db,
+        &id,
+        None,
+        None,
+        Some(body.permissions.clone()),
+    )
+    .await
+    .map_err(|e| {
+        if matches!(e, sea_orm::DbErr::RecordNotFound(_)) {
+            ApiError::NotFound(format!("custom role {id} not found"))
+        } else {
+            ApiError::from(e)
+        }
+    })?;
+
+    Ok(Json(RolePermissionsResponse {
+        id: role.id,
+        permissions: body.permissions,
+    }))
 }
 
 /// Return available permission resources and actions (RBAC matrix metadata).

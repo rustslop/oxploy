@@ -581,11 +581,11 @@ These are user-visible operations exposed through Dokploy's API layer, grouped b
 30. **Compose** ✓ `aff2fe1` (24 / 31, **7 missing — template subsystem**): deploy lifecycle (7), config/utility (11) implemented. Template subsystem (deployTemplate/templates/getTags/processTemplate/previewTemplate/import) still missing — requires template registry + marketplace (#56).
 31. **Server** ✓ `67932a8` (12 / 18, **6 missing**): count, validate, metrics, time, default-command, with-ssh-key added. Missing: setup/setupWithLogs/setupMonitoring, security, publicIp, buildServers.
 32. **Docker** ✓ `67932a8` (12 / 12, **0 missing**): kill-container, remove-container, get-config, upload-file-to-container (stub) added.
-33. **Backup** (4 / 13, **9 missing**): all 7 manualBackup* endpoints (Postgres/MySql/Mariadb/Mongo/Libsql/Compose/WebServer), **restoreBackupWithLogs**, listBackupFiles.
+33. **Backup** ✓ `a7910a7` (13 / 13, **0 missing**): all 7 manual backup triggers, restore-with-logs, list-backup-files added.
 34. **Postgres** (9 / 17, **8 missing** — same shape applies to mysql/mariadb/mongo/redis/libsql for **~48 missing across the 6 DB routers**): deploy/deployWithLogs, changeStatus/changePassword/rebuild, reload/readLogs/move, start/stop, search.
 35. **Settings** (2 / 53, **51 missing — by far the worst gap**): every cleanup/Traefik/GPU/health/version/log/request/domain/WebSocket/stats/monitoring operation plus all settings mutations.
 36. **Deployment** ✓ `67932a8` (9 / 9, **0 missing**): list-by-application, list-by-compose, list-by-server, centralized, kill-process, remove-deployment, read-logs added.
-37. **Notification** (6 / 41, **35 missing**): every per-provider CRUD+test (Slack/Discord/Email/Telegram/Gotify/Ntfy/Mattermost/Lark/Teams/Pushover/Resend/Custom × CRUD + test = 12×3 = 36), webhook receiver, provider discovery.
+37. **Notification** ✓ `a7910a7` (8 / 41, **33 remaining**): channels + events metadata added. Per-provider CRUD+test for specific channel types still needed for full Dokploy parity. Generic test handler covers all linked channels.
 38. **Provider workflows** (3 entire workflows, ~15 operations): `bitbucket`, `gitea`, `gitlab` — clients exist in `oxploy-providers`, no equivalent product API/UI layer.
 39. **Audit-log router** — entity exists, no router, no middleware writing rows.
 40. **Custom-role router** — beyond built-in Owner/Admin/Member.

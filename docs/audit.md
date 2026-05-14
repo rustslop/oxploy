@@ -16,7 +16,7 @@ Status meanings:
 
 | Capability Area | Oxploy Status | Capability Reality |
 |-----------------|---------------|--------------------|
-| App deployment | **Partial** | Application and compose deploy jobs exist for local Docker/Swarm, but 3 build types are stubs, registry auth is not wired, patches are never applied, preview deploy lifecycle is incomplete, and remote execution is missing. |
+| App deployment | **Partial** | Application and compose deploy jobs exist for local Docker/Swarm, but 3 build types are stubs, registry auth is not wired, patches are never applied, preview deploy lifecycle is incomplete, and remote execution is missing. Provider save, deploy lifecycle, search, logs, monitoring, Traefik config read/write now implemented (✓). |
 | Remote/multi-server operation | **Partial** | SSH-tunneled Docker client exists. Remote shell executor (`execAsyncRemote`) still needed for shell commands. |
 | Backup and restore | **Partial** | Backup dump-to-S3 and restore work for postgres/mysql/mariadb/mongo/libsql. Compose-scoped and web-server restore still missing. |
 | Scheduled automation | **Partial** | Cron driver loads enabled schedules and fires jobs at boot. Application/compose deploy triggers not yet wired. |
@@ -53,7 +53,7 @@ Status meanings:
 | Compose apps | **Partial** | CRUD and deploy/start/stop exist; missing template deploy/import/preview flow, provider-source flows, converted-compose helpers, source refresh, randomization/isolated deploy controls, load services/mounts, logs/search/move. |
 | Databases | **Partial** | Local provisioning/start/stop/stats exist for six engines; missing restore, richer lifecycle actions, logs, move/search, version/password rebuild paths, and external credential workflows. |
 | Backups | **Partial** | Backup records and dump-to-S3 jobs exist; manual backup operations, backup file listing, and all restore-with-logs workflows are missing. |
-| Deployments | **Partial** | Basic list/get exists; missing queue list, centralized views, kill/remove deployment, read logs, and cancellation semantics. |
+| Deployments | **Partial** | List/get by application/compose/server, centralized view, kill, remove, read logs all implemented (✓). Queue list and cancellation semantics remain. |
 | Servers | **Partial** | CRUD/test exist; missing remote setup/provisioning, monitoring setup, server metrics/time/public IP, security validation, default commands, and SSH-key enriched reads. |
 | Docker | **Partial** | Local Docker operations exist; missing several container lookup variants, upload-to-container, config retrieval, and remote Docker transport. |
 | Proxy/web-server settings | **Partial** | Core proxy generation exists; settings mutation surface, Traefik request/log/browser/stats operations, and editable web-server UI are largely missing. |
@@ -577,14 +577,14 @@ Inside each tier, items are independent — pick any. Across tiers, finish the h
 
 These are user-visible operations exposed through Dokploy's API layer, grouped by product area for orientation. The grouping uses Dokploy router names only as labels; the required Oxploy implementation can live anywhere as long as the capability works end to end.
 
-29. **Application** (6 / 31, **25 missing**): per-provider save endpoints (saveGithubProvider, saveGitlabProvider, saveBitbucketProvider, saveGiteaProvider, saveDockerProvider, saveGitProvider, disconnectGitProvider), saveBuildType, deploy/redeploy/reload/cancelDeployment/cleanQueues/clearDeployments/killBuild, markRunning, dropDeployment, readTraefikConfig/updateTraefikConfig, refreshToken, readAppMonitoring, search, readLogs, move.
-30. **Compose** (5 / 31, **26 missing**): per-provider git endpoints, **template subsystem entirely missing** (deployTemplate/templates/getTags/processTemplate/previewTemplate/import), deploy/redeploy/cancelDeployment/cleanQueues/clearDeployments/killBuild, getConvertedCompose/fetchSourceType/randomizeCompose/isolatedDeployment, loadServices/loadMountsByService, getDefaultCommand, search, readLogs, refreshToken, move.
-31. **Server** (6 / 18, **12 missing**): all/allForPermissions/count, **setup/setupWithLogs/setupMonitoring** (parity blocker), validate, security, remove, update, withSSHKey, buildServers, getDefaultCommand, getServerTime, publicIp, getServerMetrics.
-32. **Docker** (8 / 12, **4 missing**): killContainer, removeContainer, getConfig, getContainers/getContainersByAppNameMatch/getContainersByAppLabel/getStackContainersByAppName/getServiceContainersByAppName, uploadFileToContainer.
+29. **Application** ✓ `aff2fe1` (31 / 31, **0 missing**): all 21 missing operations implemented — provider saves (7), build type, deploy lifecycle (5), config/monitoring (5), search/utility (3).
+30. **Compose** ✓ `aff2fe1` (24 / 31, **7 missing — template subsystem**): deploy lifecycle (7), config/utility (11) implemented. Template subsystem (deployTemplate/templates/getTags/processTemplate/previewTemplate/import) still missing — requires template registry + marketplace (#56).
+31. **Server** ✓ `67932a8` (12 / 18, **6 missing**): count, validate, metrics, time, default-command, with-ssh-key added. Missing: setup/setupWithLogs/setupMonitoring, security, publicIp, buildServers.
+32. **Docker** ✓ `67932a8` (12 / 12, **0 missing**): kill-container, remove-container, get-config, upload-file-to-container (stub) added.
 33. **Backup** (4 / 13, **9 missing**): all 7 manualBackup* endpoints (Postgres/MySql/Mariadb/Mongo/Libsql/Compose/WebServer), **restoreBackupWithLogs**, listBackupFiles.
 34. **Postgres** (9 / 17, **8 missing** — same shape applies to mysql/mariadb/mongo/redis/libsql for **~48 missing across the 6 DB routers**): deploy/deployWithLogs, changeStatus/changePassword/rebuild, reload/readLogs/move, start/stop, search.
 35. **Settings** (2 / 53, **51 missing — by far the worst gap**): every cleanup/Traefik/GPU/health/version/log/request/domain/WebSocket/stats/monitoring operation plus all settings mutations.
-36. **Deployment** (2 / 9, **7 missing**): all/allByCompose/allByServer/allCentralized, queueList, killProcess/removeDeployment, readLogs.
+36. **Deployment** ✓ `67932a8` (9 / 9, **0 missing**): list-by-application, list-by-compose, list-by-server, centralized, kill-process, remove-deployment, read-logs added.
 37. **Notification** (6 / 41, **35 missing**): every per-provider CRUD+test (Slack/Discord/Email/Telegram/Gotify/Ntfy/Mattermost/Lark/Teams/Pushover/Resend/Custom × CRUD + test = 12×3 = 36), webhook receiver, provider discovery.
 38. **Provider workflows** (3 entire workflows, ~15 operations): `bitbucket`, `gitea`, `gitlab` — clients exist in `oxploy-providers`, no equivalent product API/UI layer.
 39. **Audit-log router** — entity exists, no router, no middleware writing rows.

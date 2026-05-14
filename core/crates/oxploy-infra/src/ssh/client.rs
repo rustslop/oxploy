@@ -2,28 +2,95 @@
 
 #![allow(clippy::missing_errors_doc, clippy::missing_const_for_fn, clippy::cast_possible_wrap)]
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use russh::ChannelMsg;
 use russh::client;
-use russh::keys::{PublicKey, PrivateKeyWithHashAlg, load_secret_key, decode_secret_key};
+use russh::keys::{PublicKey, PrivateKeyWithHashAlg, PublicKeyBase64, load_secret_key, decode_secret_key};
 use russh_sftp::client::SftpSession;
 use tracing::instrument;
 
 use crate::error::InfraError;
 
-/// Simple SSH handler that accepts any server key.
-#[derive(Debug)]
-pub(crate) struct ClientHandler;
+/// SSH client handler with trust-on-first-use host key verification.
+///
+/// On first connection to a host, the server's public key is stored in
+/// a known_hosts file. On subsequent connections, the key is verified
+/// against the stored entry. Key mismatches are rejected (MITM protection).
+pub(crate) struct ClientHandler {
+    known_hosts_path: PathBuf,
+    host: String,
+    port: u16,
+}
+
+impl ClientHandler {
+    /// Create a new handler for host key verification.
+    pub fn new(known_hosts_path: PathBuf, host: String, port: u16) -> Self {
+        Self { known_hosts_path, host, port }
+    }
+}
+
+impl std::fmt::Debug for ClientHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientHandler")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
 
 impl client::Handler for ClientHandler {
     type Error = InfraError;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &PublicKey,
+        server_public_key: &PublicKey,
     ) -> Result<bool, Self::Error> {
-        // TODO: Implement proper host key verification
+        let key_base64 = server_public_key.public_key_base64();
+        let entry = format!("{}:{} {}", self.host, self.port, key_base64);
+
+        if self.known_hosts_path.exists() {
+            let contents = std::fs::read_to_string(&self.known_hosts_path)
+                .map_err(|e| InfraError::Ssh(format!("Failed to read known_hosts: {e}")))?;
+            for line in contents.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if let Some(stored_key) = line.strip_prefix(&format!("{}:{} ", self.host, self.port)) {
+                    if stored_key == key_base64 {
+                        return Ok(true);
+                    }
+                    tracing::error!(
+                        host = %self.host,
+                        port = self.port,
+                        "SSH host key mismatch — possible MITM attack"
+                    );
+                    return Ok(false);
+                }
+            }
+        }
+
+        // First connection: trust and store.
+        if let Some(parent) = self.known_hosts_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| InfraError::Ssh(format!("Failed to create known_hosts dir: {e}")))?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.known_hosts_path)
+            .map_err(|e| InfraError::Ssh(format!("Failed to open known_hosts: {e}")))?;
+        use std::io::Write;
+        writeln!(file, "{entry}")
+            .map_err(|e| InfraError::Ssh(format!("Failed to write known_hosts: {e}")))?;
+
+        tracing::info!(
+            host = %self.host,
+            port = self.port,
+            "First connection — stored host key in known_hosts"
+        );
         Ok(true)
     }
 }
@@ -67,6 +134,11 @@ pub struct CommandOutput {
 }
 
 impl SshClient {
+    /// Default known_hosts path relative to the data directory.
+    pub fn default_known_hosts_path(data_dir: &str) -> PathBuf {
+        PathBuf::from(data_dir).join("known_hosts")
+    }
+
     /// Connect to an SSH server with password authentication.
     #[instrument(skip(password))]
     pub async fn connect(
@@ -74,9 +146,10 @@ impl SshClient {
         port: u16,
         username: &str,
         password: &str,
+        known_hosts_path: &Path,
     ) -> Result<Self, InfraError> {
         let config = Arc::new(client::Config::default());
-        let handler = ClientHandler;
+        let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
         let mut handle = client::connect(config, (host, port), handler)
             .await
             .map_err(|e| InfraError::Ssh(e.to_string()))?;
@@ -186,11 +259,12 @@ impl SshClient {
         username: &str,
         key_path: &str,
         passphrase: Option<&str>,
+        known_hosts_path: &Path,
     ) -> Result<Self, InfraError> {
         let key_pair = load_secret_key(key_path, passphrase)
             .map_err(|e| InfraError::Ssh(format!("Failed to load key: {e}")))?;
 
-        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair)).await
+        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair), known_hosts_path).await
     }
 
     /// Connect to an SSH server with an in-memory SSH key.
@@ -201,11 +275,12 @@ impl SshClient {
         username: &str,
         key_content: &str,
         passphrase: Option<&str>,
+        known_hosts_path: &Path,
     ) -> Result<Self, InfraError> {
         let key_pair = decode_secret_key(key_content, passphrase)
             .map_err(|e| InfraError::Ssh(format!("Failed to decode key: {e}")))?;
 
-        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair)).await
+        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair), known_hosts_path).await
     }
 
     /// Internal: connect using a pre-loaded key pair.
@@ -214,9 +289,10 @@ impl SshClient {
         port: u16,
         username: &str,
         key_pair: Arc<russh::keys::PrivateKey>,
+        known_hosts_path: &Path,
     ) -> Result<Self, InfraError> {
         let config = Arc::new(client::Config::default());
-        let handler = ClientHandler;
+        let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
         let mut handle = client::connect(config, (host, port), handler)
             .await
             .map_err(|e| InfraError::Ssh(e.to_string()))?;

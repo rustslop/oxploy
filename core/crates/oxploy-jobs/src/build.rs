@@ -254,15 +254,17 @@ CMD ["nginx", "-g", "daemon off;"]
 
 /// Build using Railpack (external binary).
 ///
-/// This is a **stub** -- Railpack integration will be implemented when the
-/// upstream tool is finalized.
+/// Railpack is not yet implemented. The deploy will fail with a clear error
+/// message asking the user to switch to Dockerfile or Nixpacks.
 #[instrument(skip(ctx), fields(app_name = %ctx.app_name))]
 async fn build_railpack(ctx: &BuildContext) -> Result<BuildOutput, JobError> {
-    warn!(
-        app_name = %ctx.app_name,
-        "Railpack builder is not yet implemented"
+    let msg = format!(
+        "Railpack builds are not supported yet. Switch to Dockerfile or Nixpacks for app '{}'. \
+         See https://github.com/oxploy/oxploy/issues for updates.",
+        ctx.app_name
     );
-    Err(JobError::UnsupportedBuildType("railpack".to_owned()))
+    warn!(msg);
+    Err(JobError::UnsupportedBuildType(msg))
 }
 
 // ---------------------------------------------------------------------------
@@ -271,17 +273,16 @@ async fn build_railpack(ctx: &BuildContext) -> Result<BuildOutput, JobError> {
 
 /// Build using Heroku buildpacks.
 ///
-/// This is a **stub** -- will invoke the Heroku buildpack builder once
-/// integration is finalized.
+/// Heroku buildpacks are not yet implemented. The deploy will fail with a
+/// clear error message asking the user to switch to Dockerfile or Nixpacks.
 #[instrument(skip(ctx), fields(app_name = %ctx.app_name))]
 async fn build_heroku_buildpacks(ctx: &BuildContext) -> Result<BuildOutput, JobError> {
-    warn!(
-        app_name = %ctx.app_name,
-        "Heroku buildpacks builder is not yet implemented"
+    let msg = format!(
+        "Heroku buildpack builds are not supported yet. Switch to Dockerfile or Nixpacks for app '{}'.",
+        ctx.app_name
     );
-    Err(JobError::UnsupportedBuildType(
-        "heroku_buildpacks".to_owned(),
-    ))
+    warn!(msg);
+    Err(JobError::UnsupportedBuildType(msg))
 }
 
 // ---------------------------------------------------------------------------
@@ -290,22 +291,44 @@ async fn build_heroku_buildpacks(ctx: &BuildContext) -> Result<BuildOutput, JobE
 
 /// Build using Paketo buildpacks.
 ///
-/// This is a **stub** -- will invoke the Paketo buildpack builder once
-/// integration is finalized.
+/// Paketo buildpacks are not yet implemented. The deploy will fail with a
+/// clear error message asking the user to switch to Dockerfile or Nixpacks.
 #[instrument(skip(ctx), fields(app_name = %ctx.app_name))]
 async fn build_paketo_buildpacks(ctx: &BuildContext) -> Result<BuildOutput, JobError> {
-    warn!(
-        app_name = %ctx.app_name,
-        "Paketo buildpacks builder is not yet implemented"
+    let msg = format!(
+        "Paketo buildpack builds are not supported yet. Switch to Dockerfile or Nixpacks for app '{}'.",
+        ctx.app_name
     );
-    Err(JobError::UnsupportedBuildType(
-        "paketo_buildpacks".to_owned(),
-    ))
+    warn!(msg);
+    Err(JobError::UnsupportedBuildType(msg))
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Check whether a build type is currently supported (has a working implementation).
+///
+/// Used by the API to reject unsupported build types at request time rather
+/// than failing during deployment. The three unsupported types (Railpack,
+/// Heroku Buildpacks, Paketo Buildpacks) are returned as `false`.
+#[must_use]
+pub fn is_build_type_supported(build_type: &BuildType) -> bool {
+    matches!(
+        build_type,
+        BuildType::Dockerfile | BuildType::Nixpacks | BuildType::Static
+    )
+}
+
+/// Return the list of all supported build types.
+#[must_use]
+pub fn supported_build_types() -> Vec<BuildType> {
+    vec![
+        BuildType::Dockerfile,
+        BuildType::Nixpacks,
+        BuildType::Static,
+    ]
+}
 
 /// Resolve build arguments by merging explicit build_args with environment
 /// variables. Build args prefixed with `${{...}}` are resolved from env_vars.
@@ -431,6 +454,22 @@ mod tests {
         let env = HashMap::new();
         let result = resolve_env_references("${{MISSING}}", &env);
         assert_eq!(result, "${{MISSING}}");
+    }
+
+    #[test]
+    fn test_is_build_type_supported() {
+        assert!(is_build_type_supported(&BuildType::Dockerfile));
+        assert!(is_build_type_supported(&BuildType::Nixpacks));
+        assert!(is_build_type_supported(&BuildType::Static));
+        assert!(!is_build_type_supported(&BuildType::Railpack));
+        assert!(!is_build_type_supported(&BuildType::HerokuBuildpacks));
+        assert!(!is_build_type_supported(&BuildType::PaketoBuildpacks));
+    }
+
+    #[test]
+    fn test_supported_build_types_count() {
+        let types = supported_build_types();
+        assert_eq!(types.len(), 3);
     }
 
     #[test]

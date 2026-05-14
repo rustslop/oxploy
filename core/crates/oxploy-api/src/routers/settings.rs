@@ -121,3 +121,46 @@ pub async fn update_settings(
         traefik_dashboard: None,
     }))
 }
+
+/// Response listing supported build types.
+#[derive(Debug, Serialize)]
+pub struct BuildTypesResponse {
+    pub supported: Vec<String>,
+    pub unsupported: Vec<String>,
+}
+
+/// List supported and unsupported build types.
+///
+/// The admin UI can use this to show which build types are available
+/// for selection, and to display "coming soon" labels on others.
+pub async fn list_build_types(
+    _auth: AuthUser,
+) -> Result<Json<BuildTypesResponse>, ApiError> {
+    use oxploy_domain::types::BuildType;
+
+    let all_types = [
+        BuildType::Dockerfile,
+        BuildType::Nixpacks,
+        BuildType::Static,
+        BuildType::Railpack,
+        BuildType::HerokuBuildpacks,
+        BuildType::PaketoBuildpacks,
+    ];
+
+    let mut supported = Vec::new();
+    let mut unsupported = Vec::new();
+
+    for bt in &all_types {
+        let name = format!("{bt:?}");
+        if oxploy_jobs::build::is_build_type_supported(bt) {
+            supported.push(name);
+        } else {
+            unsupported.push(name);
+        }
+    }
+
+    Ok(Json(BuildTypesResponse {
+        supported,
+        unsupported,
+    }))
+}

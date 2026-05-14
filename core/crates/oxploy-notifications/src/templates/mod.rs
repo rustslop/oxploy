@@ -290,7 +290,7 @@ impl EmailTemplate {
 /// # Usage
 ///
 /// ```ignore
-/// let renderer = EmailRenderer::new();
+/// let renderer = EmailRenderer::new()?;
 /// let mut vars = HashMap::new();
 /// vars.insert("application_name", "my-app");
 /// vars.insert("error_message", "exit code 1");
@@ -301,16 +301,14 @@ pub struct EmailRenderer {
     env: minijinja::Environment<'static>,
 }
 
-impl Default for EmailRenderer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl EmailRenderer {
     /// Create a new template renderer with all built-in templates registered.
-    #[must_use]
-    pub fn new() -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotificationError::Template`] if any built-in template has
+    /// invalid minijinja syntax (should not happen with the hardcoded constants).
+    pub fn new() -> Result<Self, NotificationError> {
         let mut env = minijinja::Environment::new();
 
         // Register the base layout as a named template so content templates can
@@ -318,29 +316,29 @@ impl EmailRenderer {
         // directly and the layout is applied at render time.
 
         env.add_template("build_failed", BUILD_FAILED_CONTENT)
-            .expect("build_failed template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
         env.add_template("build_success", BUILD_SUCCESS_CONTENT)
-            .expect("build_success template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
         env.add_template("database_backup", DATABASE_BACKUP_CONTENT)
-            .expect("database_backup template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
         env.add_template("docker_cleanup", DOCKER_CLEANUP_CONTENT)
-            .expect("docker_cleanup template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
         env.add_template("server_backup", SERVER_BACKUP_CONTENT)
-            .expect("server_backup template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
         env.add_template("server_restart", SERVER_RESTART_CONTENT)
-            .expect("server_restart template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
         env.add_template("invitation", INVITATION_CONTENT)
-            .expect("invitation template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
         env.add_template("verify_email", VERIFY_EMAIL_CONTENT)
-            .expect("verify_email template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
         env.add_template("volume_backup", VOLUME_BACKUP_CONTENT)
-            .expect("volume_backup template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
 
         // Also register the base layout for optional direct use.
         env.add_template("base_layout", BASE_LAYOUT)
-            .expect("base_layout template syntax is valid");
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
 
-        Self { env }
+        Ok(Self { env })
     }
 
     /// Render a template with the given variables, returning the full HTML email
@@ -441,12 +439,13 @@ impl EmailRenderer {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
     #[test]
     fn render_build_failed() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("application_name".into(), "my-app".into());
         vars.insert("project_name".into(), "my-project".into());
@@ -463,7 +462,7 @@ mod tests {
 
     #[test]
     fn render_build_success() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("application_name".into(), "web-frontend".into());
         vars.insert("project_name".into(), "acme".into());
@@ -480,7 +479,7 @@ mod tests {
 
     #[test]
     fn render_database_backup_success() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("application_name".into(), "postgres-db".into());
         vars.insert("project_name".into(), "infra".into());
@@ -496,7 +495,7 @@ mod tests {
 
     #[test]
     fn render_database_backup_failure() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("application_name".into(), "postgres-db".into());
         vars.insert("project_name".into(), "infra".into());
@@ -512,7 +511,7 @@ mod tests {
 
     #[test]
     fn render_docker_cleanup() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("message".into(), "Removed 15 images, 8 containers".into());
         vars.insert("date".into(), "2025-06-15T03:00:00Z".into());
@@ -523,7 +522,7 @@ mod tests {
 
     #[test]
     fn render_server_backup() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("date".into(), "2025-06-15T04:00:00Z".into());
         vars.insert("status".into(), "successful".into());
@@ -536,7 +535,7 @@ mod tests {
 
     #[test]
     fn render_server_restart() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("date".into(), "2025-06-15T05:00:00Z".into());
 
@@ -546,7 +545,7 @@ mod tests {
 
     #[test]
     fn render_invitation() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("organization_name".into(), "Acme Corp".into());
         vars.insert("invite_link".into(), "https://oxploy.com/invite/abc123".into());
@@ -559,7 +558,7 @@ mod tests {
 
     #[test]
     fn render_verify_email() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("user_name".into(), "Alice".into());
         vars.insert("verification_url".into(), "https://oxploy.com/verify?token=xyz".into());
@@ -571,7 +570,7 @@ mod tests {
 
     #[test]
     fn render_volume_backup() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("application_name".into(), "redis-cache".into());
         vars.insert("project_name".into(), "infra".into());
@@ -588,7 +587,7 @@ mod tests {
 
     #[test]
     fn render_content_without_layout() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("date".into(), "2025-06-15".into());
 
@@ -600,7 +599,7 @@ mod tests {
 
     #[test]
     fn custom_title_override() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let mut vars = HashMap::new();
         vars.insert("date".into(), "2025-06-15".into());
         vars.insert("title".into(), "Custom Title Here".into());
@@ -611,7 +610,7 @@ mod tests {
 
     #[test]
     fn unknown_template_returns_error() {
-        let renderer = EmailRenderer::new();
+        let renderer = EmailRenderer::new().unwrap();
         let vars = HashMap::new();
         // We can't easily test an unknown template via the enum,
         // but we can verify that a completely broken render path errors.

@@ -186,12 +186,9 @@ pub async fn activate_license(
     // Stub: in production, validate the license key against a remote license
     // server and determine the tier and expiration.
     let tier = LicenseTier::Enterprise;
-    let expires_at = Some(
-        chrono::Utc::now()
-            .checked_add_signed(chrono::Duration::days(365))
-            .expect("overflow")
-            .to_rfc3339(),
-    );
+    let expires_at = chrono::Utc::now()
+        .checked_add_signed(chrono::Duration::days(365))
+        .map(|dt| dt.to_rfc3339());
 
     let license = StubLicense {
         license_key: body.license_key.clone(),

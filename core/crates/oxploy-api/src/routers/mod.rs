@@ -194,12 +194,23 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/ssh-keys/{id}", get(ssh_key::get_ssh_key).delete(ssh_key::delete_ssh_key))
         // Notifications
         .route("/notifications", get(notification::list_notifications).post(notification::create_notification))
+        .route("/notifications/channels", get(notification::list_channels))
+        .route("/notifications/events", get(notification::list_events))
         .route("/notifications/{id}", get(notification::get_notification).patch(notification::update_notification).delete(notification::delete_notification))
         .route("/notifications/{id}/test", post(notification::test_notification))
         // Backups
         .route("/backups", get(backup::list_backups).post(backup::create_backup))
         .route("/backups/{id}", get(backup::get_backup).delete(backup::delete_backup))
         .route("/backups/{id}/restore", post(backup::restore_backup))
+        .route("/backups/{id}/restore-with-logs", post(backup::restore_with_logs))
+        .route("/backups/{id}/files", get(backup::list_backup_files))
+        .route("/backups/{id}/manual/postgres", post(backup::manual_backup_postgres))
+        .route("/backups/{id}/manual/mysql", post(backup::manual_backup_mysql))
+        .route("/backups/{id}/manual/mariadb", post(backup::manual_backup_mariadb))
+        .route("/backups/{id}/manual/mongo", post(backup::manual_backup_mongo))
+        .route("/backups/{id}/manual/libsql", post(backup::manual_backup_libsql))
+        .route("/backups/{id}/manual/compose", post(backup::manual_backup_compose))
+        .route("/backups/{id}/manual/webserver", post(backup::manual_backup_webserver))
         // Schedules
         .route("/schedules", get(schedule::list_schedules).post(schedule::create_schedule))
         .route("/schedules/{id}", get(schedule::get_schedule).patch(schedule::update_schedule).delete(schedule::delete_schedule))

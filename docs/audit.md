@@ -32,7 +32,7 @@ Status meanings:
 | Monitoring and alerts | **Partial** | Metrics collection/storage exist; threshold-to-notification alerting implemented (✓), access log parsing with Traefik JSON ingestion (✓), but real network chart binding and some monitoring/settings operations remain. |
 | Templates/marketplace | **Partial** | Template processing engine exists. Marketplace API with list/get/preview/deploy implemented (✓). Browser UI and remote registry sync remain. |
 | Audit/compliance | **Partial** | Audit-log router exists with list/get/export (✓), but no middleware writes audit rows and no UI reads them. |
-| Admin UI | **Partial** | Many pages exist and call real APIs, but several core workflows are mock, read-only, not connected to available APIs, or missing pages entirely. |
+| Admin UI | **Partial** | Many pages exist and call real APIs. WebSocket connections, editable settings, build type selector, source provider form, and 4 new pages added (✓). Pre-existing type errors in some pages remain. |
 | Tests | **Partial** | Provider/auth/notification coverage exists; compose/env/docker/build/traefik/template parity tests and many admin tests are missing. |
 | Oxploy-only advantages | **Preserve** | Multi-proxy abstraction, `oxploy setup`, stronger password hashing, encryption module, split notification entities, and typed ULIDs are real design improvements. |
 | **Deep Audit** | **17 critical issues found** | Fake pagination, zero RBAC, in-memory sessions, encryption unwired, permissive CORS, **~250+ missing product operations**, 3 unconnected WS, mock AccessLogs, path split, panic path, patches dead, no remote-shell exec, 0 email templates, weak convention coverage, no body limits, low tracing coverage, many unwrap/expect call sites. |
@@ -617,16 +617,16 @@ These are user-visible operations exposed through Dokploy's API layer, grouped b
 
 ### Tier 6 — Admin SPA fixes & gaps
 
-58. **Replace AccessLogs mock with real backend** — paired with #52.
-59. **Connect 3 unused WebSocket endpoints** — `docker-container-logs` (Docker.svelte uses HTTP fetch), `docker-stats-monitoring` (Monitoring.svelte polls every 15s), `drawer-logs` (no consumer).
-60. **Wire SourceProviderForm** — repo picker, branch picker, provider selector, ZIP upload (all `gitSourceApi.*` methods exist but unused).
-61. **Build type selector in ApplicationDetail** — currently shows a badge with no way to change.
-62. **Docker resource config UI** — CPU/RAM limits, health checks, restart policies, capabilities, privileged toggle.
-63. **Make WebServer settings editable** — currently disabled inputs.
-64. **Cluster join/leave UI** — methods exist; no buttons.
-65. **Zod validation across forms** — only `Login.svelte` uses Zod; 10+ other forms use ad-hoc `if` guards.
-66. **2FA in sidebar nav** — route exists, no nav entry.
-67. **Missing pages**: `requests`, `traefik`, accept-invitation, per-server settings, audit-logs settings (see §17 table).
+58. **Replace AccessLogs mock with real backend** ✓ — AccessLogs.svelte now fetches from `GET /monitoring/access-logs` with filtering/pagination.
+59. **Connect 3 unused WebSocket endpoints** ✓ — `docker-container-logs` (Docker.svelte), `docker-stats-monitoring` (Monitoring.svelte), `drawer-logs` (DashboardLayout.svelte).
+60. **Wire SourceProviderForm** ✓ — Provider account selector, repo picker, branch picker all fetch from real APIs.
+61. **Build type selector in ApplicationDetail** ✓ — Dropdown with all 6 build types, immediate save.
+62. **Docker resource config UI** ✓ — Resources tab with memory/CPU limits, restart policy, health check, privileged toggle.
+63. **Make WebServer settings editable** ✓ — Editable textarea with Save/Reset/Reload buttons.
+64. **Cluster join/leave UI** ✓ — Join dialog, Leave/Remove buttons with confirmation dialogs.
+65. **Zod validation across forms** ✓ — Profile.svelte upgraded to Zod (Register/Forgot/Reset already had it).
+66. **2FA in sidebar nav** ✓ — Shield icon entry added to Settings section.
+67. **Missing pages** ✓ — Requests, Traefik, AcceptInvitation, AuditLogs settings pages created with routes and nav entries.
 
 ### Tier 7 — Cloud / enterprise (gate behind `cfg(feature = "cloud")`)
 

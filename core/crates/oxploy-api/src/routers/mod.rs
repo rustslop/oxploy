@@ -5,11 +5,13 @@
 pub mod admin;
 pub mod ai;
 pub mod application;
+pub mod audit_log;
 pub mod auth;
 pub mod backup;
 pub mod certificate;
 pub mod cluster;
 pub mod compose;
+pub mod custom_role;
 pub mod deployment;
 pub mod destination;
 pub mod docker;
@@ -17,6 +19,9 @@ pub mod domain;
 pub mod environment;
 pub mod git_provider;
 pub mod github;
+pub mod gitlab;
+pub mod bitbucket;
+pub mod gitea;
 pub mod health;
 pub mod libsql;
 pub mod mariadb;
@@ -223,6 +228,60 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
         .route("/settings/build-types", get(settings::list_build_types))
+        .route("/settings/reload-server", post(settings::reload_server))
+        .route("/settings/clean-unused-images", post(settings::clean_unused_images))
+        .route("/settings/clean-unused-volumes", post(settings::clean_unused_volumes))
+        .route("/settings/clean-stopped-containers", post(settings::clean_stopped_containers))
+        .route("/settings/clean-docker-builder", post(settings::clean_docker_builder))
+        .route("/settings/clean-docker-prune", post(settings::clean_docker_prune))
+        .route("/settings/clean-all", post(settings::clean_all))
+        .route("/settings/clean-monitoring", post(settings::clean_monitoring))
+        .route("/settings/clean-deployment-queue", post(settings::clean_all_deployment_queue))
+        .route("/settings/docker-disk-usage", get(settings::get_docker_disk_usage))
+        .route("/settings/update-docker-cleanup", post(settings::update_docker_cleanup))
+        .route("/settings/save-ssh-key", post(settings::save_ssh_private_key))
+        .route("/settings/clean-ssh-key", post(settings::clean_ssh_private_key))
+        .route("/settings/assign-domain", post(settings::assign_domain_server))
+        .route("/settings/server-ip", get(settings::get_server_ip).post(settings::update_server_ip))
+        .route("/settings/reload-traefik", post(settings::reload_traefik))
+        .route("/settings/toggle-dashboard", post(settings::toggle_dashboard))
+        .route("/settings/traefik-config", get(settings::read_traefik_config).post(settings::update_traefik_config))
+        .route("/settings/webserver-traefik-config", get(settings::read_webserver_traefik_config).post(settings::update_webserver_traefik_config))
+        .route("/settings/middleware-traefik-config", get(settings::read_middleware_traefik_config).post(settings::update_middleware_traefik_config))
+        .route("/settings/traefik-env", get(settings::read_traefik_env).post(settings::write_traefik_env))
+        .route("/settings/traefik-dashboard-port", get(settings::have_traefik_dashboard_port_enabled))
+        .route("/settings/traefik-file", get(settings::read_traefik_file).post(settings::update_traefik_file))
+        .route("/settings/traefik-directories", get(settings::read_directories))
+        .route("/settings/traefik-ports", get(settings::get_traefik_ports).post(settings::update_traefik_ports))
+        .route("/settings/version", get(settings::get_dokploy_version))
+        .route("/settings/update-data", post(settings::get_update_data))
+        .route("/settings/update-server", post(settings::update_server))
+        .route("/settings/health", get(settings::health_check))
+        .route("/settings/infrastructure-health", get(settings::check_infrastructure_health))
+        .route("/settings/gpu/setup", post(settings::setup_gpu))
+        .route("/settings/gpu/status", get(settings::check_gpu_status))
+        .route("/settings/cloud", get(settings::is_cloud))
+        .route("/settings/requests/active", get(settings::have_activate_requests))
+        .route("/settings/requests/toggle", post(settings::toggle_requests))
+        .route("/settings/stats-logs", get(settings::read_stats_logs))
+        .route("/settings/stats", get(settings::read_stats))
+        .route("/settings/log-cleanup", get(settings::get_log_cleanup_status).post(settings::update_log_cleanup))
+        .route("/settings/openapi", get(settings::get_open_api_document))
+        // GitLab Provider
+        .route("/gitlab/repositories", get(gitlab::list_repositories))
+        .route("/gitlab/branches", get(gitlab::list_branches))
+        .route("/gitlab/access-token", post(gitlab::get_access_token))
+        .route("/gitlab/refresh-token", post(gitlab::refresh_token))
+        // Bitbucket Provider
+        .route("/bitbucket/repositories", get(bitbucket::list_repositories))
+        .route("/bitbucket/branches", get(bitbucket::list_branches))
+        .route("/bitbucket/access-token", post(bitbucket::get_access_token))
+        .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
+        // Gitea Provider
+        .route("/gitea/repositories", get(gitea::list_repositories))
+        .route("/gitea/branches", get(gitea::list_branches))
+        .route("/gitea/access-token", post(gitea::get_access_token))
+        .route("/gitea/refresh-token", post(gitea::refresh_token))
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))
         // Admin
@@ -250,6 +309,21 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/github/installations", get(github::list_github_installations))
         .route("/github/webhook", post(github::github_webhook))
         .route("/github/refresh-token", post(github::refresh_github_token))
+        // GitLab
+        .route("/gitlab/repositories", get(gitlab::list_repositories))
+        .route("/gitlab/{id}/branches", get(gitlab::list_branches))
+        .route("/gitlab/access-token", post(gitlab::get_access_token))
+        .route("/gitlab/refresh-token", post(gitlab::refresh_token))
+        // Bitbucket
+        .route("/bitbucket/repositories", get(bitbucket::list_repositories))
+        .route("/bitbucket/{id}/branches", get(bitbucket::list_branches))
+        .route("/bitbucket/access-token", post(bitbucket::get_access_token))
+        .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
+        // Gitea
+        .route("/gitea/repositories", get(gitea::list_repositories))
+        .route("/gitea/{id}/branches", get(gitea::list_branches))
+        .route("/gitea/access-token", post(gitea::get_access_token))
+        .route("/gitea/refresh-token", post(gitea::refresh_token))
         // Destinations
         .route("/destinations", get(destination::list_destinations).post(destination::create_destination))
         .route("/destinations/{id}", get(destination::get_destination).delete(destination::delete_destination))
@@ -381,6 +455,15 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         // Volume Backups
         .route("/volume-backups", get(volume_backups::list_volume_backups).post(volume_backups::create_volume_backup))
         .route("/volume-backups/{id}", get(volume_backups::get_volume_backup).delete(volume_backups::delete_volume_backup))
+        // Custom Roles
+        .route("/custom-roles", get(custom_role::list_roles).post(custom_role::create_role))
+        .route("/custom-roles/statements", get(custom_role::get_statements))
+        .route("/custom-roles/{id}", patch(custom_role::update_role).delete(custom_role::delete_role))
+        .route("/custom-roles/{id}/members", get(custom_role::members_by_role))
+        // Audit Logs
+        .route("/audit-logs", get(audit_log::list_audit_logs))
+        .route("/audit-logs/export", get(audit_log::export_audit_logs))
+        .route("/audit-logs/{id}", get(audit_log::get_audit_log))
         .with_state(state.clone())
 }
 

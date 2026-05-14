@@ -9,6 +9,7 @@
     clippy::used_underscore_binding
 )]
 
+pub mod crypto;
 pub mod error;
 pub mod extractors;
 pub mod pagination;

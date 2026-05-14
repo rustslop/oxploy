@@ -37,40 +37,17 @@ impl From<oxploy_infra::db::entities::tag::Model> for TagResponse {
     }
 }
 
-/// Query parameters for listing tags.
-#[derive(Debug, Deserialize)]
-pub struct ListTagsQuery {
-    pub organization_id: Option<String>,
-    pub page: Option<usize>,
-    pub per_page: Option<usize>,
-}
-
-impl ListTagsQuery {
-    fn pagination(&self) -> PaginationParams {
-        PaginationParams {
-            page: self.page.unwrap_or(1).max(1),
-            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
-        }
-    }
-}
-
 /// List all tags, optionally filtered by organization.
 #[instrument(skip(state))]
 pub async fn list_tags(
     auth: AuthUser,
     State(state): State<AppState>,
-    Query(query): Query<ListTagsQuery>,
+    Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<TagResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let params = query.pagination();
-    let tags = if let Some(org_id) = &query.organization_id {
-        oxploy_infra::db::services::infra::find_tags_by_organization(&state.db, org_id).await?
-    } else {
-        oxploy_infra::db::services::infra::find_all_tags(&state.db).await?
-    };
-    let items: Vec<TagResponse> = tags.into_iter().map(TagResponse::from).collect();
-    let total = items.len();
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::tag::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<TagResponse> = result.data.into_iter().map(TagResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a tag.

@@ -27,6 +27,33 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+/// Paginated query result.
+pub struct PaginatedResult<T> {
+    /// Items on the current page.
+    pub data: Vec<T>,
+    /// Total item count across all pages.
+    pub total: u64,
+}
+
+/// Apply pagination to a SeaORM query. Returns page items + total count.
+pub async fn paginate<E: EntityTrait>(
+    db: &DatabaseConnection,
+    page: u64,
+    per_page: u64,
+) -> Result<PaginatedResult<E::Model>, DbErr> {
+    let total: u64 = E::find()
+        .into_json()
+        .count(db)
+        .await
+        .map_err(|_| DbErr::Custom("count failed".into()))?;
+    let data = E::find()
+        .offset(page.saturating_sub(1) * per_page)
+        .limit(per_page)
+        .all(db)
+        .await?;
+    Ok(PaginatedResult { data, total })
+}
+
 // ===========================================================================
 // Registry
 // ===========================================================================

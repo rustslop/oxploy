@@ -88,14 +88,16 @@ pub async fn list_domains(
 ) -> Result<Json<PaginatedResponse<DomainResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Domain)?;
     let params = query.pagination();
-    let domains = if let Some(app_id) = query.application_id {
-        oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id).await?
+    if let Some(app_id) = query.application_id {
+        let domains = oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id).await?;
+        let items: Vec<DomainResponse> = domains.into_iter().map(DomainResponse::from).collect();
+        let total = items.len();
+        Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
     } else {
-        oxploy_infra::db::services::infra::find_all_domains(&state.db).await?
-    };
-    let items: Vec<DomainResponse> = domains.into_iter().map(DomainResponse::from).collect();
-    let total = items.len();
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::domain::Entity>(&state.db, params.page as u64, params.limit()).await?;
+        let items: Vec<DomainResponse> = result.data.into_iter().map(DomainResponse::from).collect();
+        Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    }
 }
 
 pub async fn get_domain(

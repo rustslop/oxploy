@@ -6,7 +6,7 @@ use axum::{extract::{Path, Query, State}, Json};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use garde::Validate;
-use crate::pagination::PaginatedResponse;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -54,35 +54,16 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
     }
 }
 
-/// Query params for listing applications.
-#[derive(Debug, Deserialize)]
-pub struct ListApplicationsQuery {
-    pub environment_id: Option<String>,
-    #[serde(default)]
-    pub page: Option<usize>,
-    #[serde(default)]
-    pub per_page: Option<usize>,
-}
-
 /// List applications, optionally filtered by environment, with pagination.
 pub async fn list_applications(
     auth: AuthUser,
     State(state): State<AppState>,
-    Query(query): Query<ListApplicationsQuery>,
+    Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ApplicationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let apps = if let Some(env_id) = query.environment_id {
-        oxploy_infra::db::services::core::find_applications_by_environment(&state.db, &env_id).await?
-    } else {
-        oxploy_infra::db::services::core::find_all_applications(&state.db).await?
-    };
-    let total = apps.len();
-    let mapped: Vec<ApplicationResponse> = apps.into_iter().map(ApplicationResponse::from).collect();
-    let params = crate::pagination::PaginationParams {
-        page: query.page.unwrap_or(1).max(1),
-        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
-    };
-    Ok(Json(PaginatedResponse::from_slice(mapped, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::application::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<ApplicationResponse> = result.data.into_iter().map(ApplicationResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating an application.

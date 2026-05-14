@@ -51,35 +51,16 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
     }
 }
 
-/// Query params for listing composes.
-#[derive(Debug, Deserialize)]
-pub struct ListComposesQuery {
-    pub environment_id: Option<String>,
-    #[serde(default)]
-    pub page: Option<usize>,
-    #[serde(default)]
-    pub per_page: Option<usize>,
-}
-
 /// List compose services, optionally filtered by environment.
 pub async fn list_composes(
     auth: AuthUser,
     State(state): State<AppState>,
-    Query(query): Query<ListComposesQuery>,
+    Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ComposeResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
-    let composes = if let Some(env_id) = query.environment_id {
-        oxploy_infra::db::services::core::find_composes_by_environment(&state.db, &env_id).await?
-    } else {
-        oxploy_infra::db::services::core::find_all_composes(&state.db).await?
-    };
-    let items: Vec<ComposeResponse> = composes.into_iter().map(ComposeResponse::from).collect();
-    let total = items.len();
-    let params = PaginationParams {
-        page: query.page.unwrap_or(1).max(1),
-        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
-    };
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::compose::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<ComposeResponse> = result.data.into_iter().map(ComposeResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a compose service.

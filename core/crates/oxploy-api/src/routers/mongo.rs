@@ -52,8 +52,9 @@ pub async fn list_mongo(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<MongoResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Database)?;
-    let items = oxploy_infra::db::services::infra::find_all_mongo(&state.db).await?;
-    let items: Vec<MongoResponse> = items.into_iter().map(MongoResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::mongo::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<MongoResponse> = result.data.into_iter().map(MongoResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a MongoDB service.

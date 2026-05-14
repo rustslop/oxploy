@@ -53,9 +53,9 @@ pub async fn list_volume_backups(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<VolumeBackupResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::VolumeBackup)?;
-    let items = oxploy_infra::db::services::infra::find_volume_backups_by_application(&state.db, "")
-        .await?;
-    let items: Vec<VolumeBackupResponse> = items.into_iter().map(VolumeBackupResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::volume_backup::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<VolumeBackupResponse> = result.data.into_iter().map(VolumeBackupResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a volume backup.

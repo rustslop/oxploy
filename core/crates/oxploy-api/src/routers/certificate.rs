@@ -56,14 +56,16 @@ pub async fn list_certificates(
 ) -> Result<Json<PaginatedResponse<CertificateResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Certificate)?;
     let params = query.pagination();
-    let certs = if let Some(org_id) = query.organization_id {
-        oxploy_infra::db::services::infra::find_certificates_by_organization(&state.db, &org_id).await?
+    if let Some(org_id) = query.organization_id {
+        let certs = oxploy_infra::db::services::infra::find_certificates_by_organization(&state.db, &org_id).await?;
+        let items: Vec<CertificateResponse> = certs.into_iter().map(CertificateResponse::from).collect();
+        let total = items.len();
+        Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
     } else {
-        oxploy_infra::db::services::infra::find_all_certificates(&state.db).await?
-    };
-    let items: Vec<CertificateResponse> = certs.into_iter().map(CertificateResponse::from).collect();
-    let total = items.len();
-    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::certificate::Entity>(&state.db, params.page as u64, params.limit()).await?;
+        let items: Vec<CertificateResponse> = result.data.into_iter().map(CertificateResponse::from).collect();
+        Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    }
 }
 
 pub async fn get_certificate(

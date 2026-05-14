@@ -46,8 +46,9 @@ pub async fn list_destinations(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DestinationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Destination)?;
-    let destinations = oxploy_infra::db::services::infra::find_all_destinations(&state.db).await?;
-    let items: Vec<DestinationResponse> = destinations.into_iter().map(DestinationResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::destination::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<DestinationResponse> = result.data.into_iter().map(DestinationResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a destination.

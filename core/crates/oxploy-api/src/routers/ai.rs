@@ -45,9 +45,9 @@ pub async fn list_ai(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<AiResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let ais: Vec<AiResponse> = svc::find_all_ais(&state.db).await?.into_iter().map(AiResponse::from).collect();
-    let total = ais.len();
-    Ok(Json(PaginatedResponse::from_slice(ais, &params, total)))
+    let result = svc::paginate::<oxploy_infra::db::entities::ai::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<AiResponse> = result.data.into_iter().map(AiResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating an AI configuration.

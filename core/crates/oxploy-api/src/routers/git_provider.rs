@@ -43,8 +43,9 @@ pub async fn list_git_providers(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<GitProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-    let items: Vec<GitProviderResponse> = providers.into_iter().map(GitProviderResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::git_provider::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let items: Vec<GitProviderResponse> = result.data.into_iter().map(GitProviderResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a git provider.

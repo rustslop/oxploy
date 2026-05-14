@@ -4,6 +4,7 @@
 //! platform's reverse proxy. Each implementation manages its own container
 //! lifecycle, config file generation, and routing configuration.
 
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod error;

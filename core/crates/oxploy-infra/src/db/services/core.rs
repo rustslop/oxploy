@@ -15,7 +15,7 @@ use crate::db::entities::enums::{
     ServerStatus, ServerTypeEnum, ShellType, SourceType, SourceTypeCompose,
 };
 use crate::db::entities::{
-    application, compose, deployment, environment, organization, project, schedule, server,
+    application, compose, deployment, environment, member, organization, project, schedule, server,
     web_server_settings,
 };
 
@@ -1070,6 +1070,132 @@ pub async fn update_web_server_settings(
 }
 
 // ---------------------------------------------------------------------------
+// ===========================================================================
+// Custom Role
+// ===========================================================================
+
+/// Create a new custom role for an organization.
+#[instrument(skip(db), fields(role_name = %name, org_id = %organization_id))]
+pub async fn create_custom_role(
+    db: &DatabaseConnection,
+    name: String,
+    description: Option<String>,
+    permissions: Vec<String>,
+    organization_id: String,
+) -> Result<crate::db::entities::custom_role::Model, DbErr> {
+    let permissions_json = serde_json::json!(permissions);
+    let model = crate::db::entities::custom_role::ActiveModel {
+        id: Set(generate_id()),
+        organization_id: Set(organization_id),
+        name: Set(name),
+        description: Set(description),
+        permissions: Set(permissions_json),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+        updated_at: Set(None),
+    };
+    model.insert(db).await
+}
+
+/// Find a custom role by its primary key.
+#[instrument(skip(db), fields(role_id = %id))]
+pub async fn find_custom_role_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<crate::db::entities::custom_role::Model>, DbErr> {
+    crate::db::entities::custom_role::Entity::find_by_id(id.to_owned())
+        .one(db)
+        .await
+}
+
+/// List all custom roles for an organization.
+#[instrument(skip(db), fields(org_id = %organization_id))]
+pub async fn find_custom_roles_by_organization(
+    db: &DatabaseConnection,
+    organization_id: &str,
+) -> Result<Vec<crate::db::entities::custom_role::Model>, DbErr> {
+    use crate::db::entities::custom_role::Column;
+    crate::db::entities::custom_role::Entity::find()
+        .filter(Column::OrganizationId.eq(organization_id.to_owned()))
+        .all(db)
+        .await
+}
+
+/// List all custom roles (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_custom_roles(
+    db: &DatabaseConnection,
+) -> Result<Vec<crate::db::entities::custom_role::Model>, DbErr> {
+    crate::db::entities::custom_role::Entity::find().all(db).await
+}
+
+/// Update an existing custom role's name, description, and/or permissions.
+#[instrument(skip(db), fields(role_id = %id))]
+pub async fn update_custom_role(
+    db: &DatabaseConnection,
+    id: &str,
+    name: Option<String>,
+    description: Option<String>,
+    permissions: Option<Vec<String>>,
+) -> Result<crate::db::entities::custom_role::Model, DbErr> {
+    let existing = find_custom_role_by_id(db, id)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("custom role {id} not found")))?;
+
+    let mut active: crate::db::entities::custom_role::ActiveModel = existing.into();
+
+    if let Some(val) = name {
+        active.name = Set(val);
+    }
+    if let Some(val) = description {
+        active.description = Set(Some(val));
+    }
+    if let Some(perms) = permissions {
+        active.permissions = Set(serde_json::json!(perms));
+    }
+    active.updated_at = Set(Some(chrono::Utc::now().naive_utc()));
+
+    active.update(db).await
+}
+
+/// Delete a custom role by its primary key.
+#[instrument(skip(db), fields(role_id = %id))]
+pub async fn delete_custom_role(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    crate::db::entities::custom_role::Entity::delete_by_id(id.to_owned())
+        .exec(db)
+        .await
+}
+
+/// Count the number of members assigned a specific custom role.
+///
+/// Members are identified by their `role` field matching the role ID.
+#[instrument(skip(db), fields(role_id = %role_id))]
+pub async fn count_members_by_role(
+    db: &DatabaseConnection,
+    role_id: &str,
+) -> Result<u64, DbErr> {
+    use member::Column;
+    member::Entity::find()
+        .filter(Column::Role.eq(role_id.to_owned()))
+        .count(db)
+        .await
+}
+
+/// Find members assigned a specific custom role.
+#[instrument(skip(db), fields(role_id = %role_id))]
+pub async fn find_members_by_role(
+    db: &DatabaseConnection,
+    role_id: &str,
+) -> Result<Vec<member::Model>, DbErr> {
+    use member::Column;
+    member::Entity::find()
+        .filter(Column::Role.eq(role_id.to_owned()))
+        .all(db)
+        .await
+}
+
 // ---------------------------------------------------------------------------
 // Tests via oxploy-test-support (shared fixtures)
 // ---------------------------------------------------------------------------

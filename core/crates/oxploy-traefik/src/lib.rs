@@ -4,6 +4,7 @@
 //! managing Traefik dynamic configuration files, as well as helpers for
 //! generating Docker / Compose labels and performing initial Traefik setup.
 
+#![deny(unsafe_code)]
 #![allow(clippy::doc_markdown)]
 #![warn(missing_docs)]
 

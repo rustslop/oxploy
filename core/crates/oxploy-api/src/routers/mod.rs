@@ -8,6 +8,8 @@ pub mod application;
 pub mod audit_log;
 pub mod auth;
 pub mod backup;
+#[cfg(feature = "cloud")]
+pub mod billing;
 pub mod bitbucket;
 pub mod certificate;
 pub mod cluster;
@@ -51,9 +53,17 @@ pub mod templates;
 pub mod user;
 pub mod volume_backups;
 
+#[cfg(feature = "cloud")]
+pub mod license;
+#[cfg(feature = "cloud")]
+pub mod sso;
+#[cfg(feature = "cloud")]
+pub mod whitelabel;
+
 use crate::state::AppState;
 use crate::ws;
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, patch, post, put};
 
 /// Build the `/api/v1` router with all resource groups.
@@ -252,7 +262,6 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/docker/containers/{id}/stop", post(docker::stop_container))
         .route("/docker/containers/{id}/restart", post(docker::restart_container))
         .route("/docker/containers/{id}/kill", post(docker::kill_container))
-        .route("/docker/containers/{id}/upload", post(docker::upload_file_to_container))
         .route("/docker/images", get(docker::list_images))
         .route("/docker/networks", get(docker::list_networks))
         .route("/docker/volumes", get(docker::list_volumes))
@@ -652,6 +661,10 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
             patch(custom_role::update_role).delete(custom_role::delete_role),
         )
         .route("/custom-roles/{id}/members", get(custom_role::members_by_role))
+        .route(
+            "/custom-roles/{id}/permissions",
+            get(custom_role::get_role_permissions).put(custom_role::update_role_permissions),
+        )
         // Audit Logs
         .route("/audit-logs", get(audit_log::list_audit_logs))
         .route("/audit-logs/export", get(audit_log::export_audit_logs))
@@ -670,7 +683,58 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
             "/templates/{name}/deploy",
             post(templates::deploy_template),
         )
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
+        // Enterprise (cloud) feature routes
+        .merge(build_cloud_routes(state))
+        // File upload routes get a larger body limit (100 MB).
+        .merge(
+            Router::new()
+                .route(
+                    "/docker/containers/{id}/upload",
+                    post(docker::upload_file_to_container),
+                )
+                .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
+                .with_state(state.clone()),
+        )
+}
+
+/// Build cloud-only routes (gated behind the `cloud` feature flag).
+///
+/// When the `cloud` Cargo feature is disabled, this returns an empty router
+/// so that the enterprise endpoints simply do not exist.
+#[cfg(feature = "cloud")]
+fn build_cloud_routes(state: &AppState) -> Router<AppState> {
+    Router::new()
+        // SSO Providers
+        .route("/sso/providers", get(sso::list_providers).post(sso::create_provider))
+        .route(
+            "/sso/providers/{id}",
+            get(sso::get_provider).put(sso::update_provider).delete(sso::delete_provider),
+        )
+        .route("/sso/{provider_id}/login", get(sso::sso_login))
+        .route("/sso/{provider_id}/callback", get(sso::sso_callback))
+        // License
+        .route("/license", get(license::get_license))
+        .route("/license/activate", post(license::activate_license))
+        .route("/license", delete(license::deactivate_license))
+        .route("/license/features", get(license::get_license_features))
+        // Whitelabel
+        .route("/whitelabel", get(whitelabel::get_whitelabel).put(whitelabel::update_whitelabel))
+        .route("/whitelabel/logo", post(whitelabel::upload_logo))
+        // Billing (no auth on webhook endpoint)
+        .route("/billing/subscription", get(billing::get_subscription))
+        .route("/billing/plans", get(billing::list_plans))
+        .route("/billing/checkout", post(billing::create_checkout))
+        .route("/billing/portal", post(billing::create_portal))
+        .route("/billing/invoices", get(billing::list_invoices))
+        .route("/billing/webhook", post(billing::handle_webhook))
+        .with_state(state.clone())
+}
+
+#[cfg(not(feature = "cloud"))]
+fn build_cloud_routes(_state: &AppState) -> Router<AppState> {
+    Router::new()
 }
 
 /// Build the WebSocket router.

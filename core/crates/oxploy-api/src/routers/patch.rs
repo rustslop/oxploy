@@ -15,7 +15,7 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
-use tracing::{info, instrument, warn};
+use tracing::{info, instrument};
 
 /// Response for patch resources.
 #[derive(Debug, Serialize)]

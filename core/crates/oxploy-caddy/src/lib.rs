@@ -4,6 +4,7 @@
 //! the reverse proxy. Routing is file-based via Caddyfile snippets rather
 //! than Docker labels.
 
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod error;

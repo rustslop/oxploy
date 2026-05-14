@@ -32,6 +32,7 @@ pub struct Model {
     pub enabled: bool,
     pub timezone: Option<String>,
     pub created_at: String,
+    #[sea_orm(column_name = "updatedAt")]
     pub updated_at: String,
 }
 

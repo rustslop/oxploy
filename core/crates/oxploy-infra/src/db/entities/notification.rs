@@ -23,6 +23,7 @@ pub struct Model {
     pub server_threshold: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
+    #[sea_orm(column_name = "updatedAt")]
     pub updated_at: String,
     #[sea_orm(column_name = "slackId")]
     pub slack_id: Option<String>,

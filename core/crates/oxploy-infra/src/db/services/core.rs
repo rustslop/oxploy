@@ -722,7 +722,10 @@ pub async fn cancel_stale_running_deployments(
 
     // Bulk UPDATE: set status = cancelled, finished_at = now WHERE status = running
     let result = deployment::Entity::update_many()
-        .col_expr(Column::Status, Expr::value(DeploymentStatus::Cancelled))
+        .col_expr(
+            Column::Status,
+            Expr::cust("'cancelled'::deployment_status"),
+        )
         .col_expr(Column::FinishedAt, Expr::value(now))
         .filter(Column::Status.eq(DeploymentStatus::Running))
         .exec(db)

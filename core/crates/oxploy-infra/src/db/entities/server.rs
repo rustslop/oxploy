@@ -28,6 +28,7 @@ pub struct Model {
     pub enable_docker_cleanup: bool,
     /// Creation timestamp (stored as text in Dokploy).
     pub created_at: String,
+    #[sea_orm(column_name = "updatedAt")]
     pub updated_at: String,
     /// Organization this server belongs to.
     pub organization_id: String,

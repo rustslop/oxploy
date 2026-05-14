@@ -17,6 +17,7 @@ pub struct Model {
     pub description: Option<String>,
     /// Creation timestamp (stored as text in Dokploy).
     pub created_at: String,
+    #[sea_orm(column_name = "updatedAt")]
     pub updated_at: String,
     /// Organization this project belongs to.
     pub organization_id: String,

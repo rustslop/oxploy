@@ -6,6 +6,7 @@
 #![allow(clippy::missing_errors_doc, missing_docs, clippy::doc_markdown, clippy::too_many_arguments, clippy::wildcard_imports, unused_imports)]
 
 use sea_orm::*;
+use sea_orm::PaginatorTrait;
 use tracing::instrument;
 
 use crate::db::entities::enums::{
@@ -43,11 +44,12 @@ pub async fn paginate<E: EntityTrait>(
     page: u64,
     per_page: u64,
 ) -> Result<PaginatedResult<E::Model>, DbErr> {
+    use sea_orm::QueryResult;
     let total: u64 = E::find()
         .into_json()
         .count(db)
         .await
-        .map_err(|_| DbErr::Custom("count failed".into()))?;
+        .map_err(|e| DbErr::Custom(format!("count failed: {e}")))?;
     let data = E::find()
         .offset(page.saturating_sub(1) * per_page)
         .limit(per_page)

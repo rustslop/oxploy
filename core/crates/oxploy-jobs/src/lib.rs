@@ -4,6 +4,7 @@
 
 pub mod backup;
 pub mod build;
+pub mod restore;
 pub mod cleanup;
 pub mod deploy;
 pub mod job;
@@ -44,6 +45,10 @@ pub enum JobError {
     /// Deployment failed with a specific error message.
     #[error("deploy failed: {0}")]
     DeployFailed(String),
+
+    /// Restore failed with a specific error message.
+    #[error("restore failed: {0}")]
+    RestoreFailed(String),
 
     /// A resource was not found.
     #[error("{resource_type} not found: {id}")]

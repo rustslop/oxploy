@@ -143,6 +143,57 @@ pub struct BackupJob {
 }
 
 // ---------------------------------------------------------------------------
+// Restore job
+// ---------------------------------------------------------------------------
+
+/// Database engine type for restore dispatch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DatabaseRestoreType {
+    /// PostgreSQL — restores via `pg_restore`.
+    Postgres,
+    /// MySQL — restores via `mysql` CLI.
+    Mysql,
+    /// MariaDB — restores via `mariadb` CLI.
+    Mariadb,
+    /// MongoDB — restores via `mongorestore`.
+    Mongo,
+    /// LibSQL — restores via `sqlite3` text SQL.
+    Libsql,
+}
+
+/// Job payload for a database restore from S3 backup.
+///
+/// Downloads a backup file from S3 and pipes it into the appropriate
+/// restore command via `docker exec -i`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreJob {
+    /// Backup record ID (used for status tracking).
+    pub backup_id: String,
+    /// S3 destination ID (provides bucket/credentials).
+    pub destination_id: String,
+    /// Application/compose name (used for container discovery).
+    pub app_name: String,
+    /// Database engine to restore.
+    pub database_type: DatabaseRestoreType,
+    /// Docker service or container name.
+    pub service_name: String,
+    /// Database name to restore into.
+    pub database: String,
+    /// S3 prefix (folder) where the backup file lives.
+    pub prefix: String,
+    /// Exact S3 key of the backup file to restore.
+    pub s3_key: String,
+    /// Server ID (reserved for remote execution — Tier 1 #4).
+    pub server_id: Option<String>,
+    /// Log file path for streaming restore logs.
+    pub log_path: Option<String>,
+    /// Database username for restore auth.
+    pub database_user: String,
+    /// Database password for restore auth (may be empty for Postgres local).
+    pub database_password: String,
+}
+
+// ---------------------------------------------------------------------------
 // Cleanup job
 // ---------------------------------------------------------------------------
 
@@ -211,4 +262,15 @@ pub struct CleanupResult {
     pub containers_removed: usize,
     /// Disk space freed in bytes (approximate).
     pub bytes_freed: u64,
+}
+
+/// Result returned by a successful restore job.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreResult {
+    /// Backup record ID that was restored.
+    pub backup_id: String,
+    /// S3 key of the backup file that was restored.
+    pub s3_key: String,
+    /// Size of the restored data in bytes.
+    pub bytes_restored: u64,
 }

@@ -17,7 +17,7 @@ Status meanings:
 | Capability Area | Oxploy Status | Capability Reality |
 |-----------------|---------------|--------------------|
 | App deployment | **Partial** | Application and compose deploy jobs exist for local Docker/Swarm, but 3 build types are stubs, registry auth is not wired, patches are never applied, preview deploy lifecycle is incomplete, and remote execution is missing. Provider save, deploy lifecycle, search, logs, monitoring, Traefik config read/write now implemented (✓). |
-| Remote/multi-server operation | **Partial** | SSH-tunneled Docker client exists. Remote shell executor (`execAsyncRemote`) still needed for shell commands. |
+| Remote/multi-server operation | **Partial** | SSH-tunneled Docker client exists. ProcessExecutor trait with RemoteExecutor implemented (✓). Remote provisioning scripts still need wiring. |
 | Backup and restore | **Partial** | Backup dump-to-S3 and restore work for postgres/mysql/mariadb/mongo/libsql. Compose-scoped and web-server restore still missing. |
 | Scheduled automation | **Partial** | Cron driver loads enabled schedules and fires jobs at boot. Application/compose deploy triggers not yet wired. |
 | Startup recovery | **Done** | `cancel_stale_running_deployments()` runs at boot to prevent advisory-lock deadlock after crash. |
@@ -595,12 +595,12 @@ These are user-visible operations exposed through Dokploy's API layer, grouped b
 ### Tier 5 — Feature gaps (Dokploy has, Oxploy doesn't — broader than endpoints)
 
 41. **Patches stored but never applied** — `patch.rs` is CRUD only. The dokploy `services/patch-repo.ts` clones the repo and runs `git apply` via `execAsync`/`execAsyncRemote`. Oxploy's deploy pipeline never invokes this. The patch entity is dead data.
-42. **Email templates** — dokploy ships **9 React Email templates** (`build-failed`, `build-success`, `database-backup`, `docker-cleanup`, `dokploy-backup`, `dokploy-restart`, `invitation`, `verify-email`, `volume-backup`) under `packages/server/src/emails/emails/`. Oxploy has `lettre` set up (`channels/email.rs`) but **zero templates** — `minijinja` listed in CLAUDE.md is not used in any crate.
-43. **CDN provider detection** — dokploy `services/cdn.ts` recognises Cloudflare/CloudFront IP ranges and warns users when their domain points to a CDN. Oxploy has no equivalent. Routine misconfiguration.
-44. **Permission resolver service** — dokploy `services/permission.ts` returns a per-user/-org permission map by combining better-auth statements + license validation. Oxploy has `Action`/`ResourceType`/`Permission` enums in `oxploy-domain::permissions` but no resolver service that combines them with role assignments and exposes `can(user, action, resource)` to handlers. Even if Tier 2 #7 (RBAC enforcement) gets done, there's no API for it.
+42. **Email templates** ✓ `b716abc` — 9 minijinja HTML templates implemented in `oxploy-notifications/src/templates/` with `EmailRenderer` for build-failed, build-success, database-backup, docker-cleanup, dokploy-backup, dokploy-restart, invitation, verify-email, volume-backup.
+43. **CDN provider detection** ✓ `b716abc` — `oxploy-domain::cdn` detects Cloudflare/CloudFront IP ranges with CIDR matching. API endpoint at `GET /domains/detect-cdn`.
+44. **Permission resolver service** ✓ `b716abc` — `oxploy-domain::permission_resolver` with role-based + custom permission resolution, `can(user, action, resource)` method, and API endpoint at `GET /users/me/permissions`.
 45. **Enterprise resource gating** — dokploy distinguishes `enterpriseOnlyResources` (volume/deployment/envVars/server/registry/certificate/backup/etc.) — for static roles, permission checks on these resources are bypassed; only checked when using custom roles + valid license. Oxploy's RBAC has no enterprise gating concept.
 46. **3 missing notification events** — `build-success`, `dokploy-backup` (control-plane self-backup), `dokploy-restart`.
-47. **5 missing notification channels** — Lark, Mattermost, Teams, Pushover, Resend (entities exist, channel impls don't).
+47. **5 missing notification channels** ✓ `b716abc` — All 12 channel types now have full CRUD+test with service-layer entities in `oxploy-infra` and per-channel API handlers.
 48. **Server provisioning** — SSH-driven Docker + Traefik install scripts (`setup/server-setup.ts` + `setup/setup.ts` partial-equivalent in `oxploy-cli/src/setup.rs` for *local* swarm; remote provisioning over SSH is not implemented).
 49. **Docker registry auth in builds** — `registry_id` not connected to Docker pull/push auth.
 50. **Preview deployments** — PR webhook → ephemeral env → cleanup lifecycle.
@@ -613,7 +613,7 @@ These are user-visible operations exposed through Dokploy's API layer, grouped b
 
 ### Tier 5b — Critical infra gap underlying many of the above
 
-57. **`execAsyncRemote` (SSH-tunneled shell exec)** — Dokploy's `utils/process/execAsyncRemote` is invoked **44 times** across backup, deploy, patch-repo, server-setup, cluster, restore, monitoring-setup. Without an Oxploy equivalent, none of these capabilities can run against remote servers. This is broader than "no remote Docker" — every shell command (mysqldump, pg_dump, curl, sh -c) needs SSH-tunnelled execution to support multi-server fleets. Build a `oxploy-infra::ssh::exec_remote(server, cmd) -> output` and route all current `tokio::process::Command` calls through a `ProcessExecutor` trait that picks local vs remote.
+57. **`execAsyncRemote` (SSH-tunneled shell exec)** ✓ `b716abc` — `ProcessExecutor` trait with `LocalExecutor` and `RemoteExecutor` implementations. `RemoteExecutor` wraps `SshClient::execute_command()` via russh. Convenience functions `exec_remote()`, `exec_local()` available in `oxploy-infra::process`.
 
 ### Tier 6 — Admin SPA fixes & gaps
 

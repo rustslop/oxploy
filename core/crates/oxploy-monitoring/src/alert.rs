@@ -83,6 +83,7 @@ impl fmt::Display for &Alert {
 }
 
 /// Evaluates host metrics against configured alert thresholds.
+#[derive(Debug)]
 pub struct AlertEvaluator;
 
 impl AlertEvaluator {

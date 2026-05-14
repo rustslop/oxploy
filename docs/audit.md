@@ -647,7 +647,7 @@ These are project-policy violations, separate from feature parity. All verified 
 
 78. ✓ **`#![deny(unsafe_code)]`** added to all 11 missing crate lib.rs files — eed9bf2
 79. ✓ **Body size limits** — `DefaultBodyLimit::max(10MB)` on API router, 100MB on docker upload — eed9bf2
-80. **5.7% tracing coverage** — only 13 of 226 public async handlers carry `#[instrument]`. Rule #8 says every public async fn.
+80. ✓ **Tracing coverage** — 476 of 496 handlers now carry `#[instrument(skip_all)]` (~96% coverage). Rule #8 substantially met — bdb2dfc
 81. **590 `unwrap()`/`expect()` outside tests** — wholesale violation of rule #4 ("No `unwrap()`/`expect()` outside tests and startup").
 
 ### Oxploy ahead of Dokploy (do not regress)

@@ -35,8 +35,27 @@
 	import { Separator } from "$lib/components/ui/separator";
 	import { Button } from "$lib/components/ui/button";
 	import { getTheme, setTheme, resolvedTheme, type Theme } from "$lib/stores/theme.svelte";
+	import { usersApi, type User as UserType } from "$lib/api/client";
 
 	let { children }: { children: import("svelte").Snippet } = $props();
+
+	// Fetch current user from API
+	let currentUser = $state<UserType | null>(null);
+	let userDisplayName = $derived(currentUser ? (currentUser.first_name || currentUser.email.split("@")[0]) : "...");
+	let userEmail = $derived(currentUser?.email ?? "...");
+
+	async function fetchUser() {
+		try {
+			currentUser = await usersApi.me();
+		} catch {
+			// If fetch fails (e.g. not logged in), redirect to login
+			push("/");
+		}
+	}
+
+	$effect(() => {
+		fetchUser();
+	});
 
 	const allNavItems = [
 		{ title: "Home", url: "/dashboard" },
@@ -128,8 +147,8 @@
 									<User class="size-4" />
 								</div>
 								<div class="grid flex-1 text-left text-sm leading-tight">
-									<span class="truncate font-semibold">admin</span>
-									<span class="truncate text-xs text-muted-foreground">admin@oxploy.com</span>
+									<span class="truncate font-semibold">{userDisplayName}</span>
+									<span class="truncate text-xs text-muted-foreground">{userEmail}</span>
 								</div>
 							</SidebarMenuButton>
 						</DropdownMenuTrigger>
@@ -145,8 +164,8 @@
 										<User class="size-4" />
 									</div>
 									<div class="grid flex-1 text-left text-sm leading-tight">
-										<span class="truncate font-semibold">admin</span>
-										<span class="truncate text-xs text-muted-foreground">admin@oxploy.com</span>
+										<span class="truncate font-semibold">{userDisplayName}</span>
+										<span class="truncate text-xs text-muted-foreground">{userEmail}</span>
 									</div>
 								</div>
 							</DropdownMenuLabel>

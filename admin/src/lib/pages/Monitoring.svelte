@@ -48,6 +48,8 @@
 		memory: number;
 		disk: number;
 		uptime: number;
+		network_in_mb: number;
+		network_out_mb: number;
 	}
 
 	let dataPoints = $state<DataPoint[]>([]);
@@ -104,7 +106,7 @@
 		datasets: [
 			{
 				label: "Memory Usage",
-				data: dataPoints.map((dp) => dp.memory),
+				data: dataPoints.map((dp) => dp.network_in_mb),
 				borderColor: "#22c55e",
 				backgroundColor: "rgba(34, 197, 94, 0.1)",
 				fill: true,
@@ -120,7 +122,7 @@
 		datasets: [
 			{
 				label: "In (MB)",
-				data: dataPoints.map((dp) => dp.memory),
+				data: dataPoints.map((dp) => dp.network_in_mb),
 				borderColor: "#3b82f6",
 				backgroundColor: "rgba(59, 130, 246, 0.08)",
 				fill: true,
@@ -130,7 +132,7 @@
 			},
 			{
 				label: "Out (MB)",
-				data: dataPoints.map((dp) => dp.disk * 0.3),
+				data: dataPoints.map((dp) => dp.network_out_mb),
 				borderColor: "#ef4444",
 				backgroundColor: "rgba(239, 68, 68, 0.08)",
 				fill: true,
@@ -290,6 +292,8 @@
 				memory: data.memory_percent,
 				disk: data.disk_percent,
 				uptime: data.uptime_seconds,
+				network_in_mb: (data as unknown as { network_in_mb: number }).network_in_mb ?? 0,
+				network_out_mb: (data as unknown as { network_out_mb: number }).network_out_mb ?? 0,
 			};
 			dataPoints = [...dataPoints.slice(-(MAX_DATA_POINTS - 1)), point];
 			error = null;

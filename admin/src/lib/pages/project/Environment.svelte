@@ -358,7 +358,7 @@
 		(_v: void) =>
 			composeApi.create({
 				name: newComposeName,
-				project_id: envId,
+				project_id: projectId,
 				description: newComposeDesc || undefined,
 				compose_content: newComposeContent || undefined,
 			}),

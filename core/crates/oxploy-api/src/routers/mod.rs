@@ -136,6 +136,7 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/schedules/{id}", get(schedule::get_schedule).patch(schedule::update_schedule).delete(schedule::delete_schedule))
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
+        .route("/settings/build-types", get(settings::list_build_types))
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))
         // Admin

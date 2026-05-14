@@ -12,13 +12,11 @@ use crate::state::AppState;
 pub async fn list_containers(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let client = oxploy_infra::docker::DockerClient::connect_defaults()
-        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
-    let containers = client.list_containers().await
+    let containers = state.docker.list_containers().await
         .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
 
     let items: Vec<serde_json::Value> = containers.into_iter().filter_map(|c| serde_json::to_value(c).ok()).collect();
@@ -29,14 +27,12 @@ pub async fn list_containers(
 /// Inspect a Docker container by ID.
 pub async fn inspect_container(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let client = oxploy_infra::docker::DockerClient::connect_defaults()
-        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
-    let container = client.inspect_container(&id).await
+    let container = state.docker.inspect_container(&id).await
         .map_err(|e| ApiError::Upstream(format!("Failed to inspect container {id}: {e}")))?;
 
     let json = serde_json::to_value(&container)
@@ -48,14 +44,12 @@ pub async fn inspect_container(
 /// Start a stopped container.
 pub async fn start_container(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    let client = oxploy_infra::docker::DockerClient::connect_defaults()
-        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
-    client.start_container_by_name(&id).await
+    state.docker.start_container_by_name(&id).await
         .map_err(|e| ApiError::Upstream(format!("Failed to start container {id}: {e}")))?;
 
     tracing::info!(container_id = %id, "container started");
@@ -65,14 +59,12 @@ pub async fn start_container(
 /// Stop a running container.
 pub async fn stop_container(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    let client = oxploy_infra::docker::DockerClient::connect_defaults()
-        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
-    client.stop_container(&id, Some(30)).await
+    state.docker.stop_container(&id, Some(30)).await
         .map_err(|e| ApiError::Upstream(format!("Failed to stop container {id}: {e}")))?;
 
     tracing::info!(container_id = %id, "container stopped");
@@ -82,16 +74,14 @@ pub async fn stop_container(
 /// Restart a container.
 pub async fn restart_container(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    let client = oxploy_infra::docker::DockerClient::connect_defaults()
-        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
-    client.stop_container(&id, Some(10)).await
+    state.docker.stop_container(&id, Some(10)).await
         .map_err(|e| ApiError::Upstream(format!("Failed to stop container {id}: {e}")))?;
-    client.start_container_by_name(&id).await
+    state.docker.start_container_by_name(&id).await
         .map_err(|e| ApiError::Upstream(format!("Failed to start container {id}: {e}")))?;
 
     tracing::info!(container_id = %id, "container restarted");
@@ -102,13 +92,11 @@ pub async fn restart_container(
 pub async fn list_images(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let client = oxploy_infra::docker::DockerClient::connect_defaults()
-        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
-    let images = client.list_images().await
+    let images = state.docker.list_images().await
         .map_err(|e| ApiError::Internal(format!("Failed to list images: {e}")))?;
 
     let items: Vec<serde_json::Value> = images.into_iter().filter_map(|i| serde_json::to_value(i).ok()).collect();
@@ -120,13 +108,11 @@ pub async fn list_images(
 pub async fn list_networks(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let client = oxploy_infra::docker::DockerClient::connect_defaults()
-        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
-    let networks = client.list_networks().await
+    let networks = state.docker.list_networks().await
         .map_err(|e| ApiError::Internal(format!("Failed to list networks: {e}")))?;
 
     let items: Vec<serde_json::Value> = networks.into_iter().filter_map(|n| serde_json::to_value(n).ok()).collect();
@@ -138,13 +124,11 @@ pub async fn list_networks(
 pub async fn list_volumes(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let client = oxploy_infra::docker::DockerClient::connect_defaults()
-        .map_err(|e| ApiError::Internal(format!("Docker connection failed: {e}")))?;
 
-    let volume_list = client.list_volumes().await
+    let volume_list = state.docker.list_volumes().await
         .map_err(|e| ApiError::Internal(format!("Failed to list volumes: {e}")))?;
 
     let volumes = volume_list.volumes.unwrap_or_default();

@@ -7,7 +7,7 @@
 #![allow(clippy::redundant_closure)]
 
 use argon2::{
-    Argon2,
+    Algorithm, Argon2, Params, Version,
     password_hash::{
         Error as HashError, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
         rand_core::OsRng,
@@ -25,8 +25,10 @@ const SALT_LENGTH: usize = 16;
 /// - m=19456 KiB (19 MiB)
 /// - t=2 iterations
 /// - p=1 parallelism
+/// - Version: 0x13 (RFC 9106)
 fn argon2_config() -> Argon2<'static> {
-    Argon2::default()
+    let params = Params::new(19456, 2, 1, Some(32)).expect("OWASP Argon2id params are valid");
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
 }
 
 /// Hash a plaintext password using Argon2id.

@@ -518,6 +518,7 @@ pub async fn create_notification(
         server_threshold: Set(false),
         notification_type: Set(notification_type),
         created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
         slack_id: Set(None),
         telegram_id: Set(None),
         discord_id: Set(None),
@@ -1099,6 +1100,7 @@ pub async fn create_schedule(
         enabled: Set(enabled),
         timezone: Set(None),
         created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
     };
     model.insert(db).await
 }

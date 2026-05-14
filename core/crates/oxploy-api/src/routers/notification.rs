@@ -11,6 +11,9 @@ use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
 
+/// Default organization ID used when no explicit org is provided.
+const DEFAULT_ORG_ID: &str = "default";
+
 /// Response for notification resources.
 #[derive(Debug, Serialize)]
 pub struct NotificationResponse {
@@ -32,7 +35,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             service_type: None,
             service_id: None,
             created_at: m.created_at.clone(),
-            updated_at: m.created_at,
+            updated_at: m.updated_at,
         }
     }
 }
@@ -113,7 +116,7 @@ pub async fn create_notification(
         &state.db,
         body.name,
         notification_type,
-        "default".to_string(), // organization_id -- TODO: from auth context
+        DEFAULT_ORG_ID.to_string(), // TODO(#17): resolve from auth context
     )
     .await?;
 
@@ -137,11 +140,16 @@ pub async fn get_notification(
 #[derive(Debug, Deserialize)]
 pub struct UpdateNotificationRequest {
     pub name: Option<String>,
-    pub webhook_url: Option<String>,
-    pub server_url: Option<String>,
-    pub app_token: Option<String>,
-    pub access_token: Option<String>,
-    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub notification_type: Option<String>,
+    pub app_deploy: Option<bool>,
+    pub app_build_error: Option<bool>,
+    pub database_backup: Option<bool>,
+    pub volume_backup: Option<bool>,
+    pub dokploy_restart: Option<bool>,
+    pub dokploy_backup: Option<bool>,
+    pub docker_cleanup: Option<bool>,
+    pub server_threshold: Option<bool>,
 }
 
 /// Update a notification by ID.
@@ -159,6 +167,48 @@ pub async fn update_notification(
     let mut active: oxploy_infra::db::entities::notification::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
+    }
+    if let Some(ref notification_type) = body.notification_type {
+        use oxploy_infra::db::entities::enums::NotificationType;
+        let parsed = match notification_type.as_str() {
+            "telegram" => NotificationType::Telegram,
+            "discord" => NotificationType::Discord,
+            "email" => NotificationType::Email,
+            "resend" => NotificationType::Resend,
+            "gotify" => NotificationType::Gotify,
+            "ntfy" => NotificationType::Ntfy,
+            "mattermost" => NotificationType::Mattermost,
+            "pushover" => NotificationType::Pushover,
+            "custom" => NotificationType::Custom,
+            "lark" => NotificationType::Lark,
+            "teams" => NotificationType::Teams,
+            _ => NotificationType::Slack,
+        };
+        active.notification_type = Set(parsed);
+    }
+    if let Some(app_deploy) = body.app_deploy {
+        active.app_deploy = Set(app_deploy);
+    }
+    if let Some(app_build_error) = body.app_build_error {
+        active.app_build_error = Set(app_build_error);
+    }
+    if let Some(database_backup) = body.database_backup {
+        active.database_backup = Set(database_backup);
+    }
+    if let Some(volume_backup) = body.volume_backup {
+        active.volume_backup = Set(volume_backup);
+    }
+    if let Some(dokploy_restart) = body.dokploy_restart {
+        active.dokploy_restart = Set(dokploy_restart);
+    }
+    if let Some(dokploy_backup) = body.dokploy_backup {
+        active.dokploy_backup = Set(dokploy_backup);
+    }
+    if let Some(docker_cleanup) = body.docker_cleanup {
+        active.docker_cleanup = Set(docker_cleanup);
+    }
+    if let Some(server_threshold) = body.server_threshold {
+        active.server_threshold = Set(server_threshold);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;

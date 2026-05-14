@@ -32,6 +32,7 @@ pub struct Model {
     pub enabled: bool,
     pub timezone: Option<String>,
     pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

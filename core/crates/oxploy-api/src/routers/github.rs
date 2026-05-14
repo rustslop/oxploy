@@ -177,6 +177,7 @@ pub async fn github_webhook(
                     log_path: deployment.log_path.clone(),
                     ssh_key_path: None,
                     git_token: None,
+                    gitea_url: None,
                 };
 
                 let db = state.db.clone();

@@ -79,6 +79,8 @@ pub struct DeployJob {
     pub ssh_key_path: Option<String>,
     /// Git personal access token for HTTPS clone authentication.
     pub git_token: Option<String>,
+    /// Gitea instance URL (only used when source_type is "gitea").
+    pub gitea_url: Option<String>,
 }
 
 /// Job payload for a Docker Compose deployment.

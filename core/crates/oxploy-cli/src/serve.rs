@@ -52,7 +52,27 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         verify_infrastructure(&docker).await;
     }
 
-    let state = AppState::new(db, config.clone(), docker);
+    let mut state = AppState::new(db, config.clone(), docker);
+
+    // Start the cron scheduler (loads enabled schedules from DB)
+    let scheduler = oxploy_jobs::scheduler::JobScheduler::new(
+        sea_orm::Database::connect(&args.database_url).await?,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("failed to create scheduler: {e}"))?;
+
+    let schedule_count = scheduler.load_from_db().await.unwrap_or(0);
+    tracing::info!(schedule_count, "scheduler loaded");
+
+    scheduler
+        .start()
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to start scheduler: {e}"))?;
+
+    // Share the scheduler with the API layer for live schedule management
+    let scheduler_arc = std::sync::Arc::new(scheduler);
+    state.scheduler = Some(scheduler_arc.clone());
+
     let app = oxploy_api::app(state).into_make_service();
 
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;

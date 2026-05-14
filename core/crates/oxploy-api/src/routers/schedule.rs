@@ -111,14 +111,18 @@ pub async fn create_schedule(
     .await?;
 
     // Apply enabled override if provided.
-    if body.enabled.is_some() {
+    let final_schedule = if body.enabled.is_some() {
         let mut active: oxploy_infra::db::entities::schedule::ActiveModel = schedule.clone().into();
         active.enabled = Set(body.enabled.unwrap());
-        let updated = oxploy_infra::db::services::core::update_schedule(&state.db, active).await?;
-        return Ok(Json(ScheduleResponse::from(updated)));
-    }
+        oxploy_infra::db::services::core::update_schedule(&state.db, active).await?
+    } else {
+        schedule
+    };
 
-    Ok(Json(ScheduleResponse::from(schedule)))
+    // Notify the live scheduler
+    notify_scheduler_upsert(&state, &final_schedule).await;
+
+    Ok(Json(ScheduleResponse::from(final_schedule)))
 }
 
 /// Get a schedule by ID.
@@ -173,6 +177,10 @@ pub async fn update_schedule(
     }
 
     let updated = oxploy_infra::db::services::core::update_schedule(&state.db, active).await?;
+
+    // Notify the live scheduler
+    notify_scheduler_upsert(&state, &updated).await;
+
     Ok(Json(ScheduleResponse::from(updated)))
 }
 
@@ -183,5 +191,38 @@ pub async fn delete_schedule(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     oxploy_infra::db::services::core::delete_schedule(&state.db, &id).await?;
+
+    // Notify the live scheduler to remove the job
+    notify_scheduler_remove(&state, &id).await;
+
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Notify the live scheduler that a schedule was created or updated.
+async fn notify_scheduler_upsert(
+    state: &AppState,
+    schedule: &oxploy_infra::db::entities::schedule::Model,
+) {
+    if let Some(ref scheduler) = state.scheduler {
+        if let Err(e) = scheduler.upsert_schedule(schedule).await {
+            tracing::warn!(
+                schedule_id = %schedule.schedule_id,
+                error = %e,
+                "failed to notify scheduler of schedule upsert"
+            );
+        }
+    }
+}
+
+/// Notify the live scheduler that a schedule was deleted.
+async fn notify_scheduler_remove(state: &AppState, schedule_id: &str) {
+    if let Some(ref scheduler) = state.scheduler {
+        if let Err(e) = scheduler.remove_schedule(schedule_id).await {
+            tracing::warn!(
+                schedule_id,
+                error = %e,
+                "failed to notify scheduler of schedule removal"
+            );
+        }
+    }
 }

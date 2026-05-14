@@ -46,6 +46,7 @@ impl From<oxploy_infra::db::entities::patch::Model> for PatchResponse {
 }
 
 /// List patches.
+#[instrument(skip_all)]
 pub async fn list_patches(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -78,6 +79,7 @@ pub struct CreatePatchRequest {
 }
 
 /// Create a new patch.
+#[instrument(skip_all)]
 pub async fn create_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -108,6 +110,7 @@ pub async fn create_patch(
 }
 
 /// Get a patch by ID.
+#[instrument(skip_all)]
 pub async fn get_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -121,6 +124,7 @@ pub async fn get_patch(
 }
 
 /// Delete a patch by ID.
+#[instrument(skip_all)]
 pub async fn delete_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -143,6 +147,7 @@ pub struct UpdatePatchRequest {
 }
 
 /// Update a patch by ID.
+#[instrument(skip_all)]
 pub async fn update_patch(
     auth: AuthUser,
     State(state): State<AppState>,

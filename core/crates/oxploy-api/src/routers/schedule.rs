@@ -13,6 +13,7 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for schedule resources.
 #[derive(Debug, Serialize)]
@@ -54,6 +55,7 @@ impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
 }
 
 /// List all schedules.
+#[instrument(skip_all)]
 pub async fn list_schedules(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -89,6 +91,7 @@ pub struct CreateScheduleRequest {
 }
 
 /// Create a new schedule.
+#[instrument(skip_all)]
 pub async fn create_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -121,9 +124,9 @@ pub async fn create_schedule(
     .await?;
 
     // Apply enabled override if provided.
-    let final_schedule = if body.enabled.is_some() {
+    let final_schedule = if let Some(enabled) = body.enabled {
         let mut active: oxploy_infra::db::entities::schedule::ActiveModel = schedule.clone().into();
-        active.enabled = Set(body.enabled.unwrap());
+        active.enabled = Set(enabled);
         oxploy_infra::db::services::core::update_schedule(&state.db, active).await?
     } else {
         schedule
@@ -136,6 +139,7 @@ pub async fn create_schedule(
 }
 
 /// Get a schedule by ID.
+#[instrument(skip_all)]
 pub async fn get_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -162,6 +166,7 @@ pub struct UpdateScheduleRequest {
 }
 
 /// Update a schedule by ID.
+#[instrument(skip_all)]
 pub async fn update_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -197,6 +202,7 @@ pub async fn update_schedule(
 }
 
 /// Delete a schedule by ID.
+#[instrument(skip_all)]
 pub async fn delete_schedule(
     auth: AuthUser,
     State(state): State<AppState>,

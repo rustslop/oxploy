@@ -12,6 +12,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for git provider resources.
 #[derive(Debug, Serialize)]
@@ -40,6 +41,7 @@ impl From<oxploy_infra::db::entities::git_provider::Model> for GitProviderRespon
 }
 
 /// List git providers by organization ID.
+#[instrument(skip_all)]
 pub async fn list_git_providers(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -69,6 +71,7 @@ pub struct CreateGitProviderRequest {
 }
 
 /// Create a new git provider.
+#[instrument(skip_all)]
 pub async fn create_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -98,6 +101,7 @@ pub async fn create_git_provider(
 }
 
 /// Get a git provider by ID.
+#[instrument(skip_all)]
 pub async fn get_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -111,6 +115,7 @@ pub async fn get_git_provider(
 }
 
 /// Delete a git provider by ID.
+#[instrument(skip_all)]
 pub async fn delete_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,

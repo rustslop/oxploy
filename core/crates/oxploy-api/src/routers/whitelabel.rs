@@ -93,6 +93,7 @@ pub struct LogoUploadResponse {
 
 use std::sync::LazyLock;
 use tokio::sync::RwLock;
+use tracing::instrument;
 
 static WHITELABEL_STORE: LazyLock<RwLock<WhitelabelSettings>> =
     LazyLock::new(|| RwLock::new(WhitelabelSettings::default()));
@@ -102,6 +103,7 @@ static WHITELABEL_STORE: LazyLock<RwLock<WhitelabelSettings>> =
 // ---------------------------------------------------------------------------
 
 /// Get current whitelabel settings.
+#[instrument(skip_all)]
 pub async fn get_whitelabel(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -116,6 +118,7 @@ pub async fn get_whitelabel(
 ///
 /// Only the fields present in the request body are updated; omitted fields
 /// retain their current values.
+#[instrument(skip_all)]
 pub async fn update_whitelabel(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -158,6 +161,7 @@ pub async fn update_whitelabel(
 /// URL is returned.
 ///
 /// Stub implementation: returns a placeholder URL.
+#[instrument(skip_all)]
 pub async fn upload_logo(
     auth: AuthUser,
     State(_state): State<AppState>,

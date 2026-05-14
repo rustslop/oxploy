@@ -77,6 +77,7 @@ pub struct LicenseFeaturesResponse {
 
 use std::sync::LazyLock;
 use tokio::sync::RwLock;
+use tracing::instrument;
 
 #[derive(Debug, Clone)]
 struct StubLicense {
@@ -142,6 +143,7 @@ fn all_features(tier: &LicenseTier) -> Vec<FeatureEntry> {
 // ---------------------------------------------------------------------------
 
 /// Get the current license status.
+#[instrument(skip_all)]
 pub async fn get_license(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -171,6 +173,7 @@ pub async fn get_license(
 }
 
 /// Activate a license key.
+#[instrument(skip_all)]
 pub async fn activate_license(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -211,6 +214,7 @@ pub async fn activate_license(
 }
 
 /// Deactivate the current license, reverting to community edition.
+#[instrument(skip_all)]
 pub async fn deactivate_license(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -232,6 +236,7 @@ pub async fn deactivate_license(
 }
 
 /// List all features and whether they are enabled under the current license.
+#[instrument(skip_all)]
 pub async fn get_license_features(
     auth: AuthUser,
     State(_state): State<AppState>,

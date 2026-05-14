@@ -12,6 +12,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for preview deployment resources.
 #[derive(Debug, Serialize)]
@@ -46,6 +47,7 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
 }
 
 /// List preview deployments by application ID.
+#[instrument(skip_all)]
 pub async fn list_preview_deployments(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -83,6 +85,7 @@ pub struct CreatePreviewDeploymentRequest {
 }
 
 /// Create a new preview deployment.
+#[instrument(skip_all)]
 pub async fn create_preview_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -107,6 +110,7 @@ pub async fn create_preview_deployment(
 }
 
 /// Get a preview deployment by ID.
+#[instrument(skip_all)]
 pub async fn get_preview_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -120,6 +124,7 @@ pub async fn get_preview_deployment(
 }
 
 /// Delete a preview deployment by ID.
+#[instrument(skip_all)]
 pub async fn delete_preview_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -173,6 +178,7 @@ pub struct PreviewDeployResponse {
 ///
 /// Creates a preview deployment for the given application from pull request
 /// information. The subdomain is auto-generated and the deployment is queued.
+#[instrument(skip_all)]
 pub async fn preview_deploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -224,6 +230,7 @@ pub async fn preview_deploy(
 ///
 /// Destroys a preview deployment, removing the ephemeral environment,
 /// Traefik config, and cleaning up the deployment record.
+#[instrument(skip_all)]
 pub async fn destroy_preview_deploy(
     auth: AuthUser,
     State(state): State<AppState>,

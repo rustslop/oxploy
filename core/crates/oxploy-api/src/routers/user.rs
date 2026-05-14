@@ -14,6 +14,7 @@ use oxploy_domain::permission_resolver::{ResolvedPermissionMap, resolve_permissi
 use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response returned for individual user resources.
 #[derive(Debug, Serialize)]
@@ -44,6 +45,7 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
 }
 
 /// Get the currently authenticated user.
+#[instrument(skip_all)]
 pub async fn get_current_user(
     State(state): State<AppState>,
     auth: crate::extractors::AuthUser,
@@ -56,6 +58,7 @@ pub async fn get_current_user(
 }
 
 /// List all users.
+#[instrument(skip_all)]
 pub async fn list_users(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -84,6 +87,7 @@ pub struct CreateUserRequest {
 }
 
 /// Create a new user.
+#[instrument(skip_all)]
 pub async fn create_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -111,6 +115,7 @@ pub async fn create_user(
 }
 
 /// Get a user by ID.
+#[instrument(skip_all)]
 pub async fn get_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -137,6 +142,7 @@ pub struct UpdateUserRequest {
 }
 
 /// Update a user by ID.
+#[instrument(skip_all)]
 pub async fn update_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -165,6 +171,7 @@ pub async fn update_user(
 }
 
 /// Delete a user by ID.
+#[instrument(skip_all)]
 pub async fn delete_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -187,6 +194,7 @@ pub struct UpdateProfileRequest {
 }
 
 /// Update the current user's own profile.
+#[instrument(skip_all)]
 pub async fn update_profile(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -223,6 +231,7 @@ pub struct ChangePasswordRequest {
 }
 
 /// Change the current user's password.
+#[instrument(skip_all)]
 pub async fn change_password(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -258,6 +267,7 @@ pub async fn change_password(
 ///
 /// Returns the full `"resource_type:action" -> bool` map derived from the
 /// user's role and any custom permissions.
+#[instrument(skip_all)]
 pub async fn get_permissions(
     auth: crate::extractors::AuthUser,
 ) -> Result<Json<ResolvedPermissionMap>, ApiError> {

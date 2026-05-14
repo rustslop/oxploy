@@ -19,6 +19,7 @@ use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::core as db_core;
+use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // Response types
@@ -232,6 +233,7 @@ async fn model_to_response(
 /// List all custom roles with member counts.
 ///
 /// `GET /api/v1/custom-roles`
+#[instrument(skip_all)]
 pub async fn list_roles(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -253,6 +255,7 @@ pub async fn list_roles(
 /// Create a new custom role. Admin only.
 ///
 /// `POST /api/v1/custom-roles`
+#[instrument(skip_all)]
 pub async fn create_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -279,6 +282,7 @@ pub async fn create_role(
 /// Update an existing custom role (name and/or permissions).
 ///
 /// `PATCH /api/v1/custom-roles/{id}`
+#[instrument(skip_all)]
 pub async fn update_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -316,6 +320,7 @@ pub async fn update_role(
 /// Delete a custom role. Must have no assigned members. Admin only.
 ///
 /// `DELETE /api/v1/custom-roles/{id}`
+#[instrument(skip_all)]
 pub async fn delete_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -344,6 +349,7 @@ pub async fn delete_role(
 /// Get members assigned to a specific role.
 ///
 /// `GET /api/v1/custom-roles/{id}/members`
+#[instrument(skip_all)]
 pub async fn members_by_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -380,6 +386,7 @@ pub async fn members_by_role(
 /// Get the permissions for a specific custom role.
 ///
 /// `GET /api/v1/custom-roles/{id}/permissions`
+#[instrument(skip_all)]
 pub async fn get_role_permissions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -400,6 +407,7 @@ pub async fn get_role_permissions(
 /// Update the permissions for a specific custom role.
 ///
 /// `PUT /api/v1/custom-roles/{id}/permissions`
+#[instrument(skip_all)]
 pub async fn update_role_permissions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -435,6 +443,7 @@ pub async fn update_role_permissions(
 /// Return available permission resources and actions (RBAC matrix metadata).
 ///
 /// `GET /api/v1/custom-roles/statements`
+#[instrument(skip_all)]
 pub async fn get_statements(
     auth: AuthUser,
 ) -> Result<Json<PermissionStatementsResponse>, ApiError> {

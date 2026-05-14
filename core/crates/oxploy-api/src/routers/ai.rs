@@ -11,6 +11,7 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::infra as svc;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for a single AI provider resource.
 #[derive(Debug, Serialize)]
@@ -39,6 +40,7 @@ impl From<oxploy_infra::db::entities::ai::Model> for AiResponse {
 }
 
 /// List all AI provider configurations.
+#[instrument(skip_all)]
 pub async fn list_ai(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -73,6 +75,7 @@ pub struct CreateAiRequest {
 }
 
 /// Create a new AI configuration.
+#[instrument(skip_all)]
 pub async fn create_ai(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -94,6 +97,7 @@ pub async fn create_ai(
 }
 
 /// Get an AI configuration by ID.
+#[instrument(skip_all)]
 pub async fn get_ai(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -122,6 +126,7 @@ pub struct UpdateAiRequest {
 }
 
 /// Update an AI configuration by ID.
+#[instrument(skip_all)]
 pub async fn update_ai(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -144,6 +149,7 @@ pub async fn update_ai(
 }
 
 /// Delete an AI configuration by ID.
+#[instrument(skip_all)]
 pub async fn delete_ai(
     auth: AuthUser,
     State(state): State<AppState>,

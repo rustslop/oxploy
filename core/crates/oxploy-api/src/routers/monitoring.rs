@@ -10,6 +10,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_monitoring::alert::{Alert, AlertEvaluator, AlertThreshold, dispatch_alerts};
 use oxploy_notifications::NotificationDispatcher;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 #[derive(Debug, Serialize)]
 pub struct HostStatsResponse {
@@ -32,6 +33,7 @@ pub struct ContainerStatsResponse {
 }
 
 /// Get host system metrics.
+#[instrument(skip_all)]
 pub async fn host_stats(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -93,6 +95,7 @@ pub struct TestAlertResponse {
 }
 
 /// Get the current alert thresholds.
+#[instrument(skip_all)]
 pub async fn get_alert_thresholds(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -108,6 +111,7 @@ pub async fn get_alert_thresholds(
 ///
 /// Accepts a partial update: fields set to `None` in the request body
 /// are left at their current value.
+#[instrument(skip_all)]
 pub async fn update_alert_thresholds(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -134,6 +138,7 @@ pub async fn update_alert_thresholds(
 /// Evaluates the current metrics against the configured thresholds and
 /// dispatches a notification for any exceeded thresholds. If no thresholds
 /// are exceeded, sends a synthetic test alert anyway.
+#[instrument(skip_all)]
 pub async fn test_alert(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -231,6 +236,7 @@ pub struct AccessLogsSummaryResponse {
 /// Reads the access log file from the Traefik dynamic config directory,
 /// parses each line as JSON, and returns the matching entries with
 /// optional filtering, searching, and pagination.
+#[instrument(skip_all)]
 pub async fn get_access_logs(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -286,6 +292,7 @@ pub async fn get_access_logs(
 ///
 /// Parses all access log entries and returns aggregated statistics including
 /// status code distribution, top paths, top hosts, and timing metrics.
+#[instrument(skip_all)]
 pub async fn get_access_logs_summary(
     auth: AuthUser,
     State(_state): State<AppState>,

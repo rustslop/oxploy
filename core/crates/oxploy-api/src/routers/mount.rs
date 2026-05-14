@@ -12,6 +12,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for mount resources.
 #[derive(Debug, Serialize)]
@@ -46,6 +47,7 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
 }
 
 /// List all mounts.
+#[instrument(skip_all)]
 pub async fn list_mounts(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -84,6 +86,7 @@ pub struct CreateMountRequest {
 }
 
 /// Create a new mount.
+#[instrument(skip_all)]
 pub async fn create_mount(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -126,6 +129,7 @@ pub async fn create_mount(
 }
 
 /// Get a mount by ID.
+#[instrument(skip_all)]
 pub async fn get_mount(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -139,6 +143,7 @@ pub async fn get_mount(
 }
 
 /// Delete a mount by ID.
+#[instrument(skip_all)]
 pub async fn delete_mount(
     auth: AuthUser,
     State(state): State<AppState>,

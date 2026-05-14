@@ -10,8 +10,10 @@ use axum::{
     extract::{Path, Query, State},
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use tracing::instrument;
 
 /// List all Docker containers (including stopped).
+#[instrument(skip_all)]
 pub async fn list_containers(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -32,6 +34,7 @@ pub async fn list_containers(
 }
 
 /// Inspect a Docker container by ID.
+#[instrument(skip_all)]
 pub async fn inspect_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -52,6 +55,7 @@ pub async fn inspect_container(
 }
 
 /// Start a stopped container.
+#[instrument(skip_all)]
 pub async fn start_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -70,6 +74,7 @@ pub async fn start_container(
 }
 
 /// Stop a running container.
+#[instrument(skip_all)]
 pub async fn stop_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -88,6 +93,7 @@ pub async fn stop_container(
 }
 
 /// Restart a container.
+#[instrument(skip_all)]
 pub async fn restart_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -111,6 +117,7 @@ pub async fn restart_container(
 }
 
 /// List all Docker images.
+#[instrument(skip_all)]
 pub async fn list_images(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -131,6 +138,7 @@ pub async fn list_images(
 }
 
 /// List all Docker networks.
+#[instrument(skip_all)]
 pub async fn list_networks(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -151,6 +159,7 @@ pub async fn list_networks(
 }
 
 /// List all Docker volumes.
+#[instrument(skip_all)]
 pub async fn list_volumes(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -172,6 +181,7 @@ pub async fn list_volumes(
 }
 
 /// Kill a container (immediate SIGKILL).
+#[instrument(skip_all)]
 pub async fn kill_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -187,6 +197,7 @@ pub async fn kill_container(
 }
 
 /// Remove a container.
+#[instrument(skip_all)]
 pub async fn remove_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -210,6 +221,7 @@ pub struct RemoveContainerParams {
 }
 
 /// Get full container configuration (inspect).
+#[instrument(skip_all)]
 pub async fn get_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -225,6 +237,7 @@ pub async fn get_config(
 }
 
 /// Upload a file to a container (stub — requires bollard archive API).
+#[instrument(skip_all)]
 pub async fn upload_file_to_container(
     auth: AuthUser,
     State(_state): State<AppState>,

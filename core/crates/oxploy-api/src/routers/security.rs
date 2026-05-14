@@ -13,6 +13,7 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_traefik::middleware::{SecurityConfig, config_to_yaml, generate_app_middlewares};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for security resources.
 #[derive(Debug, Serialize)]
@@ -35,6 +36,7 @@ impl From<oxploy_infra::db::entities::security::Model> for SecurityResponse {
 }
 
 /// List all security entries.
+#[instrument(skip_all)]
 pub async fn list_security(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -62,6 +64,7 @@ pub struct CreateSecurityRequest {
 }
 
 /// Create a new security entry.
+#[instrument(skip_all)]
 pub async fn create_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -80,6 +83,7 @@ pub async fn create_security(
 }
 
 /// Get a security entry by ID.
+#[instrument(skip_all)]
 pub async fn get_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -93,6 +97,7 @@ pub async fn get_security(
 }
 
 /// Delete a security entry by ID.
+#[instrument(skip_all)]
 pub async fn delete_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -118,6 +123,7 @@ pub struct GenerateConfigResponse {
 ///
 /// Looks up the security entry by ID, fetches all sibling security entries
 /// for the same application, and produces a complete middleware config YAML.
+#[instrument(skip_all)]
 pub async fn generate_security_config(
     auth: AuthUser,
     State(state): State<AppState>,

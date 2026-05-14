@@ -52,6 +52,7 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
 }
 
 /// List all backups.
+#[instrument(skip_all)]
 pub async fn list_backups(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -92,6 +93,7 @@ pub struct CreateBackupRequest {
 }
 
 /// Create a new backup.
+#[instrument(skip_all)]
 pub async fn create_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -129,6 +131,7 @@ pub async fn create_backup(
 }
 
 /// Get a backup by ID.
+#[instrument(skip_all)]
 pub async fn get_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -142,6 +145,7 @@ pub async fn get_backup(
 }
 
 /// Delete a backup by ID.
+#[instrument(skip_all)]
 pub async fn delete_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -175,6 +179,7 @@ pub struct RestoreResponse {
 /// Looks up the backup record, finds the associated database entity for
 /// credentials, constructs an S3Service from the destination, and spawns
 /// a restore job via `tokio::spawn`.
+#[instrument(skip_all)]
 pub async fn restore_backup(
     auth: AuthUser,
     State(state): State<AppState>,

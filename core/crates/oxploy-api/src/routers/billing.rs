@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // Response types
@@ -139,6 +140,7 @@ pub struct WebhookAck {
 /// Get the current organization's subscription status.
 ///
 /// `GET /api/v1/billing/subscription`
+#[instrument(skip_all)]
 pub async fn get_subscription(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -163,6 +165,7 @@ pub async fn get_subscription(
 /// List all available billing plans.
 ///
 /// `GET /api/v1/billing/plans`
+#[instrument(skip_all)]
 pub async fn list_plans(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -219,6 +222,7 @@ pub async fn list_plans(
 /// Create a Stripe Checkout session for plan subscription.
 ///
 /// `POST /api/v1/billing/checkout`
+#[instrument(skip_all)]
 pub async fn create_checkout(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -243,6 +247,7 @@ pub async fn create_checkout(
 /// Create a Stripe Customer Portal session for managing billing.
 ///
 /// `POST /api/v1/billing/portal`
+#[instrument(skip_all)]
 pub async fn create_portal(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -259,6 +264,7 @@ pub async fn create_portal(
 /// List invoices for the current organization.
 ///
 /// `GET /api/v1/billing/invoices`
+#[instrument(skip_all)]
 pub async fn list_invoices(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -275,6 +281,7 @@ pub async fn list_invoices(
 /// Stripe sends a `Stripe-Signature` header for verification. The handler
 /// should verify the signature, parse the event, and dispatch to the
 /// appropriate handler (invoice.paid, subscription.updated, etc.).
+#[instrument(skip_all)]
 pub async fn handle_webhook(
     State(_state): State<AppState>,
     Json(event): Json<WebhookEvent>,

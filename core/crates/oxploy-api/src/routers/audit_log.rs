@@ -16,6 +16,7 @@ use crate::extractors::AuthUser;
 use crate::pagination::PaginatedResponse;
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use tracing::instrument;
 
 /// Response for a single audit log entry.
 #[derive(Debug, Serialize)]
@@ -73,6 +74,7 @@ pub struct AuditLogQuery {
 }
 
 /// List audit logs with pagination and optional filters.
+#[instrument(skip_all)]
 pub async fn list_audit_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -134,6 +136,7 @@ pub async fn list_audit_logs(
 }
 
 /// Get a single audit log entry by ID.
+#[instrument(skip_all)]
 pub async fn get_audit_log(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -154,6 +157,7 @@ pub async fn get_audit_log(
 ///
 /// Admin only. No pagination -- all matching entries are returned.
 /// Respects the same filter parameters as [`list_audit_logs`].
+#[instrument(skip_all)]
 pub async fn export_audit_logs(
     auth: AuthUser,
     State(state): State<AppState>,

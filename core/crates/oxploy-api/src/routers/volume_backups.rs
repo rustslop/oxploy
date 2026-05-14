@@ -12,6 +12,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for volume backup resources.
 #[derive(Debug, Serialize)]
@@ -50,6 +51,7 @@ impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResp
 }
 
 /// List all volume backups.
+#[instrument(skip_all)]
 pub async fn list_volume_backups(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -89,6 +91,7 @@ pub struct CreateVolumeBackupRequest {
 }
 
 /// Create a new volume backup.
+#[instrument(skip_all)]
 pub async fn create_volume_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -126,6 +129,7 @@ pub async fn create_volume_backup(
 }
 
 /// Get a volume backup by ID.
+#[instrument(skip_all)]
 pub async fn get_volume_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -139,6 +143,7 @@ pub async fn get_volume_backup(
 }
 
 /// Delete a volume backup by ID.
+#[instrument(skip_all)]
 pub async fn delete_volume_backup(
     auth: AuthUser,
     State(state): State<AppState>,

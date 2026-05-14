@@ -22,6 +22,7 @@ use oxploy_infra::db::services::auth as auth_service;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use tracing::instrument;
 
 /// Login request body.
 #[derive(Debug, Deserialize, Validate)]
@@ -42,6 +43,7 @@ pub struct LoginResponse {
 }
 
 /// Login handler.
+#[instrument(skip_all)]
 pub async fn login(
     State(state): State<AppState>,
     Json(body): Json<LoginRequest>,
@@ -92,6 +94,7 @@ pub struct RegisterRequest {
 }
 
 /// Register a new user and create a session.
+#[instrument(skip_all)]
 pub async fn register(
     State(state): State<AppState>,
     Json(body): Json<RegisterRequest>,
@@ -122,6 +125,7 @@ pub async fn register(
 }
 
 /// Logout handler.
+#[instrument(skip_all)]
 pub async fn logout(
     State(state): State<AppState>,
     _auth: AuthUser,
@@ -157,6 +161,7 @@ pub struct Enroll2faResponse {
 }
 
 /// Start 2FA enrollment.
+#[instrument(skip_all)]
 pub async fn enroll_2fa(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -204,6 +209,7 @@ pub struct Verify2faRequest {
 }
 
 /// Verify and enable 2FA.
+#[instrument(skip_all)]
 pub async fn verify_2fa(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -242,6 +248,7 @@ pub struct Challenge2faRequest {
 }
 
 /// Respond to 2FA challenge.
+#[instrument(skip_all)]
 pub async fn challenge_2fa(
     State(state): State<AppState>,
     Json(body): Json<Challenge2faRequest>,
@@ -284,6 +291,7 @@ pub struct Disable2faRequest {
 }
 
 /// Disable 2FA for current user.
+#[instrument(skip_all)]
 pub async fn disable_2fa(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -369,6 +377,7 @@ pub struct ForgotPasswordRequest {
 /// sends the reset URL via email. The token is **never** returned in the
 /// HTTP response to prevent leakage through logs, browser history, or
 /// refer(r)er headers.
+#[instrument(skip_all)]
 pub async fn forgot_password(
     State(state): State<AppState>,
     Json(body): Json<ForgotPasswordRequest>,
@@ -416,6 +425,7 @@ pub struct ResetPasswordRequest {
 /// Handle password reset submission.
 ///
 /// Verifies the reset token and updates the user's password.
+#[instrument(skip_all)]
 pub async fn reset_password(
     State(state): State<AppState>,
     Json(body): Json<ResetPasswordRequest>,
@@ -469,6 +479,7 @@ pub struct BackupCodesRequest {
 }
 
 /// Regenerate backup codes.
+#[instrument(skip_all)]
 pub async fn generate_backup_codes(
     State(state): State<AppState>,
     auth: AuthUser,

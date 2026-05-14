@@ -8,6 +8,7 @@ use garde::Validate;
 use oxploy_auth::hash_password;
 use oxploy_infra::db::services::auth as auth_service;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Request body for initial admin setup.
 #[derive(Debug, Deserialize, Validate)]
@@ -29,6 +30,7 @@ pub struct AdminSetupResponse {
 }
 
 /// Perform initial admin setup (create first admin user if none exist).
+#[instrument(skip_all)]
 pub async fn admin_setup(
     State(state): State<AppState>,
     Json(body): Json<AdminSetupRequest>,

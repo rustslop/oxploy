@@ -16,6 +16,7 @@ use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use tracing::instrument;
 
 /// Response for MariaDB resources.
 #[derive(Debug, Serialize)]
@@ -52,6 +53,7 @@ impl From<oxploy_infra::db::entities::mariadb::Model> for MariadbResponse {
 }
 
 /// List all MariaDB services.
+#[instrument(skip_all)]
 pub async fn list_mariadb(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -90,6 +92,7 @@ pub struct CreateMariadbRequest {
 }
 
 /// Create a new MariaDB service.
+#[instrument(skip_all)]
 pub async fn create_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -119,6 +122,7 @@ pub async fn create_mariadb(
 }
 
 /// Get a MariaDB service by ID.
+#[instrument(skip_all)]
 pub async fn get_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -132,6 +136,7 @@ pub async fn get_mariadb(
 }
 
 /// Delete a MariaDB service by ID.
+#[instrument(skip_all)]
 pub async fn delete_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -143,6 +148,7 @@ pub async fn delete_mariadb(
 }
 
 /// Deploy a MariaDB service.
+#[instrument(skip_all)]
 pub async fn deploy_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -218,6 +224,7 @@ pub async fn deploy_mariadb(
 }
 
 /// Stop a MariaDB service.
+#[instrument(skip_all)]
 pub async fn stop_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -240,6 +247,7 @@ pub async fn stop_mariadb(
 }
 
 /// Start a MariaDB service.
+#[instrument(skip_all)]
 pub async fn start_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -268,6 +276,7 @@ pub struct SaveEnvironmentRequest {
 }
 
 /// Save environment variables for a MariaDB service.
+#[instrument(skip_all)]
 pub async fn save_environment_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -286,6 +295,7 @@ pub struct SaveConnectionRequest {
 }
 
 /// Save connection details for a MariaDB service.
+#[instrument(skip_all)]
 pub async fn save_connection_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -309,6 +319,7 @@ pub struct ChangeStatusRequest {
 }
 
 /// Change status of a MariaDB service.
+#[instrument(skip_all)]
 pub async fn change_status_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -332,6 +343,7 @@ pub async fn change_status_mariadb(
 }
 
 /// Get stats for a MariaDB service.
+#[instrument(skip_all)]
 pub async fn stats_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -359,6 +371,7 @@ pub async fn stats_mariadb(
 // ---------------------------------------------------------------------------
 
 /// Deploy MariaDB with log streaming (creates deployment record + spawns deploy).
+#[instrument(skip_all)]
 pub async fn deploy_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -394,6 +407,7 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+#[instrument(skip_all)]
 pub async fn change_password(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -415,6 +429,7 @@ pub async fn change_password(
 }
 
 /// Rebuild the MariaDB container (remove and redeploy).
+#[instrument(skip_all)]
 pub async fn rebuild(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -430,6 +445,7 @@ pub async fn rebuild(
 }
 
 /// Reload the MariaDB container (stop then start).
+#[instrument(skip_all)]
 pub async fn reload(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -463,6 +479,7 @@ fn default_tail() -> u64 {
     100
 }
 
+#[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -494,6 +511,7 @@ pub struct MoveDatabaseRequest {
     pub target_environment_id: String,
 }
 
+#[instrument(skip_all)]
 pub async fn move_database(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -520,6 +538,7 @@ pub struct SearchParams {
     pub q: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,

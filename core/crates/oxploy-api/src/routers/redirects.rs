@@ -13,6 +13,7 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_traefik::middleware::{RedirectConfig, config_to_yaml, generate_app_middlewares};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for redirect resources.
 #[derive(Debug, Serialize)]
@@ -41,6 +42,7 @@ impl From<oxploy_infra::db::entities::redirect::Model> for RedirectResponse {
 }
 
 /// List all redirects.
+#[instrument(skip_all)]
 pub async fn list_redirects(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -70,6 +72,7 @@ pub struct CreateRedirectRequest {
 }
 
 /// Create a new redirect.
+#[instrument(skip_all)]
 pub async fn create_redirect(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -89,6 +92,7 @@ pub async fn create_redirect(
 }
 
 /// Get a redirect by ID.
+#[instrument(skip_all)]
 pub async fn get_redirect(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -102,6 +106,7 @@ pub async fn get_redirect(
 }
 
 /// Delete a redirect by ID.
+#[instrument(skip_all)]
 pub async fn delete_redirect(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -127,6 +132,7 @@ pub struct GenerateConfigResponse {
 ///
 /// Looks up the redirect entry by ID, fetches all sibling redirect entries
 /// for the same application, and produces a complete middleware config YAML.
+#[instrument(skip_all)]
 pub async fn generate_redirect_config(
     auth: AuthUser,
     State(state): State<AppState>,

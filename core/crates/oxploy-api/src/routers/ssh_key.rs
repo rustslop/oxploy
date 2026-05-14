@@ -14,6 +14,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 #[derive(Debug, Serialize)]
 pub struct SshKeyResponse {
@@ -56,6 +57,7 @@ impl ListSshKeysQuery {
     }
 }
 
+#[instrument(skip_all)]
 pub async fn list_ssh_keys(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -81,6 +83,7 @@ pub async fn list_ssh_keys(
     }
 }
 
+#[instrument(skip_all)]
 pub async fn get_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -93,6 +96,7 @@ pub async fn get_ssh_key(
     Ok(Json(SshKeyResponse::from(key)))
 }
 
+#[instrument(skip_all)]
 pub async fn delete_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -115,6 +119,7 @@ pub struct CreateSshKeyRequest {
     pub organization_id: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn create_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,

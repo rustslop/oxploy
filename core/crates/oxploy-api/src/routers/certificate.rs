@@ -12,6 +12,7 @@ use axum::{
 };
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 #[derive(Debug, Serialize)]
 pub struct CertificateResponse {
@@ -52,6 +53,7 @@ impl ListCertificatesQuery {
     }
 }
 
+#[instrument(skip_all)]
 pub async fn list_certificates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -79,6 +81,7 @@ pub async fn list_certificates(
     }
 }
 
+#[instrument(skip_all)]
 pub async fn get_certificate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -91,6 +94,7 @@ pub async fn get_certificate(
     Ok(Json(CertificateResponse::from(cert)))
 }
 
+#[instrument(skip_all)]
 pub async fn delete_certificate(
     auth: AuthUser,
     State(state): State<AppState>,

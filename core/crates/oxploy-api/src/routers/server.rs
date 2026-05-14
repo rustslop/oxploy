@@ -19,6 +19,7 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for server resources.
 #[derive(Debug, Serialize)]
@@ -59,6 +60,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
 }
 
 /// List all servers.
+#[instrument(skip_all)]
 pub async fn list_servers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -93,6 +95,7 @@ pub struct CreateServerRequest {
 }
 
 /// Create a new server.
+#[instrument(skip_all)]
 pub async fn create_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -123,6 +126,7 @@ pub async fn create_server(
 }
 
 /// Get a server by ID.
+#[instrument(skip_all)]
 pub async fn get_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -146,6 +150,7 @@ pub struct UpdateServerRequest {
 }
 
 /// Update a server by ID.
+#[instrument(skip_all)]
 pub async fn update_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -179,6 +184,7 @@ pub async fn update_server(
 }
 
 /// Delete a server by ID.
+#[instrument(skip_all)]
 pub async fn delete_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -190,6 +196,7 @@ pub async fn delete_server(
 }
 
 /// Test the SSH connection to a server.
+#[instrument(skip_all)]
 pub async fn test_connection(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -217,6 +224,7 @@ pub async fn test_connection(
 }
 
 /// Return the total number of servers.
+#[instrument(skip_all)]
 pub async fn count(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -231,6 +239,7 @@ pub async fn count(
 }
 
 /// Validate server configuration (SSH + Docker connectivity).
+#[instrument(skip_all)]
 pub async fn validate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -253,6 +262,7 @@ pub async fn validate(
 }
 
 /// Read monitoring metrics for a server's containers.
+#[instrument(skip_all)]
 pub async fn get_server_metrics(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -290,6 +300,7 @@ pub async fn get_server_metrics(
 }
 
 /// Get the current server time.
+#[instrument(skip_all)]
 pub async fn get_server_time(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -307,6 +318,7 @@ pub async fn get_server_time(
 }
 
 /// Get the default command for a server.
+#[instrument(skip_all)]
 pub async fn get_default_command(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -321,6 +333,7 @@ pub async fn get_default_command(
 }
 
 /// Get server with populated SSH key details.
+#[instrument(skip_all)]
 pub async fn with_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -351,6 +364,7 @@ pub async fn with_ssh_key(
 }
 
 /// Run initial setup on a remote server.
+#[instrument(skip_all)]
 pub async fn setup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -370,6 +384,7 @@ pub async fn setup(
 }
 
 /// Run initial setup on a remote server, returning a deployment ID for log streaming.
+#[instrument(skip_all)]
 pub async fn setup_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -404,6 +419,7 @@ pub struct SetupMonitoringRequest {
 }
 
 /// Configure monitoring on a remote server.
+#[instrument(skip_all)]
 pub async fn setup_monitoring(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -424,6 +440,7 @@ pub async fn setup_monitoring(
 }
 
 /// Run a security audit on a server.
+#[instrument(skip_all)]
 pub async fn security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -447,6 +464,7 @@ pub async fn security(
 }
 
 /// Get the detected public IP of the local server.
+#[instrument(skip_all)]
 pub async fn public_ip(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -461,6 +479,7 @@ pub async fn public_ip(
 }
 
 /// Build / provision a server.
+#[instrument(skip_all)]
 pub async fn build_servers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -479,6 +498,7 @@ pub async fn build_servers(
 }
 
 /// Provision a remote server via SSH: install Docker, init Swarm, create network.
+#[instrument(skip_all)]
 pub async fn setup_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -520,6 +540,7 @@ pub async fn setup_server(
 }
 
 /// Check prerequisites on a remote server via SSH (Docker version, Swarm status, etc.).
+#[instrument(skip_all)]
 pub async fn check_server_prerequisites(
     auth: AuthUser,
     State(state): State<AppState>,

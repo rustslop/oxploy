@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::Serialize;
+use tracing::instrument;
 
 /// Swarm service summary.
 #[derive(Debug, Serialize)]
@@ -32,6 +33,7 @@ pub struct SwarmNodeSummary {
 }
 
 /// List Docker Swarm services.
+#[instrument(skip_all)]
 pub async fn list_swarm_services(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -79,6 +81,7 @@ pub async fn list_swarm_services(
 }
 
 /// List Docker Swarm nodes.
+#[instrument(skip_all)]
 pub async fn list_swarm_nodes(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -127,6 +130,7 @@ pub struct DeploySwarmRequest {
 }
 
 /// Deploy a Docker Swarm service.
+#[instrument(skip_all)]
 pub async fn deploy_swarm_service(
     auth: AuthUser,
     State(state): State<AppState>,

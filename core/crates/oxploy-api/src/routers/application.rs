@@ -21,6 +21,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{ApplicationStatus, BuildType, SourceType};
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for application resources.
 #[derive(Debug, Serialize)]
@@ -65,6 +66,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
 }
 
 /// List applications, optionally filtered by environment, with pagination.
+#[instrument(skip_all)]
 pub async fn list_applications(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -102,6 +104,7 @@ pub struct CreateApplicationRequest {
 }
 
 /// Create a new application.
+#[instrument(skip_all)]
 pub async fn create_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -151,6 +154,7 @@ pub async fn create_application(
 }
 
 /// Get an application by ID.
+#[instrument(skip_all)]
 pub async fn get_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -185,6 +189,7 @@ pub struct UpdateApplicationRequest {
 }
 
 /// Update an application by ID.
+#[instrument(skip_all)]
 pub async fn update_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -250,6 +255,7 @@ pub async fn update_application(
 }
 
 /// Delete an application by ID.
+#[instrument(skip_all)]
 pub async fn delete_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -261,6 +267,7 @@ pub async fn delete_application(
 }
 
 /// Deploy an application (spawn a background deploy job).
+#[instrument(skip_all)]
 pub async fn deploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -381,6 +388,7 @@ pub async fn deploy(
 }
 
 /// Stop an application (scale Swarm service to 0 replicas).
+#[instrument(skip_all)]
 pub async fn stop(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -410,6 +418,7 @@ pub async fn stop(
 }
 
 /// Start an application (scale Swarm service back to configured replicas).
+#[instrument(skip_all)]
 pub async fn start(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -439,6 +448,7 @@ pub async fn start(
 }
 
 /// Redeploy an application (trigger a new deploy).
+#[instrument(skip_all)]
 pub async fn redeploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -449,6 +459,7 @@ pub async fn redeploy(
 }
 
 /// Reload an application (force restart the Swarm service).
+#[instrument(skip_all)]
 pub async fn reload(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -484,6 +495,7 @@ pub struct SaveEnvironmentRequest {
 }
 
 /// Save environment variables for an application.
+#[instrument(skip_all)]
 pub async fn save_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -520,6 +532,7 @@ pub struct SaveBuildTypeRequest {
 }
 
 /// Save build type configuration for an application.
+#[instrument(skip_all)]
 pub async fn save_build_type(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -581,6 +594,7 @@ pub struct SaveGithubProviderRequest {
 }
 
 /// Save GitHub provider configuration for an application.
+#[instrument(skip_all)]
 pub async fn save_github_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -626,6 +640,7 @@ pub struct SaveGitlabProviderRequest {
 }
 
 /// Save GitLab provider configuration for an application.
+#[instrument(skip_all)]
 pub async fn save_gitlab_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -672,6 +687,7 @@ pub struct SaveBitbucketProviderRequest {
 }
 
 /// Save Bitbucket provider configuration for an application.
+#[instrument(skip_all)]
 pub async fn save_bitbucket_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -716,6 +732,7 @@ pub struct SaveGiteaProviderRequest {
 }
 
 /// Save Gitea provider configuration for an application.
+#[instrument(skip_all)]
 pub async fn save_gitea_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -756,6 +773,7 @@ pub struct SaveDockerProviderRequest {
 }
 
 /// Save Docker provider configuration for an application.
+#[instrument(skip_all)]
 pub async fn save_docker_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -791,6 +809,7 @@ pub struct SaveGitProviderRequest {
 }
 
 /// Save raw Git provider configuration for an application.
+#[instrument(skip_all)]
 pub async fn save_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -821,6 +840,7 @@ pub async fn save_git_provider(
 }
 
 /// Disconnect git provider — reset all provider fields to defaults.
+#[instrument(skip_all)]
 pub async fn disconnect_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -873,6 +893,7 @@ pub async fn disconnect_git_provider(
 // ---------------------------------------------------------------------------
 
 /// Mark an application as running (manual status override).
+#[instrument(skip_all)]
 pub async fn mark_running(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -889,6 +910,7 @@ pub async fn mark_running(
 }
 
 /// Cancel the active deployment for an application.
+#[instrument(skip_all)]
 pub async fn cancel_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -934,6 +956,7 @@ pub async fn cancel_deployment(
 }
 
 /// Clean deployment queues for an application.
+#[instrument(skip_all)]
 pub async fn clean_queues(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -962,6 +985,7 @@ pub async fn clean_queues(
 }
 
 /// Clear old deployments for an application, keeping only the most recent.
+#[instrument(skip_all)]
 pub async fn clear_deployments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -973,6 +997,7 @@ pub async fn clear_deployments(
 }
 
 /// Kill the active build container for an application.
+#[instrument(skip_all)]
 pub async fn kill_build(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1009,6 +1034,7 @@ pub async fn kill_build(
 // ---------------------------------------------------------------------------
 
 /// Refresh the application's webhook deploy token.
+#[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1027,6 +1053,7 @@ pub async fn refresh_token(
 }
 
 /// Read the Traefik dynamic config for an application.
+#[instrument(skip_all)]
 pub async fn read_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1055,6 +1082,7 @@ pub struct UpdateTraefikConfigRequest {
 }
 
 /// Update the Traefik dynamic config for an application.
+#[instrument(skip_all)]
 pub async fn update_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1078,6 +1106,7 @@ pub async fn update_traefik_config(
 }
 
 /// Read monitoring stats for an application.
+#[instrument(skip_all)]
 pub async fn read_app_monitoring(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1097,6 +1126,7 @@ pub async fn read_app_monitoring(
 }
 
 /// Drop-deployment: set source to drop and trigger deploy.
+#[instrument(skip_all)]
 pub async fn drop_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1151,6 +1181,7 @@ fn default_per_page() -> i64 {
 }
 
 /// Search applications by query string.
+#[instrument(skip_all)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1203,6 +1234,7 @@ fn default_tail() -> u64 {
 }
 
 /// Read container logs for an application.
+#[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1258,6 +1290,7 @@ pub struct MoveApplicationRequest {
 }
 
 /// Move an application to a different environment.
+#[instrument(skip_all)]
 pub async fn move_application(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -18,7 +18,7 @@ Status meanings:
 |-----------------|---------------|--------------------|
 | App deployment | **Partial** | Application and compose deploy jobs exist for local Docker/Swarm, but 3 build types are stubs, registry auth is not wired, patches are never applied, preview deploy lifecycle is incomplete, and remote execution is missing. |
 | Remote/multi-server operation | **Missing** | No SSH-tunneled Docker and no remote shell executor equivalent to Dokploy's `execAsyncRemote`; multi-server fleets cannot run deploy/backup/setup shell work. |
-| Backup and restore | **Partial** | Backup dump-to-S3 works for several DB engines, but restore is missing for every engine and compose/web-server backups. |
+| Backup and restore | **Partial** | Backup dump-to-S3 and restore work for postgres/mysql/mariadb/mongo/libsql. Compose-scoped and web-server restore still missing. |
 | Scheduled automation | **Missing** | Schedule records and UI exist, but no cron driver fires jobs. |
 | Startup recovery | **Missing** | Restart leaves in-flight deployments stuck and can keep advisory locks blocking future deploys. |
 | Build types | **Partial** | Dockerfile, Nixpacks, and Static are usable; Railpack, Heroku, and Paketo return unsupported at runtime. |
@@ -326,7 +326,7 @@ Business logic that Dokploy puts in service files is split across Oxploy routers
 | Deploy (Preview) | `deploy.rs` | Partial — Structure exists, PR webhook → ephemeral env not wired |
 | Build | `build.rs` | **Partial** — 3/6 builders work (Dockerfile, Nixpacks, Static); Railpack/Heroku/Paketo return `UnsupportedBuildType` |
 | Backup | `backup.rs` | **Partial** — DB dump → S3 upload → rotate old backups; restore and remote shell execution are missing |
-| **Restore** | — | **Missing — parity blocker** — no S3-backup → restore for any of 6 DBs or compose volumes |
+| **Restore** | `restore.rs` | **Done** — S3-backup → restore for postgres/mysql/mariadb/mongo/libsql via `docker exec` pipe. Compose and web-server restore not yet implemented. |
 | Cleanup | `cleanup.rs` | **Partial** — local stopped-container/image cleanup exists; Dokploy cleanup/settings operation parity is incomplete |
 | **Scheduler** | `scheduler.rs` | **Stub — parity blocker** — `tokio-cron-scheduler` (in stack table) never instantiated; Schedules page exists but nothing fires |
 | **Startup recovery** | — | **Missing — parity blocker** — dokploy `utils/startup/cancel-deployments.ts` resets in-flight deploys on boot. Without it, a single failed deploy + restart leaves the advisory lock held → server permanently locked |
@@ -538,7 +538,7 @@ Inside each tier, items are independent — pick any. Across tiers, finish the h
 
 ### Tier 1 — Parity blockers (oxploy is unusable as a Dokploy replacement until these land)
 
-1. **Restore subsystem** — implement `oxploy-jobs::restore` mirroring `dokploy/utils/restore/{compose,libsql,mariadb,mongo,mysql,postgres,web-server}.ts`. Without restore, the existing backup pipeline is dead weight.
+1. **Restore subsystem** ✓ `1bf6013` — `oxploy-jobs::restore` implemented for postgres/mysql/mariadb/mongo/libsql. S3 download → `docker exec` pipe restore. API endpoint: `POST /backups/{id}/restore`. Web-server restore deferred (Dokploy-specific self-backup). Plan: `docs/audit-plans/tier1-restore-subsystem.md`.
 2. **Cron driver** — instantiate `tokio-cron-scheduler` (already in stack), wire it to the `schedule` entity. The Schedules page already exists in the UI; nothing fires today.
 3. **Startup deployment-cancellation** — add a boot-time pass that resets `Running` deploys to `Cancelled`. Required to break the advisory-lock-after-crash deadlock (see #14).
 4. **Remote Docker over SSH tunnel** — `DockerClient` only supports local Unix socket / TCP. Until SSH-tunneled Docker exists, oxploy can only deploy to its own host.

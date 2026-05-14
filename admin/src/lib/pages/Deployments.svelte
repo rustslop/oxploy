@@ -205,12 +205,12 @@
 
 							<!-- Started -->
 							<span class="text-xs text-muted-foreground hidden md:block">
-								{formatTime(deployment.startedAt)}
+								{formatTime(deployment.started_at)}
 							</span>
 
 							<!-- Duration -->
 							<span class="text-xs text-muted-foreground tabular-nums hidden lg:block text-right">
-								{formatDuration(deployment.startedAt, deployment.finishedAt)}
+								{formatDuration(deployment.started_at, deployment.finished_at)}
 							</span>
 						</div>
 					{/each}

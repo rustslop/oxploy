@@ -103,6 +103,20 @@
 	let envVarValue = $state("");
 	let envVars = $state<Record<string, string>>({});
 
+	// Fetch existing environment variables when app data loads
+	$effect(() => {
+		if (app?.build_secrets) {
+			try {
+				const parsed = JSON.parse(app.build_secrets);
+				if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+					envVars = parsed as Record<string, string>;
+				}
+			} catch {
+				// build_secrets is not JSON env vars; leave envVars empty
+			}
+		}
+	});
+
 	// Build secrets editor state
 	let secretKey = $state("");
 	let secretValue = $state("");

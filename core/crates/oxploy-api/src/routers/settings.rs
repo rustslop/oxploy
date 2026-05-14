@@ -3,13 +3,16 @@
 #![allow(missing_docs, clippy::missing_errors_doc)]
 use std::collections::HashMap;
 
-use axum::{extract::{Query, State}, Json};
-use garde::Validate;
-use sea_orm::Set;
-use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Query, State},
+};
+use garde::Validate;
+use sea_orm::Set;
+use serde::{Deserialize, Serialize};
 
 /// Response for platform settings.
 #[derive(Debug, Serialize)]
@@ -88,7 +91,9 @@ pub async fn update_settings(
 
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await?
-        .ok_or_else(|| ApiError::NotFound("platform settings not found (initialize first)".into()))?;
+        .ok_or_else(|| {
+            ApiError::NotFound("platform settings not found (initialize first)".into())
+        })?;
 
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
     if let Some(server_ip) = body.server_ip {
@@ -107,8 +112,8 @@ pub async fn update_settings(
         active.enable_docker_cleanup = Set(enable_docker_cleanup);
     }
 
-    let updated = oxploy_infra::db::services::core::update_web_server_settings(&state.db, active)
-        .await?;
+    let updated =
+        oxploy_infra::db::services::core::update_web_server_settings(&state.db, active).await?;
 
     Ok(Json(SettingsResponse {
         server_ip: updated.server_ip,
@@ -131,9 +136,7 @@ pub struct BuildTypesResponse {
 ///
 /// The admin UI can use this to show which build types are available
 /// for selection, and to display "coming soon" labels on others.
-pub async fn list_build_types(
-    auth: AuthUser,
-) -> Result<Json<BuildTypesResponse>, ApiError> {
+pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>, ApiError> {
     use oxploy_domain::permissions::{Action, ResourceType};
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     use oxploy_domain::types::BuildType;
@@ -159,10 +162,7 @@ pub async fn list_build_types(
         }
     }
 
-    Ok(Json(BuildTypesResponse {
-        supported,
-        unsupported,
-    }))
+    Ok(Json(BuildTypesResponse { supported, unsupported }))
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +209,8 @@ pub async fn read_traefik_config(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
-    let config = writer.load_or_create_config("traefik.yml")
+    let config = writer
+        .load_or_create_config("traefik.yml")
         .map_err(|e| ApiError::Internal(format!("failed to read traefik config: {e}")))?;
     let yaml = serde_yaml::to_string(&config)
         .map_err(|e| ApiError::Internal(format!("failed to serialize traefik config: {e}")))?;
@@ -230,7 +231,8 @@ pub async fn update_traefik_config(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
-    writer.write_app_config_raw("traefik", &body.config)
+    writer
+        .write_app_config_raw("traefik", &body.config)
         .map_err(|e| ApiError::Internal(format!("failed to write traefik config: {e}")))?;
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
@@ -242,10 +244,12 @@ pub async fn read_webserver_traefik_config(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
-    let config = writer.load_or_create_config("oxploy.yml")
+    let config = writer
+        .load_or_create_config("oxploy.yml")
         .map_err(|e| ApiError::Internal(format!("failed to read oxploy traefik config: {e}")))?;
-    let yaml = serde_yaml::to_string(&config)
-        .map_err(|e| ApiError::Internal(format!("failed to serialize oxploy traefik config: {e}")))?;
+    let yaml = serde_yaml::to_string(&config).map_err(|e| {
+        ApiError::Internal(format!("failed to serialize oxploy traefik config: {e}"))
+    })?;
     Ok(Json(serde_json::json!({ "config": yaml })))
 }
 
@@ -257,7 +261,8 @@ pub async fn update_webserver_traefik_config(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
-    writer.write_app_config_raw("oxploy", &body.config)
+    writer
+        .write_app_config_raw("oxploy", &body.config)
         .map_err(|e| ApiError::Internal(format!("failed to write oxploy traefik config: {e}")))?;
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
@@ -269,7 +274,8 @@ pub async fn read_middleware_traefik_config(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
-    let config = writer.load_or_create_config("middlewares.yml")
+    let config = writer
+        .load_or_create_config("middlewares.yml")
         .map_err(|e| ApiError::Internal(format!("failed to read middleware config: {e}")))?;
     let yaml = serde_yaml::to_string(&config)
         .map_err(|e| ApiError::Internal(format!("failed to serialize middleware config: {e}")))?;
@@ -284,7 +290,8 @@ pub async fn update_middleware_traefik_config(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
-    writer.write_app_config_raw("middlewares", &body.config)
+    writer
+        .write_app_config_raw("middlewares", &body.config)
         .map_err(|e| ApiError::Internal(format!("failed to write middleware config: {e}")))?;
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
@@ -295,11 +302,12 @@ pub async fn read_traefik_env(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let inspect = state.docker.inspect_container("traefik").await
+    let inspect = state
+        .docker
+        .inspect_container("traefik")
+        .await
         .map_err(|e| ApiError::Upstream(format!("failed to inspect traefik container: {e}")))?;
-    let env_vars = inspect.config
-        .and_then(|c| c.env)
-        .unwrap_or_default();
+    let env_vars = inspect.config.and_then(|c| c.env).unwrap_or_default();
     Ok(Json(serde_json::json!({ "env": env_vars })))
 }
 
@@ -347,7 +355,8 @@ pub async fn read_traefik_file(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
-    let config = writer.load_or_create_config(&query.path)
+    let config = writer
+        .load_or_create_config(&query.path)
         .map_err(|e| ApiError::Internal(format!("failed to read traefik file: {e}")))?;
     let yaml = serde_yaml::to_string(&config)
         .map_err(|e| ApiError::Internal(format!("failed to serialize traefik file: {e}")))?;
@@ -369,7 +378,8 @@ pub async fn update_traefik_file(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let writer = oxploy_traefik::writer::ConfigWriter::new("/etc/dokploy/traefik");
-    writer.write_app_config_raw(&body.path, &body.content)
+    writer
+        .write_app_config_raw(&body.path, &body.content)
         .map_err(|e| ApiError::Internal(format!("failed to write traefik file: {e}")))?;
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
@@ -382,6 +392,36 @@ pub async fn read_directories(
     auth.require_admin()?;
     // TODO: list files in the Traefik config directory
     Ok(Json(serde_json::json!({ "files": [] })))
+}
+
+// ---------------------------------------------------------------------------
+// Enterprise feature status
+// ---------------------------------------------------------------------------
+
+/// Get enterprise feature status.
+///
+/// Returns whether enterprise features are enabled, whether a valid license is
+/// present, and the list of resources gated behind the enterprise tier.
+pub async fn get_enterprise_status(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({
+        "enabled": false,
+        "licensed": false,
+        "enterprise_resources": [
+            "volume_backup",
+            "deployment",
+            "server",
+            "registry",
+            "certificate",
+            "backup",
+            "ssh_key",
+            "audit_log",
+            "custom_role"
+        ]
+    })))
 }
 
 // ---------------------------------------------------------------------------
@@ -434,10 +474,8 @@ pub async fn health_check(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Verify database connectivity with a simple query
-    let _result = sea_orm::Statement::from_string(
-        sea_orm::DatabaseBackend::Postgres,
-        "SELECT 1".to_owned(),
-    );
+    let _result =
+        sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, "SELECT 1".to_owned());
     // We rely on the connection pool being healthy; if it were broken,
     // subsequent queries would fail. For a lightweight check we just
     // confirm the pool exists.
@@ -534,9 +572,7 @@ pub async fn get_traefik_ports(
 // ---------------------------------------------------------------------------
 
 /// Check if this instance is running in the cloud. No auth required.
-pub async fn is_cloud(
-    State(_state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+pub async fn is_cloud(State(_state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({ "isCloud": false })))
 }
 
@@ -667,7 +703,10 @@ pub async fn clean_unused_images(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let images = state.docker.list_images().await
+    let images = state
+        .docker
+        .list_images()
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to list images: {e}")))?;
     Ok(Json(serde_json::json!({"status": "ok", "total": images.len(), "removed": 0})))
 }
@@ -678,7 +717,10 @@ pub async fn clean_unused_volumes(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let volumes = state.docker.list_volumes().await
+    let volumes = state
+        .docker
+        .list_volumes()
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to list volumes: {e}")))?;
     let count = volumes.volumes.as_ref().map(|v| v.len()).unwrap_or(0);
     Ok(Json(serde_json::json!({"status": "ok", "total": count, "removed": 0})))
@@ -690,7 +732,10 @@ pub async fn clean_stopped_containers(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let containers = state.docker.list_containers().await
+    let containers = state
+        .docker
+        .list_containers()
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
     Ok(Json(serde_json::json!({"status": "ok", "total": containers.len(), "removed": 0})))
 }
@@ -746,7 +791,10 @@ pub async fn get_docker_disk_usage(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let info = state.docker.inspect_system().await
+    let info = state
+        .docker
+        .inspect_system()
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to inspect system: {e}")))?;
     let json = serde_json::to_value(&info)
         .map_err(|e| ApiError::Internal(format!("Failed to serialize: {e}")))?;
@@ -766,11 +814,14 @@ pub async fn update_docker_cleanup(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
     active.enable_docker_cleanup = Set(body.enabled);
     use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await
+    active
+        .update(&state.db)
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
     Ok(Json(serde_json::json!({"status": "ok", "enabled": body.enabled})))
 }
@@ -788,11 +839,14 @@ pub async fn save_ssh_private_key(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
     active.ssh_private_key = Set(Some(body.private_key));
     use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await
+    active
+        .update(&state.db)
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
     Ok(Json(serde_json::json!({"status": "ok"})))
 }
@@ -804,11 +858,14 @@ pub async fn clean_ssh_private_key(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
     active.ssh_private_key = Set(None);
     use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await
+    active
+        .update(&state.db)
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
     Ok(Json(serde_json::json!({"status": "ok"})))
 }
@@ -829,7 +886,8 @@ pub async fn assign_domain_server(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
     active.host = Set(Some(body.host));
     if let Some(email) = body.lets_encrypt_email {
@@ -839,7 +897,9 @@ pub async fn assign_domain_server(
         active.https = Set(https);
     }
     use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await
+    active
+        .update(&state.db)
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
     Ok(Json(serde_json::json!({"status": "ok"})))
 }
@@ -857,11 +917,14 @@ pub async fn update_server_ip(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?.ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
     active.server_ip = Set(Some(body.server_ip));
     use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await
+    active
+        .update(&state.db)
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
     Ok(Json(serde_json::json!({"status": "ok"})))
 }
@@ -872,8 +935,8 @@ pub async fn get_server_ip(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let settings = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?;
+    let settings =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     let ip = settings.and_then(|s| s.server_ip);
     Ok(Json(serde_json::json!({"server_ip": ip})))
 }

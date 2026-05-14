@@ -38,9 +38,7 @@ impl ContainerWatcher {
     /// Create a new watcher.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            states: Arc::new(RwLock::new(HashMap::new())),
-        }
+        Self { states: Arc::new(RwLock::new(HashMap::new())) }
     }
 
     /// Start watching container events in a background task.
@@ -60,9 +58,7 @@ impl ContainerWatcher {
             let mut filters = HashMap::new();
             filters.insert("type".to_string(), vec!["container".to_string()]);
 
-            let event_opts = EventsOptionsBuilder::default()
-                .filters(&filters)
-                .build();
+            let event_opts = EventsOptionsBuilder::default().filters(&filters).build();
 
             let mut event_stream = docker.events(Some(event_opts));
 
@@ -90,17 +86,8 @@ impl ContainerWatcher {
 
                         // Only track relevant container events.
                         match action.as_str() {
-                            "start"
-                            | "stop"
-                            | "die"
-                            | "destroy"
-                            | "pause"
-                            | "unpause"
-                            | "rename"
-                            | "health_status"
-                            | "restart"
-                            | "kill"
-                            | "oom" => {
+                            "start" | "stop" | "die" | "destroy" | "pause" | "unpause"
+                            | "rename" | "health_status" | "restart" | "kill" | "oom" => {
                                 let name = event
                                     .actor
                                     .as_ref()
@@ -160,9 +147,7 @@ impl std::fmt::Debug for ContainerWatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // We cannot hold the async lock in a sync Debug impl,
         // so just show a placeholder.
-        f.debug_struct("ContainerWatcher")
-            .field("states", &"<RwLock<HashMap>>")
-            .finish()
+        f.debug_struct("ContainerWatcher").field("states", &"<RwLock<HashMap>>").finish()
     }
 }
 

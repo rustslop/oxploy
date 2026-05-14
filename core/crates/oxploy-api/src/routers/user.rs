@@ -2,18 +2,18 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::extract::{Path, Query, State};
-use axum::Json;
-use sea_orm::Set;
-use serde::{Deserialize, Serialize};
-use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use garde::Validate;
 use oxploy_auth::{hash_password, verify_password};
+use oxploy_domain::permission_resolver::{ResolvedPermissionMap, resolve_permissions};
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_domain::permission_resolver::{resolve_permissions, ResolvedPermissionMap};
+use sea_orm::Set;
+use serde::{Deserialize, Serialize};
 
 /// Response returned for individual user resources.
 #[derive(Debug, Serialize)]
@@ -62,7 +62,10 @@ pub async fn list_users(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<UserResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::User)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::user::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::user::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
     let items: Vec<UserResponse> = result.data.into_iter().map(UserResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
@@ -88,12 +91,7 @@ pub async fn create_user(
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::User)?;
     body.validate()?;
-    let user = oxploy_infra::db::services::auth::create_user(
-        &state.db,
-        body.email,
-        false,
-    )
-    .await?;
+    let user = oxploy_infra::db::services::auth::create_user(&state.db, body.email, false).await?;
 
     // Update name fields if provided.
     if body.first_name.is_some() || body.last_name.is_some() {
@@ -104,12 +102,8 @@ pub async fn create_user(
         if let Some(last_name) = body.last_name {
             active.last_name = Set(last_name);
         }
-        let updated = oxploy_infra::db::services::auth::update_user(
-            &state.db,
-            &user.id,
-            active,
-        )
-        .await?;
+        let updated =
+            oxploy_infra::db::services::auth::update_user(&state.db, &user.id, active).await?;
         return Ok(Json(UserResponse::from(updated)));
     }
 
@@ -236,10 +230,12 @@ pub async fn change_password(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::User)?;
     body.validate()?;
-    let account =
-        oxploy_infra::db::services::auth::find_credentials_account_by_user(&state.db, &auth.user_id())
-            .await?
-            .ok_or(ApiError::Unauthorized)?;
+    let account = oxploy_infra::db::services::auth::find_credentials_account_by_user(
+        &state.db,
+        &auth.user_id(),
+    )
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
 
     let password_hash = account.password.clone().ok_or(ApiError::Unauthorized)?;
     let valid = verify_password(&body.current_password, &password_hash)
@@ -248,8 +244,8 @@ pub async fn change_password(
         return Err(ApiError::BadRequest("current password is incorrect".into()));
     }
 
-    let new_hash = hash_password(&body.new_password)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let new_hash =
+        hash_password(&body.new_password).map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let mut active: oxploy_infra::db::entities::account::ActiveModel = account.into();
     active.password = Set(Some(new_hash));

@@ -2,13 +2,16 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_wildcard_for_single_variants)]
 
-use axum::{extract::{Path, Query, State}, Json};
-use serde::{Deserialize, Serialize};
-use crate::pagination::PaginatedResponse;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::PaginatedResponse;
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
 pub struct DeploymentResponse {
@@ -106,8 +109,8 @@ pub async fn list_by_application(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    let deps = oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id)
-        .await?;
+    let deps =
+        oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
     Ok(Json(deps.into_iter().map(DeploymentResponse::from).collect()))
 }
 
@@ -118,7 +121,7 @@ pub async fn list_by_compose(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    use sea_orm::{EntityTrait, ColumnTrait, QueryFilter};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
     let deps = oxploy_infra::db::entities::deployment::Entity::find()
         .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id))
         .all(&state.db)
@@ -134,7 +137,7 @@ pub async fn list_by_server(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    use sea_orm::{EntityTrait, ColumnTrait, QueryFilter};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
     let deps = oxploy_infra::db::entities::deployment::Entity::find()
         .filter(oxploy_infra::db::entities::deployment::Column::ServerId.eq(id))
         .all(&state.db)
@@ -150,10 +153,12 @@ pub async fn list_centralized(
     Query(params): Query<crate::pagination::PaginationParams>,
 ) -> Result<Json<PaginatedResponse<DeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::deployment::Entity>(
-        &state.db, params.page as u64, params.limit(),
-    ).await?;
-    let items: Vec<DeploymentResponse> = result.data.into_iter().map(DeploymentResponse::from).collect();
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::deployment::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<DeploymentResponse> =
+        result.data.into_iter().map(DeploymentResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
@@ -211,8 +216,7 @@ pub async fn read_logs(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
 
-    let logs = tokio::fs::read_to_string(&dep.log_path).await
-        .unwrap_or_else(|_| String::new());
+    let logs = tokio::fs::read_to_string(&dep.log_path).await.unwrap_or_else(|_| String::new());
 
     Ok(Json(serde_json::json!({
         "logs": logs,

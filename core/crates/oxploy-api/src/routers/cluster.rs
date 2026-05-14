@@ -1,13 +1,13 @@
 //! Docker Swarm cluster management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::State, Json};
-use garde::Validate;
-use serde::Serialize;
-use oxploy_domain::permissions::{Action, ResourceType};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use axum::{Json, extract::State};
+use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
+use serde::Serialize;
 
 /// Cluster status response.
 #[derive(Debug, Serialize)]
@@ -45,19 +45,14 @@ pub async fn cluster_status(
     use bollard::models::LocalNodeState;
     let swarm_active = swarm.local_node_state == Some(LocalNodeState::ACTIVE);
     let node_id = swarm.node_id.clone();
-    let node_role = swarm.control_available
+    let node_role = swarm
+        .control_available
         .map(|active| if active { "manager".to_string() } else { "worker".to_string() });
 
     let managers = swarm.managers.unwrap_or(0);
     let workers = swarm.nodes.unwrap_or(0) - managers;
 
-    Ok(Json(ClusterStatusResponse {
-        swarm_active,
-        node_id,
-        node_role,
-        managers,
-        workers,
-    }))
+    Ok(Json(ClusterStatusResponse { swarm_active, node_id, node_role, managers, workers }))
 }
 
 /// Request body for joining a cluster.

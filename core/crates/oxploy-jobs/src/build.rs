@@ -98,7 +98,12 @@ async fn build_dockerfile(
         build_dir.to_string_lossy().to_string()
     };
 
-    let mut stream = docker.build_image(&dockerfile_path, tag, build_args);
+    let mut stream = docker.build_image_with_auth(
+        &dockerfile_path,
+        tag,
+        build_args,
+        ctx.registry_auth.as_ref().map(|ra| ra.to_auth_config()),
+    );
 
     while let Some(result) = stream.next().await {
         match result {
@@ -219,10 +224,11 @@ CMD ["nginx", "-g", "daemon off;"]
         .map_err(JobError::Io)?;
 
     let dockerfile_path_str = dockerfile_path.to_string_lossy().to_string();
-    let mut stream = docker.build_image(
+    let mut stream = docker.build_image_with_auth(
         &dockerfile_path_str,
         &ctx.image_tag,
         HashMap::new(),
+        ctx.registry_auth.as_ref().map(|ra| ra.to_auth_config()),
     );
 
     while let Some(result) = stream.next().await {

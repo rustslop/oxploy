@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use bollard::models::ContainerStatsResponse;
 use bollard::query_parameters::{ListContainersOptionsBuilder, StatsOptionsBuilder};
 use futures::StreamExt;
-use tracing::{instrument, span, Level};
+use tracing::{Level, instrument, span};
 
 use crate::MonitorResult;
 
@@ -59,9 +59,7 @@ pub async fn collect_all(docker: &bollard::Docker) -> Vec<ContainerMetrics> {
     let mut filters = HashMap::new();
     filters.insert("status".to_string(), vec!["running".to_string()]);
 
-    let list_opts = ListContainersOptionsBuilder::default()
-        .filters(&filters)
-        .build();
+    let list_opts = ListContainersOptionsBuilder::default().filters(&filters).build();
 
     let containers = match docker.list_containers(Some(list_opts)).await {
         Ok(c) => c,
@@ -93,14 +91,8 @@ pub async fn collect_all(docker: &bollard::Docker) -> Vec<ContainerMetrics> {
 
 /// Collect metrics for a single container using a one-shot stats request.
 #[instrument(skip(docker), fields(container_id))]
-pub async fn collect_one(
-    docker: &bollard::Docker,
-    container_id: &str,
-) -> Option<ContainerMetrics> {
-    let stats_opts = StatsOptionsBuilder::default()
-        .stream(false)
-        .one_shot(true)
-        .build();
+pub async fn collect_one(docker: &bollard::Docker, container_id: &str) -> Option<ContainerMetrics> {
+    let stats_opts = StatsOptionsBuilder::default().stream(false).one_shot(true).build();
 
     let mut stats_stream = docker.stats(container_id, Some(stats_opts));
 
@@ -114,12 +106,7 @@ pub async fn collect_one(
 #[allow(clippy::similar_names)]
 fn parse_stats(stats: &ContainerStatsResponse) -> Option<ContainerMetrics> {
     let container_id = stats.id.as_deref()?.to_string();
-    let name = stats
-        .name
-        .as_deref()
-        .unwrap_or("")
-        .trim_start_matches('/')
-        .to_string();
+    let name = stats.name.as_deref().unwrap_or("").trim_start_matches('/').to_string();
 
     let cpu_percent = calculate_cpu_percent(stats);
     let (memory_bytes, memory_limit_bytes) = extract_memory(stats);
@@ -156,11 +143,7 @@ fn calculate_cpu_percent(stats: &ContainerStatsResponse) -> f64 {
 
     // Check for precpu stats to compute a proper delta.
     if let Some(precpu) = &stats.precpu_stats {
-        let pre_total = precpu
-            .cpu_usage
-            .as_ref()
-            .and_then(|u| u.total_usage)
-            .unwrap_or(0) as f64;
+        let pre_total = precpu.cpu_usage.as_ref().and_then(|u| u.total_usage).unwrap_or(0) as f64;
         let pre_system = precpu.system_cpu_usage.unwrap_or(0) as f64;
 
         let cpu_delta = total_usage - pre_total;
@@ -203,10 +186,7 @@ fn extract_memory(stats: &ContainerStatsResponse) -> (u64, u64) {
 fn aggregate_network(stats: &ContainerStatsResponse) -> (u64, u64) {
     stats.networks.as_ref().map_or((0, 0), |networks| {
         networks.values().fold((0u64, 0u64), |(rx, tx), iface| {
-            (
-                rx + iface.rx_bytes.unwrap_or(0),
-                tx + iface.tx_bytes.unwrap_or(0),
-            )
+            (rx + iface.rx_bytes.unwrap_or(0), tx + iface.tx_bytes.unwrap_or(0))
         })
     })
 }
@@ -229,14 +209,12 @@ pub fn collect_host() -> MonitorResult<HostMetrics> {
     let memory_used_bytes = sys.used_memory();
 
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    let (disk_total_bytes, disk_used_bytes) = disks.list().iter().fold(
-        (0u64, 0u64),
-        |(total, used), disk| {
+    let (disk_total_bytes, disk_used_bytes) =
+        disks.list().iter().fold((0u64, 0u64), |(total, used), disk| {
             let t = disk.total_space();
             let a = disk.available_space();
             (total + t, used + t.saturating_sub(a))
-        },
-    );
+        });
 
     let uptime_secs = sysinfo::System::uptime();
 

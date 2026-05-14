@@ -2,15 +2,18 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, Query, State}, Json};
-use sea_orm::{ActiveModelTrait, Set};
-use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
 use oxploy_domain::cdn::{CdnProvider, detect_cdn};
 use oxploy_domain::permissions::{Action, ResourceType};
-use crate::state::AppState;
+use sea_orm::{ActiveModelTrait, Set};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
 pub struct DomainResponse {
@@ -90,13 +93,19 @@ pub async fn list_domains(
     auth.require_permission(Action::Read, ResourceType::Domain)?;
     let params = query.pagination();
     if let Some(app_id) = query.application_id {
-        let domains = oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id).await?;
+        let domains =
+            oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id)
+                .await?;
         let items: Vec<DomainResponse> = domains.into_iter().map(DomainResponse::from).collect();
         let total = items.len();
         Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
     } else {
-        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::domain::Entity>(&state.db, params.page as u64, params.limit()).await?;
-        let items: Vec<DomainResponse> = result.data.into_iter().map(DomainResponse::from).collect();
+        let result = oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::domain::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?;
+        let items: Vec<DomainResponse> =
+            result.data.into_iter().map(DomainResponse::from).collect();
         Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
     }
 }
@@ -141,15 +150,16 @@ pub async fn create_domain(
     };
 
     let domain_model = oxploy_infra::db::services::infra::create_domain(
-        &state.db,
-        body.host,
-        body.https,
-        cert_type,
+        &state.db, body.host, body.https, cert_type,
     )
     .await?;
 
     // Attach to application or compose if provided.
-    let domain = if body.application_id.is_some() || body.compose_id.is_some() || body.port.is_some() || body.path.is_some() {
+    let domain = if body.application_id.is_some()
+        || body.compose_id.is_some()
+        || body.port.is_some()
+        || body.path.is_some()
+    {
         let mut active: oxploy_infra::db::entities::domain::ActiveModel = domain_model.into();
         if let Some(app_id) = body.application_id {
             active.application_id = Set(Some(app_id));

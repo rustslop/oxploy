@@ -1,16 +1,24 @@
 //! Notification management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-use axum::{extract::{Path, Query, State}, Json};
-use crate::pagination::{PaginatedResponse, PaginationParams};
-use sea_orm::{EntityTrait, Set};
-use serde::{Deserialize, Serialize};
-use garde::Validate;
+#![allow(
+    missing_docs,
+    clippy::missing_errors_doc,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::NotificationType;
+use sea_orm::{EntityTrait, Set};
+use serde::{Deserialize, Serialize};
 
 /// Default organization ID used when no explicit org is provided.
 const DEFAULT_ORG_ID: &str = "default";
@@ -48,8 +56,12 @@ pub async fn list_notifications(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<NotificationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::notification::Entity>(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<NotificationResponse> = result.data.into_iter().map(NotificationResponse::from).collect();
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::notification::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<NotificationResponse> =
+        result.data.into_iter().map(NotificationResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
@@ -242,12 +254,16 @@ pub async fn test_notification(
 
     let notification_type_str = format!("{:?}", notification.notification_type).to_lowercase();
 
-    use oxploy_infra::db::entities::{discord, email_notification, enums, gotify, ntfy, slack, telegram};
+    use oxploy_infra::db::entities::{
+        discord, email_notification, enums, gotify, ntfy, slack, telegram,
+    };
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = oxploy_notifications::dispatcher::NotificationDispatcher::new();
     let message = NotificationMessage {
         title: "Test Notification".into(),
-        body: format!("This is a test notification from Oxploy for channel '{notification_type_str}'."),
+        body: format!(
+            "This is a test notification from Oxploy for channel '{notification_type_str}'."
+        ),
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
@@ -256,72 +272,147 @@ pub async fn test_notification(
     let register_result: Result<(), String> = match notification.notification_type {
         enums::NotificationType::Slack => {
             let Some(fk) = notification.slack_id.as_deref() else {
-                return Ok(Json(serde_json::json!({"sent": false, "message": "Slack not linked", "notification_id": id, "notification_type": notification_type_str})));
+                return Ok(Json(
+                    serde_json::json!({"sent": false, "message": "Slack not linked", "notification_id": id, "notification_type": notification_type_str}),
+                ));
             };
             let slack: slack::Model = match slack::Entity::find_by_id(fk).one(&state.db).await {
                 Ok(Some(s)) => s,
-                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Slack config not found", "notification_id": id, "notification_type": notification_type_str}))),
-                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+                Ok(None) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": "Slack config not found", "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
+                Err(e) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
             };
-            dispatcher.register_slack(&notification.name, &slack.webhook_url, None::<String>)
+            dispatcher
+                .register_slack(&notification.name, &slack.webhook_url, None::<String>)
                 .map_err(|e| e.to_string())
         }
         enums::NotificationType::Discord => {
             let Some(fk) = notification.discord_id.as_deref() else {
-                return Ok(Json(serde_json::json!({"sent": false, "message": "Discord not linked", "notification_id": id, "notification_type": notification_type_str})));
+                return Ok(Json(
+                    serde_json::json!({"sent": false, "message": "Discord not linked", "notification_id": id, "notification_type": notification_type_str}),
+                ));
             };
-            let discord: discord::Model = match discord::Entity::find_by_id(fk).one(&state.db).await {
+            let discord: discord::Model = match discord::Entity::find_by_id(fk).one(&state.db).await
+            {
                 Ok(Some(s)) => s,
-                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Discord config not found", "notification_id": id, "notification_type": notification_type_str}))),
-                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+                Ok(None) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": "Discord config not found", "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
+                Err(e) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
             };
-            dispatcher.register_discord(&notification.name, &discord.webhook_url)
+            dispatcher
+                .register_discord(&notification.name, &discord.webhook_url)
                 .map_err(|e| e.to_string())
         }
         enums::NotificationType::Telegram => {
             let Some(fk) = notification.telegram_id.as_deref() else {
-                return Ok(Json(serde_json::json!({"sent": false, "message": "Telegram not linked", "notification_id": id, "notification_type": notification_type_str})));
+                return Ok(Json(
+                    serde_json::json!({"sent": false, "message": "Telegram not linked", "notification_id": id, "notification_type": notification_type_str}),
+                ));
             };
             let tg: telegram::Model = match telegram::Entity::find_by_id(fk).one(&state.db).await {
                 Ok(Some(s)) => s,
-                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Telegram config not found", "notification_id": id, "notification_type": notification_type_str}))),
-                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+                Ok(None) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": "Telegram config not found", "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
+                Err(e) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
             };
-            dispatcher.register_telegram(&notification.name, &tg.bot_token, &tg.chat_id, None::<String>)
+            dispatcher
+                .register_telegram(&notification.name, &tg.bot_token, &tg.chat_id, None::<String>)
                 .map_err(|e| e.to_string())
         }
         enums::NotificationType::Gotify => {
             let Some(fk) = notification.gotify_id.as_deref() else {
-                return Ok(Json(serde_json::json!({"sent": false, "message": "Gotify not linked", "notification_id": id, "notification_type": notification_type_str})));
+                return Ok(Json(
+                    serde_json::json!({"sent": false, "message": "Gotify not linked", "notification_id": id, "notification_type": notification_type_str}),
+                ));
             };
             let gotify: gotify::Model = match gotify::Entity::find_by_id(fk).one(&state.db).await {
                 Ok(Some(s)) => s,
-                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Gotify config not found", "notification_id": id, "notification_type": notification_type_str}))),
-                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+                Ok(None) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": "Gotify config not found", "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
+                Err(e) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
             };
-            dispatcher.register_gotify(&notification.name, &gotify.server_url, &gotify.app_token, 5)
+            dispatcher
+                .register_gotify(&notification.name, &gotify.server_url, &gotify.app_token, 5)
                 .map_err(|e| e.to_string())
         }
         enums::NotificationType::Ntfy => {
             let Some(fk) = notification.ntfy_id.as_deref() else {
-                return Ok(Json(serde_json::json!({"sent": false, "message": "Ntfy not linked", "notification_id": id, "notification_type": notification_type_str})));
+                return Ok(Json(
+                    serde_json::json!({"sent": false, "message": "Ntfy not linked", "notification_id": id, "notification_type": notification_type_str}),
+                ));
             };
             let ntfy_model: ntfy::Model = match ntfy::Entity::find_by_id(fk).one(&state.db).await {
                 Ok(Some(s)) => s,
-                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Ntfy config not found", "notification_id": id, "notification_type": notification_type_str}))),
-                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+                Ok(None) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": "Ntfy config not found", "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
+                Err(e) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
             };
-            dispatcher.register_ntfy(&notification.name, &ntfy_model.server_url, &ntfy_model.topic, ntfy_model.access_token.as_deref(), ntfy_model.priority)
+            dispatcher
+                .register_ntfy(
+                    &notification.name,
+                    &ntfy_model.server_url,
+                    &ntfy_model.topic,
+                    ntfy_model.access_token.as_deref(),
+                    ntfy_model.priority,
+                )
                 .map_err(|e| e.to_string())
         }
         enums::NotificationType::Email => {
             let Some(fk) = notification.email_id.as_deref() else {
-                return Ok(Json(serde_json::json!({"sent": false, "message": "Email not linked", "notification_id": id, "notification_type": notification_type_str})));
+                return Ok(Json(
+                    serde_json::json!({"sent": false, "message": "Email not linked", "notification_id": id, "notification_type": notification_type_str}),
+                ));
             };
-            let email: email_notification::Model = match email_notification::Entity::find_by_id(fk).one(&state.db).await {
+            let email: email_notification::Model = match email_notification::Entity::find_by_id(fk)
+                .one(&state.db)
+                .await
+            {
                 Ok(Some(s)) => s,
-                Ok(None) => return Ok(Json(serde_json::json!({"sent": false, "message": "Email config not found", "notification_id": id, "notification_type": notification_type_str}))),
-                Err(e) => return Ok(Json(serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}))),
+                Ok(None) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": "Email config not found", "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
+                Err(e) => {
+                    return Ok(Json(
+                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
+                    ));
+                }
             };
             let config = oxploy_notifications::channels::EmailConfig {
                 smtp_server: email.smtp_server,
@@ -337,8 +428,7 @@ pub async fn test_notification(
                     vec![]
                 },
             };
-            dispatcher.register_email(&notification.name, config)
-                .map_err(|e| e.to_string())
+            dispatcher.register_email(&notification.name, config).map_err(|e| e.to_string())
         }
         _ => Err(format!("Test not implemented for {notification_type_str}")),
     };
@@ -379,9 +469,7 @@ pub async fn test_notification(
 }
 
 /// List available notification channel types.
-pub async fn list_channels(
-    auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+pub async fn list_channels(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
     Ok(Json(serde_json::json!({
         "channels": [
@@ -393,9 +481,7 @@ pub async fn list_channels(
 }
 
 /// List available notification event types.
-pub async fn list_events(
-    auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
     Ok(Json(serde_json::json!({
         "events": [
@@ -405,7 +491,6 @@ pub async fn list_events(
         ]
     })))
 }
-
 
 // ===========================================================================
 // Per-channel CRUD + test request structs
@@ -612,16 +697,26 @@ pub async fn create_slack(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Slack,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Slack,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
-    let slack = oxploy_infra::db::services::infra::create_slack(
-        &state.db, body.webhook_url, body.channel,
-    ).await?;
+    )
+    .await?;
+    let slack =
+        oxploy_infra::db::services::infra::create_slack(&state.db, body.webhook_url, body.channel)
+            .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &slack.slack_id, NotificationType::Slack,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: slack.slack_id }))
+        &state.db,
+        &notification.notification_id,
+        &slack.slack_id,
+        NotificationType::Slack,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: slack.slack_id,
+    }))
 }
 
 /// Create a Discord notification (creates Discord entity + links to notification).
@@ -634,16 +729,29 @@ pub async fn create_discord(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Discord,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Discord,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
+    )
+    .await?;
     let discord = oxploy_infra::db::services::infra::create_discord(
-        &state.db, body.webhook_url, body.decoration,
-    ).await?;
+        &state.db,
+        body.webhook_url,
+        body.decoration,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &discord.discord_id, NotificationType::Discord,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: discord.discord_id }))
+        &state.db,
+        &notification.notification_id,
+        &discord.discord_id,
+        NotificationType::Discord,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: discord.discord_id,
+    }))
 }
 
 /// Create a Telegram notification (creates Telegram entity + links to notification).
@@ -656,16 +764,30 @@ pub async fn create_telegram(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Telegram,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Telegram,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
+    )
+    .await?;
     let telegram = oxploy_infra::db::services::infra::create_telegram(
-        &state.db, body.bot_token, body.chat_id, body.message_thread_id,
-    ).await?;
+        &state.db,
+        body.bot_token,
+        body.chat_id,
+        body.message_thread_id,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &telegram.telegram_id, NotificationType::Telegram,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: telegram.telegram_id }))
+        &state.db,
+        &notification.notification_id,
+        &telegram.telegram_id,
+        NotificationType::Telegram,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: telegram.telegram_id,
+    }))
 }
 
 /// Create an Email notification (creates Email entity + links to notification).
@@ -681,17 +803,33 @@ pub async fn create_email(
         body.to_addresses.iter().map(|a| serde_json::Value::String(a.clone())).collect(),
     );
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Email,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Email,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
+    )
+    .await?;
     let email = oxploy_infra::db::services::infra::create_email(
-        &state.db, body.smtp_server, body.smtp_port, body.username, body.password,
-        body.from_address, to_json,
-    ).await?;
+        &state.db,
+        body.smtp_server,
+        body.smtp_port,
+        body.username,
+        body.password,
+        body.from_address,
+        to_json,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &email.email_id, NotificationType::Email,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: email.email_id }))
+        &state.db,
+        &notification.notification_id,
+        &email.email_id,
+        NotificationType::Email,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: email.email_id,
+    }))
 }
 
 /// Create a Resend notification (creates Resend entity + links to notification).
@@ -707,16 +845,30 @@ pub async fn create_resend(
         body.to_addresses.iter().map(|a| serde_json::Value::String(a.clone())).collect(),
     );
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Resend,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Resend,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
+    )
+    .await?;
     let resend = oxploy_infra::db::services::infra::create_resend(
-        &state.db, body.api_key, body.from_address, to_json,
-    ).await?;
+        &state.db,
+        body.api_key,
+        body.from_address,
+        to_json,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &resend.resend_id, NotificationType::Resend,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: resend.resend_id }))
+        &state.db,
+        &notification.notification_id,
+        &resend.resend_id,
+        NotificationType::Resend,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: resend.resend_id,
+    }))
 }
 
 /// Create a Gotify notification (creates Gotify entity + links to notification).
@@ -729,16 +881,31 @@ pub async fn create_gotify(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Gotify,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Gotify,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
+    )
+    .await?;
     let gotify = oxploy_infra::db::services::infra::create_gotify(
-        &state.db, body.server_url, body.app_token, body.priority.unwrap_or(5), body.decoration,
-    ).await?;
+        &state.db,
+        body.server_url,
+        body.app_token,
+        body.priority.unwrap_or(5),
+        body.decoration,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &gotify.gotify_id, NotificationType::Gotify,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: gotify.gotify_id }))
+        &state.db,
+        &notification.notification_id,
+        &gotify.gotify_id,
+        NotificationType::Gotify,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: gotify.gotify_id,
+    }))
 }
 
 /// Create an Ntfy notification (creates Ntfy entity + links to notification).
@@ -751,16 +918,31 @@ pub async fn create_ntfy(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Ntfy,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Ntfy,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
+    )
+    .await?;
     let ntfy = oxploy_infra::db::services::infra::create_ntfy(
-        &state.db, body.server_url, body.topic, body.access_token, body.priority.unwrap_or(3),
-    ).await?;
+        &state.db,
+        body.server_url,
+        body.topic,
+        body.access_token,
+        body.priority.unwrap_or(3),
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &ntfy.ntfy_id, NotificationType::Ntfy,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: ntfy.ntfy_id }))
+        &state.db,
+        &notification.notification_id,
+        &ntfy.ntfy_id,
+        NotificationType::Ntfy,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: ntfy.ntfy_id,
+    }))
 }
 
 /// Create a Mattermost notification (creates Mattermost entity + links to notification).
@@ -773,16 +955,30 @@ pub async fn create_mattermost(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Mattermost,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Mattermost,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
+    )
+    .await?;
     let mattermost = oxploy_infra::db::services::infra::create_mattermost(
-        &state.db, body.webhook_url, body.channel, body.username,
-    ).await?;
+        &state.db,
+        body.webhook_url,
+        body.channel,
+        body.username,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &mattermost.mattermost_id, NotificationType::Mattermost,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: mattermost.mattermost_id }))
+        &state.db,
+        &notification.notification_id,
+        &mattermost.mattermost_id,
+        NotificationType::Mattermost,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: mattermost.mattermost_id,
+    }))
 }
 
 /// Create a Custom (webhook) notification (creates Custom entity + links to notification).
@@ -795,16 +991,29 @@ pub async fn create_custom(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Custom,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Custom,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
+    )
+    .await?;
     let custom = oxploy_infra::db::services::infra::create_custom_notification(
-        &state.db, body.endpoint, body.headers,
-    ).await?;
+        &state.db,
+        body.endpoint,
+        body.headers,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &custom.custom_id, NotificationType::Custom,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: custom.custom_id }))
+        &state.db,
+        &notification.notification_id,
+        &custom.custom_id,
+        NotificationType::Custom,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: custom.custom_id,
+    }))
 }
 
 /// Create a Lark notification (creates Lark entity + links to notification).
@@ -817,16 +1026,24 @@ pub async fn create_lark(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Lark,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Lark,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
-    let lark = oxploy_infra::db::services::infra::create_lark(
-        &state.db, body.webhook_url,
-    ).await?;
+    )
+    .await?;
+    let lark = oxploy_infra::db::services::infra::create_lark(&state.db, body.webhook_url).await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &lark.lark_id, NotificationType::Lark,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: lark.lark_id }))
+        &state.db,
+        &notification.notification_id,
+        &lark.lark_id,
+        NotificationType::Lark,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: lark.lark_id,
+    }))
 }
 
 /// Create a Teams notification (creates Teams entity + links to notification).
@@ -839,16 +1056,25 @@ pub async fn create_teams(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Teams,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Teams,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
-    let teams = oxploy_infra::db::services::infra::create_teams(
-        &state.db, body.webhook_url,
-    ).await?;
+    )
+    .await?;
+    let teams =
+        oxploy_infra::db::services::infra::create_teams(&state.db, body.webhook_url).await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &teams.teams_id, NotificationType::Teams,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: teams.teams_id }))
+        &state.db,
+        &notification.notification_id,
+        &teams.teams_id,
+        NotificationType::Teams,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: teams.teams_id,
+    }))
 }
 
 /// Create a Pushover notification (creates Pushover entity + links to notification).
@@ -861,17 +1087,32 @@ pub async fn create_pushover(
     body.validate()?;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
-        &state.db, body.name.clone(), NotificationType::Pushover,
+        &state.db,
+        body.name.clone(),
+        NotificationType::Pushover,
         DEFAULT_ORG_ID.to_string(),
-    ).await?;
+    )
+    .await?;
     let pushover = oxploy_infra::db::services::infra::create_pushover(
-        &state.db, body.user_key, body.api_token, body.priority.unwrap_or(0),
-        body.retry, body.expire,
-    ).await?;
+        &state.db,
+        body.user_key,
+        body.api_token,
+        body.priority.unwrap_or(0),
+        body.retry,
+        body.expire,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
-        &state.db, &notification.notification_id, &pushover.pushover_id, NotificationType::Pushover,
-    ).await?;
-    Ok(Json(ChannelCreateResponse { notification_id: updated.notification_id, channel_id: pushover.pushover_id }))
+        &state.db,
+        &notification.notification_id,
+        &pushover.pushover_id,
+        NotificationType::Pushover,
+    )
+    .await?;
+    Ok(Json(ChannelCreateResponse {
+        notification_id: updated.notification_id,
+        channel_id: pushover.pushover_id,
+    }))
 }
 
 // ===========================================================================
@@ -890,9 +1131,11 @@ pub async fn update_slack(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.slack_id
-        .ok_or_else(|| ApiError::NotFound("Slack channel not linked to this notification".into()))?;
-    oxploy_infra::db::services::infra::update_slack(&state.db, fk, body.webhook_url, body.channel).await?;
+    let fk = notification.slack_id.ok_or_else(|| {
+        ApiError::NotFound("Slack channel not linked to this notification".into())
+    })?;
+    oxploy_infra::db::services::infra::update_slack(&state.db, fk, body.webhook_url, body.channel)
+        .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -911,9 +1154,16 @@ pub async fn update_discord(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.discord_id
-        .ok_or_else(|| ApiError::NotFound("Discord channel not linked to this notification".into()))?;
-    oxploy_infra::db::services::infra::update_discord(&state.db, fk, body.webhook_url, body.decoration).await?;
+    let fk = notification.discord_id.ok_or_else(|| {
+        ApiError::NotFound("Discord channel not linked to this notification".into())
+    })?;
+    oxploy_infra::db::services::infra::update_discord(
+        &state.db,
+        fk,
+        body.webhook_url,
+        body.decoration,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -932,9 +1182,17 @@ pub async fn update_telegram(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.telegram_id
-        .ok_or_else(|| ApiError::NotFound("Telegram channel not linked to this notification".into()))?;
-    oxploy_infra::db::services::infra::update_telegram(&state.db, fk, body.bot_token, body.chat_id, body.message_thread_id).await?;
+    let fk = notification.telegram_id.ok_or_else(|| {
+        ApiError::NotFound("Telegram channel not linked to this notification".into())
+    })?;
+    oxploy_infra::db::services::infra::update_telegram(
+        &state.db,
+        fk,
+        body.bot_token,
+        body.chat_id,
+        body.message_thread_id,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -953,15 +1211,23 @@ pub async fn update_email(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.email_id
-        .ok_or_else(|| ApiError::NotFound("Email channel not linked to this notification".into()))?;
+    let fk = notification.email_id.ok_or_else(|| {
+        ApiError::NotFound("Email channel not linked to this notification".into())
+    })?;
     let to_json = serde_json::Value::Array(
         body.to_addresses.iter().map(|a| serde_json::Value::String(a.clone())).collect(),
     );
     oxploy_infra::db::services::infra::update_email(
-        &state.db, fk, body.smtp_server, body.smtp_port, body.username, body.password,
-        body.from_address, to_json,
-    ).await?;
+        &state.db,
+        fk,
+        body.smtp_server,
+        body.smtp_port,
+        body.username,
+        body.password,
+        body.from_address,
+        to_json,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -980,12 +1246,20 @@ pub async fn update_resend(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.resend_id
-        .ok_or_else(|| ApiError::NotFound("Resend channel not linked to this notification".into()))?;
+    let fk = notification.resend_id.ok_or_else(|| {
+        ApiError::NotFound("Resend channel not linked to this notification".into())
+    })?;
     let to_json = serde_json::Value::Array(
         body.to_addresses.iter().map(|a| serde_json::Value::String(a.clone())).collect(),
     );
-    oxploy_infra::db::services::infra::update_resend(&state.db, fk, body.api_key, body.from_address, to_json).await?;
+    oxploy_infra::db::services::infra::update_resend(
+        &state.db,
+        fk,
+        body.api_key,
+        body.from_address,
+        to_json,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -1004,11 +1278,18 @@ pub async fn update_gotify(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.gotify_id
-        .ok_or_else(|| ApiError::NotFound("Gotify channel not linked to this notification".into()))?;
+    let fk = notification.gotify_id.ok_or_else(|| {
+        ApiError::NotFound("Gotify channel not linked to this notification".into())
+    })?;
     oxploy_infra::db::services::infra::update_gotify(
-        &state.db, fk, body.server_url, body.app_token, body.priority.unwrap_or(5), body.decoration,
-    ).await?;
+        &state.db,
+        fk,
+        body.server_url,
+        body.app_token,
+        body.priority.unwrap_or(5),
+        body.decoration,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -1027,11 +1308,18 @@ pub async fn update_ntfy(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.ntfy_id
+    let fk = notification
+        .ntfy_id
         .ok_or_else(|| ApiError::NotFound("Ntfy channel not linked to this notification".into()))?;
     oxploy_infra::db::services::infra::update_ntfy(
-        &state.db, fk, body.server_url, body.topic, body.access_token, body.priority.unwrap_or(3),
-    ).await?;
+        &state.db,
+        fk,
+        body.server_url,
+        body.topic,
+        body.access_token,
+        body.priority.unwrap_or(3),
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -1050,11 +1338,17 @@ pub async fn update_mattermost(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.mattermost_id
-        .ok_or_else(|| ApiError::NotFound("Mattermost channel not linked to this notification".into()))?;
+    let fk = notification.mattermost_id.ok_or_else(|| {
+        ApiError::NotFound("Mattermost channel not linked to this notification".into())
+    })?;
     oxploy_infra::db::services::infra::update_mattermost(
-        &state.db, fk, body.webhook_url, body.channel, body.username,
-    ).await?;
+        &state.db,
+        fk,
+        body.webhook_url,
+        body.channel,
+        body.username,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -1073,11 +1367,16 @@ pub async fn update_custom(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.custom_id
-        .ok_or_else(|| ApiError::NotFound("Custom channel not linked to this notification".into()))?;
+    let fk = notification.custom_id.ok_or_else(|| {
+        ApiError::NotFound("Custom channel not linked to this notification".into())
+    })?;
     oxploy_infra::db::services::infra::update_custom_notification(
-        &state.db, fk, body.endpoint, body.headers,
-    ).await?;
+        &state.db,
+        fk,
+        body.endpoint,
+        body.headers,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -1096,7 +1395,8 @@ pub async fn update_lark(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.lark_id
+    let fk = notification
+        .lark_id
         .ok_or_else(|| ApiError::NotFound("Lark channel not linked to this notification".into()))?;
     oxploy_infra::db::services::infra::update_lark(&state.db, fk, body.webhook_url).await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
@@ -1117,8 +1417,9 @@ pub async fn update_teams(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.teams_id
-        .ok_or_else(|| ApiError::NotFound("Teams channel not linked to this notification".into()))?;
+    let fk = notification.teams_id.ok_or_else(|| {
+        ApiError::NotFound("Teams channel not linked to this notification".into())
+    })?;
     oxploy_infra::db::services::infra::update_teams(&state.db, fk, body.webhook_url).await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
@@ -1138,12 +1439,19 @@ pub async fn update_pushover(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.pushover_id
-        .ok_or_else(|| ApiError::NotFound("Pushover channel not linked to this notification".into()))?;
+    let fk = notification.pushover_id.ok_or_else(|| {
+        ApiError::NotFound("Pushover channel not linked to this notification".into())
+    })?;
     oxploy_infra::db::services::infra::update_pushover(
-        &state.db, fk, body.user_key, body.api_token, body.priority.unwrap_or(0),
-        body.retry, body.expire,
-    ).await?;
+        &state.db,
+        fk,
+        body.user_key,
+        body.api_token,
+        body.priority.unwrap_or(0),
+        body.retry,
+        body.expire,
+    )
+    .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -1164,14 +1472,18 @@ pub async fn test_slack(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.slack_id
-        .ok_or_else(|| ApiError::NotFound("Slack channel not linked to this notification".into()))?;
-    let slack = oxploy_infra::db::entities::slack::Entity::find_by_id(&fk).one(&state.db).await?
+    let fk = notification.slack_id.ok_or_else(|| {
+        ApiError::NotFound("Slack channel not linked to this notification".into())
+    })?;
+    let slack = oxploy_infra::db::entities::slack::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
         .ok_or_else(|| ApiError::NotFound(format!("slack config {fk} not found")))?;
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
-    dispatcher.register_slack(&notification.name, &slack.webhook_url, slack.channel.as_deref())
+    dispatcher
+        .register_slack(&notification.name, &slack.webhook_url, slack.channel.as_deref())
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),
@@ -1181,7 +1493,9 @@ pub async fn test_slack(
         fields: std::collections::BTreeMap::new(),
     };
     match dispatcher.send_to(NotificationChannel::Slack, &notification.name, &message).await {
-        Ok(()) => Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to slack"}))),
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to slack"}),
+        )),
         Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
     }
 }
@@ -1196,14 +1510,18 @@ pub async fn test_discord(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.discord_id
-        .ok_or_else(|| ApiError::NotFound("Discord channel not linked to this notification".into()))?;
-    let discord = oxploy_infra::db::entities::discord::Entity::find_by_id(&fk).one(&state.db).await?
+    let fk = notification.discord_id.ok_or_else(|| {
+        ApiError::NotFound("Discord channel not linked to this notification".into())
+    })?;
+    let discord = oxploy_infra::db::entities::discord::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
         .ok_or_else(|| ApiError::NotFound(format!("discord config {fk} not found")))?;
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
-    dispatcher.register_discord(&notification.name, &discord.webhook_url)
+    dispatcher
+        .register_discord(&notification.name, &discord.webhook_url)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),
@@ -1213,7 +1531,9 @@ pub async fn test_discord(
         fields: std::collections::BTreeMap::new(),
     };
     match dispatcher.send_to(NotificationChannel::Discord, &notification.name, &message).await {
-        Ok(()) => Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to discord"}))),
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to discord"}),
+        )),
         Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
     }
 }
@@ -1228,14 +1548,23 @@ pub async fn test_telegram(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.telegram_id
-        .ok_or_else(|| ApiError::NotFound("Telegram channel not linked to this notification".into()))?;
-    let telegram = oxploy_infra::db::entities::telegram::Entity::find_by_id(&fk).one(&state.db).await?
+    let fk = notification.telegram_id.ok_or_else(|| {
+        ApiError::NotFound("Telegram channel not linked to this notification".into())
+    })?;
+    let telegram = oxploy_infra::db::entities::telegram::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
         .ok_or_else(|| ApiError::NotFound(format!("telegram config {fk} not found")))?;
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
-    dispatcher.register_telegram(&notification.name, &telegram.bot_token, &telegram.chat_id, telegram.message_thread_id.as_deref())
+    dispatcher
+        .register_telegram(
+            &notification.name,
+            &telegram.bot_token,
+            &telegram.chat_id,
+            telegram.message_thread_id.as_deref(),
+        )
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),
@@ -1245,7 +1574,9 @@ pub async fn test_telegram(
         fields: std::collections::BTreeMap::new(),
     };
     match dispatcher.send_to(NotificationChannel::Telegram, &notification.name, &message).await {
-        Ok(()) => Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to telegram"}))),
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to telegram"}),
+        )),
         Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
     }
 }
@@ -1260,9 +1591,12 @@ pub async fn test_email(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.email_id
-        .ok_or_else(|| ApiError::NotFound("Email channel not linked to this notification".into()))?;
-    let email = oxploy_infra::db::entities::email_notification::Entity::find_by_id(&fk).one(&state.db).await?
+    let fk = notification.email_id.ok_or_else(|| {
+        ApiError::NotFound("Email channel not linked to this notification".into())
+    })?;
+    let email = oxploy_infra::db::entities::email_notification::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
         .ok_or_else(|| ApiError::NotFound(format!("email config {fk} not found")))?;
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
@@ -1277,9 +1611,12 @@ pub async fn test_email(
             arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()
         } else if let Some(s) = email.to_addresses.as_str() {
             s.split(',').map(|s| s.trim().to_string()).collect()
-        } else { vec![] },
+        } else {
+            vec![]
+        },
     };
-    dispatcher.register_email(&notification.name, config)
+    dispatcher
+        .register_email(&notification.name, config)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),
@@ -1289,7 +1626,9 @@ pub async fn test_email(
         fields: std::collections::BTreeMap::new(),
     };
     match dispatcher.send_to(NotificationChannel::Email, &notification.name, &message).await {
-        Ok(()) => Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to email"}))),
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to email"}),
+        )),
         Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
     }
 }
@@ -1318,14 +1657,18 @@ pub async fn test_gotify(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.gotify_id
-        .ok_or_else(|| ApiError::NotFound("Gotify channel not linked to this notification".into()))?;
-    let gotify = oxploy_infra::db::entities::gotify::Entity::find_by_id(&fk).one(&state.db).await?
+    let fk = notification.gotify_id.ok_or_else(|| {
+        ApiError::NotFound("Gotify channel not linked to this notification".into())
+    })?;
+    let gotify = oxploy_infra::db::entities::gotify::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
         .ok_or_else(|| ApiError::NotFound(format!("gotify config {fk} not found")))?;
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
-    dispatcher.register_gotify(&notification.name, &gotify.server_url, &gotify.app_token, gotify.priority)
+    dispatcher
+        .register_gotify(&notification.name, &gotify.server_url, &gotify.app_token, gotify.priority)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),
@@ -1335,7 +1678,9 @@ pub async fn test_gotify(
         fields: std::collections::BTreeMap::new(),
     };
     match dispatcher.send_to(NotificationChannel::Gotify, &notification.name, &message).await {
-        Ok(()) => Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to gotify"}))),
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to gotify"}),
+        )),
         Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
     }
 }
@@ -1350,17 +1695,25 @@ pub async fn test_ntfy(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.ntfy_id
+    let fk = notification
+        .ntfy_id
         .ok_or_else(|| ApiError::NotFound("Ntfy channel not linked to this notification".into()))?;
-    let ntfy_model = oxploy_infra::db::entities::ntfy::Entity::find_by_id(&fk).one(&state.db).await?
+    let ntfy_model = oxploy_infra::db::entities::ntfy::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
         .ok_or_else(|| ApiError::NotFound(format!("ntfy config {fk} not found")))?;
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
-    dispatcher.register_ntfy(
-        &notification.name, &ntfy_model.server_url, &ntfy_model.topic,
-        ntfy_model.access_token.as_deref(), ntfy_model.priority,
-    ).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    dispatcher
+        .register_ntfy(
+            &notification.name,
+            &ntfy_model.server_url,
+            &ntfy_model.topic,
+            ntfy_model.access_token.as_deref(),
+            ntfy_model.priority,
+        )
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),
         body: "This is a test notification from Oxploy via Ntfy.".into(),
@@ -1369,7 +1722,9 @@ pub async fn test_ntfy(
         fields: std::collections::BTreeMap::new(),
     };
     match dispatcher.send_to(NotificationChannel::Ntfy, &notification.name, &message).await {
-        Ok(()) => Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to ntfy"}))),
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to ntfy"}),
+        )),
         Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
     }
 }

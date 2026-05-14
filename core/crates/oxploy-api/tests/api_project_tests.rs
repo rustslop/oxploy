@@ -102,9 +102,9 @@ async fn make_state_infra() -> AppState {
 
 /// Insert an admin user and a session (token hash) directly into the DB.
 async fn setup_auth(db: &sea_orm::DatabaseConnection) {
+    use chrono::Utc;
     use oxploy_auth::hash_session_token;
     use sea_orm::{ActiveModelTrait, Set};
-    use chrono::Utc;
 
     let now = Utc::now().naive_utc();
     let user_id = "test-admin-user-id";
@@ -161,49 +161,30 @@ async fn setup_auth(db: &sea_orm::DatabaseConnection) {
 
 /// Helper: create a user via the API and return the user ID.
 async fn create_user_via_api(state: AppState, email: &str) -> String {
-    let (status, body) = post(
-        state,
-        "/users",
-        &format!(r#"{{"email":"{email}","password":"secret123"}}"#),
-    )
-    .await;
+    let (status, body) =
+        post(state, "/users", &format!(r#"{{"email":"{email}","password":"secret123"}}"#)).await;
     assert_eq!(status, StatusCode::OK, "create user: {body}");
-    serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string()
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string()
 }
 
 /// Helper: create a user + organization via the API and return the org ID.
 async fn create_org_via_api(state: AppState) -> String {
     let user_id = create_user_via_api(state.clone(), "setup@example.com").await;
-    let (status, body) = post(
-        state,
-        "/organizations",
-        &format!(r#"{{"name":"Test Org","owner_id":"{user_id}"}}"#),
-    )
-    .await;
+    let (status, body) =
+        post(state, "/organizations", &format!(r#"{{"name":"Test Org","owner_id":"{user_id}"}}"#))
+            .await;
     assert_eq!(status, StatusCode::OK, "create org: {body}");
-    serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string()
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string()
 }
 
 /// Helper: create full chain user → org → project and return the project ID.
 async fn create_project_via_api(state: AppState, name: &str) -> String {
     let org_id = create_org_via_api(state.clone()).await;
-    let (status, body) = post(
-        state,
-        "/projects",
-        &format!(r#"{{"name":"{name}","organization_id":"{org_id}"}}"#),
-    )
-    .await;
+    let (status, body) =
+        post(state, "/projects", &format!(r#"{{"name":"{name}","organization_id":"{org_id}"}}"#))
+            .await;
     assert_eq!(status, StatusCode::OK, "create project: {body}");
-    serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string()
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string()
 }
 
 /// Helper: create an environment under a project and return the environment ID.
@@ -215,10 +196,7 @@ async fn create_env_via_api(state: AppState, project_id: &str, name: &str) -> St
     )
     .await;
     assert_eq!(status, StatusCode::OK, "create env: {body}");
-    serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string()
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string()
 }
 
 // ── User Tests ─────────────────────────────────────────────────────────
@@ -226,12 +204,9 @@ async fn create_env_via_api(state: AppState, project_id: &str, name: &str) -> St
 #[tokio::test]
 async fn test_create_and_get_user() {
     let state = make_state().await;
-    let (status, body) = post(
-        state.clone(),
-        "/users",
-        r#"{"email":"alice@example.com","password":"hunter22"}"#,
-    )
-    .await;
+    let (status, body) =
+        post(state.clone(), "/users", r#"{"email":"alice@example.com","password":"hunter22"}"#)
+            .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     let user: serde_json::Value = serde_json::from_str(&body).unwrap();
     let user_id = user["id"].as_str().unwrap();
@@ -251,7 +226,11 @@ async fn test_list_users() {
 
     let (status, body) = get(state, "/users").await;
     assert_eq!(status, StatusCode::OK);
-    let users: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
+    let users: Vec<serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .clone();
     // Admin user + 2 created = 3
     assert!(users.len() >= 3);
 }
@@ -259,12 +238,9 @@ async fn test_list_users() {
 #[tokio::test]
 async fn test_update_user() {
     let state = make_state().await;
-    let (_, body) = post(
-        state.clone(),
-        "/users",
-        r#"{"email":"up@example.com","password":"password123"}"#,
-    )
-    .await;
+    let (_, body) =
+        post(state.clone(), "/users", r#"{"email":"up@example.com","password":"password123"}"#)
+            .await;
     let user_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
         .as_str()
         .unwrap()
@@ -285,12 +261,9 @@ async fn test_update_user() {
 #[tokio::test]
 async fn test_delete_user() {
     let state = make_state().await;
-    let (_, body) = post(
-        state.clone(),
-        "/users",
-        r#"{"email":"del@example.com","password":"password123"}"#,
-    )
-    .await;
+    let (_, body) =
+        post(state.clone(), "/users", r#"{"email":"del@example.com","password":"password123"}"#)
+            .await;
     let user_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
         .as_str()
         .unwrap()
@@ -309,12 +282,9 @@ async fn test_delete_user() {
 async fn test_create_organization() {
     let state = make_state().await;
 
-    let (status, body) = post(
-        state.clone(),
-        "/users",
-        r#"{"email":"org-test@example.com","password":"secret123"}"#,
-    )
-    .await;
+    let (status, body) =
+        post(state.clone(), "/users", r#"{"email":"org-test@example.com","password":"secret123"}"#)
+            .await;
     assert_eq!(status, StatusCode::OK, "create user body: {body}");
     let user: serde_json::Value = serde_json::from_str(&body).unwrap();
     let user_id = user["id"].as_str().unwrap();
@@ -377,12 +347,8 @@ async fn test_update_project() {
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Original").await;
 
-    let (status, body) = patch(
-        state.clone(),
-        &format!("/projects/{project_id}"),
-        r#"{"name":"Renamed"}"#,
-    )
-    .await;
+    let (status, body) =
+        patch(state.clone(), &format!("/projects/{project_id}"), r#"{"name":"Renamed"}"#).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     let updated: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(updated["name"], "Renamed");
@@ -431,7 +397,11 @@ async fn test_create_and_list_environments() {
 
     let (status, body) = get(state, &format!("/projects/{project_id}/environments")).await;
     assert_eq!(status, StatusCode::OK);
-    let envs: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
+    let envs: Vec<serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .clone();
     // Auto-created "production" + explicitly created "staging" = 2
     assert_eq!(envs.len(), 2);
     assert!(envs.iter().any(|e| e["name"] == "staging"));
@@ -556,7 +526,11 @@ async fn test_list_servers_empty() {
     let state = make_state().await;
     let (status, body) = get(state, "/servers").await;
     assert_eq!(status, StatusCode::OK);
-    let servers: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
+    let servers: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        ["data"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert!(servers.is_empty());
 }
 
@@ -664,7 +638,11 @@ async fn test_list_schedules_empty() {
     let state = make_state().await;
     let (status, body) = get(state, "/schedules").await;
     assert_eq!(status, StatusCode::OK);
-    let schedules: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
+    let schedules: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body)
+        .unwrap()["data"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert!(schedules.is_empty());
 }
 
@@ -675,7 +653,11 @@ async fn test_list_registries_empty() {
     let state = make_state_infra().await;
     let (status, body) = get(state, "/registry").await;
     assert_eq!(status, StatusCode::OK, "response body: {body}");
-    let registries: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
+    let registries: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body)
+        .unwrap()["data"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert!(registries.is_empty());
 }
 
@@ -687,6 +669,10 @@ async fn test_list_domains_empty() {
     let state = make_state_infra().await;
     let (status, body) = get(state, "/domains").await;
     assert_eq!(status, StatusCode::OK);
-    let domains: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"].as_array().unwrap().clone();
+    let domains: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        ["data"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert!(domains.is_empty());
 }

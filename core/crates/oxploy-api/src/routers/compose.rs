@@ -1,16 +1,24 @@
 //! Compose management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements, clippy::double_ended_iterator_last)]
-use axum::{extract::{Path, Query, State}, Json};
-use crate::pagination::{PaginatedResponse, PaginationParams};
-use sea_orm::{Set, EntityTrait, ColumnTrait, QueryFilter, QueryOrder};
-use serde::{Deserialize, Serialize};
-use garde::Validate;
+#![allow(
+    missing_docs,
+    clippy::missing_errors_doc,
+    clippy::items_after_statements,
+    clippy::double_ended_iterator_last
+)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use serde::{Deserialize, Serialize};
 
 /// Response for compose resources.
 #[derive(Debug, Serialize)]
@@ -59,7 +67,10 @@ pub async fn list_composes(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ComposeResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::compose::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::compose::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
     let items: Vec<ComposeResponse> = result.data.into_iter().map(ComposeResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
@@ -210,7 +221,8 @@ pub async fn deploy(
 
     // Update compose status to running
     use oxploy_infra::db::entities::enums::ApplicationStatus;
-    let mut compose_active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
+    let mut compose_active: oxploy_infra::db::entities::compose::ActiveModel =
+        compose.clone().into();
     compose_active.compose_status = Set(ApplicationStatus::Running);
     oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
 
@@ -278,10 +290,7 @@ pub async fn stop(
 
     // Stop via docker CLI -- check the result and set status accordingly.
     let stop_result = if compose_type == "stack" {
-        tokio::process::Command::new("docker")
-            .args(["stack", "rm", app_name])
-            .output()
-            .await
+        tokio::process::Command::new("docker").args(["stack", "rm", app_name]).output().await
     } else {
         tokio::process::Command::new("docker")
             .args(["compose", "-p", app_name, "down"])
@@ -299,11 +308,8 @@ pub async fn stop(
 
     use oxploy_infra::db::entities::enums::ApplicationStatus;
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
-    active.compose_status = Set(if stop_success {
-        ApplicationStatus::Idle
-    } else {
-        ApplicationStatus::Error
-    });
+    active.compose_status =
+        Set(if stop_success { ApplicationStatus::Idle } else { ApplicationStatus::Error });
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
     Ok(Json(serde_json::json!({"ok": true})))
@@ -371,10 +377,8 @@ pub async fn cancel_deployment(
     let app_name = &compose.app_name;
     let compose_type = format!("{:?}", compose.compose_type).to_lowercase();
     if compose_type == "stack" {
-        let _ = tokio::process::Command::new("docker")
-            .args(["stack", "rm", app_name])
-            .output()
-            .await;
+        let _ =
+            tokio::process::Command::new("docker").args(["stack", "rm", app_name]).output().await;
     } else {
         let _ = tokio::process::Command::new("docker")
             .args(["compose", "-p", app_name, "down"])
@@ -462,7 +466,10 @@ pub async fn kill_build(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let containers = state.docker.list_containers().await
+    let containers = state
+        .docker
+        .list_containers()
+        .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
     let build_prefix = format!("oxploy-build-{}", compose.app_name);
     let mut killed = 0u64;
@@ -535,8 +542,12 @@ pub struct SearchComposesParams {
     pub per_page: usize,
 }
 
-fn default_page() -> usize { 1 }
-fn default_per_page() -> usize { 20 }
+fn default_page() -> usize {
+    1
+}
+fn default_per_page() -> usize {
+    20
+}
 
 /// Search compose services by query string.
 pub async fn search(
@@ -547,9 +558,10 @@ pub async fn search(
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     // For now, delegate to paginated list with client-side filtering
     let per_page = params.per_page.clamp(1, 100);
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::compose::Entity>(
-        &state.db, params.page as u64, per_page as u64,
-    ).await?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::compose::Entity,
+    >(&state.db, params.page as u64, per_page as u64)
+    .await?;
     let items: Vec<ComposeResponse> = result.data.into_iter().map(ComposeResponse::from).collect();
     let pagination = PaginationParams { page: params.page, per_page };
     Ok(Json(PaginatedResponse::new(items, &pagination, result.total as usize)))
@@ -566,7 +578,10 @@ pub async fn read_logs(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let containers = state.docker.list_containers().await
+    let containers = state
+        .docker
+        .list_containers()
+        .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
 
     let matching: Vec<_> = containers
@@ -639,10 +654,8 @@ pub async fn load_services(
 
     let compose_content = &compose.compose_file;
     let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(compose_content);
-    let services = parsed
-        .ok()
-        .and_then(|v| v.get("services").cloned())
-        .unwrap_or(serde_yaml::Value::Null);
+    let services =
+        parsed.ok().and_then(|v| v.get("services").cloned()).unwrap_or(serde_yaml::Value::Null);
 
     Ok(Json(serde_json::to_value(&services).unwrap_or(serde_json::json!({}))))
 }
@@ -663,12 +676,7 @@ pub async fn load_mounts_by_service(
     let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(compose_content);
     let mounts = parsed
         .ok()
-        .and_then(|v| {
-            v.get("services")?
-                .get(&params.service)?
-                .get("volumes")
-                .cloned()
-        })
+        .and_then(|v| v.get("services")?.get(&params.service)?.get("volumes").cloned())
         .unwrap_or(serde_yaml::Value::Null);
 
     Ok(Json(serde_json::to_value(&mounts).unwrap_or(serde_json::json!([]))))
@@ -709,7 +717,10 @@ pub async fn get_converted_compose(
 
     // Apply randomization if suffix is present
     let content = if compose.randomize && !compose.suffix.is_empty() {
-        match oxploy_domain::compose::root::randomize_compose_with_suffix(&compose.compose_file, &compose.suffix) {
+        match oxploy_domain::compose::root::randomize_compose_with_suffix(
+            &compose.compose_file,
+            &compose.suffix,
+        ) {
             Ok(randomized) => randomized,
             Err(_) => compose.compose_file.clone(),
         }
@@ -741,8 +752,12 @@ pub async fn randomize_compose(
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
-    if let Some(v) = body.randomize { active.randomize = Set(v); }
-    if let Some(v) = body.suffix { active.suffix = Set(v); }
+    if let Some(v) = body.randomize {
+        active.randomize = Set(v);
+    }
+    if let Some(v) = body.suffix {
+        active.suffix = Set(v);
+    }
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
     Ok(Json(ComposeResponse::from(updated)))
@@ -767,7 +782,9 @@ pub async fn isolated_deployment(
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
-    if let Some(v) = body.isolated_deployment { active.isolated_deployment = Set(v); }
+    if let Some(v) = body.isolated_deployment {
+        active.isolated_deployment = Set(v);
+    }
     if let Some(v) = body.isolated_deployments_volume {
         let _ = v; // Volume name not stored separately; field is bool
     }
@@ -887,10 +904,7 @@ pub async fn process_template(
     };
 
     let env = oxploy_templates::processors::TemplateEnv::Object(
-        body.variables
-            .into_iter()
-            .map(|(k, v)| (k, serde_json::Value::String(v)))
-            .collect(),
+        body.variables.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect(),
     );
 
     let template = oxploy_templates::processors::CompleteTemplate {
@@ -939,11 +953,7 @@ pub async fn preview_template(
         resolved = resolved.replace(&format!("${{{key}}}"), value);
     }
     // Also process built-in helpers
-    resolved = oxploy_templates::helpers::process_value(
-        &resolved,
-        &body.variables,
-        &schema,
-    );
+    resolved = oxploy_templates::helpers::process_value(&resolved, &body.variables, &schema);
 
     Ok(Json(serde_json::json!({
         "resolvedCompose": resolved
@@ -981,11 +991,9 @@ pub async fn deploy_template(
     }
 
     // Find the default environment for the project
-    let envs = oxploy_infra::db::services::core::find_environments_by_project(
-        &state.db,
-        &body.project_id,
-    )
-    .await?;
+    let envs =
+        oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
+            .await?;
     let environment_id = envs
         .iter()
         .find(|e| e.is_default)
@@ -1023,11 +1031,9 @@ pub async fn import_compose(
 ) -> Result<Json<ComposeResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
 
-    let envs = oxploy_infra::db::services::core::find_environments_by_project(
-        &state.db,
-        &body.project_id,
-    )
-    .await?;
+    let envs =
+        oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
+            .await?;
     let environment_id = envs
         .iter()
         .find(|e| e.is_default)

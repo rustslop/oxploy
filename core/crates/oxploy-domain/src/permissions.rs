@@ -150,6 +150,8 @@ pub enum ResourceType {
     Redis,
     /// Audit log.
     AuditLog,
+    /// Custom role.
+    CustomRole,
 }
 
 impl ResourceType {
@@ -187,6 +189,7 @@ impl ResourceType {
             Self::Database,
             Self::Redis,
             Self::AuditLog,
+            Self::CustomRole,
         ]
     }
 }
@@ -224,6 +227,7 @@ impl fmt::Display for ResourceType {
             Self::Database => write!(f, "database"),
             Self::Redis => write!(f, "redis"),
             Self::AuditLog => write!(f, "audit_log"),
+            Self::CustomRole => write!(f, "custom_role"),
         }
     }
 }
@@ -263,6 +267,7 @@ impl FromStr for ResourceType {
             "database" => Ok(Self::Database),
             "redis" => Ok(Self::Redis),
             "audit_log" => Ok(Self::AuditLog),
+            "custom_role" => Ok(Self::CustomRole),
             _ => Err(DomainError::PermissionDenied {
                 action: "parse".to_owned(),
                 resource_type: format!("unknown resource type: {s}"),
@@ -489,6 +494,72 @@ impl PermissionSet {
 }
 
 // ---------------------------------------------------------------------------
+// Enterprise resource gating
+// ---------------------------------------------------------------------------
+
+/// Resources that are gated behind enterprise features.
+///
+/// For static roles (`owner`/`admin`/`member`), these permission checks are
+/// bypassed. Only enforced when using custom roles with a valid enterprise
+/// license.
+pub const ENTERPRISE_ONLY_RESOURCES: &[ResourceType] = &[
+    ResourceType::VolumeBackup,
+    ResourceType::Deployment,
+    ResourceType::Server,
+    ResourceType::Registry,
+    ResourceType::Certificate,
+    ResourceType::Backup,
+    ResourceType::SshKey,
+    ResourceType::AuditLog,
+    ResourceType::CustomRole,
+];
+
+/// Check if a resource requires an enterprise license for custom roles.
+#[must_use]
+pub const fn is_enterprise_resource(resource: ResourceType) -> bool {
+    matches!(
+        resource,
+        ResourceType::VolumeBackup
+            | ResourceType::Deployment
+            | ResourceType::Server
+            | ResourceType::Registry
+            | ResourceType::Certificate
+            | ResourceType::Backup
+            | ResourceType::SshKey
+            | ResourceType::AuditLog
+            | ResourceType::CustomRole
+    )
+}
+
+/// Check if a permission check should be enforced.
+///
+/// Returns `true` when access should be **granted**:
+/// - The role is a built-in role (`owner`/`admin`/`member`) — always bypass
+///   enterprise gating.
+/// - The resource is **not** enterprise-gated.
+/// - The user has a valid enterprise license.
+///
+/// Returns `false` when the permission should be **denied** (custom role
+/// accessing an enterprise resource without a license).
+#[must_use]
+pub fn should_enforce_permission(
+    role: &str,
+    resource: ResourceType,
+    has_enterprise_license: bool,
+) -> bool {
+    // Built-in roles always have access
+    if matches!(role, "owner" | "admin" | "member") {
+        return true;
+    }
+    // Non-enterprise resources are always enforced
+    if !is_enterprise_resource(resource) {
+        return true;
+    }
+    // Enterprise resources require license
+    has_enterprise_license
+}
+
+// ---------------------------------------------------------------------------
 // ResourceAccess — fine-grained scoping of permissions to specific entities
 // ---------------------------------------------------------------------------
 
@@ -656,5 +727,74 @@ mod tests {
         assert_eq!(back.accessed_projects.len(), 1);
         assert_eq!(back.accessed_environments.len(), 1);
         assert_eq!(back.accessed_services.len(), 1);
+    }
+
+    #[test]
+    fn test_enterprise_resources_list() {
+        assert!(!ENTERPRISE_ONLY_RESOURCES.is_empty());
+        assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::VolumeBackup));
+        assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::Deployment));
+        assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::Server));
+        assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::Registry));
+        assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::Certificate));
+        assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::Backup));
+        assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::SshKey));
+        assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::AuditLog));
+        assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::CustomRole));
+        // Non-enterprise resources should NOT be in the list
+        assert!(!ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::Application));
+        assert!(!ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::Project));
+    }
+
+    #[test]
+    fn test_is_enterprise_resource() {
+        assert!(is_enterprise_resource(ResourceType::VolumeBackup));
+        assert!(is_enterprise_resource(ResourceType::Deployment));
+        assert!(is_enterprise_resource(ResourceType::Server));
+        assert!(is_enterprise_resource(ResourceType::Registry));
+        assert!(is_enterprise_resource(ResourceType::Certificate));
+        assert!(is_enterprise_resource(ResourceType::Backup));
+        assert!(is_enterprise_resource(ResourceType::SshKey));
+        assert!(is_enterprise_resource(ResourceType::AuditLog));
+        assert!(is_enterprise_resource(ResourceType::CustomRole));
+        assert!(!is_enterprise_resource(ResourceType::Application));
+        assert!(!is_enterprise_resource(ResourceType::Compose));
+        assert!(!is_enterprise_resource(ResourceType::Project));
+        assert!(!is_enterprise_resource(ResourceType::Environment));
+        assert!(!is_enterprise_resource(ResourceType::Domain));
+    }
+
+    #[test]
+    fn test_should_enforce_permission_builtin_roles() {
+        // Built-in roles always pass, regardless of enterprise status
+        for role in ["owner", "admin", "member"] {
+            assert!(should_enforce_permission(role, ResourceType::VolumeBackup, false));
+            assert!(should_enforce_permission(role, ResourceType::Deployment, true));
+        }
+    }
+
+    #[test]
+    fn test_should_enforce_permission_custom_role_no_license() {
+        // Custom role without license: enterprise resources denied, non-enterprise allowed
+        assert!(!should_enforce_permission("custom-dev", ResourceType::VolumeBackup, false));
+        assert!(!should_enforce_permission("custom-dev", ResourceType::Deployment, false));
+        assert!(!should_enforce_permission("custom-dev", ResourceType::CustomRole, false));
+        assert!(should_enforce_permission("custom-dev", ResourceType::Application, false));
+        assert!(should_enforce_permission("custom-dev", ResourceType::Compose, false));
+    }
+
+    #[test]
+    fn test_should_enforce_permission_custom_role_with_license() {
+        // Custom role with license: everything allowed
+        assert!(should_enforce_permission("custom-dev", ResourceType::VolumeBackup, true));
+        assert!(should_enforce_permission("custom-dev", ResourceType::Deployment, true));
+        assert!(should_enforce_permission("custom-dev", ResourceType::CustomRole, true));
+        assert!(should_enforce_permission("custom-dev", ResourceType::Application, true));
+    }
+
+    #[test]
+    fn test_custom_role_resource_type_roundtrip() {
+        assert_eq!(ResourceType::CustomRole.to_string(), "custom_role");
+        assert_eq!(ResourceType::from_str("custom_role").unwrap(), ResourceType::CustomRole);
     }
 }

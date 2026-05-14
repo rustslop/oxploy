@@ -1,14 +1,14 @@
 //! Docker Swarm service management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::extract::{Query, State};
-use axum::Json;
-use serde::Serialize;
-use oxploy_domain::permissions::{Action, ResourceType};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::Json;
+use axum::extract::{Query, State};
+use oxploy_domain::permissions::{Action, ResourceType};
+use serde::Serialize;
 
 /// Swarm service summary.
 #[derive(Debug, Serialize)]
@@ -49,14 +49,13 @@ pub async fn list_swarm_services(
             let image = container_spec.and_then(|c| c.image.clone());
 
             let mode = spec.and_then(|s| s.mode.as_ref());
-            let replicas = mode
-                .and_then(|m| m.replicated.as_ref())
-                .and_then(|r| r.replicas);
+            let replicas = mode.and_then(|m| m.replicated.as_ref()).and_then(|r| r.replicas);
 
             let desired_replicas = replicas;
 
             let update_status = svc.update_status.as_ref().map(|u| {
-                let state_str = u.state
+                let state_str = u
+                    .state
                     .map_or_else(|| "unknown".to_string(), |s| format!("{s:?}").to_lowercase());
                 format!(
                     "{state_str} (started: {})",
@@ -66,9 +65,7 @@ pub async fn list_swarm_services(
 
             SwarmServiceSummary {
                 id: svc.id.unwrap_or_default(),
-                name: spec
-                    .and_then(|s| s.name.clone())
-                    .unwrap_or_default(),
+                name: spec.and_then(|s| s.name.clone()).unwrap_or_default(),
                 image,
                 replicas: None, // would need list_tasks to get actual running count
                 desired_replicas,
@@ -94,18 +91,17 @@ pub async fn list_swarm_nodes(
         .into_iter()
         .map(|node| {
             let description = node.description.as_ref();
-            let hostname = description
-                .and_then(|d| d.hostname.clone());
+            let hostname = description.and_then(|d| d.hostname.clone());
 
-            let status = node.status.as_ref()
-                .and_then(|s| s.state)
-                .map(|s| format!("{s:?}").to_lowercase());
+            let status =
+                node.status.as_ref().and_then(|s| s.state).map(|s| format!("{s:?}").to_lowercase());
 
-            let role = node.spec.as_ref()
-                .and_then(|s| s.role)
-                .map(|r| format!("{r:?}").to_lowercase());
+            let role =
+                node.spec.as_ref().and_then(|s| s.role).map(|r| format!("{r:?}").to_lowercase());
 
-            let availability = node.spec.as_ref()
+            let availability = node
+                .spec
+                .as_ref()
                 .and_then(|s| s.availability)
                 .map(|a| format!("{a:?}").to_lowercase());
 
@@ -137,7 +133,7 @@ pub async fn deploy_swarm_service(
     Json(body): Json<DeploySwarmRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    use bollard::models::{ServiceSpec, TaskSpec, ServiceSpecMode, ServiceSpecModeReplicated};
+    use bollard::models::{ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated, TaskSpec};
 
     let task_spec = TaskSpec {
         container_spec: Some(bollard::models::TaskSpecContainerSpec {
@@ -151,9 +147,7 @@ pub async fn deploy_swarm_service(
         name: Some(body.service_name.clone()),
         task_template: Some(task_spec),
         mode: Some(ServiceSpecMode {
-            replicated: Some(ServiceSpecModeReplicated {
-                replicas: Some(1),
-            }),
+            replicated: Some(ServiceSpecModeReplicated { replicas: Some(1) }),
             ..Default::default()
         }),
         ..Default::default()

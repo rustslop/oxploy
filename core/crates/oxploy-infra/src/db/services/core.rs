@@ -252,6 +252,96 @@ pub async fn find_environments_by_project(
         .await
 }
 
+/// Find a single environment by its primary key (`environmentId`).
+#[instrument(skip(db), fields(environment_id = %environment_id))]
+pub async fn find_environment_by_id(
+    db: &DatabaseConnection,
+    environment_id: &str,
+) -> Result<Option<environment::Model>, DbErr> {
+    environment::Entity::find_by_id(environment_id.to_owned())
+        .one(db)
+        .await
+}
+
+/// Duplicate an environment within the same project.
+///
+/// Creates a new environment with the given name, copying the description
+/// and environment variables from the source. The new environment is not
+/// marked as default.
+#[instrument(skip(db), fields(source_id = %source_environment_id, new_name = %name))]
+pub async fn duplicate_environment(
+    db: &DatabaseConnection,
+    source_environment_id: &str,
+    name: String,
+    description: Option<String>,
+) -> Result<environment::Model, DbErr> {
+    let source = environment::Entity::find_by_id(source_environment_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| {
+            DbErr::RecordNotFound(format!("environment {source_environment_id} not found"))
+        })?;
+
+    let model = environment::ActiveModel {
+        environment_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(description.or(source.description)),
+        created_at: Set(now_rfc3339()),
+        env: Set(source.env),
+        project_id: Set(source.project_id),
+        is_default: Set(false),
+    };
+
+    model.insert(db).await
+}
+
+/// Duplicate a project within the same organization.
+///
+/// Creates a new project with the given name, copying the description
+/// from the source. A default "production" environment is created for the
+/// new project (mirroring `create_project` behavior). Environment variables
+/// from the source project are also copied.
+#[instrument(skip(db), fields(source_id = %source_project_id, new_name = %name))]
+pub async fn duplicate_project(
+    db: &DatabaseConnection,
+    source_project_id: &str,
+    name: String,
+    description: Option<String>,
+) -> Result<project::Model, DbErr> {
+    let source = project::Entity::find_by_id(source_project_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| {
+            DbErr::RecordNotFound(format!("project {source_project_id} not found"))
+        })?;
+
+    let model = project::ActiveModel {
+        project_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(description.or(source.description)),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
+        organization_id: Set(source.organization_id),
+        env: Set(source.env),
+    };
+
+    let new_project = model.insert(db).await?;
+
+    // Create a default "production" environment for the new project.
+    let env_model = environment::ActiveModel {
+        environment_id: Set(generate_id()),
+        name: Set("production".into()),
+        description: Set(None),
+        created_at: Set(now_rfc3339()),
+        env: Set(String::new()),
+        project_id: Set(new_project.project_id.clone()),
+        is_default: Set(true),
+    };
+    env_model.insert(db).await?;
+
+    Ok(new_project)
+}
+
 // ===========================================================================
 // Application
 // ===========================================================================

@@ -8,6 +8,7 @@ pub mod application;
 pub mod audit_log;
 pub mod auth;
 pub mod backup;
+pub mod bitbucket;
 pub mod certificate;
 pub mod cluster;
 pub mod compose;
@@ -18,16 +19,16 @@ pub mod docker;
 pub mod domain;
 pub mod environment;
 pub mod git_provider;
+pub mod gitea;
 pub mod github;
 pub mod gitlab;
-pub mod bitbucket;
-pub mod gitea;
 pub mod health;
 pub mod libsql;
 pub mod mariadb;
-pub mod monitoring;
 pub mod mongo;
+pub mod monitoring;
 pub mod mount;
+pub mod mysql;
 pub mod notification;
 pub mod organization;
 pub mod patch;
@@ -46,14 +47,14 @@ pub mod settings;
 pub mod ssh_key;
 pub mod swarm;
 pub mod tag;
+pub mod templates;
 pub mod user;
 pub mod volume_backups;
-pub mod mysql;
 
-use axum::routing::{delete, get, patch, post};
-use axum::Router;
 use crate::state::AppState;
 use crate::ws;
+use axum::Router;
+use axum::routing::{delete, get, patch, post, put};
 
 /// Build the `/api/v1` router with all resource groups.
 pub fn build_api_v1(state: &AppState) -> Router<AppState> {
@@ -93,19 +94,41 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/users/profile", patch(user::update_profile))
         .route("/users/change-password", post(user::change_password))
         .route("/users", get(user::list_users).post(user::create_user))
-        .route("/users/{id}", get(user::get_user).patch(user::update_user).delete(user::delete_user))
+        .route(
+            "/users/{id}",
+            get(user::get_user).patch(user::update_user).delete(user::delete_user),
+        )
         // Organizations
-        .route("/organizations", get(organization::list_organizations).post(organization::create_organization))
-        .route("/organizations/{id}", get(organization::get_organization).patch(organization::update_organization))
+        .route(
+            "/organizations",
+            get(organization::list_organizations).post(organization::create_organization),
+        )
+        .route(
+            "/organizations/{id}",
+            get(organization::get_organization).patch(organization::update_organization),
+        )
         // Projects
         .route("/projects", get(project::list_projects).post(project::create_project))
-        .route("/projects/{id}", get(project::get_project).patch(project::update_project).delete(project::delete_project))
+        .route(
+            "/projects/{id}",
+            get(project::get_project)
+                .patch(project::update_project)
+                .delete(project::delete_project),
+        )
+        .route("/projects/{id}/duplicate", post(project::duplicate_project))
         // Environments
-        .route("/projects/{projectId}/environments", get(environment::list_environments).post(environment::create_environment))
+        .route(
+            "/projects/{projectId}/environments",
+            get(environment::list_environments).post(environment::create_environment),
+        )
+        .route("/environments/{id}/duplicate", post(environment::duplicate_environment))
         // Servers
         .route("/servers", get(server::list_servers).post(server::create_server))
         .route("/servers/count", get(server::count))
-        .route("/servers/{id}", get(server::get_server).patch(server::update_server).delete(server::delete_server))
+        .route(
+            "/servers/{id}",
+            get(server::get_server).patch(server::update_server).delete(server::delete_server),
+        )
         .route("/servers/{id}/test", post(server::test_connection))
         .route("/servers/{id}/validate", post(server::validate))
         .route("/servers/{id}/metrics", get(server::get_server_metrics))
@@ -118,10 +141,23 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/servers/{id}/security", get(server::security))
         .route("/servers/public-ip", get(server::public_ip))
         .route("/servers/{id}/build", post(server::build_servers))
+        .route("/servers/{id}/setup-server", post(server::setup_server))
+        .route(
+            "/servers/{id}/prerequisites",
+            get(server::check_server_prerequisites),
+        )
         // Applications
-        .route("/applications", get(application::list_applications).post(application::create_application))
+        .route(
+            "/applications",
+            get(application::list_applications).post(application::create_application),
+        )
         .route("/applications/search", get(application::search))
-        .route("/applications/{id}", get(application::get_application).patch(application::update_application).delete(application::delete_application))
+        .route(
+            "/applications/{id}",
+            get(application::get_application)
+                .patch(application::update_application)
+                .delete(application::delete_application),
+        )
         .route("/applications/{id}/deploy", post(application::deploy))
         .route("/applications/{id}/stop", post(application::stop))
         .route("/applications/{id}/start", post(application::start))
@@ -131,26 +167,45 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/applications/{id}/save-build-type", post(application::save_build_type))
         .route("/applications/{id}/save-github-provider", post(application::save_github_provider))
         .route("/applications/{id}/save-gitlab-provider", post(application::save_gitlab_provider))
-        .route("/applications/{id}/save-bitbucket-provider", post(application::save_bitbucket_provider))
+        .route(
+            "/applications/{id}/save-bitbucket-provider",
+            post(application::save_bitbucket_provider),
+        )
         .route("/applications/{id}/save-gitea-provider", post(application::save_gitea_provider))
         .route("/applications/{id}/save-docker-provider", post(application::save_docker_provider))
         .route("/applications/{id}/save-git-provider", post(application::save_git_provider))
-        .route("/applications/{id}/disconnect-git-provider", post(application::disconnect_git_provider))
+        .route(
+            "/applications/{id}/disconnect-git-provider",
+            post(application::disconnect_git_provider),
+        )
         .route("/applications/{id}/mark-running", post(application::mark_running))
         .route("/applications/{id}/cancel-deployment", post(application::cancel_deployment))
         .route("/applications/{id}/clean-queues", post(application::clean_queues))
         .route("/applications/{id}/clear-deployments", post(application::clear_deployments))
         .route("/applications/{id}/kill-build", post(application::kill_build))
         .route("/applications/{id}/refresh-token", post(application::refresh_token))
-        .route("/applications/{id}/traefik-config", get(application::read_traefik_config).put(application::update_traefik_config))
+        .route(
+            "/applications/{id}/traefik-config",
+            get(application::read_traefik_config).put(application::update_traefik_config),
+        )
         .route("/applications/{id}/monitoring", get(application::read_app_monitoring))
         .route("/applications/{id}/drop-deployment", post(application::drop_deployment))
         .route("/applications/{id}/logs", get(application::read_logs))
         .route("/applications/{id}/move", post(application::move_application))
+        .route("/applications/{id}/preview-deploy", post(preview_deployment::preview_deploy))
+        .route(
+            "/applications/{id}/preview-deploy/{preview_id}",
+            delete(preview_deployment::destroy_preview_deploy),
+        )
         // Compose
         .route("/compose", get(compose::list_composes).post(compose::create_compose))
         .route("/compose/search", get(compose::search))
-        .route("/compose/{id}", get(compose::get_compose).patch(compose::update_compose).delete(compose::delete_compose))
+        .route(
+            "/compose/{id}",
+            get(compose::get_compose)
+                .patch(compose::update_compose)
+                .delete(compose::delete_compose),
+        )
         .route("/compose/{id}/deploy", post(compose::deploy))
         .route("/compose/{id}/stop", post(compose::stop))
         .route("/compose/{id}/start", post(compose::start))
@@ -183,7 +238,10 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/deployments/application/{id}", get(deployment::list_by_application))
         .route("/deployments/compose/{id}", get(deployment::list_by_compose))
         .route("/deployments/server/{id}", get(deployment::list_by_server))
-        .route("/deployments/{id}", get(deployment::get_deployment).delete(deployment::remove_deployment))
+        .route(
+            "/deployments/{id}",
+            get(deployment::get_deployment).delete(deployment::remove_deployment),
+        )
         .route("/deployments/{id}/kill", post(deployment::kill_process))
         .route("/deployments/{id}/logs", get(deployment::read_logs))
         // Docker
@@ -204,7 +262,10 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/domains/{id}", get(domain::get_domain).delete(domain::delete_domain))
         // Certificates
         .route("/certificates", get(certificate::list_certificates))
-        .route("/certificates/{id}", get(certificate::get_certificate).delete(certificate::delete_certificate))
+        .route(
+            "/certificates/{id}",
+            get(certificate::get_certificate).delete(certificate::delete_certificate),
+        )
         // Registry
         .route("/registry", get(registry::list_registries).post(registry::create_registry))
         .route("/registry/{id}", get(registry::get_registry).delete(registry::delete_registry))
@@ -212,10 +273,18 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/ssh-keys", get(ssh_key::list_ssh_keys).post(ssh_key::create_ssh_key))
         .route("/ssh-keys/{id}", get(ssh_key::get_ssh_key).delete(ssh_key::delete_ssh_key))
         // Notifications
-        .route("/notifications", get(notification::list_notifications).post(notification::create_notification))
+        .route(
+            "/notifications",
+            get(notification::list_notifications).post(notification::create_notification),
+        )
         .route("/notifications/channels", get(notification::list_channels))
         .route("/notifications/events", get(notification::list_events))
-        .route("/notifications/{id}", get(notification::get_notification).patch(notification::update_notification).delete(notification::delete_notification))
+        .route(
+            "/notifications/{id}",
+            get(notification::get_notification)
+                .patch(notification::update_notification)
+                .delete(notification::delete_notification),
+        )
         .route("/notifications/{id}/test", post(notification::test_notification))
         // Per-channel notification CRUD
         .route("/notifications/slack", post(notification::create_slack))
@@ -269,9 +338,15 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/backups/{id}/manual/webserver", post(backup::manual_backup_webserver))
         // Schedules
         .route("/schedules", get(schedule::list_schedules).post(schedule::create_schedule))
-        .route("/schedules/{id}", get(schedule::get_schedule).patch(schedule::update_schedule).delete(schedule::delete_schedule))
+        .route(
+            "/schedules/{id}",
+            get(schedule::get_schedule)
+                .patch(schedule::update_schedule)
+                .delete(schedule::delete_schedule),
+        )
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
+        .route("/settings/enterprise", get(settings::get_enterprise_status))
         .route("/settings/build-types", get(settings::list_build_types))
         .route("/settings/reload-server", post(settings::reload_server))
         .route("/settings/clean-unused-images", post(settings::clean_unused_images))
@@ -290,14 +365,37 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/settings/server-ip", get(settings::get_server_ip).post(settings::update_server_ip))
         .route("/settings/reload-traefik", post(settings::reload_traefik))
         .route("/settings/toggle-dashboard", post(settings::toggle_dashboard))
-        .route("/settings/traefik-config", get(settings::read_traefik_config).post(settings::update_traefik_config))
-        .route("/settings/webserver-traefik-config", get(settings::read_webserver_traefik_config).post(settings::update_webserver_traefik_config))
-        .route("/settings/middleware-traefik-config", get(settings::read_middleware_traefik_config).post(settings::update_middleware_traefik_config))
-        .route("/settings/traefik-env", get(settings::read_traefik_env).post(settings::write_traefik_env))
-        .route("/settings/traefik-dashboard-port", get(settings::have_traefik_dashboard_port_enabled))
-        .route("/settings/traefik-file", get(settings::read_traefik_file).post(settings::update_traefik_file))
+        .route(
+            "/settings/traefik-config",
+            get(settings::read_traefik_config).post(settings::update_traefik_config),
+        )
+        .route(
+            "/settings/webserver-traefik-config",
+            get(settings::read_webserver_traefik_config)
+                .post(settings::update_webserver_traefik_config),
+        )
+        .route(
+            "/settings/middleware-traefik-config",
+            get(settings::read_middleware_traefik_config)
+                .post(settings::update_middleware_traefik_config),
+        )
+        .route(
+            "/settings/traefik-env",
+            get(settings::read_traefik_env).post(settings::write_traefik_env),
+        )
+        .route(
+            "/settings/traefik-dashboard-port",
+            get(settings::have_traefik_dashboard_port_enabled),
+        )
+        .route(
+            "/settings/traefik-file",
+            get(settings::read_traefik_file).post(settings::update_traefik_file),
+        )
         .route("/settings/traefik-directories", get(settings::read_directories))
-        .route("/settings/traefik-ports", get(settings::get_traefik_ports).post(settings::update_traefik_ports))
+        .route(
+            "/settings/traefik-ports",
+            get(settings::get_traefik_ports).post(settings::update_traefik_ports),
+        )
         .route("/settings/version", get(settings::get_dokploy_version))
         .route("/settings/update-data", post(settings::get_update_data))
         .route("/settings/update-server", post(settings::update_server))
@@ -310,7 +408,10 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/settings/requests/toggle", post(settings::toggle_requests))
         .route("/settings/stats-logs", get(settings::read_stats_logs))
         .route("/settings/stats", get(settings::read_stats))
-        .route("/settings/log-cleanup", get(settings::get_log_cleanup_status).post(settings::update_log_cleanup))
+        .route(
+            "/settings/log-cleanup",
+            get(settings::get_log_cleanup_status).post(settings::update_log_cleanup),
+        )
         .route("/settings/openapi", get(settings::get_open_api_document))
         // GitLab Provider
         .route("/gitlab/repositories", get(gitlab::list_repositories))
@@ -329,6 +430,11 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/gitea/refresh-token", post(gitea::refresh_token))
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))
+        .route("/monitoring/alert-thresholds", get(monitoring::get_alert_thresholds))
+        .route("/monitoring/alert-thresholds", put(monitoring::update_alert_thresholds))
+        .route("/monitoring/test-alert", post(monitoring::test_alert))
+        .route("/monitoring/access-logs", get(monitoring::get_access_logs))
+        .route("/monitoring/access-logs/summary", get(monitoring::get_access_logs_summary))
         // Admin
         .route("/admin/setup", post(admin::admin_setup))
         // AI
@@ -348,8 +454,14 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/tags/{id}/assign", post(tag::assign_tag))
         .route("/tags/{id}/unassign", post(tag::unassign_tag))
         // Git Providers
-        .route("/git-providers", get(git_provider::list_git_providers).post(git_provider::create_git_provider))
-        .route("/git-providers/{id}", get(git_provider::get_git_provider).delete(git_provider::delete_git_provider))
+        .route(
+            "/git-providers",
+            get(git_provider::list_git_providers).post(git_provider::create_git_provider),
+        )
+        .route(
+            "/git-providers/{id}",
+            get(git_provider::get_git_provider).delete(git_provider::delete_git_provider),
+        )
         // GitHub
         .route("/github/installations", get(github::list_github_installations))
         .route("/github/webhook", post(github::github_webhook))
@@ -370,19 +482,37 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         .route("/gitea/access-token", post(gitea::get_access_token))
         .route("/gitea/refresh-token", post(gitea::refresh_token))
         // Destinations
-        .route("/destinations", get(destination::list_destinations).post(destination::create_destination))
-        .route("/destinations/{id}", get(destination::get_destination).delete(destination::delete_destination))
+        .route(
+            "/destinations",
+            get(destination::list_destinations).post(destination::create_destination),
+        )
+        .route(
+            "/destinations/{id}",
+            get(destination::get_destination).delete(destination::delete_destination),
+        )
         .route("/destinations/{id}/test", post(destination::test_destination))
         // Patches
         .route("/patches", get(patch::list_patches).post(patch::create_patch))
-        .route("/patches/{id}", get(patch::get_patch).patch(patch::update_patch).delete(patch::delete_patch))
+        .route(
+            "/patches/{id}",
+            get(patch::get_patch).patch(patch::update_patch).delete(patch::delete_patch),
+        )
+        .route("/patches/{id}/apply", post(patch::apply_single_patch))
         // Rollbacks
         .route("/rollbacks", get(rollbacks::list_rollbacks).post(rollbacks::create_rollback))
         .route("/rollbacks/{id}", get(rollbacks::get_rollback).delete(rollbacks::delete_rollback))
         .route("/rollbacks/{id}/restore", post(rollbacks::restore_rollback))
         // Preview Deployments
-        .route("/preview-deployments", get(preview_deployment::list_preview_deployments).post(preview_deployment::create_preview_deployment))
-        .route("/preview-deployments/{id}", get(preview_deployment::get_preview_deployment).delete(preview_deployment::delete_preview_deployment))
+        .route(
+            "/preview-deployments",
+            get(preview_deployment::list_preview_deployments)
+                .post(preview_deployment::create_preview_deployment),
+        )
+        .route(
+            "/preview-deployments/{id}",
+            get(preview_deployment::get_preview_deployment)
+                .delete(preview_deployment::delete_preview_deployment),
+        )
         // Postgres
         .route("/postgres", get(postgres::list_postgres).post(postgres::create_postgres))
         .route("/postgres/search", get(postgres::search))
@@ -494,21 +624,52 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
         // Security
         .route("/security", get(security::list_security).post(security::create_security))
         .route("/security/{id}", get(security::get_security).delete(security::delete_security))
+        .route(
+            "/security/{id}/generate-config",
+            post(security::generate_security_config),
+        )
         // Redirects
         .route("/redirects", get(redirects::list_redirects).post(redirects::create_redirect))
         .route("/redirects/{id}", get(redirects::get_redirect).delete(redirects::delete_redirect))
+        .route(
+            "/redirects/{id}/generate-config",
+            post(redirects::generate_redirect_config),
+        )
         // Volume Backups
-        .route("/volume-backups", get(volume_backups::list_volume_backups).post(volume_backups::create_volume_backup))
-        .route("/volume-backups/{id}", get(volume_backups::get_volume_backup).delete(volume_backups::delete_volume_backup))
+        .route(
+            "/volume-backups",
+            get(volume_backups::list_volume_backups).post(volume_backups::create_volume_backup),
+        )
+        .route(
+            "/volume-backups/{id}",
+            get(volume_backups::get_volume_backup).delete(volume_backups::delete_volume_backup),
+        )
         // Custom Roles
         .route("/custom-roles", get(custom_role::list_roles).post(custom_role::create_role))
         .route("/custom-roles/statements", get(custom_role::get_statements))
-        .route("/custom-roles/{id}", patch(custom_role::update_role).delete(custom_role::delete_role))
+        .route(
+            "/custom-roles/{id}",
+            patch(custom_role::update_role).delete(custom_role::delete_role),
+        )
         .route("/custom-roles/{id}/members", get(custom_role::members_by_role))
         // Audit Logs
         .route("/audit-logs", get(audit_log::list_audit_logs))
         .route("/audit-logs/export", get(audit_log::export_audit_logs))
         .route("/audit-logs/{id}", get(audit_log::get_audit_log))
+        // Template Marketplace
+        .route("/templates", get(templates::list_templates))
+        .route(
+            "/templates/{name}",
+            get(templates::get_template),
+        )
+        .route(
+            "/templates/{name}/preview",
+            post(templates::preview_template),
+        )
+        .route(
+            "/templates/{name}/deploy",
+            post(templates::deploy_template),
+        )
         .with_state(state.clone())
 }
 

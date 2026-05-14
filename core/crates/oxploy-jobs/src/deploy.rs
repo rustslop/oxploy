@@ -36,17 +36,57 @@ use oxploy_domain::types::BuildType;
 use oxploy_infra::db::entities::enums::DeploymentStatus;
 use oxploy_infra::db::entities::environment::Entity as EnvironmentEntity;
 use oxploy_infra::db::entities::project::Entity as ProjectEntity;
+use oxploy_infra::db::entities::registry::Entity as RegistryEntity;
 use oxploy_infra::db::services::core::{
     find_application_by_id, find_compose_by_id, update_deployment_status,
 };
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::error::InfraError;
-use oxploy_infra::git::{GitAuth, clone_repo_with_branch};
+use oxploy_infra::git::{GitAuth, clone_repo_with_branch, apply_patches};
 
 use crate::build::{self, generate_image_tag};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
 use crate::layer;
 use crate::{JobError, JobResult};
+
+/// Optional registry auth configuration for pull/push operations.
+#[derive(Debug, Clone, Default)]
+pub struct RegistryAuth {
+    /// The registry URL (server address).
+    pub registry_url: String,
+    /// The username for authentication.
+    pub username: String,
+    /// The password for authentication.
+    pub password: String,
+}
+
+impl RegistryAuth {
+    /// Create a new registry auth config.
+    #[must_use]
+    pub fn new(registry_url: String, username: String, password: String) -> Self {
+        Self {
+            registry_url,
+            username,
+            password,
+        }
+    }
+
+    /// Convert to a bollard [`DockerCredentials`].
+    #[must_use]
+    pub fn to_auth_config(&self) -> bollard::auth::DockerCredentials {
+        oxploy_infra::docker::registry_auth::auth_config_from_registry(
+            &self.registry_url,
+            Some(&self.username),
+            Some(&self.password),
+        )
+    }
+
+    /// Check if this auth has non-empty credentials.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.registry_url.is_empty() && !self.username.is_empty() && !self.password.is_empty()
+    }
+}
 
 /// Append a line to the deployment log file (if configured).
 async fn append_log(log_path: &Option<String>, line: &str) {
@@ -88,6 +128,8 @@ pub struct BuildContext {
     pub publish_directory: Option<String>,
     /// Path to write build/deploy logs for WebSocket streaming.
     pub log_path: Option<String>,
+    /// Optional registry authentication for pulling base images and pushing results.
+    pub registry_auth: Option<RegistryAuth>,
 }
 
 // ---------------------------------------------------------------------------
@@ -171,12 +213,33 @@ async fn run_application_deploy_inner(
     let build_output = match source_type {
         "docker" => {
             // For pre-built images, pull from registry
-            deploy_docker_image(docker, &job, &image_tag).await?
+            deploy_docker_image(db, docker, &job, &image_tag).await?
         }
         _ => {
             // For git/github/gitlab/bitbucket/gitea sources: clone + build
             let build_dir = clone_and_prepare(&job).await?;
             append_log(&Some(job.log_path.clone()), &format!("Cloned repository to {}", build_dir.display())).await;
+
+            // Apply enabled patches (file create/update/delete) to the cloned repo
+            // before building, so patched files are picked up during the build.
+            match apply_patches(&build_dir, db, &job.application_id).await {
+                Ok(applied) if applied > 0 => {
+                    append_log(
+                        &Some(job.log_path.clone()),
+                        &format!("Applied {} patch(es) to build directory", applied),
+                    )
+                    .await;
+                }
+                Ok(_) => {} // no patches to apply
+                Err(e) => {
+                    warn!(error = %e, "failed to apply patches, aborting deployment");
+                    return Err(JobError::Infra(e));
+                }
+            }
+
+            // Resolve registry auth if a registry_id is configured
+            let registry_auth = resolve_registry_auth(db, job.registry_id.as_deref()).await?;
+
             let build_ctx = BuildContext {
                 build_type: job.build_type,
                 app_name: job.app_name.clone(),
@@ -189,6 +252,7 @@ async fn run_application_deploy_inner(
                 env_vars: env_vars.clone(),
                 publish_directory: None,
                 log_path: Some(job.log_path.clone()),
+                registry_auth,
             };
             build::dispatch_build(docker, &build_ctx).await?
         }
@@ -398,6 +462,45 @@ async fn resolve_app_env_vars(
     Ok(resolved)
 }
 
+/// Resolve registry authentication from a registry ID.
+///
+/// Looks up the registry entity in the database by ID and returns a
+/// [`RegistryAuth`] if found. Returns `None` if no registry_id is provided
+/// or the registry is not found (logs a warning but does not fail the deploy).
+#[instrument(skip(db))]
+async fn resolve_registry_auth(
+    db: &DatabaseConnection,
+    registry_id: Option<&str>,
+) -> JobResult<Option<RegistryAuth>> {
+    let Some(id) = registry_id else {
+        return Ok(None);
+    };
+
+    let registry = RegistryEntity::find_by_id(id.to_owned())
+        .one(db)
+        .await
+        .map_err(JobError::Database)?;
+
+    match registry {
+        Some(reg) => {
+            info!(
+                registry_id = %id,
+                registry_url = %reg.registry_url,
+                "resolved registry auth for build"
+            );
+            Ok(Some(RegistryAuth::new(
+                reg.registry_url,
+                reg.username,
+                reg.password,
+            )))
+        }
+        None => {
+            warn!(registry_id = id, "registry not found, proceeding without auth");
+            Ok(None)
+        }
+    }
+}
+
 /// Parse a JSON or newline-delimited env string into key-value pairs.
 fn parse_env_string(env_str: &str) -> Result<Vec<(String, String)>, serde_json::Error> {
     // Try JSON first (Dokploy stores env vars as JSON array of objects)
@@ -523,8 +626,12 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
 // ---------------------------------------------------------------------------
 
 /// Pull a pre-built Docker image from a registry.
-#[instrument(skip(docker, job), fields(image = %image_tag))]
+///
+/// If a `registry_id` is set on the job, the registry credentials are
+/// resolved from the database and used to authenticate the pull.
+#[instrument(skip(docker, job, db), fields(image = %image_tag))]
 async fn deploy_docker_image(
+    db: &DatabaseConnection,
     docker: &DockerClient,
     job: &DeployJob,
     image_tag: &str,
@@ -538,7 +645,11 @@ async fn deploy_docker_image(
 
     info!(image = %actual_image, "pulling Docker image");
 
-    let mut stream = docker.pull_image(actual_image);
+    // Resolve registry auth for pulling from private registries
+    let registry_auth = resolve_registry_auth(db, job.registry_id.as_deref()).await?;
+    let auth = registry_auth.as_ref().map(|ra| ra.to_auth_config());
+
+    let mut stream = docker.pull_image_with_auth(actual_image, auth);
     while let Some(result) = stream.next().await {
         match result {
             Ok(info) => {

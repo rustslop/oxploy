@@ -32,7 +32,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
 use futures_util::StreamExt;
 use serde::Deserialize;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 use tracing::instrument;
 
 use crate::state::AppState;
@@ -103,7 +103,12 @@ async fn handle_terminal(mut socket: WebSocket, state: AppState, query: Terminal
     }
 
     // Look up the server from DB to get SSH connection details
-    let server = match oxploy_infra::db::services::core::find_server_by_id(&state.db, &query.server_id).await {
+    let server = match oxploy_infra::db::services::core::find_server_by_id(
+        &state.db,
+        &query.server_id,
+    )
+    .await
+    {
         Ok(Some(s)) => s,
         Ok(None) => {
             let _ = socket.send(Message::Text("Server not found".into())).await;
@@ -137,7 +142,9 @@ async fn handle_terminal(mut socket: WebSocket, state: AppState, query: Terminal
                 return;
             }
             Err(e) => {
-                let _ = socket.send(Message::Text(format!("DB error loading SSH key: {e}").into())).await;
+                let _ = socket
+                    .send(Message::Text(format!("DB error loading SSH key: {e}").into()))
+                    .await;
                 return;
             }
         }
@@ -226,7 +233,17 @@ async fn handle_docker_exec_terminal(
 
     let docker = &state.docker;
 
-    let exec_id = match docker.create_exec(container_id, &["/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"]).await {
+    let exec_id = match docker
+        .create_exec(
+            container_id,
+            &[
+                "/bin/sh",
+                "-c",
+                "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi",
+            ],
+        )
+        .await
+    {
         Ok(id) => id,
         Err(e) => {
             let _ = socket.send(Message::Text(format!("Failed to create exec: {e}").into())).await;
@@ -372,30 +389,20 @@ pub async fn container_terminal_ws(
 
 /// Bidirectional terminal: create a Docker exec, relay WebSocket input as
 /// stdin, stream exec stdout/stderr back as WebSocket messages.
-async fn handle_container_terminal(
-    mut socket: WebSocket,
-    state: AppState,
-    container_id: String,
-) {
+async fn handle_container_terminal(mut socket: WebSocket, state: AppState, container_id: String) {
     // Create the exec instance in the container
     let exec_id = match state
         .docker
         .create_exec(
             &container_id,
-            &[
-                "/bin/sh",
-                "-c",
-                "TERM=xterm-256color; export TERM; exec /bin/sh",
-            ],
+            &["/bin/sh", "-c", "TERM=xterm-256color; export TERM; exec /bin/sh"],
         )
         .await
     {
         Ok(id) => id,
         Err(e) => {
             let _ = socket
-                .send(Message::Text(
-                    format!("{{\"error\": \"exec create failed: {e}\"}}").into(),
-                ))
+                .send(Message::Text(format!("{{\"error\": \"exec create failed: {e}\"}}").into()))
                 .await;
             return;
         }
@@ -406,18 +413,15 @@ async fn handle_container_terminal(
         Ok(result) => result,
         Err(e) => {
             let _ = socket
-                .send(Message::Text(
-                    format!("{{\"error\": \"exec start failed: {e}\"}}").into(),
-                ))
+                .send(Message::Text(format!("{{\"error\": \"exec start failed: {e}\"}}").into()))
                 .await;
             return;
         }
     };
 
     let bollard::exec::StartExecResults::Attached { output, input } = exec_result else {
-        let _ = socket
-            .send(Message::Text("{\"error\": \"exec detached unexpectedly\"}".into()))
-            .await;
+        let _ =
+            socket.send(Message::Text("{\"error\": \"exec detached unexpectedly\"}".into())).await;
         return;
     };
 
@@ -508,27 +512,18 @@ pub async fn deployment_logs_ws(
 /// [`DeploymentEventBus`]. File polling acts as a reliable fallback;
 /// the event bus provides instant status transitions (building, running,
 /// done, error).
-async fn stream_deployment_logs(
-    mut socket: WebSocket,
-    state: AppState,
-    deployment_id: String,
-) {
+async fn stream_deployment_logs(mut socket: WebSocket, state: AppState, deployment_id: String) {
     // Look up deployment to get the log path
-    let deployment = oxploy_infra::db::services::core::find_deployment_by_id(
-        &state.db,
-        &deployment_id,
-    )
-    .await;
+    let deployment =
+        oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &deployment_id).await;
 
     let log_path = match deployment {
         Ok(Some(d)) => d.log_path,
         _ => {
             let _ = socket
-                .send(
-                    Message::Text(
-                        format!("{{\"error\": \"deployment {deployment_id} not found\"}}").into(),
-                    ),
-                )
+                .send(Message::Text(
+                    format!("{{\"error\": \"deployment {deployment_id} not found\"}}").into(),
+                ))
                 .await;
             return;
         }
@@ -669,17 +664,13 @@ async fn stream_drawer_logs(mut socket: WebSocket, _state: AppState, path: Strin
             let data_dir = std::path::Path::new(DATA_DIR);
             let Ok(data_resolved) = data_dir.canonicalize() else {
                 let _ = socket
-                    .send(Message::Text(
-                        "{\"error\": \"data directory not found\"}".into(),
-                    ))
+                    .send(Message::Text("{\"error\": \"data directory not found\"}".into()))
                     .await;
                 return;
             };
             if !resolved.starts_with(&data_resolved) {
                 let _ = socket
-                    .send(Message::Text(
-                        "{\"error\": \"path traversal detected\"}".into(),
-                    ))
+                    .send(Message::Text("{\"error\": \"path traversal detected\"}".into()))
                     .await;
                 return;
             }

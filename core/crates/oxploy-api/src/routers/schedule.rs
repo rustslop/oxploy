@@ -1,15 +1,18 @@
 //! Schedule management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::expect_used, clippy::unwrap_used)]
-use axum::{extract::{Path, Query, State}, Json};
-use crate::pagination::{PaginatedResponse, PaginationParams};
-use garde::Validate;
-use sea_orm::Set;
-use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
+use serde::{Deserialize, Serialize};
 
 /// Response for schedule resources.
 #[derive(Debug, Serialize)]
@@ -28,7 +31,8 @@ pub struct ScheduleResponse {
 
 impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
     fn from(m: oxploy_infra::db::entities::schedule::Model) -> Self {
-        let service_id = m.application_id
+        let service_id = m
+            .application_id
             .as_ref()
             .or(m.compose_id.as_ref())
             .or(m.server_id.as_ref())
@@ -56,8 +60,12 @@ pub async fn list_schedules(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ScheduleResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Schedule)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::schedule::Entity>(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<ScheduleResponse> = result.data.into_iter().map(ScheduleResponse::from).collect();
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::schedule::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<ScheduleResponse> =
+        result.data.into_iter().map(ScheduleResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 

@@ -1,15 +1,18 @@
 //! S3 backup destination endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::{Path, Query, State}, Json};
-use garde::Validate;
-use serde::{Deserialize, Serialize};
 use crate::crypto;
 use crate::error::ApiError;
-use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 /// Response for destination resources.
 #[derive(Debug, Serialize)]
@@ -46,8 +49,12 @@ pub async fn list_destinations(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DestinationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Destination)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::destination::Entity>(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<DestinationResponse> = result.data.into_iter().map(DestinationResponse::from).collect();
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::destination::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<DestinationResponse> =
+        result.data.into_iter().map(DestinationResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
@@ -80,8 +87,9 @@ pub async fn create_destination(
     body.validate()?;
     let enc_access_key = crypto::encrypt_value(state.encryption_key.as_deref(), &body.access_key)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let enc_secret = crypto::encrypt_value(state.encryption_key.as_deref(), &body.secret_access_key)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let enc_secret =
+        crypto::encrypt_value(state.encryption_key.as_deref(), &body.secret_access_key)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     let destination = oxploy_infra::db::services::infra::create_destination(
         &state.db,
         body.name,
@@ -135,16 +143,15 @@ pub async fn test_destination(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
 
-    let endpoint_opt = if destination.endpoint.is_empty() {
-        None
-    } else {
-        Some(destination.endpoint.as_str())
-    };
+    let endpoint_opt =
+        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
 
-    let access_key = crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let secret_key = crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let access_key =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let secret_key =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let s3 = oxploy_infra::s3::S3Service::new(
         endpoint_opt,
@@ -157,7 +164,9 @@ pub async fn test_destination(
     .map_err(|e| ApiError::Upstream(format!("S3 configuration error: {e}")))?;
 
     // Perform a list operation with empty prefix to verify connectivity
-    let objects = s3.list_objects("").await
+    let objects = s3
+        .list_objects("")
+        .await
         .map_err(|e| ApiError::Upstream(format!("S3 connectivity test failed: {e}")))?;
 
     tracing::info!(

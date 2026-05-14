@@ -1,14 +1,17 @@
 //! Port publication configuration endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, Query, State}, Json};
-use garde::Validate;
-use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
-use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 /// Response for port resources.
 #[derive(Debug, Serialize)]
@@ -41,7 +44,10 @@ pub async fn list_ports(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PortResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::port::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::port::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
     let items: Vec<PortResponse> = result.data.into_iter().map(PortResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }

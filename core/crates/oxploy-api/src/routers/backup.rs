@@ -7,21 +7,23 @@
 //! streaming.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::{extract::{Path, Query, State}, Json};
-use crate::pagination::{PaginatedResponse, PaginationParams};
-use garde::Validate;
-use serde::{Deserialize, Serialize};
-use tracing::{instrument, warn};
 use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::infra::{
-    find_backup_by_id, find_destination_by_id,
-    find_postgres_by_id, find_mysql_by_id, find_mariadb_by_id,
-    find_mongo_by_id, find_libsql_by_id,
+    find_backup_by_id, find_destination_by_id, find_libsql_by_id, find_mariadb_by_id,
+    find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
 };
+use serde::{Deserialize, Serialize};
+use tracing::{instrument, warn};
 
 /// Response for backup resources.
 #[derive(Debug, Serialize)]
@@ -56,7 +58,10 @@ pub async fn list_backups(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<BackupResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Backup)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::backup::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::backup::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
     let items: Vec<BackupResponse> = result.data.into_iter().map(BackupResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
@@ -183,9 +188,10 @@ pub async fn restore_backup(
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
 
     // 2. Load destination for S3 config
-    let destination = find_destination_by_id(&state.db, &backup.destination_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("destination {} not found", backup.destination_id)))?;
+    let destination =
+        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
+        })?;
 
     // 3. Resolve the S3 key (use provided key, or list and pick latest)
     let s3_key = match body.s3_key {
@@ -198,9 +204,7 @@ pub async fn restore_backup(
         resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
 
     // 5. Determine service name for container lookup
-    let service_name = backup
-        .service_name
-        .unwrap_or_else(|| backup.app_name.clone());
+    let service_name = backup.service_name.unwrap_or_else(|| backup.app_name.clone());
 
     // 6. Build and spawn the restore job
     let db = state.db.clone();
@@ -237,7 +241,10 @@ pub async fn restore_backup(
                 return;
             }
         };
-        let secret_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.secret_access_key) {
+        let secret_key = match crypto::decrypt_value(
+            enc_key.as_deref(),
+            &destination.secret_access_key,
+        ) {
             Ok(k) => k,
             Err(e) => {
                 tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
@@ -302,11 +309,7 @@ async fn resolve_database_credentials(
             .ok_or_else(|| ApiError::NotFound(format!("postgres {pg_id} not found")))?;
         let db_password = crypto::decrypt_value(encryption_key, &pg.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        return Ok((
-            DatabaseRestoreType::Postgres,
-            pg.database_user,
-            db_password,
-        ));
+        return Ok((DatabaseRestoreType::Postgres, pg.database_user, db_password));
     }
 
     if let Some(ref mysql_id) = backup.mysql_id {
@@ -328,11 +331,7 @@ async fn resolve_database_credentials(
             .ok_or_else(|| ApiError::NotFound(format!("mariadb {mariadb_id} not found")))?;
         let db_password = crypto::decrypt_value(encryption_key, &mariadb.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        return Ok((
-            DatabaseRestoreType::Mariadb,
-            mariadb.database_user,
-            db_password,
-        ));
+        return Ok((DatabaseRestoreType::Mariadb, mariadb.database_user, db_password));
     }
 
     if let Some(ref mongo_id) = backup.mongo_id {
@@ -341,27 +340,17 @@ async fn resolve_database_credentials(
             .ok_or_else(|| ApiError::NotFound(format!("mongo {mongo_id} not found")))?;
         let db_password = crypto::decrypt_value(encryption_key, &mongo.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        return Ok((
-            DatabaseRestoreType::Mongo,
-            mongo.database_user,
-            db_password,
-        ));
+        return Ok((DatabaseRestoreType::Mongo, mongo.database_user, db_password));
     }
 
     if let Some(ref libsql_id) = backup.libsql_id {
         let _libsql = find_libsql_by_id(db, libsql_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("libsql {libsql_id} not found")))?;
-        return Ok((
-            DatabaseRestoreType::Libsql,
-            String::new(),
-            String::new(),
-        ));
+        return Ok((DatabaseRestoreType::Libsql, String::new(), String::new()));
     }
 
-    Err(ApiError::BadRequest(
-        "backup record has no linked database entity".to_owned(),
-    ))
+    Err(ApiError::BadRequest("backup record has no linked database entity".to_owned()))
 }
 
 // ---------------------------------------------------------------------------
@@ -391,8 +380,9 @@ pub async fn manual_backup_postgres(
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
     let backup = load_backup_for_manual_run(&state, &backup_id).await?;
 
-    let pg_id = backup.postgres_id.as_deref()
-        .ok_or_else(|| ApiError::BadRequest("backup is not linked to a postgres service".to_owned()))?;
+    let pg_id = backup.postgres_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest("backup is not linked to a postgres service".to_owned())
+    })?;
     let pg = find_postgres_by_id(&state.db, pg_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {pg_id} not found")))?;
@@ -401,10 +391,7 @@ pub async fn manual_backup_postgres(
     let database = pg.database_name.clone();
 
     spawn_backup_job(state, backup, "postgres", &service_name, &database);
-    Ok(Json(ManualBackupResponse {
-        ok: true,
-        message: "postgres backup job started".to_owned(),
-    }))
+    Ok(Json(ManualBackupResponse { ok: true, message: "postgres backup job started".to_owned() }))
 }
 
 /// POST /api/v1/backups/{id}/manual/mysql
@@ -419,8 +406,9 @@ pub async fn manual_backup_mysql(
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
     let backup = load_backup_for_manual_run(&state, &backup_id).await?;
 
-    let mysql_id = backup.mysql_id.as_deref()
-        .ok_or_else(|| ApiError::BadRequest("backup is not linked to a mysql service".to_owned()))?;
+    let mysql_id = backup.mysql_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest("backup is not linked to a mysql service".to_owned())
+    })?;
     let mysql = find_mysql_by_id(&state.db, mysql_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mysql {mysql_id} not found")))?;
@@ -429,10 +417,7 @@ pub async fn manual_backup_mysql(
     let database = mysql.database_name.clone();
 
     spawn_backup_job(state, backup, "mysql", &service_name, &database);
-    Ok(Json(ManualBackupResponse {
-        ok: true,
-        message: "mysql backup job started".to_owned(),
-    }))
+    Ok(Json(ManualBackupResponse { ok: true, message: "mysql backup job started".to_owned() }))
 }
 
 /// POST /api/v1/backups/{id}/manual/mariadb
@@ -447,8 +432,9 @@ pub async fn manual_backup_mariadb(
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
     let backup = load_backup_for_manual_run(&state, &backup_id).await?;
 
-    let mariadb_id = backup.mariadb_id.as_deref()
-        .ok_or_else(|| ApiError::BadRequest("backup is not linked to a mariadb service".to_owned()))?;
+    let mariadb_id = backup.mariadb_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest("backup is not linked to a mariadb service".to_owned())
+    })?;
     let mariadb = find_mariadb_by_id(&state.db, mariadb_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mariadb {mariadb_id} not found")))?;
@@ -457,10 +443,7 @@ pub async fn manual_backup_mariadb(
     let database = mariadb.database_name.clone();
 
     spawn_backup_job(state, backup, "mariadb", &service_name, &database);
-    Ok(Json(ManualBackupResponse {
-        ok: true,
-        message: "mariadb backup job started".to_owned(),
-    }))
+    Ok(Json(ManualBackupResponse { ok: true, message: "mariadb backup job started".to_owned() }))
 }
 
 /// POST /api/v1/backups/{id}/manual/mongo
@@ -475,8 +458,9 @@ pub async fn manual_backup_mongo(
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
     let backup = load_backup_for_manual_run(&state, &backup_id).await?;
 
-    let mongo_id = backup.mongo_id.as_deref()
-        .ok_or_else(|| ApiError::BadRequest("backup is not linked to a mongo service".to_owned()))?;
+    let mongo_id = backup.mongo_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest("backup is not linked to a mongo service".to_owned())
+    })?;
     let mongo = find_mongo_by_id(&state.db, mongo_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {mongo_id} not found")))?;
@@ -486,10 +470,7 @@ pub async fn manual_backup_mongo(
     let database = mongo.name.clone();
 
     spawn_backup_job(state, backup, "mongo", &service_name, &database);
-    Ok(Json(ManualBackupResponse {
-        ok: true,
-        message: "mongo backup job started".to_owned(),
-    }))
+    Ok(Json(ManualBackupResponse { ok: true, message: "mongo backup job started".to_owned() }))
 }
 
 /// POST /api/v1/backups/{id}/manual/libsql
@@ -504,8 +485,9 @@ pub async fn manual_backup_libsql(
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
     let backup = load_backup_for_manual_run(&state, &backup_id).await?;
 
-    let libsql_id = backup.libsql_id.as_deref()
-        .ok_or_else(|| ApiError::BadRequest("backup is not linked to a libsql service".to_owned()))?;
+    let libsql_id = backup.libsql_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest("backup is not linked to a libsql service".to_owned())
+    })?;
     let libsql = find_libsql_by_id(&state.db, libsql_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {libsql_id} not found")))?;
@@ -515,10 +497,7 @@ pub async fn manual_backup_libsql(
     let database = libsql.name.clone();
 
     spawn_backup_job(state, backup, "libsql", &service_name, &database);
-    Ok(Json(ManualBackupResponse {
-        ok: true,
-        message: "libsql backup job started".to_owned(),
-    }))
+    Ok(Json(ManualBackupResponse { ok: true, message: "libsql backup job started".to_owned() }))
 }
 
 /// POST /api/v1/backups/{id}/manual/compose
@@ -542,10 +521,7 @@ pub async fn manual_backup_compose(
     let database = backup.database.clone();
 
     spawn_backup_job(state, backup, "compose", &service_name, &database);
-    Ok(Json(ManualBackupResponse {
-        ok: true,
-        message: "compose backup job started".to_owned(),
-    }))
+    Ok(Json(ManualBackupResponse { ok: true, message: "compose backup job started".to_owned() }))
 }
 
 /// POST /api/v1/backups/{id}/manual/webserver
@@ -565,10 +541,7 @@ pub async fn manual_backup_webserver(
     let database = backup.database.clone();
 
     spawn_backup_job(state, backup, "web-server", &service_name, &database);
-    Ok(Json(ManualBackupResponse {
-        ok: true,
-        message: "web-server backup job started".to_owned(),
-    }))
+    Ok(Json(ManualBackupResponse { ok: true, message: "web-server backup job started".to_owned() }))
 }
 
 // ---------------------------------------------------------------------------
@@ -624,9 +597,10 @@ pub async fn list_backup_files(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
 
-    let destination = find_destination_by_id(&state.db, &backup.destination_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("destination {} not found", backup.destination_id)))?;
+    let destination =
+        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
+        })?;
 
     // Build the list prefix from the backup config.
     let base_prefix = if !backup.prefix.is_empty() {
@@ -637,16 +611,16 @@ pub async fn list_backup_files(
 
     // Decrypt S3 credentials.
     let enc_key = state.encryption_key.as_deref();
-    let access_key = crypto::decrypt_value(enc_key, &destination.access_key)
-        .map_err(|e| ApiError::Internal(format!("failed to decrypt destination access key: {e}")))?;
-    let secret_key = crypto::decrypt_value(enc_key, &destination.secret_access_key)
-        .map_err(|e| ApiError::Internal(format!("failed to decrypt destination secret key: {e}")))?;
+    let access_key = crypto::decrypt_value(enc_key, &destination.access_key).map_err(|e| {
+        ApiError::Internal(format!("failed to decrypt destination access key: {e}"))
+    })?;
+    let secret_key =
+        crypto::decrypt_value(enc_key, &destination.secret_access_key).map_err(|e| {
+            ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
+        })?;
 
-    let endpoint = if destination.endpoint.is_empty() {
-        None
-    } else {
-        Some(destination.endpoint.as_str())
-    };
+    let endpoint =
+        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
 
     let s3 = oxploy_infra::s3::S3Service::new(
         endpoint,
@@ -658,7 +632,8 @@ pub async fn list_backup_files(
     .await
     .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
 
-    let all_keys = s3.list_objects(&base_prefix)
+    let all_keys = s3
+        .list_objects(&base_prefix)
         .await
         .map_err(|e| ApiError::Upstream(format!("failed to list S3 objects: {e}")))?;
 
@@ -686,10 +661,7 @@ pub async fn list_backup_files(
 
     let total = all_keys.len();
 
-    Ok(Json(ListBackupFilesResponse {
-        files: filtered,
-        total,
-    }))
+    Ok(Json(ListBackupFilesResponse { files: filtered, total }))
 }
 
 // ---------------------------------------------------------------------------
@@ -741,9 +713,10 @@ pub async fn restore_with_logs(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
 
-    let destination = find_destination_by_id(&state.db, &backup.destination_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("destination {} not found", backup.destination_id)))?;
+    let destination =
+        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
+        })?;
 
     // Resolve database type from request or backup record for the message.
     let database_type = body.database_type.clone().unwrap_or_else(|| {
@@ -757,8 +730,7 @@ pub async fn restore_with_logs(
     let (restore_type, database_user, database_password) =
         resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
 
-    let service_name = backup.service_name.clone()
-        .unwrap_or_else(|| backup.app_name.clone());
+    let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
 
     let db = state.db.clone();
     let enc_key = state.encryption_key.clone();
@@ -793,7 +765,10 @@ pub async fn restore_with_logs(
                 return;
             }
         };
-        let secret_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.secret_access_key) {
+        let secret_key = match crypto::decrypt_value(
+            enc_key.as_deref(),
+            &destination.secret_access_key,
+        ) {
             Ok(k) => k,
             Err(e) => {
                 tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
@@ -862,7 +837,8 @@ fn spawn_backup_job(
     let app_name = backup.app_name.clone();
     let prefix = backup.prefix.clone();
     let keep_latest_count = backup.keep_latest_count;
-    let backup_type_str = serde_json::to_string(&backup.backup_type).unwrap_or_else(|_| "database".to_owned());
+    let backup_type_str =
+        serde_json::to_string(&backup.backup_type).unwrap_or_else(|_| "database".to_owned());
     let database_type = database_type.to_owned();
     let service_name = service_name.to_owned();
     let database = database.to_owned();
@@ -889,7 +865,10 @@ fn spawn_backup_job(
                 return;
             }
         };
-        let secret_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.secret_access_key) {
+        let secret_key = match crypto::decrypt_value(
+            enc_key.as_deref(),
+            &destination.secret_access_key,
+        ) {
             Ok(k) => k,
             Err(e) => {
                 tracing::error!(backup_id = %backup_id, error = %e, "failed to decrypt destination secret key");

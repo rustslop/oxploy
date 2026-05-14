@@ -3,8 +3,8 @@
 //! Maps to: dokploy/packages/server/src/routes/tag.ts
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use axum::extract::{Path, Query, State};
 use axum::Json;
+use axum::extract::{Path, Query, State};
 use garde::Validate;
 use serde::Deserialize;
 use tracing::instrument;
@@ -45,7 +45,10 @@ pub async fn list_tags(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<TagResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::tag::Entity>(&state.db, params.page as u64, params.limit()).await?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::tag::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
     let items: Vec<TagResponse> = result.data.into_iter().map(TagResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
@@ -108,8 +111,12 @@ pub async fn assign_tag(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let project_id = body.project_id;
-    oxploy_infra::db::services::infra::assign_tag_to_project(&state.db, project_id.clone(), id.clone())
-        .await?;
+    oxploy_infra::db::services::infra::assign_tag_to_project(
+        &state.db,
+        project_id.clone(),
+        id.clone(),
+    )
+    .await?;
     Ok(Json(serde_json::json!({
         "status": "ok",
         "tag_id": id,
@@ -133,12 +140,8 @@ pub async fn unassign_tag(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let project_id = body.project_id;
-    oxploy_infra::db::services::infra::unassign_tag_from_project(
-        &state.db,
-        &project_id,
-        &id,
-    )
-    .await?;
+    oxploy_infra::db::services::infra::unassign_tag_from_project(&state.db, &project_id, &id)
+        .await?;
     Ok(Json(serde_json::json!({
         "status": "ok",
         "tag_id": id,

@@ -2,21 +2,21 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::format_collect)]
 
-use axum::extract::State;
-use axum::http::header::SET_COOKIE;
-use axum::http::HeaderMap;
 use axum::Json;
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::http::header::SET_COOKIE;
 use base64::Engine;
-use serde::Deserialize;
 use garde::Validate;
 use sea_orm::Set;
+use serde::Deserialize;
 
 use oxploy_auth::{
-    create_clear_cookie, create_session_cookie, generate_session_token, generate_secret,
-    generate_qr_code, hash_password, hash_session_token, verify_password, verify_totp,
-    request_reset, confirm_reset,
+    confirm_reset, create_clear_cookie, create_session_cookie, generate_qr_code, generate_secret,
+    generate_session_token, hash_password, hash_session_token, request_reset, verify_password,
+    verify_totp,
 };
-use oxploy_infra::db::entities::{user, account};
+use oxploy_infra::db::entities::{account, user};
 use oxploy_infra::db::services::auth as auth_service;
 
 use crate::error::ApiError;
@@ -56,8 +56,8 @@ pub async fn login(
         .ok_or(ApiError::Unauthorized)?;
 
     let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
-    let valid = verify_password(&body.password, &password_hash)
-        .map_err(|_| ApiError::Unauthorized)?;
+    let valid =
+        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
 
     if !valid {
         return Err(ApiError::Unauthorized);
@@ -67,10 +67,7 @@ pub async fn login(
     if user_model.two_factor_enabled == Some(true) {
         let tf = auth_service::find_two_factor_by_user(&state.db, &user_model.id).await?;
         if tf.is_some() {
-            return Ok((
-                HeaderMap::new(),
-                Json(LoginResponse { mfa_required: true }),
-            ));
+            return Ok((HeaderMap::new(), Json(LoginResponse { mfa_required: true })));
         }
     }
 
@@ -109,8 +106,8 @@ pub async fn register(
     let user = auth_service::create_user(&state.db, body.email.clone(), false).await?;
 
     // Create credentials account with hashed password
-    let password_hash = hash_password(&body.password)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let password_hash =
+        hash_password(&body.password).map_err(|e| ApiError::Internal(e.to_string()))?;
 
     auth_service::create_account(
         &state.db,
@@ -129,7 +126,8 @@ pub async fn logout(
     State(state): State<AppState>,
     _auth: AuthUser,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
-    let secure = !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000";
+    let secure =
+        !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000";
     let clear_cookie = create_clear_cookie(secure);
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -174,8 +172,8 @@ pub async fn enroll_2fa(
         .ok_or(ApiError::Unauthorized)?;
 
     let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
-    let valid = verify_password(&body.password, &password_hash)
-        .map_err(|_| ApiError::Unauthorized)?;
+    let valid =
+        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
     if !valid {
         return Err(ApiError::Unauthorized);
     }
@@ -187,25 +185,14 @@ pub async fn enroll_2fa(
 
     let recovery_codes: Vec<String> = (0..10).map(|_| generate_recovery_code()).collect();
 
-    let hashed_codes: Vec<String> = recovery_codes
-        .iter()
-        .map(|c| hash_password(c).unwrap_or_default())
-        .collect();
+    let hashed_codes: Vec<String> =
+        recovery_codes.iter().map(|c| hash_password(c).unwrap_or_default()).collect();
     let backup_codes_json = serde_json::to_string(&hashed_codes).unwrap_or_default();
 
-    auth_service::create_two_factor(
-        &state.db,
-        user_model.id,
-        secret.clone(),
-        backup_codes_json,
-    )
-    .await?;
+    auth_service::create_two_factor(&state.db, user_model.id, secret.clone(), backup_codes_json)
+        .await?;
 
-    Ok(Json(Enroll2faResponse {
-        secret,
-        qr_svg_b64,
-        recovery_codes,
-    }))
+    Ok(Json(Enroll2faResponse { secret, qr_svg_b64, recovery_codes }))
 }
 
 /// Verify 2FA code and enable TOTP.
@@ -227,8 +214,8 @@ pub async fn verify_2fa(
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
-    let valid = verify_totp(&tf.secret, &body.code)
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let valid =
+        verify_totp(&tf.secret, &body.code).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     if !valid {
         return Err(ApiError::Unauthorized);
     }
@@ -312,8 +299,8 @@ pub async fn disable_2fa(
         .ok_or(ApiError::Unauthorized)?;
 
     let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
-    let valid = verify_password(&body.password, &password_hash)
-        .map_err(|_| ApiError::Unauthorized)?;
+    let valid =
+        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
     if !valid {
         return Err(ApiError::Unauthorized);
     }
@@ -334,8 +321,8 @@ async fn create_session_and_cookie(
     user_id: String,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     let token = generate_session_token().map_err(|e| ApiError::Internal(e.to_string()))?;
-    let expires_at = chrono::Utc::now().naive_utc()
-        + chrono::TimeDelta::try_days(3).unwrap_or_default();
+    let expires_at =
+        chrono::Utc::now().naive_utc() + chrono::TimeDelta::try_days(3).unwrap_or_default();
 
     // Hash the token before storing — only the hash goes to the DB.
     let token_hash = hash_session_token(&token);
@@ -393,7 +380,9 @@ pub async fn forgot_password(
         let reset = request_reset(&state.config.admin_url());
 
         // Store token hash and expiry on the credentials account
-        if let Some(acct) = auth_service::find_credentials_account_by_user(&state.db, &user.id).await? {
+        if let Some(acct) =
+            auth_service::find_credentials_account_by_user(&state.db, &user.id).await?
+        {
             let update = account::ActiveModel {
                 id: Set(acct.id),
                 reset_password_token: Set(Some(reset.token_hash)),
@@ -435,7 +424,10 @@ pub async fn reset_password(
     // Find all accounts that have a reset token and try to match
     let accounts = auth_service::find_accounts_with_reset_token(&state.db).await?;
 
-    let mut found: Option<(oxploy_infra::db::entities::account::Model, oxploy_auth::ResetConfirmation)> = None;
+    let mut found: Option<(
+        oxploy_infra::db::entities::account::Model,
+        oxploy_auth::ResetConfirmation,
+    )> = None;
     for acct in accounts {
         let stored_hash = acct.reset_password_token.as_deref().unwrap_or("");
         let expires_str = acct.reset_password_expires_at.as_deref().unwrap_or("");
@@ -443,15 +435,16 @@ pub async fn reset_password(
             continue;
         }
         let Ok(expires_at) = parse_expiry(expires_str) else { continue };
-        if let Ok(confirmation) = confirm_reset(stored_hash, &body.token, expires_at, &body.password) {
+        if let Ok(confirmation) =
+            confirm_reset(stored_hash, &body.token, expires_at, &body.password)
+        {
             found = Some((acct, confirmation));
             break;
         }
     }
 
-    let (acct, confirmation) = found.ok_or_else(|| {
-        ApiError::BadRequest("Invalid or expired reset token".into())
-    })?;
+    let (acct, confirmation) =
+        found.ok_or_else(|| ApiError::BadRequest("Invalid or expired reset token".into()))?;
 
     // Update password on the account
     let update = account::ActiveModel {
@@ -491,8 +484,8 @@ pub async fn generate_backup_codes(
         .ok_or(ApiError::Unauthorized)?;
 
     let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
-    let valid = verify_password(&body.password, &password_hash)
-        .map_err(|_| ApiError::Unauthorized)?;
+    let valid =
+        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
     if !valid {
         return Err(ApiError::Unauthorized);
     }
@@ -502,10 +495,8 @@ pub async fn generate_backup_codes(
         .ok_or_else(|| ApiError::BadRequest("2FA not enrolled".into()))?;
 
     let recovery_codes: Vec<String> = (0..10).map(|_| generate_recovery_code()).collect();
-    let hashed_codes: Vec<String> = recovery_codes
-        .iter()
-        .map(|c| hash_password(c).unwrap_or_default())
-        .collect();
+    let hashed_codes: Vec<String> =
+        recovery_codes.iter().map(|c| hash_password(c).unwrap_or_default()).collect();
     let backup_codes_json = serde_json::to_string(&hashed_codes).unwrap_or_default();
 
     auth_service::update_two_factor_backup_codes(&state.db, &tf.id, backup_codes_json).await?;
@@ -517,9 +508,6 @@ pub async fn generate_backup_codes(
 
 /// Parse an ISO 8601 expiry string.
 fn parse_expiry(s: &str) -> Result<time::OffsetDateTime, ApiError> {
-    time::OffsetDateTime::parse(
-        s,
-        &time::format_description::well_known::Rfc3339,
-    )
-    .map_err(|_| ApiError::BadRequest("invalid expiry".into()))
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+        .map_err(|_| ApiError::BadRequest("invalid expiry".into()))
 }

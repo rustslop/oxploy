@@ -2,15 +2,18 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, Query, State}, Json};
-use crate::pagination::{PaginatedResponse, PaginationParams};
-use serde::{Deserialize, Serialize};
-use garde::Validate;
 use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
 pub struct SshKeyResponse {
@@ -61,13 +64,19 @@ pub async fn list_ssh_keys(
     auth.require_permission(Action::Read, ResourceType::SshKey)?;
     let params = query.pagination();
     if let Some(org_id) = query.organization_id {
-        let keys = oxploy_infra::db::services::infra::find_ssh_keys_by_organization(&state.db, &org_id).await?;
+        let keys =
+            oxploy_infra::db::services::infra::find_ssh_keys_by_organization(&state.db, &org_id)
+                .await?;
         let items: Vec<SshKeyResponse> = keys.into_iter().map(SshKeyResponse::from).collect();
         let total = items.len();
         Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
     } else {
-        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::ssh_key::Entity>(&state.db, params.page as u64, params.limit()).await?;
-        let items: Vec<SshKeyResponse> = result.data.into_iter().map(SshKeyResponse::from).collect();
+        let result = oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::ssh_key::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?;
+        let items: Vec<SshKeyResponse> =
+            result.data.into_iter().map(SshKeyResponse::from).collect();
         Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
     }
 }

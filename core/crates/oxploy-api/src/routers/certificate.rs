@@ -2,13 +2,16 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{extract::{Path, Query, State}, Json};
-use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
-use oxploy_domain::permissions::{Action, ResourceType};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
 pub struct CertificateResponse {
@@ -57,13 +60,21 @@ pub async fn list_certificates(
     auth.require_permission(Action::Read, ResourceType::Certificate)?;
     let params = query.pagination();
     if let Some(org_id) = query.organization_id {
-        let certs = oxploy_infra::db::services::infra::find_certificates_by_organization(&state.db, &org_id).await?;
-        let items: Vec<CertificateResponse> = certs.into_iter().map(CertificateResponse::from).collect();
+        let certs = oxploy_infra::db::services::infra::find_certificates_by_organization(
+            &state.db, &org_id,
+        )
+        .await?;
+        let items: Vec<CertificateResponse> =
+            certs.into_iter().map(CertificateResponse::from).collect();
         let total = items.len();
         Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
     } else {
-        let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::certificate::Entity>(&state.db, params.page as u64, params.limit()).await?;
-        let items: Vec<CertificateResponse> = result.data.into_iter().map(CertificateResponse::from).collect();
+        let result = oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::certificate::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?;
+        let items: Vec<CertificateResponse> =
+            result.data.into_iter().map(CertificateResponse::from).collect();
         Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
     }
 }

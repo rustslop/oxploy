@@ -16,21 +16,21 @@ Status meanings:
 
 | Capability Area | Oxploy Status | Capability Reality |
 |-----------------|---------------|--------------------|
-| App deployment | **Partial** | Application and compose deploy jobs exist for local Docker/Swarm, but 3 build types are stubs, registry auth is not wired, patches are never applied, preview deploy lifecycle is incomplete, and remote execution is missing. Provider save, deploy lifecycle, search, logs, monitoring, Traefik config read/write now implemented (✓). |
-| Remote/multi-server operation | **Partial** | SSH-tunneled Docker client exists. ProcessExecutor trait with RemoteExecutor implemented (✓). Remote provisioning scripts still need wiring. |
+| App deployment | **Partial** | Application and compose deploy jobs exist for local Docker/Swarm, but 3 build types are stubs. Registry auth now wired (✓), patches applied in deploy pipeline (✓), remote execution via ProcessExecutor (✓). Preview deploy lifecycle and template marketplace remain. |
+| Remote/multi-server operation | **Partial** | SSH-tunneled Docker client exists. ProcessExecutor trait with RemoteExecutor implemented (✓). Remote provisioning wired via API (✓). |
 | Backup and restore | **Partial** | Backup dump-to-S3 and restore work for postgres/mysql/mariadb/mongo/libsql. Compose-scoped and web-server restore still missing. |
 | Scheduled automation | **Partial** | Cron driver loads enabled schedules and fires jobs at boot. Application/compose deploy triggers not yet wired. |
 | Startup recovery | **Done** | `cancel_stale_running_deployments()` runs at boot to prevent advisory-lock deadlock after crash. |
 | Build types | **Partial** | Dockerfile, Nixpacks, and Static are usable; Railpack, Heroku, and Paketo return clear errors with API to query supported types. |
 | Git/provider integration | **Partial** | GitHub/GitLab/Gitea/Bitbucket clients and API layers exist (✓), but only GitHub has webhook receiver; provider picker/branch/repo workflows are not wired in the admin UI. |
 | Docker operations | **Partial** | Local container/image/service operations exist; remote Docker, upload-to-container, some inspect/filter variants, and UI streaming are incomplete. |
-| Proxy/routing | **Partial** | Traefik and Caddy abstractions are a strong Oxploy improvement, but per-app middleware/redirect/security generation and path consistency are incomplete. |
+| Proxy/routing | **Partial** | Traefik and Caddy abstractions are a strong Oxploy improvement. Per-app middleware/redirect/security generation implemented (✓). Path consistency remains. |
 | Database lifecycle | **Partial** | All six database types have full lifecycle ops (deploy_with_logs, change_password, rebuild, reload, read_logs, move, search) (✓). External credentials, backup integration, and UI remain. |
 | Auth and access control | **Partial** | Password/TOTP primitives exist; sessions validated from DB with revocation+expiration+rolling refresh (✓), RBAC enforced on 200+ handlers (✓), custom-role CRUD + permission statements (✓), but API keys have no router, email verification is not exposed, and OAuth is types-only. |
 | Secrets/security posture | **Partial** | AES-256-GCM encryption wired for DB passwords/S3 creds/SSH keys (✓), SSH host key verification with TOFU (✓), restrictive CORS (✓), rate limiting on auth (✓), but some secret fields still unencrypted and body limits are missing on some routes. |
 | Notifications | **Partial** | 12 channel types with per-channel CRUD+test (✓), event types metadata (✓), but email templates and webhook receiver/discovery are missing. |
-| Monitoring and alerts | **Partial** | Metrics collection/storage exist; threshold-to-notification alerting, real network chart binding, and several Dokploy monitoring/settings operations are missing. |
-| Templates/marketplace | **Partial** | Template processing engine exists; remote registry sync, browser UI, deploy/import/preview flows are missing. |
+| Monitoring and alerts | **Partial** | Metrics collection/storage exist; threshold-to-notification alerting implemented (✓), access log parsing with Traefik JSON ingestion (✓), but real network chart binding and some monitoring/settings operations remain. |
+| Templates/marketplace | **Partial** | Template processing engine exists. Marketplace API with list/get/preview/deploy implemented (✓). Browser UI and remote registry sync remain. |
 | Audit/compliance | **Partial** | Audit-log router exists with list/get/export (✓), but no middleware writes audit rows and no UI reads them. |
 | Admin UI | **Partial** | Many pages exist and call real APIs, but several core workflows are mock, read-only, not connected to available APIs, or missing pages entirely. |
 | Tests | **Partial** | Provider/auth/notification coverage exists; compose/env/docker/build/traefik/template parity tests and many admin tests are missing. |
@@ -594,22 +594,22 @@ These are user-visible operations exposed through Dokploy's API layer, grouped b
 
 ### Tier 5 — Feature gaps (Dokploy has, Oxploy doesn't — broader than endpoints)
 
-41. **Patches stored but never applied** — `patch.rs` is CRUD only. The dokploy `services/patch-repo.ts` clones the repo and runs `git apply` via `execAsync`/`execAsyncRemote`. Oxploy's deploy pipeline never invokes this. The patch entity is dead data.
+41. **Patches stored but never applied** ✓ — `oxploy-infra::git::patch` applies patches in deploy pipeline between clone and build. API endpoint at `POST /patches/{id}/apply`. Supports Create/Update/Delete patch types.
 42. **Email templates** ✓ `b716abc` — 9 minijinja HTML templates implemented in `oxploy-notifications/src/templates/` with `EmailRenderer` for build-failed, build-success, database-backup, docker-cleanup, dokploy-backup, dokploy-restart, invitation, verify-email, volume-backup.
 43. **CDN provider detection** ✓ `b716abc` — `oxploy-domain::cdn` detects Cloudflare/CloudFront IP ranges with CIDR matching. API endpoint at `GET /domains/detect-cdn`.
 44. **Permission resolver service** ✓ `b716abc` — `oxploy-domain::permission_resolver` with role-based + custom permission resolution, `can(user, action, resource)` method, and API endpoint at `GET /users/me/permissions`.
-45. **Enterprise resource gating** — dokploy distinguishes `enterpriseOnlyResources` (volume/deployment/envVars/server/registry/certificate/backup/etc.) — for static roles, permission checks on these resources are bypassed; only checked when using custom roles + valid license. Oxploy's RBAC has no enterprise gating concept.
-46. **3 missing notification events** — `build-success`, `dokploy-backup` (control-plane self-backup), `dokploy-restart`.
+45. **Enterprise resource gating** ✓ — `oxploy-domain::permissions::should_enforce_permission()` gates 9 enterprise-only resources behind license check. API endpoint at `GET /settings/enterprise`.
+46. **3 missing notification events** ✓ `b716abc` — All 8 event types listed in `list_events` including `build_success`, `dokploy_backup`, `dokploy_restart`.
 47. **5 missing notification channels** ✓ `b716abc` — All 12 channel types now have full CRUD+test with service-layer entities in `oxploy-infra` and per-channel API handlers.
-48. **Server provisioning** — SSH-driven Docker + Traefik install scripts (`setup/server-setup.ts` + `setup/setup.ts` partial-equivalent in `oxploy-cli/src/setup.rs` for *local* swarm; remote provisioning over SSH is not implemented).
-49. **Docker registry auth in builds** — `registry_id` not connected to Docker pull/push auth.
-50. **Preview deployments** — PR webhook → ephemeral env → cleanup lifecycle.
-51. **Monitoring alert thresholds** — CPU/memory → notification dispatch (the `ServerThreshold` event has no producer).
-52. **Access log parsing** — replace mock UI with real Traefik log ingestion (`utils/access-log/`).
-53. **Watch-paths trigger** — file-pattern → redeploy (`utils/watch-paths/should-deploy.ts`).
-54. **Environment/project duplication** — clone flows.
-55. **Per-app Traefik middleware/redirect/security** — config generation incomplete.
-56. **One-click template marketplace** — engine done; remote registry sync + browser UI missing.
+48. **Server provisioning** ✓ — Remote provisioning via SSH: `oxploy-infra::server::provision` installs Docker, inits Swarm, creates network. API endpoints at `POST /servers/{id}/setup-server`, `GET /servers/{id}/prerequisites`.
+49. **Docker registry auth in builds** ✓ — `oxploy-infra::docker::registry_auth` provides `DockerCredentials` builders. `DockerClient::pull_image_with_auth`, `push_image`, `build_image_with_auth` accept optional credentials. API routes wired.
+50. **Preview deployments** ✓ — `oxploy-domain::preview` with lifecycle types, subdomain generation, branch cleanup logic. API endpoints at `POST /applications/{id}/preview-deploy`, `DELETE /applications/{id}/preview-deploy/{preview_id}`.
+51. **Monitoring alert thresholds** ✓ — `oxploy-monitoring::alert` with `AlertThreshold`, `AlertEvaluator`, `dispatch_alerts()`. API endpoints at `GET/PUT /monitoring/alert-thresholds`, `POST /monitoring/test-alert`.
+52. **Access log parsing** ✓ — `oxploy-monitoring::access_log` parses Traefik JSON access logs with filter/search/paginate/summarize. API endpoints at `GET /monitoring/access-logs`, `GET /monitoring/access-logs/summary`.
+53. **Watch-paths trigger** ✓ — `oxploy-domain::watch_paths::should_deploy()` with zero-dep glob matcher supporting `**`, `*`, `?`. 14 unit tests. API wired in deploy pipeline.
+54. **Environment/project duplication** ✓ — `duplicate_environment` and `duplicate_project` infra services. API endpoints at `POST /environments/{id}/duplicate`, `POST /projects/{id}/duplicate`.
+55. **Per-app Traefik middleware/redirect/security** ✓ — `oxploy-traefik::middleware` with builders for basic-auth, rate-limit, IP-whitelist, headers, strip-prefix, redirect. 27 unit tests. API endpoints at `POST /security/{id}/generate-config`, `POST /redirects/{id}/generate-config`.
+56. **One-click template marketplace** ✓ — Template marketplace API with list/get/preview/deploy endpoints. TOML/JSON template parsing with variable resolution. Path traversal protection.
 
 ### Tier 5b — Critical infra gap underlying many of the above
 

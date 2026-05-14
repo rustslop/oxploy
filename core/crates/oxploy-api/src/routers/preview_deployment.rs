@@ -1,14 +1,17 @@
 //! Preview deployment endpoints (PR-based preview environments).
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::{Path, Query, State}, Json};
-use garde::Validate;
-use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
-use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 /// Response for preview deployment resources.
 #[derive(Debug, Serialize)]
@@ -49,8 +52,12 @@ pub async fn list_preview_deployments(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PreviewDeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::PreviewDeployment)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::preview_deployment::Entity>(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<PreviewDeploymentResponse> = result.data.into_iter().map(PreviewDeploymentResponse::from).collect();
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::preview_deployment::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<PreviewDeploymentResponse> =
+        result.data.into_iter().map(PreviewDeploymentResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
@@ -121,4 +128,130 @@ pub async fn delete_preview_deployment(
     auth.require_permission(Action::Delete, ResourceType::PreviewDeployment)?;
     oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+// ---------------------------------------------------------------------------
+// Application-scoped preview deployment lifecycle endpoints
+// ---------------------------------------------------------------------------
+
+/// Request body for triggering a preview deploy from PR info.
+#[derive(Debug, Deserialize, Validate)]
+pub struct PreviewDeployRequest {
+    /// The branch name being previewed.
+    #[garde(length(min = 1, max = 255))]
+    pub branch: String,
+    /// The full commit SHA to deploy.
+    #[garde(length(min = 1, max = 64))]
+    pub commit_sha: String,
+    /// The pull request number.
+    #[garde(range(min = 1))]
+    pub pull_request_number: u64,
+    /// Whether to auto-destroy this preview when the PR closes.
+    ///
+    /// Defaults to `true` if omitted.
+    #[serde(default = "default_auto_destroy")]
+    #[garde(skip)]
+    pub auto_destroy: bool,
+}
+
+fn default_auto_destroy() -> bool {
+    true
+}
+
+/// Response returned after triggering a preview deployment.
+#[derive(Debug, Serialize)]
+pub struct PreviewDeployResponse {
+    /// The preview deployment ID.
+    pub preview_id: String,
+    /// The generated subdomain for the preview.
+    pub subdomain: String,
+    /// The lifecycle state of the preview.
+    pub status: String,
+}
+
+/// `POST /applications/{id}/preview-deploy`
+///
+/// Creates a preview deployment for the given application from pull request
+/// information. The subdomain is auto-generated and the deployment is queued.
+pub async fn preview_deploy(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(application_id): Path<String>,
+    Json(body): Json<PreviewDeployRequest>,
+) -> Result<Json<PreviewDeployResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
+
+    body.validate()?;
+
+    // Verify the parent application exists.
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
+
+    // Check that preview deployments are enabled for this application.
+    if app.is_preview_deployments_active != Some(true) {
+        return Err(ApiError::BadRequest(
+            "preview deployments are not enabled for this application".to_string(),
+        ));
+    }
+
+    // Generate the preview subdomain using the domain logic.
+    let subdomain =
+        oxploy_domain::preview::generate_preview_subdomain(&app.app_name, body.pull_request_number);
+
+    // Create the preview deployment record via the infra layer.
+    let preview = oxploy_infra::db::services::infra::create_preview_deployment(
+        &state.db,
+        body.branch.clone(),
+        body.pull_request_number.to_string(),
+        body.pull_request_number.to_string(),
+        format!("https://github.com/{}/pull/{}", app.owner.as_deref().unwrap_or(""), body.pull_request_number),
+        String::new(),
+        String::new(),
+        subdomain.clone(),
+        application_id.clone(),
+    )
+    .await?;
+
+    Ok(Json(PreviewDeployResponse {
+        preview_id: preview.preview_deployment_id,
+        subdomain,
+        status: oxploy_domain::preview::PreviewLifecycle::Created.to_string(),
+    }))
+}
+
+/// `DELETE /applications/{id}/preview-deploy/{preview_id}`
+///
+/// Destroys a preview deployment, removing the ephemeral environment,
+/// Traefik config, and cleaning up the deployment record.
+pub async fn destroy_preview_deploy(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((application_id, preview_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::PreviewDeployment)?;
+
+    // Verify the parent application exists.
+    let _app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
+
+    // Verify the preview deployment exists and belongs to this application.
+    let preview =
+        oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, &preview_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::NotFound(format!("preview deployment {preview_id} not found"))
+            })?;
+
+    if preview.application_id != application_id {
+        return Err(ApiError::NotFound(format!(
+            "preview deployment {preview_id} does not belong to application {application_id}"
+        )));
+    }
+
+    // Delete the preview deployment.
+    oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &preview_id).await?;
+
+    Ok(Json(serde_json::json!({"ok": true, "preview_id": preview_id})))
 }

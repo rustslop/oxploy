@@ -1,12 +1,15 @@
 //! Docker operations endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
-use axum::{extract::{Path, Query, State}, Json};
-use oxploy_domain::permissions::{Action, ResourceType};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// List all Docker containers (including stopped).
 pub async fn list_containers(
@@ -16,10 +19,14 @@ pub async fn list_containers(
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let containers = state.docker.list_containers().await
+    let containers = state
+        .docker
+        .list_containers()
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
 
-    let items: Vec<serde_json::Value> = containers.into_iter().filter_map(|c| serde_json::to_value(c).ok()).collect();
+    let items: Vec<serde_json::Value> =
+        containers.into_iter().filter_map(|c| serde_json::to_value(c).ok()).collect();
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -32,7 +39,10 @@ pub async fn inspect_container(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let container = state.docker.inspect_container(&id).await
+    let container = state
+        .docker
+        .inspect_container(&id)
+        .await
         .map_err(|e| ApiError::Upstream(format!("Failed to inspect container {id}: {e}")))?;
 
     let json = serde_json::to_value(&container)
@@ -49,7 +59,10 @@ pub async fn start_container(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
 
-    state.docker.start_container_by_name(&id).await
+    state
+        .docker
+        .start_container_by_name(&id)
+        .await
         .map_err(|e| ApiError::Upstream(format!("Failed to start container {id}: {e}")))?;
 
     tracing::info!(container_id = %id, "container started");
@@ -64,7 +77,10 @@ pub async fn stop_container(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
 
-    state.docker.stop_container(&id, Some(30)).await
+    state
+        .docker
+        .stop_container(&id, Some(30))
+        .await
         .map_err(|e| ApiError::Upstream(format!("Failed to stop container {id}: {e}")))?;
 
     tracing::info!(container_id = %id, "container stopped");
@@ -79,9 +95,15 @@ pub async fn restart_container(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
 
-    state.docker.stop_container(&id, Some(10)).await
+    state
+        .docker
+        .stop_container(&id, Some(10))
+        .await
         .map_err(|e| ApiError::Upstream(format!("Failed to stop container {id}: {e}")))?;
-    state.docker.start_container_by_name(&id).await
+    state
+        .docker
+        .start_container_by_name(&id)
+        .await
         .map_err(|e| ApiError::Upstream(format!("Failed to start container {id}: {e}")))?;
 
     tracing::info!(container_id = %id, "container restarted");
@@ -96,10 +118,14 @@ pub async fn list_images(
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let images = state.docker.list_images().await
+    let images = state
+        .docker
+        .list_images()
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to list images: {e}")))?;
 
-    let items: Vec<serde_json::Value> = images.into_iter().filter_map(|i| serde_json::to_value(i).ok()).collect();
+    let items: Vec<serde_json::Value> =
+        images.into_iter().filter_map(|i| serde_json::to_value(i).ok()).collect();
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -112,10 +138,14 @@ pub async fn list_networks(
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let networks = state.docker.list_networks().await
+    let networks = state
+        .docker
+        .list_networks()
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to list networks: {e}")))?;
 
-    let items: Vec<serde_json::Value> = networks.into_iter().filter_map(|n| serde_json::to_value(n).ok()).collect();
+    let items: Vec<serde_json::Value> =
+        networks.into_iter().filter_map(|n| serde_json::to_value(n).ok()).collect();
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -128,11 +158,15 @@ pub async fn list_volumes(
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let volume_list = state.docker.list_volumes().await
+    let volume_list = state
+        .docker
+        .list_volumes()
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to list volumes: {e}")))?;
 
     let volumes = volume_list.volumes.unwrap_or_default();
-    let items: Vec<serde_json::Value> = volumes.into_iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
+    let items: Vec<serde_json::Value> =
+        volumes.into_iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -144,7 +178,10 @@ pub async fn kill_container(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    state.docker.stop_container(&id, Some(0)).await
+    state
+        .docker
+        .stop_container(&id, Some(0))
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to kill container: {e}")))?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -157,7 +194,10 @@ pub async fn remove_container(
     Query(params): Query<RemoveContainerParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
-    state.docker.remove_container(&id, params.force).await
+    state
+        .docker
+        .remove_container(&id, params.force)
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to remove container: {e}")))?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -176,7 +216,10 @@ pub async fn get_config(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let inspect = state.docker.inspect_container(&id).await
+    let inspect = state
+        .docker
+        .inspect_container(&id)
+        .await
         .map_err(|e| ApiError::Internal(format!("Failed to inspect container: {e}")))?;
     Ok(Json(serde_json::to_value(&inspect).unwrap_or_default()))
 }

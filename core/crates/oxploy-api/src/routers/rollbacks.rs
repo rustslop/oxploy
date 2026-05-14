@@ -1,14 +1,17 @@
 //! Rollback management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
-use axum::{extract::{Path, Query, State}, Json};
-use garde::Validate;
-use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
-use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
 
 /// Response for rollback resources.
 #[derive(Debug, Serialize)]
@@ -39,8 +42,12 @@ pub async fn list_rollbacks(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<RollbackResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::rollback::Entity>(&state.db, params.page as u64, params.limit()).await?;
-    let items: Vec<RollbackResponse> = result.data.into_iter().map(RollbackResponse::from).collect();
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::rollback::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<RollbackResponse> =
+        result.data.into_iter().map(RollbackResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
@@ -116,10 +123,9 @@ pub async fn restore_rollback(
         .ok_or_else(|| ApiError::NotFound(format!("rollback {id} not found")))?;
 
     // Validate that the rollback has an image to restore to
-    let image = rollback.image.as_ref()
-        .ok_or_else(|| ApiError::BadRequest(
-            format!("rollback {id} has no associated image; cannot restore")
-        ))?;
+    let image = rollback.image.as_ref().ok_or_else(|| {
+        ApiError::BadRequest(format!("rollback {id} has no associated image; cannot restore"))
+    })?;
 
     // Create a new deployment record for the rollback
     let title = format!(
@@ -128,10 +134,7 @@ pub async fn restore_rollback(
         image,
     );
 
-    let log_path = format!(
-        "/var/log/oxploy/deployments/{}.log",
-        ulid::Ulid::new()
-    );
+    let log_path = format!("/var/log/oxploy/deployments/{}.log", ulid::Ulid::new());
 
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,

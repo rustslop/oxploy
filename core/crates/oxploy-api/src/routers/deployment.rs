@@ -98,3 +98,124 @@ pub async fn get_deployment(
         .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
     Ok(Json(DeploymentResponse::from(dep)))
 }
+
+/// List deployments for a specific application.
+pub async fn list_by_application(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    let deps = oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id)
+        .await?;
+    Ok(Json(deps.into_iter().map(DeploymentResponse::from).collect()))
+}
+
+/// List deployments for a specific compose.
+pub async fn list_by_compose(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    use sea_orm::{EntityTrait, ColumnTrait, QueryFilter};
+    let deps = oxploy_infra::db::entities::deployment::Entity::find()
+        .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id))
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list deployments: {e}")))?;
+    Ok(Json(deps.into_iter().map(DeploymentResponse::from).collect()))
+}
+
+/// List deployments for a specific server.
+pub async fn list_by_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    use sea_orm::{EntityTrait, ColumnTrait, QueryFilter};
+    let deps = oxploy_infra::db::entities::deployment::Entity::find()
+        .filter(oxploy_infra::db::entities::deployment::Column::ServerId.eq(id))
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list deployments: {e}")))?;
+    Ok(Json(deps.into_iter().map(DeploymentResponse::from).collect()))
+}
+
+/// List all deployments across services (centralized view).
+pub async fn list_centralized(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<crate::pagination::PaginationParams>,
+) -> Result<Json<PaginatedResponse<DeploymentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    let result = oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::deployment::Entity>(
+        &state.db, params.page as u64, params.limit(),
+    ).await?;
+    let items: Vec<DeploymentResponse> = result.data.into_iter().map(DeploymentResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+}
+
+/// Kill a running deployment process.
+pub async fn kill_process(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Deployment)?;
+    let dep = oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
+
+    // Cancel the deployment
+    oxploy_infra::db::services::core::update_deployment_status(
+        &state.db,
+        &id,
+        oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
+    )
+    .await?;
+
+    // Reset application/compose status if applicable
+    if let Some(ref app_id) = dep.application_id {
+        let _ = oxploy_infra::db::services::core::update_application_status(
+            &state.db,
+            app_id,
+            oxploy_infra::db::entities::enums::ApplicationStatus::Idle,
+        )
+        .await;
+    }
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Remove a deployment record.
+pub async fn remove_deployment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Deployment)?;
+    oxploy_infra::db::services::core::delete_deployment(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Read deployment log file.
+pub async fn read_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    let dep = oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
+
+    let logs = tokio::fs::read_to_string(&dep.log_path).await
+        .unwrap_or_else(|_| String::new());
+
+    Ok(Json(serde_json::json!({
+        "logs": logs,
+        "logPath": dep.log_path
+    })))
+}

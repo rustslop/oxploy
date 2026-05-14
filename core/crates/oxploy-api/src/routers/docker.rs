@@ -136,3 +136,60 @@ pub async fn list_volumes(
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
+
+/// Kill a container (immediate SIGKILL).
+pub async fn kill_container(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    state.docker.stop_container(&id, Some(0)).await
+        .map_err(|e| ApiError::Internal(format!("Failed to kill container: {e}")))?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Remove a container.
+pub async fn remove_container(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<RemoveContainerParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    state.docker.remove_container(&id, params.force).await
+        .map_err(|e| ApiError::Internal(format!("Failed to remove container: {e}")))?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Query parameters for container removal.
+#[derive(Debug, serde::Deserialize)]
+pub struct RemoveContainerParams {
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// Get full container configuration (inspect).
+pub async fn get_config(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let inspect = state.docker.inspect_container(&id).await
+        .map_err(|e| ApiError::Internal(format!("Failed to inspect container: {e}")))?;
+    Ok(Json(serde_json::to_value(&inspect).unwrap_or_default()))
+}
+
+/// Upload a file to a container (stub — requires bollard archive API).
+pub async fn upload_file_to_container(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    Ok(Json(serde_json::json!({
+        "ok": false,
+        "message": "File upload requires bollard put_archive API — not yet implemented"
+    })))
+}

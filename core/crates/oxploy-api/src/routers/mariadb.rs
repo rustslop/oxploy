@@ -9,6 +9,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
 
 /// Response for MariaDB resources.
@@ -47,10 +48,11 @@ impl From<oxploy_infra::db::entities::mariadb::Model> for MariadbResponse {
 
 /// List all MariaDB services.
 pub async fn list_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<MariadbResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let items = oxploy_infra::db::services::infra::find_all_mariadb(&state.db).await?;
     let items: Vec<MariadbResponse> = items.into_iter().map(MariadbResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -80,10 +82,11 @@ pub struct CreateMariadbRequest {
 
 /// Create a new MariaDB service.
 pub async fn create_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateMariadbRequest>,
 ) -> Result<Json<MariadbResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Database)?;
     body.validate()?;
     let docker_image = body.docker_image.unwrap_or_else(|| "mariadb:11".to_string());
     let item = oxploy_infra::db::services::infra::create_mariadb(
@@ -103,10 +106,11 @@ pub async fn create_mariadb(
 
 /// Get a MariaDB service by ID.
 pub async fn get_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<MariadbResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mariadb_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mariadb {id} not found")))?;
@@ -115,20 +119,22 @@ pub async fn get_mariadb(
 
 /// Delete a MariaDB service by ID.
 pub async fn delete_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Database)?;
     oxploy_infra::db::services::infra::delete_mariadb(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Deploy a MariaDB service.
 pub async fn deploy_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mariadb_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mariadb {id} not found")))?;
@@ -191,10 +197,11 @@ pub async fn deploy_mariadb(
 
 /// Stop a MariaDB service.
 pub async fn stop_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mariadb_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mariadb {id} not found")))?;
@@ -207,10 +214,11 @@ pub async fn stop_mariadb(
 
 /// Start a MariaDB service.
 pub async fn start_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mariadb_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mariadb {id} not found")))?;
@@ -229,11 +237,12 @@ pub struct SaveEnvironmentRequest {
 
 /// Save environment variables for a MariaDB service.
 pub async fn save_environment_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     oxploy_infra::db::services::infra::update_mariadb_env(&state.db, &id, body.env).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
 }
@@ -246,11 +255,12 @@ pub struct SaveConnectionRequest {
 
 /// Save connection details for a MariaDB service.
 pub async fn save_connection_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveConnectionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     oxploy_infra::db::services::infra::update_mariadb_external_port(&state.db, &id, body.external_port).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
@@ -263,11 +273,12 @@ pub struct ChangeStatusRequest {
 
 /// Change status of a MariaDB service.
 pub async fn change_status_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<ChangeStatusRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     let status = match body.application_status.as_str() {
         "idle" => ApplicationStatus::Idle,
         "running" => ApplicationStatus::Running,
@@ -285,10 +296,11 @@ pub async fn change_status_mariadb(
 
 /// Get stats for a MariaDB service.
 pub async fn stats_mariadb(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mariadb_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mariadb {id} not found")))?;

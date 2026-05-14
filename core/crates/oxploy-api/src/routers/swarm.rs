@@ -4,6 +4,7 @@
 use axum::extract::{Query, State};
 use axum::Json;
 use serde::Serialize;
+use oxploy_domain::permissions::{Action, ResourceType};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -32,10 +33,11 @@ pub struct SwarmNodeSummary {
 
 /// List Docker Swarm services.
 pub async fn list_swarm_services(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SwarmServiceSummary>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
     let services = state.docker.list_services(None).await?;
 
     let summaries: Vec<SwarmServiceSummary> = services
@@ -81,10 +83,11 @@ pub async fn list_swarm_services(
 
 /// List Docker Swarm nodes.
 pub async fn list_swarm_nodes(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SwarmNodeSummary>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
     let nodes = state.docker.list_nodes().await?;
 
     let summaries: Vec<SwarmNodeSummary> = nodes
@@ -129,10 +132,11 @@ pub struct DeploySwarmRequest {
 
 /// Deploy a Docker Swarm service.
 pub async fn deploy_swarm_service(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<DeploySwarmRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
     use bollard::models::{ServiceSpec, TaskSpec, ServiceSpecMode, ServiceSpecModeReplicated};
 
     let task_spec = TaskSpec {

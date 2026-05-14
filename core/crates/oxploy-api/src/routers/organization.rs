@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 #[derive(Debug, Serialize)]
 pub struct OrganizationResponse {
@@ -40,10 +41,11 @@ pub struct CreateOrganizationRequest {
 }
 
 pub async fn create_organization(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateOrganizationRequest>,
 ) -> Result<Json<OrganizationResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Organization)?;
     body.validate()?;
     let org = oxploy_infra::db::services::core::create_organization(
         &state.db, body.name, body.owner_id,
@@ -52,10 +54,11 @@ pub async fn create_organization(
 }
 
 pub async fn get_organization(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<OrganizationResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Organization)?;
     let org = oxploy_infra::db::services::core::find_organization_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("organization {id} not found")))?;
@@ -71,11 +74,12 @@ pub struct UpdateOrganizationRequest {
 }
 
 pub async fn update_organization(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateOrganizationRequest>,
 ) -> Result<Json<OrganizationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Organization)?;
     body.validate()?;
     let org = oxploy_infra::db::services::core::update_organization(
         &state.db, &id, body.name, body.slug,
@@ -84,10 +88,11 @@ pub async fn update_organization(
 }
 
 pub async fn list_organizations(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<OrganizationResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Organization)?;
     let orgs = oxploy_infra::db::services::core::find_all_organizations(&state.db).await?;
     let items: Vec<OrganizationResponse> = orgs.into_iter().map(OrganizationResponse::from).collect();
     let total = items.len();

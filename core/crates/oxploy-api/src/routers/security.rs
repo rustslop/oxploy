@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for security resources.
 #[derive(Debug, Serialize)]
@@ -31,10 +32,11 @@ impl From<oxploy_infra::db::entities::security::Model> for SecurityResponse {
 
 /// List all security entries.
 pub async fn list_security(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SecurityResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let items = oxploy_infra::db::services::infra::find_securities_by_application(&state.db, "")
         .await?;
     let items: Vec<SecurityResponse> = items.into_iter().map(SecurityResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -53,10 +55,11 @@ pub struct CreateSecurityRequest {
 
 /// Create a new security entry.
 pub async fn create_security(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateSecurityRequest>,
 ) -> Result<Json<SecurityResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     let item = oxploy_infra::db::services::infra::create_security(
         &state.db,
@@ -70,10 +73,11 @@ pub async fn create_security(
 
 /// Get a security entry by ID.
 pub async fn get_security(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<SecurityResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let item = oxploy_infra::db::services::infra::find_security_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
@@ -82,10 +86,11 @@ pub async fn get_security(
 
 /// Delete a security entry by ID.
 pub async fn delete_security(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
     oxploy_infra::db::services::infra::delete_security(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

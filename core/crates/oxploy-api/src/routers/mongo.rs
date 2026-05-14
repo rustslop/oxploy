@@ -9,6 +9,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
 
 /// Response for MongoDB resources.
@@ -45,10 +46,11 @@ impl From<oxploy_infra::db::entities::mongo::Model> for MongoResponse {
 
 /// List all MongoDB services.
 pub async fn list_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<MongoResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let items = oxploy_infra::db::services::infra::find_all_mongo(&state.db).await?;
     let items: Vec<MongoResponse> = items.into_iter().map(MongoResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -74,10 +76,11 @@ pub struct CreateMongoRequest {
 
 /// Create a new MongoDB service.
 pub async fn create_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateMongoRequest>,
 ) -> Result<Json<MongoResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Database)?;
     body.validate()?;
     let docker_image = body.docker_image.unwrap_or_else(|| "mongo:7".to_string());
     let item = oxploy_infra::db::services::infra::create_mongo(
@@ -95,10 +98,11 @@ pub async fn create_mongo(
 
 /// Get a MongoDB service by ID.
 pub async fn get_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<MongoResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
@@ -107,20 +111,22 @@ pub async fn get_mongo(
 
 /// Delete a MongoDB service by ID.
 pub async fn delete_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Database)?;
     oxploy_infra::db::services::infra::delete_mongo(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Deploy a MongoDB service.
 pub async fn deploy_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
@@ -181,10 +187,11 @@ pub async fn deploy_mongo(
 
 /// Stop a MongoDB service.
 pub async fn stop_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
@@ -197,10 +204,11 @@ pub async fn stop_mongo(
 
 /// Start a MongoDB service.
 pub async fn start_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
@@ -219,11 +227,12 @@ pub struct SaveEnvironmentRequest {
 
 /// Save environment variables for a MongoDB service.
 pub async fn save_environment_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     oxploy_infra::db::services::infra::update_mongo_env(&state.db, &id, body.env).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
 }
@@ -236,11 +245,12 @@ pub struct SaveConnectionRequest {
 
 /// Save connection details for a MongoDB service.
 pub async fn save_connection_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveConnectionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     oxploy_infra::db::services::infra::update_mongo_external_port(&state.db, &id, body.external_port).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
@@ -253,11 +263,12 @@ pub struct ChangeStatusRequest {
 
 /// Change status of a MongoDB service.
 pub async fn change_status_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<ChangeStatusRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     let status = match body.application_status.as_str() {
         "idle" => ApplicationStatus::Idle,
         "running" => ApplicationStatus::Running,
@@ -275,10 +286,11 @@ pub async fn change_status_mongo(
 
 /// Get stats for a MongoDB service.
 pub async fn stats_mongo(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;

@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for git provider resources.
 #[derive(Debug, Serialize)]
@@ -37,10 +38,11 @@ impl From<oxploy_infra::db::entities::git_provider::Model> for GitProviderRespon
 
 /// List git providers by organization ID.
 pub async fn list_git_providers(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<GitProviderResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
     let items: Vec<GitProviderResponse> = providers.into_iter().map(GitProviderResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -60,10 +62,11 @@ pub struct CreateGitProviderRequest {
 
 /// Create a new git provider.
 pub async fn create_git_provider(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateGitProviderRequest>,
 ) -> Result<Json<GitProviderResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::GitProvider)?;
     body.validate()?;
     use oxploy_infra::db::entities::enums::GitProviderType;
 
@@ -88,10 +91,11 @@ pub async fn create_git_provider(
 
 /// Get a git provider by ID.
 pub async fn get_git_provider(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<GitProviderResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
     let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("git provider {id} not found")))?;
@@ -100,10 +104,11 @@ pub async fn get_git_provider(
 
 /// Delete a git provider by ID.
 pub async fn delete_git_provider(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::GitProvider)?;
     oxploy_infra::db::services::infra::delete_git_provider(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

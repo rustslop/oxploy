@@ -9,6 +9,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
 
 /// Response for LibSQL resources.
@@ -43,10 +44,11 @@ impl From<oxploy_infra::db::entities::libsql::Model> for LibsqlResponse {
 
 /// List all LibSQL services.
 pub async fn list_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<LibsqlResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let items = oxploy_infra::db::services::infra::find_all_libsql(&state.db).await?;
     let items: Vec<LibsqlResponse> = items.into_iter().map(LibsqlResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -70,10 +72,11 @@ pub struct CreateLibsqlRequest {
 
 /// Create a new LibSQL service.
 pub async fn create_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateLibsqlRequest>,
 ) -> Result<Json<LibsqlResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Database)?;
     body.validate()?;
     let docker_image = body
         .docker_image
@@ -93,10 +96,11 @@ pub async fn create_libsql(
 
 /// Get a LibSQL service by ID.
 pub async fn get_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<LibsqlResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_libsql_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;
@@ -105,20 +109,22 @@ pub async fn get_libsql(
 
 /// Delete a LibSQL service by ID.
 pub async fn delete_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Database)?;
     oxploy_infra::db::services::infra::delete_libsql(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Deploy a LibSQL service.
 pub async fn deploy_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_libsql_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;
@@ -180,10 +186,11 @@ pub async fn deploy_libsql(
 
 /// Stop a LibSQL service.
 pub async fn stop_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_libsql_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;
@@ -196,10 +203,11 @@ pub async fn stop_libsql(
 
 /// Start a LibSQL service.
 pub async fn start_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_libsql_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;
@@ -218,11 +226,12 @@ pub struct SaveEnvironmentRequest {
 
 /// Save environment variables for a LibSQL service.
 pub async fn save_environment_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     oxploy_infra::db::services::infra::update_libsql_env(&state.db, &id, body.env).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
 }
@@ -235,11 +244,12 @@ pub struct SaveConnectionRequest {
 
 /// Save connection details for a LibSQL service.
 pub async fn save_connection_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveConnectionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     oxploy_infra::db::services::infra::update_libsql_external_port(&state.db, &id, body.external_port).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
@@ -252,11 +262,12 @@ pub struct ChangeStatusRequest {
 
 /// Change status of a LibSQL service.
 pub async fn change_status_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<ChangeStatusRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
     let status = match body.application_status.as_str() {
         "idle" => ApplicationStatus::Idle,
         "running" => ApplicationStatus::Running,
@@ -274,10 +285,11 @@ pub async fn change_status_libsql(
 
 /// Get stats for a LibSQL service.
 pub async fn stats_libsql(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Database)?;
     let item = oxploy_infra::db::services::infra::find_libsql_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;

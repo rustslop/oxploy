@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for preview deployment resources.
 #[derive(Debug, Serialize)]
@@ -43,10 +44,11 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
 
 /// List preview deployments by application ID.
 pub async fn list_preview_deployments(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PreviewDeploymentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::PreviewDeployment)?;
     let previews = oxploy_infra::db::services::infra::find_all_preview_deployments(&state.db).await?;
     let items: Vec<PreviewDeploymentResponse> = previews.into_iter().map(PreviewDeploymentResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -74,10 +76,11 @@ pub struct CreatePreviewDeploymentRequest {
 
 /// Create a new preview deployment.
 pub async fn create_preview_deployment(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreatePreviewDeploymentRequest>,
 ) -> Result<Json<PreviewDeploymentResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
     body.validate()?;
     let preview = oxploy_infra::db::services::infra::create_preview_deployment(
         &state.db,
@@ -97,10 +100,11 @@ pub async fn create_preview_deployment(
 
 /// Get a preview deployment by ID.
 pub async fn get_preview_deployment(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<PreviewDeploymentResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::PreviewDeployment)?;
     let preview = oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("preview deployment {id} not found")))?;
@@ -109,10 +113,11 @@ pub async fn get_preview_deployment(
 
 /// Delete a preview deployment by ID.
 pub async fn delete_preview_deployment(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::PreviewDeployment)?;
     oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

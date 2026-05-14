@@ -9,6 +9,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for patch resources.
 #[derive(Debug, Serialize)]
@@ -40,10 +41,11 @@ impl From<oxploy_infra::db::entities::patch::Model> for PatchResponse {
 
 /// List patches.
 pub async fn list_patches(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PatchResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let patches = oxploy_infra::db::services::infra::find_all_patches(&state.db).await?;
     let items: Vec<PatchResponse> = patches.into_iter().map(PatchResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -67,10 +69,11 @@ pub struct CreatePatchRequest {
 
 /// Create a new patch.
 pub async fn create_patch(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreatePatchRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     use oxploy_infra::db::entities::enums::PatchType;
 
@@ -96,10 +99,11 @@ pub async fn create_patch(
 
 /// Get a patch by ID.
 pub async fn get_patch(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
@@ -108,10 +112,11 @@ pub async fn get_patch(
 
 /// Delete a patch by ID.
 pub async fn delete_patch(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
     oxploy_infra::db::services::infra::delete_patch(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -129,11 +134,12 @@ pub struct UpdatePatchRequest {
 
 /// Update a patch by ID.
 pub async fn update_patch(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdatePatchRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
     let existing = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
         .await?

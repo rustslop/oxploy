@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for volume backup resources.
 #[derive(Debug, Serialize)]
@@ -47,10 +48,11 @@ impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResp
 
 /// List all volume backups.
 pub async fn list_volume_backups(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<VolumeBackupResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::VolumeBackup)?;
     let items = oxploy_infra::db::services::infra::find_volume_backups_by_application(&state.db, "")
         .await?;
     let items: Vec<VolumeBackupResponse> = items.into_iter().map(VolumeBackupResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -81,10 +83,11 @@ pub struct CreateVolumeBackupRequest {
 
 /// Create a new volume backup.
 pub async fn create_volume_backup(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateVolumeBackupRequest>,
 ) -> Result<Json<VolumeBackupResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::VolumeBackup)?;
     body.validate()?;
     use oxploy_infra::db::entities::enums::ServiceType;
 
@@ -117,10 +120,11 @@ pub async fn create_volume_backup(
 
 /// Get a volume backup by ID.
 pub async fn get_volume_backup(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<VolumeBackupResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::VolumeBackup)?;
     let item = oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
@@ -129,10 +133,11 @@ pub async fn get_volume_backup(
 
 /// Delete a volume backup by ID.
 pub async fn delete_volume_backup(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::VolumeBackup)?;
     oxploy_infra::db::services::infra::delete_volume_backup(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

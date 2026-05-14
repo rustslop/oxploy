@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 #[derive(Debug, Serialize)]
 pub struct HostStatsResponse {
@@ -30,9 +31,10 @@ pub struct ContainerStatsResponse {
 
 /// Get host system metrics.
 pub async fn host_stats(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<HostStatsResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
     let metrics = oxploy_monitoring::metrics::collect_host()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 

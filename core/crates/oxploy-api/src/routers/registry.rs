@@ -9,6 +9,7 @@ use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 #[derive(Debug, Serialize)]
 pub struct RegistryResponse {
@@ -46,10 +47,11 @@ pub struct ListRegistryQuery {
 }
 
 pub async fn list_registries(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListRegistryQuery>,
 ) -> Result<Json<PaginatedResponse<RegistryResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Registry)?;
     let regs = if let Some(org_id) = query.organization_id {
         oxploy_infra::db::services::infra::find_registries_by_organization(&state.db, &org_id).await?
     } else {
@@ -65,10 +67,11 @@ pub async fn list_registries(
 }
 
 pub async fn get_registry(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RegistryResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Registry)?;
     let reg = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
@@ -94,10 +97,11 @@ pub struct CreateRegistryRequest {
 }
 
 pub async fn create_registry(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateRegistryRequest>,
 ) -> Result<Json<RegistryResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Registry)?;
     body.validate()?;
     use oxploy_infra::db::entities::enums::RegistryType;
     let rt = match body.registry_type.to_lowercase().as_str() {
@@ -117,10 +121,11 @@ pub async fn create_registry(
 }
 
 pub async fn delete_registry(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Registry)?;
     oxploy_infra::db::services::infra::delete_registry(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::infra::{
     find_backup_by_id, find_destination_by_id,
     find_postgres_by_id, find_mysql_by_id, find_mariadb_by_id,
@@ -42,10 +43,11 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
 
 /// List all backups.
 pub async fn list_backups(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<BackupResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Backup)?;
     let backups = oxploy_infra::db::services::infra::find_all_backups(&state.db).await?;
     let items: Vec<BackupResponse> = backups.into_iter().map(BackupResponse::from).collect();
     let total = items.len();
@@ -79,10 +81,11 @@ pub struct CreateBackupRequest {
 
 /// Create a new backup.
 pub async fn create_backup(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateBackupRequest>,
 ) -> Result<Json<BackupResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Backup)?;
     body.validate()?;
     use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
 
@@ -115,10 +118,11 @@ pub async fn create_backup(
 
 /// Get a backup by ID.
 pub async fn get_backup(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<BackupResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Backup)?;
     let backup = oxploy_infra::db::services::infra::find_backup_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {id} not found")))?;
@@ -127,10 +131,11 @@ pub async fn get_backup(
 
 /// Delete a backup by ID.
 pub async fn delete_backup(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Backup)?;
     oxploy_infra::db::services::infra::delete_backup(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -159,11 +164,12 @@ pub struct RestoreResponse {
 /// credentials, constructs an S3Service from the destination, and spawns
 /// a restore job via `tokio::spawn`.
 pub async fn restore_backup(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(backup_id): Path<String>,
     Json(body): Json<RestoreBackupRequest>,
 ) -> Result<Json<RestoreResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
     // 1. Load backup record
     let backup = find_backup_by_id(&state.db, &backup_id)
         .await?

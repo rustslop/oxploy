@@ -3,25 +3,95 @@
 //! Supports two authentication methods:
 //! 1. Session cookie (`__Host-oxploy_session`) — for browser clients
 //! 2. API key via `Sec-WebSocket-Protocol: bearer.{key}` or `Authorization: Bearer {key}` — for API clients
+//!
+//! The [`AuthUser`] extractor carries a full [`AuthContext`] with resolved
+//! permissions, enabling per-handler RBAC enforcement.
 
 #![allow(clippy::use_self)]
 
 use axum::extract::FromRequestParts;
 use axum::http::header::{AUTHORIZATION, COOKIE, SEC_WEBSOCKET_PROTOCOL};
 use axum::http::request::Parts;
-use oxploy_auth::{extract_session_token, hash_session_token};
+use oxploy_auth::{
+    extract_session_token, hash_session_token, AuthContext, MemberRole,
+};
+use std::str::FromStr;
+use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::auth as auth_service;
 
 use crate::error::ApiError;
 use crate::state::AppState;
 
 /// Authenticated user extracted from session cookie or API key.
+///
+/// Wraps an [`AuthContext`] carrying the user's resolved permissions.
+/// Use [`Self::require_permission()`] to enforce RBAC on handlers.
 #[derive(Debug, Clone)]
 pub struct AuthUser {
-    /// User ID.
-    pub user_id: String,
-    /// Whether the user is an admin.
-    pub is_admin: bool,
+    /// Full authorization context with permissions.
+    ctx: AuthContext,
+}
+
+impl AuthUser {
+    /// The authenticated user's ID.
+    pub fn user_id(&self) -> String {
+        self.ctx.user_id.to_string()
+    }
+
+    /// Whether the user has admin-level access.
+    pub fn is_admin(&self) -> bool {
+        self.ctx.is_admin()
+    }
+
+    /// The user's role within the organization.
+    pub fn member_role(&self) -> MemberRole {
+        self.ctx.member_role
+    }
+
+    /// Access the underlying [`AuthContext`].
+    pub fn auth_context(&self) -> &AuthContext {
+        &self.ctx
+    }
+
+    /// Require a specific permission for the given action and resource.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] if the permission is not granted.
+    pub fn require_permission(
+        &self,
+        action: Action,
+        resource_type: ResourceType,
+    ) -> Result<(), ApiError> {
+        oxploy_auth::require_permission(&self.ctx, action, resource_type)
+            .map_err(|e| ApiError::Forbidden(e.to_string()))
+    }
+
+    /// Require that the user has admin-level access.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] if the user is not an admin.
+    pub fn require_admin(&self) -> Result<(), ApiError> {
+        if self.ctx.is_admin() {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden("admin access required".to_owned()))
+        }
+    }
+
+    /// Require that the user is the organization owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] if the user is not the owner.
+    pub fn require_owner(&self) -> Result<(), ApiError> {
+        if self.ctx.is_owner() {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden("owner access required".to_owned()))
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -82,6 +152,17 @@ impl FromRequestParts<AppState> for MaybeAuthUser {
             Ok(MaybeAuthUser(auth_user.await))
         }
     }
+}
+
+/// Resolve a DB user's `role` field into an [`AuthContext`].
+fn resolve_auth_context(user_id: String, role: &str) -> AuthContext {
+    let member_role = if role == "admin" {
+        MemberRole::Owner
+    } else {
+        MemberRole::Member
+    };
+    let uid = oxploy_domain::id::UserId::parse(&user_id).unwrap_or_else(|_| oxploy_domain::id::UserId::new());
+    AuthContext::from_role(uid, member_role)
 }
 
 /// Try to extract an API key from the `Sec-WebSocket-Protocol: bearer.{key}` header.
@@ -152,11 +233,19 @@ async fn authenticate_api_key(
         return Ok(None);
     }
 
-    // Look up the user
+    // Look up the user and resolve permissions.
     let user_id = api_key_model.reference_id;
-    let is_admin = is_user_admin(db, &user_id).await?;
+    let user = auth_service::find_user_by_id(db, &user_id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    let ctx = AuthContext::api_key_context(
+        oxploy_domain::id::UserId::parse(&user_id).unwrap_or_else(|_| oxploy_domain::id::UserId::new()),
+        MemberRole::from_str(&user.role)
+            .unwrap_or(MemberRole::Member)
+            .permission_set(),
+    );
 
-    Ok(Some(AuthUser { user_id, is_admin }))
+    Ok(Some(AuthUser { ctx }))
 }
 
 /// Try to extract a session token from cookies and look it up in the DB.
@@ -202,19 +291,11 @@ async fn try_session_cookie(
         let _ = auth_service::touch_session_last_active(&db_clone, &session_id).await;
     });
 
-    let is_admin = is_user_admin(db, &session.user_id).await?;
+    // Resolve the user's role into an AuthContext.
+    let user = auth_service::find_user_by_id(db, &session.user_id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    let ctx = resolve_auth_context(session.user_id, &user.role);
 
-    Ok(Some(AuthUser {
-        user_id: session.user_id,
-        is_admin,
-    }))
-}
-
-/// Check if a user has admin role.
-async fn is_user_admin(
-    db: &sea_orm::DatabaseConnection,
-    user_id: &str,
-) -> Result<bool, ApiError> {
-    let user = auth_service::find_user_by_id(db, user_id).await?;
-    Ok(user.is_some_and(|u| u.role == "admin"))
+    Ok(Some(AuthUser { ctx }))
 }

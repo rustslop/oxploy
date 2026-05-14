@@ -8,6 +8,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for rollback resources.
 #[derive(Debug, Serialize)]
@@ -33,10 +34,11 @@ impl From<oxploy_infra::db::entities::rollback::Model> for RollbackResponse {
 
 /// List rollbacks by deployment ID.
 pub async fn list_rollbacks(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<RollbackResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let rollbacks = oxploy_infra::db::services::infra::find_all_rollbacks(&state.db).await?;
     let items: Vec<RollbackResponse> = rollbacks.into_iter().map(RollbackResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -54,10 +56,11 @@ pub struct CreateRollbackRequest {
 
 /// Create a new rollback.
 pub async fn create_rollback(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateRollbackRequest>,
 ) -> Result<Json<RollbackResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     let rollback = oxploy_infra::db::services::infra::create_rollback(
         &state.db,
@@ -73,10 +76,11 @@ pub async fn create_rollback(
 
 /// Get a rollback by ID.
 pub async fn get_rollback(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RollbackResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
     let rollback = oxploy_infra::db::services::infra::find_rollback_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("rollback {id} not found")))?;
@@ -85,10 +89,11 @@ pub async fn get_rollback(
 
 /// Delete a rollback by ID.
 pub async fn delete_rollback(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
     oxploy_infra::db::services::infra::delete_rollback(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -99,10 +104,11 @@ pub async fn delete_rollback(
 /// then creates a new deployment record that will re-deploy the saved image.
 /// The actual container deployment is handled by the deployment queue.
 pub async fn restore_rollback(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
     // Fetch the rollback record
     let rollback = oxploy_infra::db::services::infra::find_rollback_by_id(&state.db, &id)
         .await?

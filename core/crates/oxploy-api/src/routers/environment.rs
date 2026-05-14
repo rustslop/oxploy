@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 #[derive(Debug, Serialize)]
 pub struct EnvironmentResponse {
@@ -42,10 +43,11 @@ pub struct CreateEnvironmentRequest {
 }
 
 pub async fn create_environment(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateEnvironmentRequest>,
 ) -> Result<Json<EnvironmentResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Environment)?;
     body.validate()?;
     let env = oxploy_infra::db::services::core::create_environment(
         &state.db, body.name, body.project_id,
@@ -54,11 +56,12 @@ pub async fn create_environment(
 }
 
 pub async fn list_environments(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(project_id): Path<String>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<EnvironmentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Environment)?;
     let envs = oxploy_infra::db::services::core::find_environments_by_project(
         &state.db, &project_id,
     ).await?;

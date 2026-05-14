@@ -48,9 +48,7 @@ pub async fn get_settings(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<SettingsResponse>, ApiError> {
-    if !auth.is_admin {
-        return Err(ApiError::Forbidden("Admin access required".into()));
-    }
+    auth.require_admin()?;
 
     let model = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await
@@ -82,9 +80,7 @@ pub async fn update_settings(
     State(state): State<AppState>,
     Json(body): Json<UpdateSettingsRequest>,
 ) -> Result<Json<SettingsResponse>, ApiError> {
-    if !auth.is_admin {
-        return Err(ApiError::Forbidden("Admin access required".into()));
-    }
+    auth.require_admin()?;
 
     body.validate()?;
 
@@ -134,8 +130,10 @@ pub struct BuildTypesResponse {
 /// The admin UI can use this to show which build types are available
 /// for selection, and to display "coming soon" labels on others.
 pub async fn list_build_types(
-    _auth: AuthUser,
+    auth: AuthUser,
 ) -> Result<Json<BuildTypesResponse>, ApiError> {
+    use oxploy_domain::permissions::{Action, ResourceType};
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
     use oxploy_domain::types::BuildType;
 
     let all_types = [

@@ -9,6 +9,7 @@ use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
 
 /// Response for Redis resources.
@@ -43,10 +44,11 @@ impl From<oxploy_infra::db::entities::redis::Model> for RedisResponse {
 
 /// List all Redis services.
 pub async fn list_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<PaginationParams>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<RedisResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Redis)?;
     let items = oxploy_infra::db::services::infra::find_all_redis(&state.db).await?;
     let items: Vec<RedisResponse> = items.into_iter().map(RedisResponse::from).collect(); let total = items.len(); Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -70,10 +72,11 @@ pub struct CreateRedisRequest {
 
 /// Create a new Redis service.
 pub async fn create_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateRedisRequest>,
 ) -> Result<Json<RedisResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Redis)?;
     body.validate()?;
     let docker_image = body.docker_image.unwrap_or_else(|| "redis:7-alpine".to_string());
     let item = oxploy_infra::db::services::infra::create_redis(
@@ -90,10 +93,11 @@ pub async fn create_redis(
 
 /// Get a Redis service by ID.
 pub async fn get_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RedisResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Redis)?;
     let item = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
@@ -102,20 +106,22 @@ pub async fn get_redis(
 
 /// Delete a Redis service by ID.
 pub async fn delete_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Redis)?;
     oxploy_infra::db::services::infra::delete_redis(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Deploy a Redis service.
 pub async fn deploy_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Redis)?;
     let item = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
@@ -175,10 +181,11 @@ pub async fn deploy_redis(
 
 /// Stop a Redis service.
 pub async fn stop_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Redis)?;
     let item = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
@@ -191,10 +198,11 @@ pub async fn stop_redis(
 
 /// Start a Redis service.
 pub async fn start_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Redis)?;
     let item = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
@@ -213,11 +221,12 @@ pub struct SaveEnvironmentRequest {
 
 /// Save environment variables for a Redis service.
 pub async fn save_environment_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Redis)?;
     oxploy_infra::db::services::infra::update_redis_env(&state.db, &id, body.env).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
 }
@@ -230,11 +239,12 @@ pub struct SaveConnectionRequest {
 
 /// Save connection details for a Redis service.
 pub async fn save_connection_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveConnectionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Redis)?;
     oxploy_infra::db::services::infra::update_redis_external_port(&state.db, &id, body.external_port).await?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
@@ -247,11 +257,12 @@ pub struct ChangeStatusRequest {
 
 /// Change status of a Redis service.
 pub async fn change_status_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<ChangeStatusRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Redis)?;
     let status = match body.application_status.as_str() {
         "idle" => ApplicationStatus::Idle,
         "running" => ApplicationStatus::Running,
@@ -269,10 +280,11 @@ pub async fn change_status_redis(
 
 /// Get stats for a Redis service.
 pub async fn stats_redis(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Redis)?;
     let item = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;

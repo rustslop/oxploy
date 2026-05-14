@@ -9,6 +9,7 @@ use garde::Validate;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for compose resources.
 #[derive(Debug, Serialize)]
@@ -62,10 +63,11 @@ pub struct ListComposesQuery {
 
 /// List compose services, optionally filtered by environment.
 pub async fn list_composes(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ListComposesQuery>,
 ) -> Result<Json<PaginatedResponse<ComposeResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
     let composes = if let Some(env_id) = query.environment_id {
         oxploy_infra::db::services::core::find_composes_by_environment(&state.db, &env_id).await?
     } else {
@@ -103,10 +105,11 @@ pub struct CreateComposeRequest {
 
 /// Create a new compose service.
 pub async fn create_compose(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Compose)?;
     body.validate()?;
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
@@ -138,10 +141,11 @@ pub async fn create_compose(
 
 /// Get a compose service by ID.
 pub async fn get_compose(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
@@ -163,11 +167,12 @@ pub struct UpdateComposeRequest {
 
 /// Update a compose service by ID.
 pub async fn update_compose(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Compose)?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
@@ -192,20 +197,22 @@ pub async fn update_compose(
 
 /// Delete a compose service by ID.
 pub async fn delete_compose(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Compose)?;
     oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Deploy a compose service (create a deployment record).
 pub async fn deploy(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
@@ -268,10 +275,11 @@ pub async fn deploy(
 
 /// Stop a compose service (docker stack rm or docker compose down).
 pub async fn stop(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
@@ -302,10 +310,10 @@ pub async fn stop(
 
 /// Start a compose service (re-deploy from stored compose file).
 pub async fn start(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Starting a stopped compose is effectively a redeploy
-    deploy(_auth, State(state), Path(id)).await
+    deploy(auth, State(state), Path(id)).await
 }

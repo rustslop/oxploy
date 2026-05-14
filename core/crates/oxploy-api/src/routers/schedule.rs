@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for schedule resources.
 #[derive(Debug, Serialize)]
@@ -50,10 +51,11 @@ impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
 
 /// List all schedules.
 pub async fn list_schedules(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ScheduleResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Schedule)?;
     let schedules = oxploy_infra::db::services::core::find_all_schedules(&state.db).await?;
     let items: Vec<ScheduleResponse> = schedules.into_iter().map(ScheduleResponse::from).collect();
     let total = items.len();
@@ -81,10 +83,11 @@ pub struct CreateScheduleRequest {
 
 /// Create a new schedule.
 pub async fn create_schedule(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateScheduleRequest>,
 ) -> Result<Json<ScheduleResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Schedule)?;
     body.validate()?;
     use oxploy_infra::db::entities::enums::{ScheduleType, ShellType};
 
@@ -127,10 +130,11 @@ pub async fn create_schedule(
 
 /// Get a schedule by ID.
 pub async fn get_schedule(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ScheduleResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Schedule)?;
     let schedule = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
@@ -152,11 +156,12 @@ pub struct UpdateScheduleRequest {
 
 /// Update a schedule by ID.
 pub async fn update_schedule(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateScheduleRequest>,
 ) -> Result<Json<ScheduleResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Schedule)?;
     body.validate()?;
     let existing = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
         .await?
@@ -186,10 +191,11 @@ pub async fn update_schedule(
 
 /// Delete a schedule by ID.
 pub async fn delete_schedule(
-    _auth: AuthUser,
+    auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Schedule)?;
     oxploy_infra::db::services::core::delete_schedule(&state.db, &id).await?;
 
     // Notify the live scheduler to remove the job

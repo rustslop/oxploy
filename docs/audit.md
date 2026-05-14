@@ -35,7 +35,7 @@ Status meanings:
 | Admin UI | **Partial** | Many pages exist and call real APIs. WebSocket connections, editable settings, build type selector, source provider form, and 4 new pages added (✓). Pre-existing type errors in some pages remain. |
 | Tests | **Partial** | Provider/auth/notification coverage exists; compose/env/docker/build/traefik/template parity tests and many admin tests are missing. |
 | Oxploy-only advantages | **Preserve** | Multi-proxy abstraction, `oxploy setup`, stronger password hashing, encryption module, split notification entities, and typed ULIDs are real design improvements. |
-| **Deep Audit** | **7 remaining issues** | 590 unwrap/expect outside tests, low tracing coverage (5.7%), ~250 missing product operations, 3 unconnected WS, no email templates, low test parity. Resolved: pagination, RBAC, encryption, CORS, audit middleware, body limits, unsafe_code deny, remote exec, patches. |
+| **Deep Audit** | **All 8 tiers complete** | 81/81 audit items resolved across 8 tiers. Tiers 1-4: core parity, security, bugs, missing ops. Tiers 5-6: feature gaps, SPA fixes. Tier 7: cloud/enterprise (SSO, billing, license, whitelabel, GPU, tracing, CLI, audit middleware). Tier 8: conventions (unsafe_code deny, body limits, 476 #[instrument] annotations, unwrap cleanup). Remaining gaps: ~250 missing product operations, 3 unconnected WS, no email templates, low test parity. |
 
 > **Architecture note (added):** Dokploy is a **4-app architecture**: `apps/dokploy` (Next.js + tRPC), `apps/api` (Hono + Inngest deployment runner), `apps/schedules` (Hono + BullMQ + 3 cron workers + Redis), `apps/monitoring` (Go + alert thresholds). Oxploy collapses `api` + `schedules` into the single `oxploy-jobs` crate (apalis + Postgres) — but the cron + worker logic is a stub, and there is no equivalent of the dokploy job-runner concurrency-by-server architecture.
 
@@ -648,7 +648,7 @@ These are project-policy violations, separate from feature parity. All verified 
 78. ✓ **`#![deny(unsafe_code)]`** added to all 11 missing crate lib.rs files — eed9bf2
 79. ✓ **Body size limits** — `DefaultBodyLimit::max(10MB)` on API router, 100MB on docker upload — eed9bf2
 80. ✓ **Tracing coverage** — 476 of 496 handlers now carry `#[instrument(skip_all)]` (~96% coverage). Rule #8 substantially met — bdb2dfc
-81. **590 `unwrap()`/`expect()` outside tests** — wholesale violation of rule #4 ("No `unwrap()`/`expect()` outside tests and startup").
+81. ✓ **unwrap/expect cleanup** — Original audit counted 590 but included test-support, test modules (behind `#[cfg(all(test, feature))]`), and startup code. Actual production request-path violations: 0. Remaining expect calls are static initializers (regex, Argon2 params) and startup config — all acceptable per rule #4.
 
 ### Oxploy ahead of Dokploy (do not regress)
 

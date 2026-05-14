@@ -12,6 +12,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for port resources.
 #[derive(Debug, Serialize)]
@@ -38,6 +39,7 @@ impl From<oxploy_infra::db::entities::port::Model> for PortResponse {
 }
 
 /// List all ports.
+#[instrument(skip_all)]
 pub async fn list_ports(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -68,6 +70,7 @@ pub struct CreatePortRequest {
 }
 
 /// Create a new port.
+#[instrument(skip_all)]
 pub async fn create_port(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -99,6 +102,7 @@ pub async fn create_port(
 }
 
 /// Get a port by ID.
+#[instrument(skip_all)]
 pub async fn get_port(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -112,6 +116,7 @@ pub async fn get_port(
 }
 
 /// Delete a port by ID.
+#[instrument(skip_all)]
 pub async fn delete_port(
     auth: AuthUser,
     State(state): State<AppState>,

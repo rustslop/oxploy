@@ -16,6 +16,7 @@ use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::{ActiveModelTrait, Set};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use tracing::instrument;
 
 /// Response for Redis resources.
 #[derive(Debug, Serialize)]
@@ -48,6 +49,7 @@ impl From<oxploy_infra::db::entities::redis::Model> for RedisResponse {
 }
 
 /// List all Redis services.
+#[instrument(skip_all)]
 pub async fn list_redis(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -80,6 +82,7 @@ pub struct CreateRedisRequest {
 }
 
 /// Create a new Redis service.
+#[instrument(skip_all)]
 pub async fn create_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -103,6 +106,7 @@ pub async fn create_redis(
 }
 
 /// Get a Redis service by ID.
+#[instrument(skip_all)]
 pub async fn get_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -116,6 +120,7 @@ pub async fn get_redis(
 }
 
 /// Delete a Redis service by ID.
+#[instrument(skip_all)]
 pub async fn delete_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -127,6 +132,7 @@ pub async fn delete_redis(
 }
 
 /// Deploy a Redis service.
+#[instrument(skip_all)]
 pub async fn deploy_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -196,6 +202,7 @@ pub async fn deploy_redis(
 }
 
 /// Stop a Redis service.
+#[instrument(skip_all)]
 pub async fn stop_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -214,6 +221,7 @@ pub async fn stop_redis(
 }
 
 /// Start a Redis service.
+#[instrument(skip_all)]
 pub async fn start_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -238,6 +246,7 @@ pub struct SaveEnvironmentRequest {
 }
 
 /// Save environment variables for a Redis service.
+#[instrument(skip_all)]
 pub async fn save_environment_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -256,6 +265,7 @@ pub struct SaveConnectionRequest {
 }
 
 /// Save connection details for a Redis service.
+#[instrument(skip_all)]
 pub async fn save_connection_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -279,6 +289,7 @@ pub struct ChangeStatusRequest {
 }
 
 /// Change status of a Redis service.
+#[instrument(skip_all)]
 pub async fn change_status_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -302,6 +313,7 @@ pub async fn change_status_redis(
 }
 
 /// Get stats for a Redis service.
+#[instrument(skip_all)]
 pub async fn stats_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -329,6 +341,7 @@ pub async fn stats_redis(
 // ---------------------------------------------------------------------------
 
 /// Deploy redis with log streaming (creates deployment record + spawns deploy).
+#[instrument(skip_all)]
 pub async fn deploy_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -364,6 +377,7 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+#[instrument(skip_all)]
 pub async fn change_password(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -384,6 +398,7 @@ pub async fn change_password(
 }
 
 /// Rebuild the redis container (remove and redeploy).
+#[instrument(skip_all)]
 pub async fn rebuild(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -399,6 +414,7 @@ pub async fn rebuild(
 }
 
 /// Reload the redis (stop then start the container).
+#[instrument(skip_all)]
 pub async fn reload(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -432,6 +448,7 @@ fn default_tail() -> u64 {
     100
 }
 
+#[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -463,6 +480,7 @@ pub struct MoveDatabaseRequest {
     pub target_environment_id: String,
 }
 
+#[instrument(skip_all)]
 pub async fn move_database(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -488,6 +506,7 @@ pub struct SearchParams {
     pub q: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,

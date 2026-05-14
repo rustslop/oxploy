@@ -11,6 +11,7 @@ use axum::{
 };
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::Serialize;
+use tracing::instrument;
 
 /// GitHub provider response item.
 #[derive(Debug, Serialize)]
@@ -22,6 +23,7 @@ pub struct GithubProviderResponse {
 }
 
 /// List GitHub App installations.
+#[instrument(skip_all)]
 pub async fn list_github_installations(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -59,6 +61,7 @@ pub struct GithubWebhookRequest {
 ///
 /// For `push` events, finds applications whose `repository_url` matches the
 /// pushed repository and triggers a deploy for each.
+#[instrument(skip_all)]
 pub async fn github_webhook(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -228,6 +231,7 @@ pub struct GithubTokenRefreshResponse {
 ///
 /// Requires the provider to have a refresh_token stored. If the provider
 /// does not have OAuth credentials configured, returns an error.
+#[instrument(skip_all)]
 pub async fn refresh_github_token(
     auth: AuthUser,
     State(state): State<AppState>,

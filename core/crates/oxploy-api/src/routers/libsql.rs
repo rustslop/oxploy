@@ -16,6 +16,7 @@ use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use tracing::instrument;
 
 /// Response for LibSQL resources.
 #[derive(Debug, Serialize)]
@@ -48,6 +49,7 @@ impl From<oxploy_infra::db::entities::libsql::Model> for LibsqlResponse {
 }
 
 /// List all LibSQL services.
+#[instrument(skip_all)]
 pub async fn list_libsql(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -80,6 +82,7 @@ pub struct CreateLibsqlRequest {
 }
 
 /// Create a new LibSQL service.
+#[instrument(skip_all)]
 pub async fn create_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -106,6 +109,7 @@ pub async fn create_libsql(
 }
 
 /// Get a LibSQL service by ID.
+#[instrument(skip_all)]
 pub async fn get_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -119,6 +123,7 @@ pub async fn get_libsql(
 }
 
 /// Delete a LibSQL service by ID.
+#[instrument(skip_all)]
 pub async fn delete_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -130,6 +135,7 @@ pub async fn delete_libsql(
 }
 
 /// Deploy a LibSQL service.
+#[instrument(skip_all)]
 pub async fn deploy_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -201,6 +207,7 @@ pub async fn deploy_libsql(
 }
 
 /// Stop a LibSQL service.
+#[instrument(skip_all)]
 pub async fn stop_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -223,6 +230,7 @@ pub async fn stop_libsql(
 }
 
 /// Start a LibSQL service.
+#[instrument(skip_all)]
 pub async fn start_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -251,6 +259,7 @@ pub struct SaveEnvironmentRequest {
 }
 
 /// Save environment variables for a LibSQL service.
+#[instrument(skip_all)]
 pub async fn save_environment_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -269,6 +278,7 @@ pub struct SaveConnectionRequest {
 }
 
 /// Save connection details for a LibSQL service.
+#[instrument(skip_all)]
 pub async fn save_connection_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -292,6 +302,7 @@ pub struct ChangeStatusRequest {
 }
 
 /// Change status of a LibSQL service.
+#[instrument(skip_all)]
 pub async fn change_status_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -315,6 +326,7 @@ pub async fn change_status_libsql(
 }
 
 /// Get stats for a LibSQL service.
+#[instrument(skip_all)]
 pub async fn stats_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -342,6 +354,7 @@ pub async fn stats_libsql(
 // ---------------------------------------------------------------------------
 
 /// Deploy LibSQL with log streaming (creates deployment record + spawns deploy).
+#[instrument(skip_all)]
 pub async fn deploy_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -377,6 +390,7 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+#[instrument(skip_all)]
 pub async fn change_password(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -398,6 +412,7 @@ pub async fn change_password(
 }
 
 /// Rebuild the LibSQL container (remove and redeploy).
+#[instrument(skip_all)]
 pub async fn rebuild(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -413,6 +428,7 @@ pub async fn rebuild(
 }
 
 /// Reload the LibSQL container (stop then start).
+#[instrument(skip_all)]
 pub async fn reload(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -446,6 +462,7 @@ fn default_tail() -> u64 {
     100
 }
 
+#[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -477,6 +494,7 @@ pub struct MoveDatabaseRequest {
     pub target_environment_id: String,
 }
 
+#[instrument(skip_all)]
 pub async fn move_database(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -503,6 +521,7 @@ pub struct SearchParams {
     pub q: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,

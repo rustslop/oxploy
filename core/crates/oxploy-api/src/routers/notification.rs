@@ -18,6 +18,7 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::{EntityTrait, Set};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Default organization ID used when no explicit org is provided.
 const DEFAULT_ORG_ID: &str = "default";
@@ -49,6 +50,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
 }
 
 /// List all notifications.
+#[instrument(skip_all)]
 pub async fn list_notifications(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -100,6 +102,7 @@ pub struct CreateNotificationRequest {
 }
 
 /// Create a new notification.
+#[instrument(skip_all)]
 pub async fn create_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -136,6 +139,7 @@ pub async fn create_notification(
 }
 
 /// Get a notification by ID.
+#[instrument(skip_all)]
 pub async fn get_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -165,6 +169,7 @@ pub struct UpdateNotificationRequest {
 }
 
 /// Update a notification by ID.
+#[instrument(skip_all)]
 pub async fn update_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -228,6 +233,7 @@ pub async fn update_notification(
 }
 
 /// Delete a notification by ID.
+#[instrument(skip_all)]
 pub async fn delete_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -241,6 +247,7 @@ pub async fn delete_notification(
 /// Send a test notification.
 ///
 /// Test a notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -468,6 +475,7 @@ pub async fn test_notification(
 }
 
 /// List available notification channel types.
+#[instrument(skip_all)]
 pub async fn list_channels(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
     Ok(Json(serde_json::json!({
@@ -480,6 +488,7 @@ pub async fn list_channels(auth: AuthUser) -> Result<Json<serde_json::Value>, Ap
 }
 
 /// List available notification event types.
+#[instrument(skip_all)]
 pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
     Ok(Json(serde_json::json!({
@@ -687,6 +696,7 @@ pub struct PushoverChannelRequest {
 // ===========================================================================
 
 /// Create a Slack notification (creates Slack entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_slack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -719,6 +729,7 @@ pub async fn create_slack(
 }
 
 /// Create a Discord notification (creates Discord entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_discord(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -754,6 +765,7 @@ pub async fn create_discord(
 }
 
 /// Create a Telegram notification (creates Telegram entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -790,6 +802,7 @@ pub async fn create_telegram(
 }
 
 /// Create an Email notification (creates Email entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_email(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -832,6 +845,7 @@ pub async fn create_email(
 }
 
 /// Create a Resend notification (creates Resend entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_resend(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -871,6 +885,7 @@ pub async fn create_resend(
 }
 
 /// Create a Gotify notification (creates Gotify entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_gotify(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -908,6 +923,7 @@ pub async fn create_gotify(
 }
 
 /// Create an Ntfy notification (creates Ntfy entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_ntfy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -945,6 +961,7 @@ pub async fn create_ntfy(
 }
 
 /// Create a Mattermost notification (creates Mattermost entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_mattermost(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -981,6 +998,7 @@ pub async fn create_mattermost(
 }
 
 /// Create a Custom (webhook) notification (creates Custom entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_custom(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1016,6 +1034,7 @@ pub async fn create_custom(
 }
 
 /// Create a Lark notification (creates Lark entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_lark(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1046,6 +1065,7 @@ pub async fn create_lark(
 }
 
 /// Create a Teams notification (creates Teams entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_teams(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1077,6 +1097,7 @@ pub async fn create_teams(
 }
 
 /// Create a Pushover notification (creates Pushover entity + links to notification).
+#[instrument(skip_all)]
 pub async fn create_pushover(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1119,6 +1140,7 @@ pub async fn create_pushover(
 // ===========================================================================
 
 /// Update a Slack channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_slack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1142,6 +1164,7 @@ pub async fn update_slack(
 }
 
 /// Update a Discord channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_discord(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1170,6 +1193,7 @@ pub async fn update_discord(
 }
 
 /// Update a Telegram channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1199,6 +1223,7 @@ pub async fn update_telegram(
 }
 
 /// Update an Email channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_email(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1234,6 +1259,7 @@ pub async fn update_email(
 }
 
 /// Update a Resend channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_resend(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1266,6 +1292,7 @@ pub async fn update_resend(
 }
 
 /// Update a Gotify channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_gotify(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1296,6 +1323,7 @@ pub async fn update_gotify(
 }
 
 /// Update an Ntfy channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_ntfy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1326,6 +1354,7 @@ pub async fn update_ntfy(
 }
 
 /// Update a Mattermost channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_mattermost(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1355,6 +1384,7 @@ pub async fn update_mattermost(
 }
 
 /// Update a Custom (webhook) channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_custom(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1383,6 +1413,7 @@ pub async fn update_custom(
 }
 
 /// Update a Lark channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_lark(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1405,6 +1436,7 @@ pub async fn update_lark(
 }
 
 /// Update a Teams channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_teams(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1427,6 +1459,7 @@ pub async fn update_teams(
 }
 
 /// Update a Pushover channel configuration by notification ID.
+#[instrument(skip_all)]
 pub async fn update_pushover(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1462,6 +1495,7 @@ pub async fn update_pushover(
 // ===========================================================================
 
 /// Test a Slack notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_slack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1500,6 +1534,7 @@ pub async fn test_slack(
 }
 
 /// Test a Discord notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_discord(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1538,6 +1573,7 @@ pub async fn test_discord(
 }
 
 /// Test a Telegram notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1581,6 +1617,7 @@ pub async fn test_telegram(
 }
 
 /// Test an Email notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_email(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1633,6 +1670,7 @@ pub async fn test_email(
 }
 
 /// Test a Resend notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_resend(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1647,6 +1685,7 @@ pub async fn test_resend(
 }
 
 /// Test a Gotify notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_gotify(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1685,6 +1724,7 @@ pub async fn test_gotify(
 }
 
 /// Test an Ntfy notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_ntfy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1729,6 +1769,7 @@ pub async fn test_ntfy(
 }
 
 /// Test a Mattermost notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_mattermost(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1743,6 +1784,7 @@ pub async fn test_mattermost(
 }
 
 /// Test a Custom (webhook) notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_custom(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1757,6 +1799,7 @@ pub async fn test_custom(
 }
 
 /// Test a Lark notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_lark(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1771,6 +1814,7 @@ pub async fn test_lark(
 }
 
 /// Test a Teams notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_teams(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1785,6 +1829,7 @@ pub async fn test_teams(
 }
 
 /// Test a Pushover notification channel by sending a test message.
+#[instrument(skip_all)]
 pub async fn test_pushover(
     auth: AuthUser,
     State(state): State<AppState>,

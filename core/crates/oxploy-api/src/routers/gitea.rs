@@ -12,6 +12,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // Query / body types
@@ -107,6 +108,7 @@ pub struct GiteaTokenResponse {
 /// call the Gitea API via [`oxploy_providers::GiteaClient`]. If the
 /// provider does not have a token stored yet (sub-tables not wired),
 /// returns a structured stub response.
+#[instrument(skip_all)]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(_params): Query<ListGiteaReposParams>,
@@ -156,6 +158,7 @@ pub async fn list_repositories(
 /// Takes the provider ID from the path and the repository (owner/repo)
 /// from the query string. Attempts to use [`oxploy_providers::GiteaClient`]
 /// if credentials are available on the provider record.
+#[instrument(skip_all)]
 pub async fn list_branches(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -197,6 +200,7 @@ pub async fn list_branches(
 ///
 /// Gitea uses OAuth 2.0 authorization code grant:
 /// `POST {base_url}/login/oauth/access_token`.
+#[instrument(skip_all)]
 pub async fn get_access_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -226,6 +230,7 @@ pub async fn get_access_token(
 ///
 /// Uses Gitea's refresh token grant:
 /// `POST {base_url}/login/oauth/access_token` with `grant_type=refresh_token`.
+#[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,

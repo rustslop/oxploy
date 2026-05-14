@@ -12,6 +12,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // Query / body types
@@ -109,6 +110,7 @@ pub struct GitlabTokenResponse {
 /// call the GitLab API via [`oxploy_providers::GitLabClient`]. If the
 /// provider does not have an access token stored yet (sub-tables not wired),
 /// returns a structured stub response.
+#[instrument(skip_all)]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(_params): Query<ListGitlabReposParams>,
@@ -158,6 +160,7 @@ pub async fn list_repositories(
 /// Takes the provider ID from the path and the repository (namespace/project)
 /// from the query string. Attempts to use [`oxploy_providers::GitLabClient`]
 /// if credentials are available on the provider record.
+#[instrument(skip_all)]
 pub async fn list_branches(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -201,6 +204,7 @@ pub async fn list_branches(
 ///
 /// GitLab's OAuth flow uses the standard authorization code grant:
 /// `POST https://gitlab.com/oauth/token` with `grant_type=authorization_code`.
+#[instrument(skip_all)]
 pub async fn get_access_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -228,6 +232,7 @@ pub async fn get_access_token(
 ///
 /// Uses GitLab's refresh token grant:
 /// `POST https://gitlab.com/oauth/token` with `grant_type=refresh_token`.
+#[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -12,6 +12,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for rollback resources.
 #[derive(Debug, Serialize)]
@@ -36,6 +37,7 @@ impl From<oxploy_infra::db::entities::rollback::Model> for RollbackResponse {
 }
 
 /// List rollbacks by deployment ID.
+#[instrument(skip_all)]
 pub async fn list_rollbacks(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -63,6 +65,7 @@ pub struct CreateRollbackRequest {
 }
 
 /// Create a new rollback.
+#[instrument(skip_all)]
 pub async fn create_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -83,6 +86,7 @@ pub async fn create_rollback(
 }
 
 /// Get a rollback by ID.
+#[instrument(skip_all)]
 pub async fn get_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -96,6 +100,7 @@ pub async fn get_rollback(
 }
 
 /// Delete a rollback by ID.
+#[instrument(skip_all)]
 pub async fn delete_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -111,6 +116,7 @@ pub async fn delete_rollback(
 /// Looks up the rollback record, validates that it has image information,
 /// then creates a new deployment record that will re-deploy the saved image.
 /// The actual container deployment is handled by the deployment queue.
+#[instrument(skip_all)]
 pub async fn restore_rollback(
     auth: AuthUser,
     State(state): State<AppState>,

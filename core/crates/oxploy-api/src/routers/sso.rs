@@ -134,6 +134,7 @@ struct StubProvider {
 
 use std::sync::LazyLock;
 use tokio::sync::RwLock;
+use tracing::instrument;
 
 static SSO_STORE: LazyLock<RwLock<Vec<StubProvider>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
@@ -142,6 +143,7 @@ static SSO_STORE: LazyLock<RwLock<Vec<StubProvider>>> = LazyLock::new(|| RwLock:
 // ---------------------------------------------------------------------------
 
 /// List all configured SSO providers.
+#[instrument(skip_all)]
 pub async fn list_providers(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -167,6 +169,7 @@ pub async fn list_providers(
 }
 
 /// Add a new SSO provider.
+#[instrument(skip_all)]
 pub async fn create_provider(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -197,13 +200,17 @@ pub async fn create_provider(
     let mut store = SSO_STORE.write().await;
     store.push(provider);
 
+    let created = store
+        .last()
+        .ok_or_else(|| ApiError::Internal("SSO provider was not persisted".into()))?;
+
     let response = SsoProviderResponse {
         id,
-        name: store.last().unwrap().name.clone(),
-        protocol: store.last().unwrap().protocol.clone(),
-        client_id: store.last().unwrap().client_id.clone(),
-        authorization_url: store.last().unwrap().authorization_url.clone(),
-        scopes_or_entity_id: store.last().unwrap().scopes.clone().unwrap_or_default(),
+        name: created.name.clone(),
+        protocol: created.protocol.clone(),
+        client_id: created.client_id.clone(),
+        authorization_url: created.authorization_url.clone(),
+        scopes_or_entity_id: created.scopes.clone().unwrap_or_default(),
         enabled: true,
         created_at,
     };
@@ -212,6 +219,7 @@ pub async fn create_provider(
 }
 
 /// Get details of a specific SSO provider.
+#[instrument(skip_all)]
 pub async fn get_provider(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -238,6 +246,7 @@ pub async fn get_provider(
 }
 
 /// Update an existing SSO provider.
+#[instrument(skip_all)]
 pub async fn update_provider(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -300,6 +309,7 @@ pub async fn update_provider(
 }
 
 /// Delete an SSO provider.
+#[instrument(skip_all)]
 pub async fn delete_provider(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -322,6 +332,7 @@ pub async fn delete_provider(
 ///
 /// For OIDC: returns the authorization URL the client should redirect to.
 /// For SAML: returns the IdP SSO URL with a base64-encoded AuthnRequest.
+#[instrument(skip_all)]
 pub async fn sso_login(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -378,6 +389,7 @@ pub async fn sso_login(
 /// 3. Extract user attributes (email, name, groups)
 /// 4. Create or link a local user account
 /// 5. Issue a session cookie
+#[instrument(skip_all)]
 pub async fn sso_callback(
     State(_state): State<AppState>,
     Path(provider_id): Path<String>,

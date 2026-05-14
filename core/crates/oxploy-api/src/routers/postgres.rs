@@ -16,6 +16,7 @@ use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use tracing::instrument;
 
 /// Response for Postgres resources.
 #[derive(Debug, Serialize)]
@@ -52,6 +53,7 @@ impl From<oxploy_infra::db::entities::postgres::Model> for PostgresResponse {
 }
 
 /// List all Postgres services.
+#[instrument(skip_all)]
 pub async fn list_postgres(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -89,6 +91,7 @@ pub struct CreatePostgresRequest {
 }
 
 /// Create a new Postgres service.
+#[instrument(skip_all)]
 pub async fn create_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -114,6 +117,7 @@ pub async fn create_postgres(
 }
 
 /// Get a Postgres service by ID.
+#[instrument(skip_all)]
 pub async fn get_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -127,6 +131,7 @@ pub async fn get_postgres(
 }
 
 /// Delete a Postgres service by ID.
+#[instrument(skip_all)]
 pub async fn delete_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -141,6 +146,7 @@ pub async fn delete_postgres(
 ///
 /// Pulls the Docker image, creates (or updates) the container with the
 /// appropriate database environment variables, and sets status to "done".
+#[instrument(skip_all)]
 pub async fn deploy_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -217,6 +223,7 @@ pub async fn deploy_postgres(
 }
 
 /// Stop a Postgres service.
+#[instrument(skip_all)]
 pub async fn stop_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -239,6 +246,7 @@ pub async fn stop_postgres(
 }
 
 /// Start a Postgres service.
+#[instrument(skip_all)]
 pub async fn start_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -267,6 +275,7 @@ pub struct SaveEnvironmentRequest {
 }
 
 /// Save environment variables for a Postgres service.
+#[instrument(skip_all)]
 pub async fn save_environment_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -285,6 +294,7 @@ pub struct SaveConnectionRequest {
 }
 
 /// Save connection details for a Postgres service.
+#[instrument(skip_all)]
 pub async fn save_connection_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -308,6 +318,7 @@ pub struct ChangeStatusRequest {
 }
 
 /// Change status of a Postgres service.
+#[instrument(skip_all)]
 pub async fn change_status_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -333,6 +344,7 @@ pub async fn change_status_postgres(
 /// Get stats for a Postgres service.
 ///
 /// Returns a single snapshot of container resource usage (CPU, memory, network I/O).
+#[instrument(skip_all)]
 pub async fn stats_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -360,6 +372,7 @@ pub async fn stats_postgres(
 // ---------------------------------------------------------------------------
 
 /// Deploy postgres with log streaming (creates deployment record + spawns deploy).
+#[instrument(skip_all)]
 pub async fn deploy_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -395,6 +408,7 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+#[instrument(skip_all)]
 pub async fn change_password(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -416,6 +430,7 @@ pub async fn change_password(
 }
 
 /// Rebuild the database container (remove and redeploy).
+#[instrument(skip_all)]
 pub async fn rebuild(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -431,6 +446,7 @@ pub async fn rebuild(
 }
 
 /// Reload the database (restart the container).
+#[instrument(skip_all)]
 pub async fn reload(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -464,6 +480,7 @@ fn default_tail() -> u64 {
     100
 }
 
+#[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -495,6 +512,7 @@ pub struct MoveDatabaseRequest {
     pub target_environment_id: String,
 }
 
+#[instrument(skip_all)]
 pub async fn move_database(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -521,6 +539,7 @@ pub struct SearchParams {
     pub q: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,

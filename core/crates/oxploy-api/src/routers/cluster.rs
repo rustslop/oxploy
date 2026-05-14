@@ -8,6 +8,7 @@ use axum::{Json, extract::State};
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::Serialize;
+use tracing::instrument;
 
 /// Cluster status response.
 #[derive(Debug, Serialize)]
@@ -25,6 +26,7 @@ pub struct ClusterStatusResponse {
 }
 
 /// Get cluster status.
+#[instrument(skip_all)]
 pub async fn cluster_status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -65,6 +67,7 @@ pub struct JoinClusterRequest {
 }
 
 /// Join a Docker Swarm cluster.
+#[instrument(skip_all)]
 pub async fn join_cluster(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -81,6 +84,7 @@ pub async fn join_cluster(
 }
 
 /// Leave the Docker Swarm cluster.
+#[instrument(skip_all)]
 pub async fn leave_cluster(
     auth: AuthUser,
     State(state): State<AppState>,

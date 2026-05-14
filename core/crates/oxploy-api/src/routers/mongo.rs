@@ -16,6 +16,7 @@ use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use tracing::instrument;
 
 /// Response for MongoDB resources.
 #[derive(Debug, Serialize)]
@@ -50,6 +51,7 @@ impl From<oxploy_infra::db::entities::mongo::Model> for MongoResponse {
 }
 
 /// List all MongoDB services.
+#[instrument(skip_all)]
 pub async fn list_mongo(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -84,6 +86,7 @@ pub struct CreateMongoRequest {
 }
 
 /// Create a new MongoDB service.
+#[instrument(skip_all)]
 pub async fn create_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -108,6 +111,7 @@ pub async fn create_mongo(
 }
 
 /// Get a MongoDB service by ID.
+#[instrument(skip_all)]
 pub async fn get_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -121,6 +125,7 @@ pub async fn get_mongo(
 }
 
 /// Delete a MongoDB service by ID.
+#[instrument(skip_all)]
 pub async fn delete_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -132,6 +137,7 @@ pub async fn delete_mongo(
 }
 
 /// Deploy a MongoDB service.
+#[instrument(skip_all)]
 pub async fn deploy_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -202,6 +208,7 @@ pub async fn deploy_mongo(
 }
 
 /// Stop a MongoDB service.
+#[instrument(skip_all)]
 pub async fn stop_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -220,6 +227,7 @@ pub async fn stop_mongo(
 }
 
 /// Start a MongoDB service.
+#[instrument(skip_all)]
 pub async fn start_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -244,6 +252,7 @@ pub struct SaveEnvironmentRequest {
 }
 
 /// Save environment variables for a MongoDB service.
+#[instrument(skip_all)]
 pub async fn save_environment_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -262,6 +271,7 @@ pub struct SaveConnectionRequest {
 }
 
 /// Save connection details for a MongoDB service.
+#[instrument(skip_all)]
 pub async fn save_connection_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -285,6 +295,7 @@ pub struct ChangeStatusRequest {
 }
 
 /// Change status of a MongoDB service.
+#[instrument(skip_all)]
 pub async fn change_status_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -308,6 +319,7 @@ pub async fn change_status_mongo(
 }
 
 /// Get stats for a MongoDB service.
+#[instrument(skip_all)]
 pub async fn stats_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -335,6 +347,7 @@ pub async fn stats_mongo(
 // ---------------------------------------------------------------------------
 
 /// Deploy mongo with log streaming (creates deployment record + spawns deploy).
+#[instrument(skip_all)]
 pub async fn deploy_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -370,6 +383,7 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+#[instrument(skip_all)]
 pub async fn change_password(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -391,6 +405,7 @@ pub async fn change_password(
 }
 
 /// Rebuild the database container (remove and redeploy).
+#[instrument(skip_all)]
 pub async fn rebuild(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -406,6 +421,7 @@ pub async fn rebuild(
 }
 
 /// Reload the database (stop then start the container).
+#[instrument(skip_all)]
 pub async fn reload(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -439,6 +455,7 @@ fn default_tail() -> u64 {
     100
 }
 
+#[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -470,6 +487,7 @@ pub struct MoveDatabaseRequest {
     pub target_environment_id: String,
 }
 
+#[instrument(skip_all)]
 pub async fn move_database(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -496,6 +514,7 @@ pub struct SearchParams {
     pub q: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -13,6 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 #[derive(Debug, Serialize)]
 pub struct OrganizationResponse {
@@ -37,6 +38,7 @@ pub struct CreateOrganizationRequest {
     pub owner_id: String,
 }
 
+#[instrument(skip_all)]
 pub async fn create_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -50,6 +52,7 @@ pub async fn create_organization(
     Ok(Json(OrganizationResponse::from(org)))
 }
 
+#[instrument(skip_all)]
 pub async fn get_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -70,6 +73,7 @@ pub struct UpdateOrganizationRequest {
     pub slug: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn update_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -84,6 +88,7 @@ pub async fn update_organization(
     Ok(Json(OrganizationResponse::from(org)))
 }
 
+#[instrument(skip_all)]
 pub async fn list_organizations(
     auth: AuthUser,
     State(state): State<AppState>,

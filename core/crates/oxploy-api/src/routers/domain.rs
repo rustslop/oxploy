@@ -14,6 +14,7 @@ use oxploy_domain::cdn::{CdnProvider, detect_cdn};
 use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::{ActiveModelTrait, Set};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 #[derive(Debug, Serialize)]
 pub struct DomainResponse {
@@ -85,6 +86,7 @@ impl ListDomainsQuery {
     }
 }
 
+#[instrument(skip_all)]
 pub async fn list_domains(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -110,6 +112,7 @@ pub async fn list_domains(
     }
 }
 
+#[instrument(skip_all)]
 pub async fn get_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -122,6 +125,7 @@ pub async fn get_domain(
     Ok(Json(DomainResponse::from(dom)))
 }
 
+#[instrument(skip_all)]
 pub async fn delete_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -133,6 +137,7 @@ pub async fn delete_domain(
 }
 
 /// Create a new domain.
+#[instrument(skip_all)]
 pub async fn create_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -203,6 +208,7 @@ pub struct DetectCdnQuery {
 }
 
 /// Detect whether an IP address belongs to a known CDN provider.
+#[instrument(skip_all)]
 pub async fn detect_cdn_provider(
     _auth: AuthUser,
     Query(query): Query<DetectCdnQuery>,

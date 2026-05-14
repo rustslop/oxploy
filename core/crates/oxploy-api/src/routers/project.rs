@@ -13,6 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for project resources.
 #[derive(Debug, Serialize)]
@@ -39,6 +40,7 @@ impl From<oxploy_infra::db::entities::project::Model> for ProjectResponse {
 }
 
 /// List projects, optionally filtered by organization, with pagination.
+#[instrument(skip_all)]
 pub async fn list_projects(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -65,6 +67,7 @@ pub struct CreateProjectRequest {
 }
 
 /// Create a new project.
+#[instrument(skip_all)]
 pub async fn create_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -108,6 +111,7 @@ pub async fn create_project(
 }
 
 /// Get a project by ID.
+#[instrument(skip_all)]
 pub async fn get_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -130,6 +134,7 @@ pub struct UpdateProjectRequest {
 }
 
 /// Update a project by ID.
+#[instrument(skip_all)]
 pub async fn update_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -149,6 +154,7 @@ pub async fn update_project(
 }
 
 /// Delete a project by ID.
+#[instrument(skip_all)]
 pub async fn delete_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -176,6 +182,7 @@ pub struct DuplicateProjectRequest {
 /// Creates a new project with the same organization, environment variables,
 /// and (optionally) description as the source. A default "production"
 /// environment is created for the new project.
+#[instrument(skip_all)]
 pub async fn duplicate_project(
     auth: AuthUser,
     State(state): State<AppState>,

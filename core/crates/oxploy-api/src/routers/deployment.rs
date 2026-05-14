@@ -12,6 +12,7 @@ use axum::{
 };
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 #[derive(Debug, Serialize)]
 pub struct DeploymentResponse {
@@ -61,6 +62,7 @@ pub struct ListDeploymentsQuery {
 }
 
 /// List deployments, optionally filtered by application or compose, with pagination.
+#[instrument(skip_all)]
 pub async fn list_deployments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -90,6 +92,7 @@ pub async fn list_deployments(
 }
 
 /// Get a deployment by ID.
+#[instrument(skip_all)]
 pub async fn get_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -103,6 +106,7 @@ pub async fn get_deployment(
 }
 
 /// List deployments for a specific application.
+#[instrument(skip_all)]
 pub async fn list_by_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -115,6 +119,7 @@ pub async fn list_by_application(
 }
 
 /// List deployments for a specific compose.
+#[instrument(skip_all)]
 pub async fn list_by_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -131,6 +136,7 @@ pub async fn list_by_compose(
 }
 
 /// List deployments for a specific server.
+#[instrument(skip_all)]
 pub async fn list_by_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -147,6 +153,7 @@ pub async fn list_by_server(
 }
 
 /// List all deployments across services (centralized view).
+#[instrument(skip_all)]
 pub async fn list_centralized(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -163,6 +170,7 @@ pub async fn list_centralized(
 }
 
 /// Kill a running deployment process.
+#[instrument(skip_all)]
 pub async fn kill_process(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -195,6 +203,7 @@ pub async fn kill_process(
 }
 
 /// Remove a deployment record.
+#[instrument(skip_all)]
 pub async fn remove_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -206,6 +215,7 @@ pub async fn remove_deployment(
 }
 
 /// Read deployment log file.
+#[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,

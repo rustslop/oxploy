@@ -23,6 +23,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -158,6 +159,7 @@ pub struct PreviewTemplateBody {
 // ---------------------------------------------------------------------------
 
 /// List all available templates from the templates directory.
+#[instrument(skip_all)]
 pub async fn list_templates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -246,6 +248,7 @@ pub async fn list_templates(
 // ---------------------------------------------------------------------------
 
 /// Get the full details of a single template by name.
+#[instrument(skip_all)]
 pub async fn get_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -426,6 +429,7 @@ fn parse_variable_definitions(raw: &serde_json::Value) -> HashMap<String, Templa
 // ---------------------------------------------------------------------------
 
 /// Preview the compose/config that a template would generate without deploying.
+#[instrument(skip_all)]
 pub async fn preview_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -638,6 +642,7 @@ pub struct DeployTemplateResponse {
 }
 
 /// Deploy a template as a new application (compose-based).
+#[instrument(skip_all)]
 pub async fn deploy_template(
     auth: AuthUser,
     State(state): State<AppState>,

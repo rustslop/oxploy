@@ -19,6 +19,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for compose resources.
 #[derive(Debug, Serialize)]
@@ -61,6 +62,7 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
 }
 
 /// List compose services, optionally filtered by environment.
+#[instrument(skip_all)]
 pub async fn list_composes(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -97,6 +99,7 @@ pub struct CreateComposeRequest {
 }
 
 /// Create a new compose service.
+#[instrument(skip_all)]
 pub async fn create_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -133,6 +136,7 @@ pub async fn create_compose(
 }
 
 /// Get a compose service by ID.
+#[instrument(skip_all)]
 pub async fn get_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -159,6 +163,7 @@ pub struct UpdateComposeRequest {
 }
 
 /// Update a compose service by ID.
+#[instrument(skip_all)]
 pub async fn update_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -189,6 +194,7 @@ pub async fn update_compose(
 }
 
 /// Delete a compose service by ID.
+#[instrument(skip_all)]
 pub async fn delete_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -200,6 +206,7 @@ pub async fn delete_compose(
 }
 
 /// Deploy a compose service (create a deployment record).
+#[instrument(skip_all)]
 pub async fn deploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -275,6 +282,7 @@ pub async fn deploy(
 }
 
 /// Stop a compose service (docker stack rm or docker compose down).
+#[instrument(skip_all)]
 pub async fn stop(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -316,6 +324,7 @@ pub async fn stop(
 }
 
 /// Start a compose service (re-deploy from stored compose file).
+#[instrument(skip_all)]
 pub async fn start(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -330,6 +339,7 @@ pub async fn start(
 // ---------------------------------------------------------------------------
 
 /// Redeploy a compose service (same as deploy — creates new deployment).
+#[instrument(skip_all)]
 pub async fn redeploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -339,6 +349,7 @@ pub async fn redeploy(
 }
 
 /// Cancel the active deployment for a compose service.
+#[instrument(skip_all)]
 pub async fn cancel_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -393,6 +404,7 @@ pub async fn cancel_deployment(
 }
 
 /// Clean deployment queues for a compose service.
+#[instrument(skip_all)]
 pub async fn clean_queues(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -424,6 +436,7 @@ pub async fn clean_queues(
 }
 
 /// Clear old deployments for a compose service, keeping only the most recent.
+#[instrument(skip_all)]
 pub async fn clear_deployments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -456,6 +469,7 @@ pub async fn clear_deployments(
 }
 
 /// Kill the active build container for a compose service.
+#[instrument(skip_all)]
 pub async fn kill_build(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -492,6 +506,7 @@ pub async fn kill_build(
 // ---------------------------------------------------------------------------
 
 /// Refresh the compose service's deploy token.
+#[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -510,6 +525,7 @@ pub async fn refresh_token(
 }
 
 /// Disconnect git provider from a compose service.
+#[instrument(skip_all)]
 pub async fn disconnect_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -550,6 +566,7 @@ fn default_per_page() -> usize {
 }
 
 /// Search compose services by query string.
+#[instrument(skip_all)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -568,6 +585,7 @@ pub async fn search(
 }
 
 /// Read logs for a compose service.
+#[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -623,6 +641,7 @@ pub struct MoveComposeRequest {
 }
 
 /// Move a compose service to a different environment.
+#[instrument(skip_all)]
 pub async fn move_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -642,6 +661,7 @@ pub async fn move_compose(
 }
 
 /// Load services defined in the compose file.
+#[instrument(skip_all)]
 pub async fn load_services(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -661,6 +681,7 @@ pub async fn load_services(
 }
 
 /// Load mounts by service from the compose file.
+#[instrument(skip_all)]
 pub async fn load_mounts_by_service(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -689,6 +710,7 @@ pub struct LoadMountsParams {
 }
 
 /// Fetch the source type of a compose file.
+#[instrument(skip_all)]
 pub async fn fetch_source_type(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -705,6 +727,7 @@ pub async fn fetch_source_type(
 }
 
 /// Get the converted (randomized) compose content.
+#[instrument(skip_all)]
 pub async fn get_converted_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -740,6 +763,7 @@ pub struct UpdateRandomizeRequest {
     pub suffix: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn randomize_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -770,6 +794,7 @@ pub struct UpdateIsolatedRequest {
     pub isolated_deployments_volume: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn isolated_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -794,6 +819,7 @@ pub async fn isolated_deployment(
 }
 
 /// Get the default command for a compose service.
+#[instrument(skip_all)]
 pub async fn get_default_command(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -815,6 +841,7 @@ pub struct SaveEnvironmentRequest {
     pub env_vars: serde_json::Value,
 }
 
+#[instrument(skip_all)]
 pub async fn save_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -838,6 +865,7 @@ pub async fn save_environment(
 // ---------------------------------------------------------------------------
 
 /// List available templates (local catalog).
+#[instrument(skip_all)]
 pub async fn templates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -870,6 +898,7 @@ pub struct GetTagsParams {
     pub template_id: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn get_tags(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -892,6 +921,7 @@ pub struct ProcessTemplateRequest {
     pub project_name: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn process_template(
     auth: AuthUser,
     Json(body): Json<ProcessTemplateRequest>,
@@ -936,6 +966,7 @@ pub struct PreviewTemplateRequest {
     pub project_name: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn preview_template(
     auth: AuthUser,
     Json(body): Json<PreviewTemplateRequest>,
@@ -970,6 +1001,7 @@ pub struct DeployTemplateRequest {
     pub server_ip: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn deploy_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1024,6 +1056,7 @@ pub struct ImportComposeRequest {
     pub source_url: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn import_compose(
     auth: AuthUser,
     State(state): State<AppState>,

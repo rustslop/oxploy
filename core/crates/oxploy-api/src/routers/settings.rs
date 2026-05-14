@@ -13,6 +13,7 @@ use axum::{
 use garde::Validate;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for platform settings.
 #[derive(Debug, Serialize)]
@@ -49,6 +50,7 @@ pub struct UpdateSettingsRequest {
 }
 
 /// Get platform settings.
+#[instrument(skip_all)]
 pub async fn get_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -80,6 +82,7 @@ pub async fn get_settings(
 }
 
 /// Update platform settings.
+#[instrument(skip_all)]
 pub async fn update_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -136,6 +139,7 @@ pub struct BuildTypesResponse {
 ///
 /// The admin UI can use this to show which build types are available
 /// for selection, and to display "coming soon" labels on others.
+#[instrument(skip_all)]
 pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>, ApiError> {
     use oxploy_domain::permissions::{Action, ResourceType};
     auth.require_permission(Action::Read, ResourceType::Settings)?;
@@ -170,6 +174,7 @@ pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>
 // ---------------------------------------------------------------------------
 
 /// Reload the Traefik container.
+#[instrument(skip_all)]
 pub async fn reload_traefik(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -189,6 +194,7 @@ pub struct ToggleDashboardRequest {
 }
 
 /// Enable or disable the Traefik dashboard.
+#[instrument(skip_all)]
 pub async fn toggle_dashboard(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -203,6 +209,7 @@ pub async fn toggle_dashboard(
 }
 
 /// Read the main Traefik configuration file.
+#[instrument(skip_all)]
 pub async fn read_traefik_config(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -224,6 +231,7 @@ pub struct UpdateTraefikConfigRequest {
 }
 
 /// Update the main Traefik configuration file.
+#[instrument(skip_all)]
 pub async fn update_traefik_config(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -238,6 +246,7 @@ pub async fn update_traefik_config(
 }
 
 /// Read the oxploy-specific Traefik configuration file.
+#[instrument(skip_all)]
 pub async fn read_webserver_traefik_config(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -254,6 +263,7 @@ pub async fn read_webserver_traefik_config(
 }
 
 /// Update the oxploy-specific Traefik configuration file.
+#[instrument(skip_all)]
 pub async fn update_webserver_traefik_config(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -268,6 +278,7 @@ pub async fn update_webserver_traefik_config(
 }
 
 /// Read the middleware Traefik configuration file.
+#[instrument(skip_all)]
 pub async fn read_middleware_traefik_config(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -283,6 +294,7 @@ pub async fn read_middleware_traefik_config(
 }
 
 /// Update the middleware Traefik configuration file.
+#[instrument(skip_all)]
 pub async fn update_middleware_traefik_config(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -297,6 +309,7 @@ pub async fn update_middleware_traefik_config(
 }
 
 /// Read the Traefik container environment variables.
+#[instrument(skip_all)]
 pub async fn read_traefik_env(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -318,6 +331,7 @@ pub struct WriteTraefikEnvRequest {
 }
 
 /// Write the Traefik container environment variables.
+#[instrument(skip_all)]
 pub async fn write_traefik_env(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -332,6 +346,7 @@ pub async fn write_traefik_env(
 }
 
 /// Check if the Traefik dashboard port (8080) is enabled.
+#[instrument(skip_all)]
 pub async fn have_traefik_dashboard_port_enabled(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -348,6 +363,7 @@ pub struct ReadTraefikFileQuery {
 }
 
 /// Read a specific Traefik configuration file.
+#[instrument(skip_all)]
 pub async fn read_traefik_file(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -371,6 +387,7 @@ pub struct UpdateTraefikFileRequest {
 }
 
 /// Write a specific Traefik configuration file.
+#[instrument(skip_all)]
 pub async fn update_traefik_file(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -385,6 +402,7 @@ pub async fn update_traefik_file(
 }
 
 /// List the contents of the Traefik configuration directory.
+#[instrument(skip_all)]
 pub async fn read_directories(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -402,6 +420,7 @@ pub async fn read_directories(
 ///
 /// Returns whether enterprise features are enabled, whether a valid license is
 /// present, and the list of resources gated behind the enterprise tier.
+#[instrument(skip_all)]
 pub async fn get_enterprise_status(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -429,6 +448,7 @@ pub async fn get_enterprise_status(
 // ---------------------------------------------------------------------------
 
 /// Get the current Oxploy version.
+#[instrument(skip_all)]
 pub async fn get_dokploy_version(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -440,6 +460,7 @@ pub async fn get_dokploy_version(
 }
 
 /// Check for available Oxploy updates.
+#[instrument(skip_all)]
 pub async fn get_update_data(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -453,6 +474,7 @@ pub async fn get_update_data(
 }
 
 /// Initiate a server update.
+#[instrument(skip_all)]
 pub async fn update_server(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -470,6 +492,7 @@ pub async fn update_server(
 // ---------------------------------------------------------------------------
 
 /// Health check — no authentication required. Verifies database connectivity.
+#[instrument(skip_all)]
 pub async fn health_check(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -487,6 +510,7 @@ pub async fn health_check(
 }
 
 /// Check infrastructure health (Docker daemon).
+#[instrument(skip_all)]
 pub async fn check_infrastructure_health(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -509,6 +533,7 @@ pub struct SetupGpuRequest {
 }
 
 /// Initiate GPU setup for a server.
+#[instrument(skip_all)]
 pub async fn setup_gpu(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -523,6 +548,7 @@ pub async fn setup_gpu(
 }
 
 /// Check GPU availability and driver status.
+#[instrument(skip_all)]
 pub async fn check_gpu_status(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -547,6 +573,7 @@ pub struct UpdateTraefikPortsRequest {
 }
 
 /// Update the Traefik exposed ports.
+#[instrument(skip_all)]
 pub async fn update_traefik_ports(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -558,6 +585,7 @@ pub async fn update_traefik_ports(
 }
 
 /// Get the currently configured Traefik ports.
+#[instrument(skip_all)]
 pub async fn get_traefik_ports(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -572,11 +600,13 @@ pub async fn get_traefik_ports(
 // ---------------------------------------------------------------------------
 
 /// Check if this instance is running in the cloud. No auth required.
+#[instrument(skip_all)]
 pub async fn is_cloud(State(_state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({ "isCloud": false })))
 }
 
 /// Check if access request logging is enabled.
+#[instrument(skip_all)]
 pub async fn have_activate_requests(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -593,6 +623,7 @@ pub struct ToggleRequestsRequest {
 }
 
 /// Enable or disable access request logging.
+#[instrument(skip_all)]
 pub async fn toggle_requests(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -615,6 +646,7 @@ pub struct StatsPaginationQuery {
 }
 
 /// Read access request logs with pagination.
+#[instrument(skip_all)]
 pub async fn read_stats_logs(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -629,6 +661,7 @@ pub async fn read_stats_logs(
 }
 
 /// Read monitoring stats with pagination.
+#[instrument(skip_all)]
 pub async fn read_stats(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -649,6 +682,7 @@ pub struct UpdateLogCleanupRequest {
 }
 
 /// Update the log cleanup cron schedule.
+#[instrument(skip_all)]
 pub async fn update_log_cleanup(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -660,6 +694,7 @@ pub async fn update_log_cleanup(
 }
 
 /// Get the current log cleanup cron status.
+#[instrument(skip_all)]
 pub async fn get_log_cleanup_status(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -673,6 +708,7 @@ pub async fn get_log_cleanup_status(
 }
 
 /// Generate the OpenAPI document.
+#[instrument(skip_all)]
 pub async fn get_open_api_document(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -689,6 +725,7 @@ pub async fn get_open_api_document(
 // ---------------------------------------------------------------------------
 
 /// Reload the Oxploy server container.
+#[instrument(skip_all)]
 pub async fn reload_server(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -698,6 +735,7 @@ pub async fn reload_server(
 }
 
 /// Remove unused Docker images.
+#[instrument(skip_all)]
 pub async fn clean_unused_images(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -712,6 +750,7 @@ pub async fn clean_unused_images(
 }
 
 /// Remove unused Docker volumes.
+#[instrument(skip_all)]
 pub async fn clean_unused_volumes(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -727,6 +766,7 @@ pub async fn clean_unused_volumes(
 }
 
 /// Remove stopped Docker containers.
+#[instrument(skip_all)]
 pub async fn clean_stopped_containers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -741,6 +781,7 @@ pub async fn clean_stopped_containers(
 }
 
 /// Clean the Docker builder cache.
+#[instrument(skip_all)]
 pub async fn clean_docker_builder(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -750,6 +791,7 @@ pub async fn clean_docker_builder(
 }
 
 /// Full Docker system prune.
+#[instrument(skip_all)]
 pub async fn clean_docker_prune(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -759,6 +801,7 @@ pub async fn clean_docker_prune(
 }
 
 /// Run all cleanup operations.
+#[instrument(skip_all)]
 pub async fn clean_all(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -768,6 +811,7 @@ pub async fn clean_all(
 }
 
 /// Delete all monitoring data.
+#[instrument(skip_all)]
 pub async fn clean_monitoring(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -777,6 +821,7 @@ pub async fn clean_monitoring(
 }
 
 /// Clear all pending deployment jobs.
+#[instrument(skip_all)]
 pub async fn clean_all_deployment_queue(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -786,6 +831,7 @@ pub async fn clean_all_deployment_queue(
 }
 
 /// Get Docker disk usage statistics.
+#[instrument(skip_all)]
 pub async fn get_docker_disk_usage(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -807,6 +853,7 @@ pub struct UpdateCleanupRequest {
     pub enabled: bool,
 }
 
+#[instrument(skip_all)]
 pub async fn update_docker_cleanup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -832,6 +879,7 @@ pub struct SaveSshKeyRequest {
     pub private_key: String,
 }
 
+#[instrument(skip_all)]
 pub async fn save_ssh_private_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -852,6 +900,7 @@ pub async fn save_ssh_private_key(
 }
 
 /// Remove the global SSH private key.
+#[instrument(skip_all)]
 pub async fn clean_ssh_private_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -879,6 +928,7 @@ pub struct AssignDomainRequest {
     pub https: Option<bool>,
 }
 
+#[instrument(skip_all)]
 pub async fn assign_domain_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -910,6 +960,7 @@ pub struct UpdateServerIpRequest {
     pub server_ip: String,
 }
 
+#[instrument(skip_all)]
 pub async fn update_server_ip(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -930,6 +981,7 @@ pub async fn update_server_ip(
 }
 
 /// Get the configured server IP address.
+#[instrument(skip_all)]
 pub async fn get_server_ip(
     auth: AuthUser,
     State(state): State<AppState>,

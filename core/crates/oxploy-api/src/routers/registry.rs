@@ -13,6 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 #[derive(Debug, Serialize)]
 pub struct RegistryResponse {
@@ -50,6 +51,7 @@ pub struct ListRegistryQuery {
     pub per_page: Option<usize>,
 }
 
+#[instrument(skip_all)]
 pub async fn list_registries(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -78,6 +80,7 @@ pub async fn list_registries(
     }
 }
 
+#[instrument(skip_all)]
 pub async fn get_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -108,6 +111,7 @@ pub struct CreateRegistryRequest {
     pub organization_id: String,
 }
 
+#[instrument(skip_all)]
 pub async fn create_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -133,6 +137,7 @@ pub async fn create_registry(
     Ok(Json(RegistryResponse::from(reg)))
 }
 
+#[instrument(skip_all)]
 pub async fn delete_registry(
     auth: AuthUser,
     State(state): State<AppState>,

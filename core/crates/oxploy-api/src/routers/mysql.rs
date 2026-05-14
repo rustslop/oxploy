@@ -16,6 +16,7 @@ use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use tracing::instrument;
 
 /// Response for MySQL resources.
 #[derive(Debug, Serialize)]
@@ -52,6 +53,7 @@ impl From<oxploy_infra::db::entities::mysql::Model> for MysqlResponse {
 }
 
 /// List all MySQL services.
+#[instrument(skip_all)]
 pub async fn list_mysql(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -90,6 +92,7 @@ pub struct CreateMysqlRequest {
 }
 
 /// Create a new MySQL service.
+#[instrument(skip_all)]
 pub async fn create_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -119,6 +122,7 @@ pub async fn create_mysql(
 }
 
 /// Get a MySQL service by ID.
+#[instrument(skip_all)]
 pub async fn get_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -132,6 +136,7 @@ pub async fn get_mysql(
 }
 
 /// Delete a MySQL service by ID.
+#[instrument(skip_all)]
 pub async fn delete_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -143,6 +148,7 @@ pub async fn delete_mysql(
 }
 
 /// Deploy a MySQL service.
+#[instrument(skip_all)]
 pub async fn deploy_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -218,6 +224,7 @@ pub async fn deploy_mysql(
 }
 
 /// Stop a MySQL service.
+#[instrument(skip_all)]
 pub async fn stop_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -236,6 +243,7 @@ pub async fn stop_mysql(
 }
 
 /// Start a MySQL service.
+#[instrument(skip_all)]
 pub async fn start_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -260,6 +268,7 @@ pub struct SaveEnvironmentRequest {
 }
 
 /// Save environment variables for a MySQL service.
+#[instrument(skip_all)]
 pub async fn save_environment_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -278,6 +287,7 @@ pub struct SaveConnectionRequest {
 }
 
 /// Save connection details for a MySQL service.
+#[instrument(skip_all)]
 pub async fn save_connection_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -301,6 +311,7 @@ pub struct ChangeStatusRequest {
 }
 
 /// Change status of a MySQL service.
+#[instrument(skip_all)]
 pub async fn change_status_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -324,6 +335,7 @@ pub async fn change_status_mysql(
 }
 
 /// Get stats for a MySQL service.
+#[instrument(skip_all)]
 pub async fn stats_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -351,6 +363,7 @@ pub async fn stats_mysql(
 // ---------------------------------------------------------------------------
 
 /// Deploy mysql with log streaming (creates deployment record + spawns deploy).
+#[instrument(skip_all)]
 pub async fn deploy_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -386,6 +399,7 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+#[instrument(skip_all)]
 pub async fn change_password(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -407,6 +421,7 @@ pub async fn change_password(
 }
 
 /// Rebuild the database container (remove and redeploy).
+#[instrument(skip_all)]
 pub async fn rebuild(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -422,6 +437,7 @@ pub async fn rebuild(
 }
 
 /// Reload the database (stop then start the container).
+#[instrument(skip_all)]
 pub async fn reload(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -455,6 +471,7 @@ fn default_tail() -> u64 {
     100
 }
 
+#[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -486,6 +503,7 @@ pub struct MoveDatabaseRequest {
     pub target_environment_id: String,
 }
 
+#[instrument(skip_all)]
 pub async fn move_database(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -512,6 +530,7 @@ pub struct SearchParams {
     pub q: Option<String>,
 }
 
+#[instrument(skip_all)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,

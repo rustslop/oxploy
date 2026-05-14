@@ -13,6 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 #[derive(Debug, Serialize)]
 pub struct EnvironmentResponse {
@@ -45,6 +46,7 @@ pub struct CreateEnvironmentRequest {
     pub project_id: String,
 }
 
+#[instrument(skip_all)]
 pub async fn create_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -58,6 +60,7 @@ pub async fn create_environment(
     Ok(Json(EnvironmentResponse::from(env)))
 }
 
+#[instrument(skip_all)]
 pub async fn list_environments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -91,6 +94,7 @@ pub struct DuplicateEnvironmentRequest {
 /// Creates a new environment with the same project, environment variables,
 /// and (optionally) description as the source. The new environment gets a
 /// fresh ID and is not marked as default.
+#[instrument(skip_all)]
 pub async fn duplicate_environment(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -13,6 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 /// Response for destination resources.
 #[derive(Debug, Serialize)]
@@ -43,6 +44,7 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
 }
 
 /// List all destinations by organization ID.
+#[instrument(skip_all)]
 pub async fn list_destinations(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -78,6 +80,7 @@ pub struct CreateDestinationRequest {
 }
 
 /// Create a new destination.
+#[instrument(skip_all)]
 pub async fn create_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -106,6 +109,7 @@ pub async fn create_destination(
 }
 
 /// Get a destination by ID.
+#[instrument(skip_all)]
 pub async fn get_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -119,6 +123,7 @@ pub async fn get_destination(
 }
 
 /// Delete a destination by ID.
+#[instrument(skip_all)]
 pub async fn delete_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -133,6 +138,7 @@ pub async fn delete_destination(
 ///
 /// Attempts to connect to the S3-compatible storage using the stored
 /// credentials and performs a list operation to verify connectivity.
+#[instrument(skip_all)]
 pub async fn test_destination(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -14,7 +14,7 @@ use crate::error::InfraError;
 
 /// Simple SSH handler that accepts any server key.
 #[derive(Debug)]
-struct ClientHandler;
+pub(crate) struct ClientHandler;
 
 impl client::Handler for ClientHandler {
     type Error = InfraError;
@@ -251,6 +251,14 @@ impl SshClient {
     #[must_use]
     pub fn config(&self) -> &SshConfig {
         &self.config
+    }
+
+    /// Get a reference to the underlying russh handle.
+    ///
+    /// Used for advanced operations like direct-tcpip channel forwarding.
+    #[must_use]
+    pub(crate) fn handle(&self) -> &client::Handle<ClientHandler> {
+        &self.handle
     }
 
     /// Open an interactive PTY shell session.

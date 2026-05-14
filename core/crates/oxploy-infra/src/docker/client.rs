@@ -22,6 +22,7 @@ use futures_core::Stream;
 use tracing::instrument;
 
 use crate::error::InfraError;
+use crate::ssh::SshClient;
 
 /// Wrapper around the bollard Docker client.
 #[derive(Debug, Clone)]
@@ -43,6 +44,111 @@ impl DockerClient {
     #[instrument]
     pub fn connect_defaults() -> Result<Self, InfraError> {
         let docker = Docker::connect_with_defaults().map_err(InfraError::Docker)?;
+        Ok(Self { docker })
+    }
+
+    /// Connect to a remote Docker daemon through an SSH tunnel.
+    ///
+    /// Establishes an SSH connection, then creates a local TCP listener
+    /// that forwards all traffic through the SSH direct-tcpip channel
+    /// to the remote Docker daemon. Bollard connects to the local
+    /// forwarded port.
+    ///
+    /// The SSH connection and forwarding task live for the lifetime of
+    /// the returned `DockerClient`.
+    #[instrument(skip(ssh_client))]
+    pub async fn connect_via_ssh(
+        ssh_client: SshClient,
+        remote_docker_host: &str,
+        remote_docker_port: u16,
+    ) -> Result<Self, InfraError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // 1. Create a local TCP listener on an ephemeral port
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| InfraError::Ssh(format!("failed to bind local tunnel port: {e}")))?;
+        let local_port = listener
+            .local_addr()
+            .map_err(|e| InfraError::Ssh(format!("failed to get local port: {e}")))?
+            .port();
+
+        let remote_host = remote_docker_host.to_owned();
+        let remote_port = u32::from(remote_docker_port);
+
+        // 2. Spawn a background task that accepts local connections and
+        //    forwards each through an SSH direct-tcpip channel
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut local_stream, _addr)) = listener.accept().await else {
+                    tracing::debug!("SSH tunnel listener closed");
+                    break;
+                };
+
+                // Open a direct-tcpip channel through the SSH session
+                let channel = ssh_client
+                    .handle()
+                    .channel_open_direct_tcpip(&remote_host, remote_port, "127.0.0.1", 0)
+                    .await;
+
+                match channel {
+                    Ok(mut channel) => {
+                        // Bidirectional copy between local TCP stream and SSH channel
+                        tokio::spawn(async move {
+                            let mut buf_local = vec![0u8; 8192];
+
+                            loop {
+                                tokio::select! {
+                                    // Local -> Remote (SSH channel)
+                                    result = local_stream.read(&mut buf_local) => {
+                                        match result {
+                                            Ok(0) | Err(_) => break,
+                                            Ok(n) => {
+                                                if channel.data(&buf_local[..n]).await.is_err() {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Remote (SSH channel) -> Local
+                                    msg = channel.wait() => {
+                                        match msg {
+                                            Some(russh::ChannelMsg::Data { data }) => {
+                                                if local_stream.write_all(&data).await.is_err() {
+                                                    break;
+                                                }
+                                            }
+                                            Some(russh::ChannelMsg::Eof) | None => break,
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+
+                            let _ = channel.eof().await;
+                            let _ = local_stream.shutdown().await;
+                        });
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "failed to open SSH direct-tcpip channel for Docker tunnel"
+                        );
+                    }
+                }
+            }
+        });
+
+        // 3. Connect bollard to the local forwarded port
+        let version = ClientVersion {
+            major_version: 1,
+            minor_version: 45,
+        };
+        let addr = format!("127.0.0.1:{local_port}");
+        let docker = Docker::connect_with_http(addr.as_str(), 120, &version)
+            .map_err(InfraError::Docker)?;
+
         Ok(Self { docker })
     }
 

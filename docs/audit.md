@@ -987,11 +987,11 @@ Plus the 3 entirely-missing provider workflows (`bitbucket`, `gitea`, `gitlab`) 
 - Admin SPA shape (30 pages with real API binding, 8 E2E specs)
 
 ### What Blocks Parity (Tier 1)
-- **Restore** — backups go in, never come out
-- **Cron** — schedules exist as DB rows; nothing fires them
-- **Startup recovery** — one bad deploy + one restart = permanently locked server
-- **Remote Docker** — single-host only
-- **3 stub builders** — silent runtime failure if a user picks them
+- **Restore** ✓ — 5-engine restore from S3 via `docker exec` pipe
+- **Cron** ✓ — `tokio-cron-scheduler` loads enabled schedules on boot
+- **Startup recovery** ✓ — `cancel_stale_running_deployments()` runs at boot
+- **Remote Docker** ✓ — `DockerClient::connect_via_ssh()` with russh tunnel
+- **3 stub builders** ✓ — Clear errors + `GET /settings/build-types` API
 
 ### What's broken by default (Tier 2)
 - **Sessions in memory** — every restart logs everyone out

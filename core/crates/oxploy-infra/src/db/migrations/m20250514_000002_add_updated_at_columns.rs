@@ -24,6 +24,11 @@ impl MigrationTrait for Migration {
         ];
 
         for table in tables {
+            // Skip if table doesn't exist yet (may not have been created by earlier migrations)
+            if !manager.has_table(table).await.unwrap_or(false) {
+                continue;
+            }
+
             // Only add the column if it doesn't already exist.
             if manager
                 .has_column(table, "updatedAt")
@@ -48,13 +53,20 @@ impl MigrationTrait for Migration {
                 .await?;
 
             // Back-fill existing rows: set updatedAt = createdAt.
-            let sql = format!(
-                "UPDATE \"{table}\" SET \"updatedAt\" = \"createdAt\" WHERE \"updatedAt\" = '1970-01-01T00:00:00.000Z'"
-            );
-            manager
-                .get_connection()
-                .execute_unprepared(&sql)
-                .await?;
+            // Only attempt if the table has a createdAt column.
+            if manager
+                .has_column(table, "createdAt")
+                .await
+                .unwrap_or(false)
+            {
+                let sql = format!(
+                    "UPDATE \"{table}\" SET \"updatedAt\" = \"createdAt\" WHERE \"updatedAt\" = '1970-01-01T00:00:00.000Z'"
+                );
+                manager
+                    .get_connection()
+                    .execute_unprepared(&sql)
+                    .await?;
+            }
         }
 
         Ok(())

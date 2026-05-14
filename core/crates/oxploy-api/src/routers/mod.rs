@@ -423,21 +423,6 @@ pub fn build_api_v1(state: &AppState) -> Router<AppState> {
             get(settings::get_log_cleanup_status).post(settings::update_log_cleanup),
         )
         .route("/settings/openapi", get(settings::get_open_api_document))
-        // GitLab Provider
-        .route("/gitlab/repositories", get(gitlab::list_repositories))
-        .route("/gitlab/branches", get(gitlab::list_branches))
-        .route("/gitlab/access-token", post(gitlab::get_access_token))
-        .route("/gitlab/refresh-token", post(gitlab::refresh_token))
-        // Bitbucket Provider
-        .route("/bitbucket/repositories", get(bitbucket::list_repositories))
-        .route("/bitbucket/branches", get(bitbucket::list_branches))
-        .route("/bitbucket/access-token", post(bitbucket::get_access_token))
-        .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
-        // Gitea Provider
-        .route("/gitea/repositories", get(gitea::list_repositories))
-        .route("/gitea/branches", get(gitea::list_branches))
-        .route("/gitea/access-token", post(gitea::get_access_token))
-        .route("/gitea/refresh-token", post(gitea::refresh_token))
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))
         .route("/monitoring/alert-thresholds", get(monitoring::get_alert_thresholds))

@@ -96,6 +96,15 @@ pub async fn find_user_by_email(
         .await
 }
 
+/// Count total users in the database.
+pub async fn count_users(db: &DatabaseConnection) -> Result<u64, DbErr> {
+    use sea_orm::PaginatorTrait;
+    user::Entity::find()
+        .into_json()
+        .count(db)
+        .await
+}
+
 /// Update an existing user.
 ///
 /// The `updates` active model **must** have `id` set to the target user's ID.

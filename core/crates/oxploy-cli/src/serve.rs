@@ -86,7 +86,8 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let scheduler_arc = std::sync::Arc::new(scheduler);
     state.scheduler = Some(scheduler_arc.clone());
 
-    let app = oxploy_api::app(state).into_make_service();
+    let app = oxploy_api::app(state)
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
 
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     tracing::info!(bind = %args.bind, "Oxploy server listening");

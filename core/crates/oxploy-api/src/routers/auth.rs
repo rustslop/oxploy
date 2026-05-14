@@ -105,8 +105,12 @@ pub async fn register(
         return Err(ApiError::Conflict("Email already registered".into()));
     }
 
+    // First registered user is automatically admin.
+    let user_count = auth_service::count_users(&state.db).await?;
+    let is_admin = user_count == 0;
+
     // Create the user
-    let user = auth_service::create_user(&state.db, body.email.clone(), false).await?;
+    let user = auth_service::create_user(&state.db, body.email.clone(), is_admin).await?;
 
     // Create credentials account with hashed password
     let password_hash =
@@ -115,7 +119,7 @@ pub async fn register(
     auth_service::create_account(
         &state.db,
         user.id.clone(),
-        "credential".to_string(),
+        "credentials".to_string(),
         body.email,
         Some(password_hash),
     )

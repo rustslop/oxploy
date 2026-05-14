@@ -376,3 +376,31 @@ pub async fn test_notification(
         }
     }
 }
+
+/// List available notification channel types.
+pub async fn list_channels(
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Notification)?;
+    Ok(Json(serde_json::json!({
+        "channels": [
+            "slack", "discord", "telegram", "email", "resend",
+            "gotify", "ntfy", "mattermost", "pushover", "custom",
+            "lark", "teams"
+        ]
+    })))
+}
+
+/// List available notification event types.
+pub async fn list_events(
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Notification)?;
+    Ok(Json(serde_json::json!({
+        "events": [
+            "app_build_error", "database_backup", "volume_backup",
+            "server_threshold", "docker_cleanup", "build_success",
+            "dokploy_backup", "dokploy_restart"
+        ]
+    })))
+}

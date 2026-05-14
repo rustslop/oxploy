@@ -165,6 +165,8 @@ pub async fn create_session(
         user_agent: Set(None),
         impersonated_by: Set(None),
         active_organization_id: Set(None),
+        is_revoked: Set(false),
+        last_active_at: Set(Some(now)),
     };
 
     new_session.insert(db).await
@@ -195,6 +197,67 @@ pub async fn delete_session(
     id: &str,
 ) -> Result<DeleteResult, DbErr> {
     session::Entity::delete_by_id(id).exec(db).await
+}
+
+/// Mark a session as revoked.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the update fails.
+pub async fn revoke_session(db: &DatabaseConnection, id: &str) -> Result<(), DbErr> {
+    session::Entity::update_many()
+        .col_expr(session::Column::IsRevoked, sea_orm::sea_query::Expr::value(true))
+        .col_expr(session::Column::UpdatedAt, sea_orm::sea_query::Expr::value(Utc::now().naive_utc()))
+        .filter(session::Column::Id.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Touch `last_active_at` and `updated_at` for a session (rolling refresh).
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the update fails.
+pub async fn touch_session_last_active(db: &DatabaseConnection, id: &str) -> Result<(), DbErr> {
+    let now = Utc::now().naive_utc();
+    session::Entity::update_many()
+        .col_expr(session::Column::LastActiveAt, sea_orm::sea_query::Expr::value(Some(now)))
+        .col_expr(session::Column::UpdatedAt, sea_orm::sea_query::Expr::value(now))
+        .filter(session::Column::Id.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Delete all sessions for a given user (e.g. on logout-all or password change).
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the delete operation fails.
+pub async fn delete_sessions_for_user(
+    db: &DatabaseConnection,
+    user_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    session::Entity::delete_many()
+        .filter(session::Column::UserId.eq(user_id))
+        .exec(db)
+        .await
+}
+
+/// Delete all sessions that have expired.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the delete operation fails.
+pub async fn cleanup_expired_sessions(
+    db: &DatabaseConnection,
+) -> Result<DeleteResult, DbErr> {
+    let now = Utc::now().naive_utc();
+    session::Entity::delete_many()
+        .filter(session::Column::ExpiresAt.lt(now))
+        .exec(db)
+        .await
 }
 
 // ---------------------------------------------------------------------------
@@ -521,7 +584,9 @@ mod tests {
                 "user_agent"  TEXT,
                 "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
                 "impersonated_by" TEXT,
-                "active_organization_id" TEXT
+                "active_organization_id" TEXT,
+                "is_revoked" INTEGER NOT NULL DEFAULT 0,
+                "last_active_at" TEXT
             )
             "#,
         )
@@ -771,6 +836,145 @@ mod tests {
             .expect("failed to delete session");
 
         assert_eq!(result.rows_affected, 1);
+    }
+
+    #[tokio::test]
+    async fn test_revoke_session() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "revoke-user@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let session = create_session(
+            &db,
+            user.id,
+            "revoke-token".into(),
+            (Utc::now() + Duration::days(1)).naive_utc(),
+        )
+        .await
+        .expect("failed to create session");
+
+        assert!(!session.is_revoked);
+
+        revoke_session(&db, &session.id)
+            .await
+            .expect("failed to revoke session");
+
+        let revoked = find_session_by_token(&db, "revoke-token")
+            .await
+            .expect("failed to find session")
+            .expect("session not found");
+
+        assert!(revoked.is_revoked);
+    }
+
+    #[tokio::test]
+    async fn test_touch_session_last_active() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "touch-user@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let session = create_session(
+            &db,
+            user.id,
+            "touch-token".into(),
+            (Utc::now() + Duration::days(1)).naive_utc(),
+        )
+        .await
+        .expect("failed to create session");
+
+        let original_active = session.last_active_at;
+
+        touch_session_last_active(&db, &session.id)
+            .await
+            .expect("failed to touch session");
+
+        let touched = find_session_by_token(&db, "touch-token")
+            .await
+            .expect("failed to find session")
+            .expect("session not found");
+
+        assert!(touched.last_active_at > original_active);
+    }
+
+    #[tokio::test]
+    async fn test_delete_sessions_for_user() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "multi-session@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        let expires = (Utc::now() + Duration::days(1)).naive_utc();
+        create_session(&db, user.id.clone(), "token-1".into(), expires)
+            .await
+            .expect("failed to create session 1");
+        create_session(&db, user.id.clone(), "token-2".into(), expires)
+            .await
+            .expect("failed to create session 2");
+        create_session(&db, user.id.clone(), "token-3".into(), expires)
+            .await
+            .expect("failed to create session 3");
+
+        let result = delete_sessions_for_user(&db, &user.id)
+            .await
+            .expect("failed to delete sessions for user");
+
+        assert_eq!(result.rows_affected, 3);
+    }
+
+    #[tokio::test]
+    async fn test_cleanup_expired_sessions() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "expire-user@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+
+        // Create an already-expired session.
+        create_session(
+            &db,
+            user.id.clone(),
+            "expired-token".into(),
+            (Utc::now() - Duration::hours(1)).naive_utc(),
+        )
+        .await
+        .expect("failed to create expired session");
+
+        // Create a valid session that should survive cleanup.
+        create_session(
+            &db,
+            user.id,
+            "valid-token".into(),
+            (Utc::now() + Duration::days(1)).naive_utc(),
+        )
+        .await
+        .expect("failed to create valid session");
+
+        let result = cleanup_expired_sessions(&db)
+            .await
+            .expect("failed to cleanup");
+
+        assert_eq!(result.rows_affected, 1);
+
+        // Expired is gone.
+        assert!(find_session_by_token(&db, "expired-token")
+            .await
+            .expect("query failed")
+            .is_none());
+
+        // Valid still exists.
+        assert!(find_session_by_token(&db, "valid-token")
+            .await
+            .expect("query failed")
+            .is_some());
     }
 
     // ── api key tests ─────────────────────────────────────────────────

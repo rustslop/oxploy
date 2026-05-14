@@ -14,7 +14,7 @@ pub struct Model {
     /// When the session expires.
     #[sea_orm(column_name = "expires_at")]
     pub expires_at: DateTime,
-    /// Session token (unique).
+    /// Session token (hashed via SHA-256, unique).
     pub token: String,
     /// Creation timestamp.
     #[sea_orm(column_name = "created_at")]
@@ -37,6 +37,12 @@ pub struct Model {
     /// Currently active organization ID for this session.
     #[sea_orm(column_name = "active_organization_id")]
     pub active_organization_id: Option<String>,
+    /// Whether the session has been explicitly revoked.
+    #[sea_orm(column_name = "is_revoked")]
+    pub is_revoked: bool,
+    /// When the session was last used (rolling refresh).
+    #[sea_orm(column_name = "last_active_at")]
+    pub last_active_at: Option<DateTime>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

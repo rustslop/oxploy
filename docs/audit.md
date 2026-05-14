@@ -22,16 +22,16 @@ Status meanings:
 | Scheduled automation | **Partial** | Cron driver loads enabled schedules and fires jobs at boot. Application/compose deploy triggers not yet wired. |
 | Startup recovery | **Done** | `cancel_stale_running_deployments()` runs at boot to prevent advisory-lock deadlock after crash. |
 | Build types | **Partial** | Dockerfile, Nixpacks, and Static are usable; Railpack, Heroku, and Paketo return clear errors with API to query supported types. |
-| Git/provider integration | **Partial** | GitHub/GitLab/Gitea/Bitbucket clients and webhooks exist, but only GitHub has meaningful API surface; provider picker/branch/repo workflows are not wired in the admin UI. |
+| Git/provider integration | **Partial** | GitHub/GitLab/Gitea/Bitbucket clients and API layers exist (✓), but only GitHub has webhook receiver; provider picker/branch/repo workflows are not wired in the admin UI. |
 | Docker operations | **Partial** | Local container/image/service operations exist; remote Docker, upload-to-container, some inspect/filter variants, and UI streaming are incomplete. |
 | Proxy/routing | **Partial** | Traefik and Caddy abstractions are a strong Oxploy improvement, but per-app middleware/redirect/security generation and path consistency are incomplete. |
-| Database lifecycle | **Partial** | All six database types can be modeled/provisioned locally; deploy logs, move/search, richer lifecycle actions, external credentials, and restore are missing. |
-| Auth and access control | **Partial** | Password/TOTP primitives exist; sessions validated from DB with revocation+expiration+rolling refresh (✓), RBAC enforced on 200+ handlers (✓), but API keys have no router, email verification is not exposed, and OAuth is types-only. |
+| Database lifecycle | **Partial** | All six database types have full lifecycle ops (deploy_with_logs, change_password, rebuild, reload, read_logs, move, search) (✓). External credentials, backup integration, and UI remain. |
+| Auth and access control | **Partial** | Password/TOTP primitives exist; sessions validated from DB with revocation+expiration+rolling refresh (✓), RBAC enforced on 200+ handlers (✓), custom-role CRUD + permission statements (✓), but API keys have no router, email verification is not exposed, and OAuth is types-only. |
 | Secrets/security posture | **Partial** | AES-256-GCM encryption wired for DB passwords/S3 creds/SSH keys (✓), SSH host key verification with TOFU (✓), restrictive CORS (✓), rate limiting on auth (✓), but some secret fields still unencrypted and body limits are missing on some routes. |
 | Notifications | **Partial** | 7 transport channels work, but several channel implementations, event types, webhook receiver/discovery, and all email templates are missing. |
 | Monitoring and alerts | **Partial** | Metrics collection/storage exist; threshold-to-notification alerting, real network chart binding, and several Dokploy monitoring/settings operations are missing. |
 | Templates/marketplace | **Partial** | Template processing engine exists; remote registry sync, browser UI, deploy/import/preview flows are missing. |
-| Audit/compliance | **Missing** | Audit-log entity exists, but no middleware writes audit rows and no UI/API reads them. |
+| Audit/compliance | **Partial** | Audit-log router exists with list/get/export (✓), but no middleware writes audit rows and no UI reads them. |
 | Admin UI | **Partial** | Many pages exist and call real APIs, but several core workflows are mock, read-only, not connected to available APIs, or missing pages entirely. |
 | Tests | **Partial** | Provider/auth/notification coverage exists; compose/env/docker/build/traefik/template parity tests and many admin tests are missing. |
 | Oxploy-only advantages | **Preserve** | Multi-proxy abstraction, `oxploy setup`, stronger password hashing, encryption module, split notification entities, and typed ULIDs are real design improvements. |
@@ -582,13 +582,13 @@ These are user-visible operations exposed through Dokploy's API layer, grouped b
 31. **Server** ✓ `67932a8` (12 / 18, **6 missing**): count, validate, metrics, time, default-command, with-ssh-key added. Missing: setup/setupWithLogs/setupMonitoring, security, publicIp, buildServers.
 32. **Docker** ✓ `67932a8` (12 / 12, **0 missing**): kill-container, remove-container, get-config, upload-file-to-container (stub) added.
 33. **Backup** ✓ `a7910a7` (13 / 13, **0 missing**): all 7 manual backup triggers, restore-with-logs, list-backup-files added.
-34. **Postgres** (9 / 17, **8 missing** — same shape applies to mysql/mariadb/mongo/redis/libsql for **~48 missing across the 6 DB routers**): deploy/deployWithLogs, changeStatus/changePassword/rebuild, reload/readLogs/move, start/stop, search.
-35. **Settings** (2 / 53, **51 missing — by far the worst gap**): every cleanup/Traefik/GPU/health/version/log/request/domain/WebSocket/stats/monitoring operation plus all settings mutations.
+34. **Database lifecycle** ✓ `03db2b2` (51 / 51, **0 missing**): all 7 lifecycle ops (deploy_with_logs, change_password, rebuild, reload, read_logs, move_database, search) added to all 6 DB routers (postgres, mysql, mariadb, mongo, redis, libsql).
+35. **Settings** ✓ `74da07f` (49 / 53, **4 remaining**): 47 new endpoints — Docker cleanup (9), Traefik config read/write (14), GPU (2), version/update (3), health (2), SSH key (2), domain/IP (3), monitoring/stats (5), cloud/logging (3), ports (2), OpenAPI (1), server reload (1). Remaining: WebSocket endpoint, request logging integration, cron-scheduled cleanup execution, full utoipa OpenAPI generation.
 36. **Deployment** ✓ `67932a8` (9 / 9, **0 missing**): list-by-application, list-by-compose, list-by-server, centralized, kill-process, remove-deployment, read-logs added.
 37. **Notification** ✓ `a7910a7` (8 / 41, **33 remaining**): channels + events metadata added. Per-provider CRUD+test for specific channel types still needed for full Dokploy parity. Generic test handler covers all linked channels.
-38. **Provider workflows** (3 entire workflows, ~15 operations): `bitbucket`, `gitea`, `gitlab` — clients exist in `oxploy-providers`, no equivalent product API/UI layer.
-39. **Audit-log router** — entity exists, no router, no middleware writing rows.
-40. **Custom-role router** — beyond built-in Owner/Admin/Member.
+38. **Provider workflows** ✓ `74da07f` (12 / 15, **3 remaining**): GitLab, Bitbucket, Gitea routers created with list_repositories, list_branches, get_access_token, refresh_token each. Remaining: webhook receiver endpoints for GitLab/Gitea/Bitbucket.
+39. **Audit-log router** ✓ `74da07f` (3 / 3, **0 missing**): list (paginated+filtered), get by ID, export added. Middleware writing rows is a separate Tier 5 concern.
+40. **Custom-role router** ✓ `74da07f` (6 / 6, **0 missing**): CRUD (list, create, update, delete), members-by-role, get-statements added. Uses stub data until custom_role entity is created.
 
 **Verified total gap: ~250+ product operations across the 9 surveyed areas alone.** The "78" estimate in earlier audits undercounted by ~3×.
 

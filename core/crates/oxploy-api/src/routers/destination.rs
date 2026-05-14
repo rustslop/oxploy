@@ -4,6 +4,7 @@
 use axum::{extract::{Path, Query, State}, Json};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
+use crate::crypto;
 use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
@@ -76,11 +77,15 @@ pub async fn create_destination(
 ) -> Result<Json<DestinationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Destination)?;
     body.validate()?;
+    let enc_access_key = crypto::encrypt_value(state.encryption_key.as_deref(), &body.access_key)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let enc_secret = crypto::encrypt_value(state.encryption_key.as_deref(), &body.secret_access_key)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let destination = oxploy_infra::db::services::infra::create_destination(
         &state.db,
         body.name,
-        body.access_key,
-        body.secret_access_key,
+        enc_access_key,
+        enc_secret,
         body.bucket,
         body.region,
         body.endpoint,
@@ -135,12 +140,17 @@ pub async fn test_destination(
         Some(destination.endpoint.as_str())
     };
 
+    let access_key = crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let secret_key = crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
     let s3 = oxploy_infra::s3::S3Service::new(
         endpoint_opt,
         &destination.region,
         &destination.bucket,
-        &destination.access_key,
-        &destination.secret_access_key,
+        &access_key,
+        &secret_key,
     )
     .await
     .map_err(|e| ApiError::Upstream(format!("S3 configuration error: {e}")))?;

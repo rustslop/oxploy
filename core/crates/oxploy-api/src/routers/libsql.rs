@@ -5,6 +5,7 @@ use axum::{extract::{Path, Query, State}, Json};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use crate::crypto;
 use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
@@ -81,12 +82,14 @@ pub async fn create_libsql(
     let docker_image = body
         .docker_image
         .unwrap_or_else(|| "ghcr.io/tursodatabase/libsql-server:latest".to_string());
+    let enc_pw = crypto::encrypt_value(state.encryption_key.as_deref(), &body.database_password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let item = oxploy_infra::db::services::infra::create_libsql(
         &state.db,
         body.name,
         body.app_name,
         body.database_user,
-        body.database_password,
+        enc_pw,
         docker_image,
         body.environment_id,
     )
@@ -136,7 +139,9 @@ pub async fn deploy_libsql(
     let mut env: HashMap<String, String> = HashMap::new();
     env.insert("SQLD_NODE".into(), "primary".into());
     env.insert("SQLD_DB_USER".into(), item.database_user.clone());
-    env.insert("SQLD_DB_PASS".into(), item.database_password.clone());
+    let db_password = crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    env.insert("SQLD_DB_PASS".into(), db_password);
     if let Some(ref extra_env) = item.env {
         for line in extra_env.lines() {
             if let Some((k, v)) = line.split_once('=') {

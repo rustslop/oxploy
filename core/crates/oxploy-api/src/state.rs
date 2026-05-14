@@ -43,17 +43,25 @@ pub struct AppState {
     pub event_bus: Arc<DeploymentEventBus>,
     /// Optional cron scheduler handle for live schedule management.
     pub scheduler: Option<Arc<oxploy_jobs::scheduler::JobScheduler>>,
+    /// AES-256-GCM encryption key for secrets at rest (parsed from `OXPLOY_DATA_KEY` hex).
+    pub encryption_key: Option<Arc<Vec<u8>>>,
 }
 
 impl AppState {
     /// Create a new application state.
     pub fn new(db: DatabaseConnection, config: AppConfig, docker: DockerClient) -> Self {
+        let encryption_key = std::env::var("OXPLOY_DATA_KEY")
+            .ok()
+            .and_then(|hex| oxploy_auth::parse_key(&hex).ok())
+            .map(Arc::new);
+
         Self {
             db,
             config: Arc::new(config),
             docker,
             event_bus: Arc::new(DeploymentEventBus::new()),
             scheduler: None,
+            encryption_key,
         }
     }
 
@@ -63,6 +71,10 @@ impl AppState {
         let config = AppConfig::default();
         let docker = DockerClient::connect_defaults()
             .expect("Test requires a running Docker daemon");
-        Self::new(db, config, docker)
+        let mut state = Self::new(db, config, docker);
+        // Tests get a generated encryption key.
+        let key = oxploy_auth::parse_key(&oxploy_auth::generate_key()).expect("key gen");
+        state.encryption_key = Some(Arc::new(key));
+        state
     }
 }

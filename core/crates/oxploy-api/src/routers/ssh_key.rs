@@ -6,6 +6,7 @@ use axum::{extract::{Path, Query, State}, Json};
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use serde::{Deserialize, Serialize};
 use garde::Validate;
+use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -111,10 +112,12 @@ pub async fn create_ssh_key(
     auth.require_permission(Action::Create, ResourceType::SshKey)?;
     body.validate()?;
     let org_id = body.organization_id.unwrap_or_else(|| "default".to_string());
+    let enc_private_key = crypto::encrypt_value(state.encryption_key.as_deref(), &String::new())
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let key = oxploy_infra::db::services::infra::create_ssh_key(
         &state.db,
         body.name,
-        String::new(),
+        enc_private_key,
         body.public_key,
         org_id,
     )

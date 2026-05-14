@@ -5,6 +5,7 @@ use axum::{extract::{Path, Query, State}, Json};
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
+use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -188,7 +189,7 @@ pub async fn restore_backup(
 
     // 4. Load database credentials from the linked entity
     let (database_type, database_user, database_password) =
-        resolve_database_credentials(&state.db, &backup).await?;
+        resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
 
     // 5. Determine service name for container lookup
     let service_name = backup
@@ -197,6 +198,7 @@ pub async fn restore_backup(
 
     // 6. Build and spawn the restore job
     let db = state.db.clone();
+    let enc_key = state.encryption_key.clone();
     let job = oxploy_jobs::job::RestoreJob {
         backup_id: backup.backup_id.clone(),
         destination_id: backup.destination_id.clone(),
@@ -221,12 +223,28 @@ pub async fn restore_backup(
         } else {
             Some(destination.endpoint.as_str())
         };
+
+        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
+                return;
+            }
+        };
+        let secret_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.secret_access_key) {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
+                return;
+            }
+        };
+
         let s3 = oxploy_infra::s3::S3Service::new(
             endpoint,
             &destination.region,
             &destination.bucket,
-            &destination.access_key,
-            &destination.secret_access_key,
+            &access_key,
+            &secret_key,
         )
         .await;
 
@@ -267,6 +285,7 @@ async fn resolve_latest_s3_key(
 async fn resolve_database_credentials(
     db: &sea_orm::DatabaseConnection,
     backup: &oxploy_infra::db::entities::backup::Model,
+    encryption_key: Option<&Vec<u8>>,
 ) -> Result<(oxploy_jobs::job::DatabaseRestoreType, String, String), ApiError> {
     use oxploy_jobs::job::DatabaseRestoreType;
 
@@ -275,10 +294,12 @@ async fn resolve_database_credentials(
         let pg = find_postgres_by_id(db, pg_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("postgres {pg_id} not found")))?;
+        let db_password = crypto::decrypt_value(encryption_key, &pg.database_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         return Ok((
             DatabaseRestoreType::Postgres,
             pg.database_user,
-            pg.database_password,
+            db_password,
         ));
     }
 
@@ -286,10 +307,12 @@ async fn resolve_database_credentials(
         let mysql = find_mysql_by_id(db, mysql_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("mysql {mysql_id} not found")))?;
+        let db_password = crypto::decrypt_value(encryption_key, &mysql.database_root_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         return Ok((
             DatabaseRestoreType::Mysql,
             String::new(), // MySQL uses root password, not user
-            mysql.database_root_password,
+            db_password,
         ));
     }
 
@@ -297,10 +320,12 @@ async fn resolve_database_credentials(
         let mariadb = find_mariadb_by_id(db, mariadb_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("mariadb {mariadb_id} not found")))?;
+        let db_password = crypto::decrypt_value(encryption_key, &mariadb.database_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         return Ok((
             DatabaseRestoreType::Mariadb,
             mariadb.database_user,
-            mariadb.database_password,
+            db_password,
         ));
     }
 
@@ -308,10 +333,12 @@ async fn resolve_database_credentials(
         let mongo = find_mongo_by_id(db, mongo_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("mongo {mongo_id} not found")))?;
+        let db_password = crypto::decrypt_value(encryption_key, &mongo.database_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         return Ok((
             DatabaseRestoreType::Mongo,
             mongo.database_user,
-            mongo.database_password,
+            db_password,
         ));
     }
 

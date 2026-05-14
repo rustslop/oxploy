@@ -153,6 +153,8 @@ async fn setup_auth(db: &sea_orm::DatabaseConnection) {
         user_agent: Set(None),
         impersonated_by: Set(None),
         active_organization_id: Set(None),
+        is_revoked: Set(false),
+        last_active_at: Set(Some(now)),
     };
     session.insert(db).await.expect("failed to create test session");
 }

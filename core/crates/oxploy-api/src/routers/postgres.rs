@@ -5,6 +5,7 @@ use axum::{extract::{Path, Query, State}, Json};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use crate::crypto;
 use crate::error::ApiError;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::extractors::AuthUser;
@@ -87,13 +88,15 @@ pub async fn create_postgres(
     auth.require_permission(Action::Create, ResourceType::Database)?;
     body.validate()?;
     let docker_image = body.docker_image.unwrap_or_else(|| "postgres:16-alpine".to_string());
+    let enc_pw = crypto::encrypt_value(state.encryption_key.as_deref(), &body.database_password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let item = oxploy_infra::db::services::infra::create_postgres(
         &state.db,
         body.name,
         body.app_name,
         body.database_name,
         body.database_user,
-        body.database_password,
+        enc_pw,
         docker_image,
         body.environment_id,
     )
@@ -149,7 +152,9 @@ pub async fn deploy_postgres(
     let mut env: HashMap<String, String> = HashMap::new();
     env.insert("POSTGRES_DB".into(), item.database_name.clone());
     env.insert("POSTGRES_USER".into(), item.database_user.clone());
-    env.insert("POSTGRES_PASSWORD".into(), item.database_password.clone());
+    let db_password = crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    env.insert("POSTGRES_PASSWORD".into(), db_password);
     if let Some(ref extra_env) = item.env {
         for line in extra_env.lines() {
             if let Some((k, v)) = line.split_once('=') {

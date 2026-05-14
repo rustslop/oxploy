@@ -44,6 +44,15 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let db = Database::connect(&args.database_url).await?;
     tracing::info!("Database connected");
 
+    // Cancel any deployments stuck in "Running" from a previous crash.
+    // This must happen before the scheduler or HTTP server starts, to
+    // ensure advisory locks are not held by ghost deployments.
+    match oxploy_infra::db::services::core::cancel_stale_running_deployments(&db).await {
+        Ok(0) => tracing::info!("no stale deployments to cancel"),
+        Ok(n) => tracing::info!(n, "cancelled stale running deployments from previous session"),
+        Err(e) => tracing::warn!(error = %e, "failed to cancel stale deployments — continuing"),
+    }
+
     let docker = oxploy_infra::docker::DockerClient::connect_defaults()?;
     tracing::info!("Docker connected");
 

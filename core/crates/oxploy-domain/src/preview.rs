@@ -194,8 +194,11 @@ pub fn generate_preview_subdomain(app_name: &str, pr_number: u64) -> String {
     // Collapse consecutive hyphens into one
     let collapsed = collapse_hyphens(&sanitized);
 
-    // Take at most 8 characters
-    let suffix: String = collapsed.chars().take(8).collect();
+    // Take at most 8 characters, then strip any trailing hyphen introduced by truncation
+    let mut suffix: String = collapsed.chars().take(8).collect();
+    while suffix.ends_with('-') {
+        suffix.pop();
+    }
 
     format!("pr-{pr_number}-{suffix}")
 }
@@ -447,7 +450,7 @@ mod tests {
     fn subdomain_strips_special_chars() {
         assert_eq!(
             generate_preview_subdomain("my@app!name", 7),
-            "pr-7-myappna"
+            "pr-7-myappnam"
         );
     }
 
@@ -552,7 +555,8 @@ mod tests {
 
     #[test]
     fn destroy_large_closed_list() {
-        let closed: Vec<&str> = (0..1000).map(|i| format!("branch-{i}")).leak().iter().map(|s| s.as_str()).collect();
+        let branches: Vec<String> = (0..1000).map(|i| format!("branch-{i}")).collect();
+        let closed: Vec<&str> = branches.iter().map(|s| s.as_str()).collect();
         assert!(should_destroy_preview("branch-500", &closed));
         assert!(!should_destroy_preview("branch-1000", &closed));
     }

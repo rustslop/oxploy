@@ -4,6 +4,9 @@
 		Filter,
 		RefreshCw,
 		Activity,
+		Search,
+		ChevronLeft,
+		ChevronRight,
 	} from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
@@ -15,45 +18,19 @@
 		DropdownMenuContent,
 		DropdownMenuItem,
 	} from "$lib/components/ui/dropdown-menu";
+	import { useQuery } from "$lib/api/use-query.svelte";
+	import {
+		accessLogsApi,
+		type AccessLog,
+		type AccessLogSummary,
+		type AccessLogParams,
+	} from "$lib/api/client";
 
 	// ── Types ────────────────────────────────────────────────────────────
 
-	interface AccessLog {
-		time: string;
-		service: string;
-		method: string;
-		path: string;
-		status: number;
-		latency: number;
-		ip: string;
-	}
-
-	type ServiceFilter = "all" | string;
 	type StatusFilter = "all" | "2xx" | "3xx" | "4xx" | "5xx";
 
-	// ── Mock data (until the API endpoint exists) ────────────────────────
-
-	const mockLogs: AccessLog[] = [
-		{ time: "2026-05-13T12:00:00Z", service: "myapp", method: "GET", path: "/api/users", status: 200, latency: 45, ip: "192.168.1.1" },
-		{ time: "2026-05-13T12:00:01Z", service: "myapp", method: "POST", path: "/api/users", status: 201, latency: 120, ip: "192.168.1.2" },
-		{ time: "2026-05-13T12:00:02Z", service: "api", method: "GET", path: "/api/health", status: 200, latency: 12, ip: "10.0.0.1" },
-		{ time: "2026-05-13T12:00:03Z", service: "frontend", method: "GET", path: "/", status: 200, latency: 89, ip: "192.168.1.3" },
-		{ time: "2026-05-13T12:00:04Z", service: "api", method: "DELETE", path: "/api/users/123", status: 403, latency: 34, ip: "192.168.1.4" },
-		{ time: "2026-05-13T12:00:05Z", service: "myapp", method: "PUT", path: "/api/users/456", status: 500, latency: 1567, ip: "192.168.1.5" },
-		{ time: "2026-05-13T12:00:06Z", service: "api", method: "GET", path: "/api/v2/products", status: 301, latency: 8, ip: "172.16.0.1" },
-		{ time: "2026-05-13T12:00:07Z", service: "frontend", method: "GET", path: "/assets/main.js", status: 200, latency: 22, ip: "192.168.1.6" },
-		{ time: "2026-05-13T12:00:08Z", service: "myapp", method: "POST", path: "/api/auth/login", status: 401, latency: 67, ip: "10.0.0.2" },
-		{ time: "2026-05-13T12:00:09Z", service: "api", method: "PATCH", path: "/api/users/789", status: 404, latency: 15, ip: "192.168.1.7" },
-	];
-
 	// ── Filter options ───────────────────────────────────────────────────
-
-	const serviceOptions: { value: ServiceFilter; label: string }[] = [
-		{ value: "all", label: "All Services" },
-		{ value: "myapp", label: "myapp" },
-		{ value: "api", label: "api" },
-		{ value: "frontend", label: "frontend" },
-	];
 
 	const statusOptions: { value: StatusFilter; label: string }[] = [
 		{ value: "all", label: "All Status" },
@@ -65,63 +42,71 @@
 
 	// ── State ────────────────────────────────────────────────────────────
 
-	let logs = $state<AccessLog[]>([]);
-	let serviceFilter = $state<ServiceFilter>("all");
 	let statusFilter = $state<StatusFilter>("all");
+	let searchQuery = $state("");
+	let currentPage = $state(1);
 	let autoRefresh = $state(true);
-	let loading = $state(true);
-	let timerHandle: ReturnType<typeof setInterval> | undefined = $state();
 
-	// ── Fetch ────────────────────────────────────────────────────────────
+	// ── Query params builder ─────────────────────────────────────────────
 
-	async function fetchLogs() {
-		try {
-			// TODO: replace with real API call
-			// const data = await monitoringApi.accessLogs?.() || [];
-			// logs = data;
-			await new Promise((resolve) => setTimeout(resolve, 300));
-			logs = mockLogs;
-		} catch (e) {
-			console.error("Failed to fetch logs", e);
-		} finally {
-			loading = false;
-		}
-	}
-
-	// ── Polling ──────────────────────────────────────────────────────────
-
-	$effect(() => {
-		if (autoRefresh) {
-			fetchLogs();
-			timerHandle = setInterval(fetchLogs, 5000);
-		} else {
-			if (timerHandle) clearInterval(timerHandle);
-			timerHandle = undefined;
-		}
-
-		return () => {
-			if (timerHandle) clearInterval(timerHandle);
-		};
+	let queryParams = $derived<AccessLogParams>({
+		page: currentPage,
+		perPage: 50,
+		sort: "-time",
+		...(statusFilter !== "all" ? { status: statusFilter } : {}),
+		...(searchQuery.trim() ? { search: searchQuery.trim() } : {}),
 	});
 
-	// ── Derived ──────────────────────────────────────────────────────────
+	// ── API queries ──────────────────────────────────────────────────────
 
-	let uniqueServices = $derived.by(() => {
-		const services = new Set(logs.map((l) => l.service));
-		return Array.from(services).sort();
+	const logsQuery = useQuery(() => accessLogsApi.list(queryParams), autoRefresh ? 5_000 : undefined);
+	const summaryQuery = useQuery(() => accessLogsApi.summary(), 10_000);
+
+	let logs = $derived(logsQuery.data?.data ?? []);
+	let totalPages = $derived(logsQuery.data?.total_pages ?? 1);
+	let totalCount = $derived(logsQuery.data?.total ?? 0);
+	let summary = $derived(summaryQuery.data);
+
+	// ── Derived: unique services for filter dropdown ─────────────────────
+
+	let serviceOptions = $derived.by(() => {
+		const top = summary?.top_services ?? [];
+		const services = top.map((s) => s.service);
+		return [
+			{ value: "all" as const, label: "All Services" },
+			...services.map((s) => ({ value: s, label: s })),
+		];
 	});
+
+	let serviceFilter = $state<string>("all");
+
+	// ── Client-side filtering (service only, status + search done server-side) ──
 
 	let filteredLogs = $derived.by(() => {
-		let result = logs;
-		if (serviceFilter !== "all") {
-			result = result.filter((l) => l.service === serviceFilter);
-		}
-		if (statusFilter !== "all") {
-			const prefix = statusFilter.charAt(0);
-			result = result.filter((l) => Math.floor(l.status / 100) === Number(prefix));
-		}
-		return result;
+		if (serviceFilter === "all") return logs;
+		return logs.filter((l) => l.service === serviceFilter);
 	});
+
+	// ── Handlers ─────────────────────────────────────────────────────────
+
+	function setServiceFilter(value: string) {
+		serviceFilter = value;
+	}
+
+	function setStatusFilter(value: StatusFilter) {
+		statusFilter = value;
+		currentPage = 1;
+	}
+
+	function handleSearch(e: Event) {
+		searchQuery = (e.target as HTMLInputElement).value;
+		currentPage = 1;
+	}
+
+	function goToPage(page: number) {
+		if (page < 1 || page > totalPages) return;
+		currentPage = page;
+	}
 
 	// ── Helpers ──────────────────────────────────────────────────────────
 
@@ -165,12 +150,10 @@
 		return "text-muted-foreground";
 	}
 
-	function setServiceFilter(value: ServiceFilter) {
-		serviceFilter = value;
-	}
-
-	function setStatusFilter(value: StatusFilter) {
-		statusFilter = value;
+	function formatNumber(n: number): string {
+		if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+		if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+		return String(n);
 	}
 </script>
 
@@ -185,31 +168,52 @@
 					<div>
 						<h1 class="text-3xl font-semibold tracking-tight">Access Logs</h1>
 						<p class="text-sm text-muted-foreground mt-0.5">
-							Monitor incoming requests to your services
+							{#if summary}
+								{formatNumber(summary.total_requests)} requests
+								&middot; {summary.success_rate.toFixed(1)}% success
+								&middot; {formatNumber(summary.error_count)} errors
+								&middot; avg {formatLatency(summary.avg_latency_ms)}
+							{:else}
+								Monitor incoming requests to your services
+							{/if}
 						</p>
 					</div>
 				</div>
 
-				<div class="flex items-center gap-3">
+				<div class="flex items-center gap-3 flex-wrap">
+					<!-- Search -->
+					<div class="relative">
+						<Search class="size-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+						<input
+							type="text"
+							placeholder="Search path, IP..."
+							value={searchQuery}
+							oninput={handleSearch}
+							class="h-8 w-48 rounded-lg border border-input bg-transparent pl-8 pr-2.5 text-sm shadow-xs focus:outline-none focus:ring-2 focus:ring-ring"
+						/>
+					</div>
+
 					<!-- Service filter -->
-					<DropdownMenu>
-						<DropdownMenuTrigger>
-							<Button variant="outline" size="sm" class="gap-2">
-								<Filter class="size-3.5" />
-								{serviceOptions.find((o) => o.value === serviceFilter)?.label ?? "All Services"}
-							</Button>
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end">
-							{#each serviceOptions as option}
-								<DropdownMenuItem
-									onclick={() => setServiceFilter(option.value)}
-									class={serviceFilter === option.value ? "bg-accent" : ""}
-								>
-									{option.label}
-								</DropdownMenuItem>
-							{/each}
-						</DropdownMenuContent>
-					</DropdownMenu>
+					{#if serviceOptions.length > 1}
+						<DropdownMenu>
+							<DropdownMenuTrigger>
+								<Button variant="outline" size="sm" class="gap-2">
+									<Filter class="size-3.5" />
+									{serviceOptions.find((o) => o.value === serviceFilter)?.label ?? "All Services"}
+								</Button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="end">
+								{#each serviceOptions as option}
+									<DropdownMenuItem
+										onclick={() => setServiceFilter(option.value)}
+										class={serviceFilter === option.value ? "bg-accent" : ""}
+									>
+										{option.label}
+									</DropdownMenuItem>
+								{/each}
+							</DropdownMenuContent>
+						</DropdownMenu>
+					{/if}
 
 					<!-- Status filter -->
 					<DropdownMenu>
@@ -244,7 +248,7 @@
 			</div>
 
 			<!-- Table -->
-			{#if loading && logs.length === 0}
+			{#if logsQuery.isLoading && logs.length === 0}
 				<div class="rounded-xl border bg-background flex flex-col">
 					<div class="grid grid-cols-[160px_100px_80px_1fr_70px_80px_130px] gap-3 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider">
 						<span class="hidden md:block">Time</span>
@@ -267,11 +271,17 @@
 						</div>
 					{/each}
 				</div>
+			{:else if logsQuery.error}
+				<div class="min-h-[400px] flex flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground p-10">
+					<FileText class="size-8 opacity-40" />
+					<span class="text-red-500">{logsQuery.error}</span>
+					<Button variant="outline" size="sm" onclick={() => logsQuery.refetch()}>Retry</Button>
+				</div>
 			{:else if filteredLogs.length === 0}
 				<div class="min-h-[400px] flex flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground p-10">
 					<FileText class="size-8 opacity-40" />
 					<span>
-						{serviceFilter !== "all" || statusFilter !== "all"
+						{serviceFilter !== "all" || statusFilter !== "all" || searchQuery
 							? "No access logs match the current filters."
 							: "No access logs yet. Deploy services with domains to see traffic."}
 					</span>
@@ -290,7 +300,7 @@
 					</div>
 
 					<!-- Table rows -->
-					{#each filteredLogs as log (log.time + log.ip + log.path)}
+					{#each filteredLogs as log (log.id ?? log.time + log.ip + log.path)}
 						<div class="grid grid-cols-[160px_100px_80px_1fr_70px_80px_130px] gap-3 px-5 py-3.5 items-center border-b last:border-b-0 hover:bg-muted/40 transition-colors">
 
 							<!-- Time -->
@@ -337,6 +347,52 @@
 						</div>
 					{/each}
 				</div>
+
+				<!-- Pagination -->
+				{#if totalPages > 1}
+					<div class="flex items-center justify-between pt-4">
+						<span class="text-xs text-muted-foreground">
+							{totalCount} total &middot; Page {currentPage} of {totalPages}
+						</span>
+						<div class="flex items-center gap-1">
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={currentPage <= 1}
+								onclick={() => goToPage(1)}
+							>
+								<ChevronLeft class="size-3.5" />
+								<ChevronLeft class="size-3.5 -ml-1.5" />
+							</Button>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={currentPage <= 1}
+								onclick={() => goToPage(currentPage - 1)}
+							>
+								<ChevronLeft class="size-3.5" />
+							</Button>
+							<span class="text-sm px-2 tabular-nums">{currentPage} / {totalPages}</span>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={currentPage >= totalPages}
+								onclick={() => goToPage(currentPage + 1)}
+							>
+								<ChevronRight class="size-3.5" />
+							</Button>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={currentPage >= totalPages}
+								onclick={() => goToPage(totalPages)}
+							>
+								<ChevronRight class="size-3.5" />
+								<ChevronRight class="size-3.5 -ml-1.5" />
+							</Button>
+						</div>
+					</div>
+				{/if}
 			{/if}
 
 		</div>

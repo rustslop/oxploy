@@ -46,8 +46,11 @@
 	}
 
 	let selectedContainer: string | null = $state(null);
-	let containerLogs: string = $state("");
-	let logsLoading = $state(false);
+	let containerLogs: string[] = $state([]);
+	let logsStatus = $state<"connecting" | "connected" | "disconnected">("disconnected");
+	let ws: WebSocket | null = $state(null);
+	let logContainer: HTMLDivElement | undefined = $state();
+	let autoScroll = $state(true);
 	let terminalContainerId = $state<string | null>(null);
 	let terminalContainerName = $state("");
 
@@ -61,21 +64,71 @@
 		onSuccess: () => containers.refetch(),
 	});
 
-	async function showLogs(containerId: string) {
+	function showLogs(containerId: string) {
 		selectedContainer = containerId;
-		containerLogs = "";
-		logsLoading = true;
-		try {
-			const resp = await fetch(`/api/v1/docker/container/${containerId}/logs`, { credentials: "include" });
-			if (resp.ok) {
-				containerLogs = await resp.text();
-			} else {
-				containerLogs = "Failed to load logs";
-			}
-		} catch {
-			containerLogs = "Error loading logs";
+		containerLogs = [];
+		connectLogStream(containerId);
+	}
+
+	function connectLogStream(containerId: string) {
+		if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+			ws.close();
 		}
-		logsLoading = false;
+
+		logsStatus = "connecting";
+		const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+		const url = `${protocol}//${window.location.host}/ws/docker-container-logs?containerId=${encodeURIComponent(containerId)}&tail=200&follow=true`;
+		ws = new WebSocket(url);
+
+		ws.onopen = () => {
+			logsStatus = "connected";
+		};
+
+		ws.onmessage = (event) => {
+			const line = typeof event.data === "string" ? event.data : String(event.data);
+			// Strip ANSI escape sequences for clean display
+			const clean = line.replace(/\x1b\[[0-9;]*m/g, "");
+			containerLogs = [...containerLogs.slice(-(2000 - 1)), clean];
+			if (autoScroll) {
+				requestAnimationFrame(() => {
+					if (logContainer) logContainer.scrollTop = logContainer.scrollHeight;
+				});
+			}
+		};
+
+		ws.onclose = () => {
+			logsStatus = "disconnected";
+		};
+
+		ws.onerror = () => {
+			logsStatus = "disconnected";
+		};
+	}
+
+	function closeLogStream() {
+		ws?.close();
+		ws = null;
+		logsStatus = "disconnected";
+		selectedContainer = null;
+		containerLogs = [];
+	}
+
+	function reconnectLogStream() {
+		if (selectedContainer) {
+			containerLogs = [];
+			connectLogStream(selectedContainer);
+		}
+	}
+
+	function clearLogs() {
+		containerLogs = [];
+	}
+
+	function handleScroll() {
+		if (!logContainer) return;
+		const atBottom =
+			logContainer.scrollHeight - logContainer.scrollTop - logContainer.clientHeight < 40;
+		autoScroll = atBottom;
 	}
 </script>
 
@@ -308,21 +361,55 @@
 	</Card>
 </div>
 
+<!-- Container Logs Dialog (WebSocket-powered) -->
 {#if selectedContainer}
-	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onclick={() => (selectedContainer = null)}>
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onclick={closeLogStream}>
 		<div class="bg-background rounded-xl shadow-lg border w-[90vw] max-w-4xl max-h-[80vh] flex flex-col" onclick={(e) => e.stopPropagation()}>
 			<div class="flex items-center justify-between p-4 border-b">
-				<h3 class="text-sm font-semibold">Container Logs</h3>
 				<div class="flex items-center gap-2">
-					<button class="inline-flex items-center justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={() => showLogs(selectedContainer!)}>Refresh</button>
-					<button class="inline-flex items-center justify-center rounded-md size-6 hover:bg-muted" onclick={() => (selectedContainer = null)}>x</button>
+					<h3 class="text-sm font-semibold">Container Logs</h3>
+					<span
+						class="size-2 rounded-full {logsStatus === 'connected'
+							? 'bg-green-500'
+							: logsStatus === 'connecting'
+								? 'bg-yellow-500 animate-pulse'
+								: 'bg-red-500'}"
+						aria-hidden="true"
+					></span>
+					<span class="text-xs text-muted-foreground capitalize">{logsStatus}</span>
+				</div>
+				<div class="flex items-center gap-2">
+					<button class="inline-flex items-center justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={clearLogs}>Clear</button>
+					{#if logsStatus === "disconnected"}
+						<button class="inline-flex items-center justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={reconnectLogStream}>Reconnect</button>
+					{/if}
+					<button class="inline-flex items-center justify-center rounded-md size-6 hover:bg-muted" onclick={closeLogStream}>x</button>
 				</div>
 			</div>
-			<div class="flex-1 overflow-auto p-4">
-				{#if logsLoading}
-					<div class="animate-pulse text-muted-foreground text-sm">Loading logs...</div>
+			<div
+				bind:this={logContainer}
+				onscroll={handleScroll}
+				class="flex-1 overflow-auto p-4"
+			>
+				{#if containerLogs.length === 0}
+					<div class="text-muted-foreground text-sm italic">
+						{logsStatus === "connecting" ? "Connecting to container log stream..." : "Waiting for logs..."}
+					</div>
 				{:else}
-					<pre class="text-xs font-mono whitespace-pre-wrap break-words text-muted-foreground leading-relaxed">{containerLogs || "No logs available"}</pre>
+					<pre class="text-xs font-mono whitespace-pre-wrap break-words text-muted-foreground leading-relaxed">{containerLogs.join("\n")}</pre>
+					{#if !autoScroll}
+						<button
+							onclick={() => {
+								autoScroll = true;
+								requestAnimationFrame(() => {
+									if (logContainer) logContainer.scrollTop = logContainer.scrollHeight;
+								});
+							}}
+							class="fixed bottom-4 right-4 rounded-full bg-zinc-800 border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-700 transition-colors shadow-lg"
+						>
+							Scroll to bottom
+						</button>
+					{/if}
 				{/if}
 			</div>
 		</div>

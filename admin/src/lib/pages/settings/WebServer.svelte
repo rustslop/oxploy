@@ -1,13 +1,70 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
-	import { Activity, Save } from "lucide-svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
+	import { Activity, Save, RotateCcw, RefreshCw, CheckCircle2, XCircle, X, Loader2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
+	import { Textarea } from "$lib/components/ui/textarea";
 	import { serverSettingsApi } from "$lib/api/client";
 
+	let traefikConfig = $state("");
+	let toast: { ok: boolean; message: string } | null = $state(null);
+
 	const settings = useQuery(() => serverSettingsApi.get());
+	const configQuery = useQuery(async () => {
+		const res = await serverSettingsApi.getTraefikConfig();
+		return res.config;
+	});
+
+	$effect(() => {
+		if (configQuery.data !== null && traefikConfig === "") {
+			traefikConfig = configQuery.data;
+		}
+	});
+
+	function showToast(ok: boolean, message: string) {
+		toast = { ok, message };
+	}
+
+	const saveConfigMut = useMutation(
+		(config: string) => serverSettingsApi.updateTraefikConfig(config),
+		{
+			onSuccess: () => {
+				showToast(true, "Traefik configuration saved successfully.");
+			},
+			onError: (err) => {
+				showToast(false, `Failed to save: ${err}`);
+			},
+		},
+	);
+
+	const reloadTraefikMut = useMutation(
+		() => serverSettingsApi.reloadTraefik(),
+		{
+			onSuccess: () => {
+				showToast(true, "Traefik reloaded successfully.");
+			},
+			onError: (err) => {
+				showToast(false, `Failed to reload Traefik: ${err}`);
+			},
+		},
+	);
+
+	function handleSave() {
+		saveConfigMut.mutate(traefikConfig);
+	}
+
+	function handleReset() {
+		if (configQuery.data !== null) {
+			traefikConfig = configQuery.data;
+		}
+	}
+
+	function handleReload() {
+		reloadTraefikMut.mutate(undefined as any);
+	}
 </script>
 
 <div class="w-full">
@@ -51,8 +108,59 @@
 							<span class="text-sm text-muted-foreground">{settings.data.auto_update ? "Enabled" : "Disabled"}</span>
 						</div>
 					</div>
+
+					<div class="flex flex-col gap-4">
+						<div class="flex items-center justify-between">
+							<h2 class="text-sm font-semibold">Traefik Dynamic Configuration</h2>
+							<div class="flex items-center gap-2">
+								<Button variant="outline" size="sm" onclick={handleReset} disabled={saveConfigMut.isPending}>
+									<RotateCcw class="size-3.5" />
+									Reset to Default
+								</Button>
+								<Button variant="outline" size="sm" onclick={handleReload} disabled={reloadTraefikMut.isPending}>
+									{#if reloadTraefikMut.isPending}
+										<Loader2 class="size-3.5 animate-spin" />
+									{:else}
+										<RefreshCw class="size-3.5" />
+									{/if}
+									Reload Traefik
+								</Button>
+								<Button size="sm" onclick={handleSave} disabled={saveConfigMut.isPending}>
+									{#if saveConfigMut.isPending}
+										<Loader2 class="size-3.5 animate-spin" />
+									{:else}
+										<Save class="size-3.5" />
+									{/if}
+									Save
+								</Button>
+							</div>
+						</div>
+						{#if configQuery.isLoading}
+							<div class="animate-pulse h-64 bg-muted rounded-lg"></div>
+						{:else}
+							<Textarea
+								class="font-mono text-xs min-h-[400px] resize-y"
+								placeholder="# Traefik dynamic configuration (YAML)"
+								bind:value={traefikConfig}
+							/>
+						{/if}
+					</div>
 				</div>
 			{/if}
 		</div>
 	</Card>
 </div>
+
+{#if toast}
+	<div class="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg border {toast.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950 dark:border-emerald-800 dark:text-emerald-300' : 'bg-red-50 border-red-200 text-red-700 dark:bg-red-950 dark:border-red-800 dark:text-red-300'}">
+		{#if toast.ok}
+			<CheckCircle2 class="size-4" />
+		{:else}
+			<XCircle class="size-4" />
+		{/if}
+		<span class="text-sm font-medium">{toast.message}</span>
+		<Button variant="ghost" size="icon" class="size-6 ml-2" onclick={() => toast = null}>
+			<X class="size-3" />
+		</Button>
+	</div>
+{/if}

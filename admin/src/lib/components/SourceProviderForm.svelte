@@ -1,6 +1,6 @@
 <script lang="ts">
 	import {
-		GitBranch,
+		GitBranch as GitBranchIcon,
 		Container,
 		UploadCloud,
 		Save,
@@ -10,6 +10,7 @@
 		Settings,
 		Copy,
 		Check,
+		Loader2,
 	} from "lucide-svelte";
 	import { Card, CardContent, CardHeader, CardTitle } from "$lib/components/ui/card";
 	import { Button } from "$lib/components/ui/button";
@@ -17,7 +18,14 @@
 	import { Label } from "$lib/components/ui/label";
 	import { Badge } from "$lib/components/ui/badge";
 	import { push } from "svelte-spa-router";
-	import { applicationsApi } from "$lib/api/client";
+	import {
+		applicationsApi,
+		gitProvidersApi,
+		gitSourceApi,
+		type GitProvider,
+		type GitRepository,
+		type GitBranch,
+	} from "$lib/api/client";
 
 	type Props = {
 		application: Record<string, any>;
@@ -28,15 +36,25 @@
 
 	let activeTab = $state(application?.source_type || "github");
 	let saved = $state(false);
+	let saving = $state(false);
 
 	// GitHub/GitLab/Bitbucket/Gitea form state
-	let selectedProvider = $state("");
+	let providers = $state<GitProvider[]>([]);
+	let providersLoading = $state(false);
+	let selectedProviderId = $state("");
+	let repositories = $state<GitRepository[]>([]);
+	let repositoriesLoading = $state(false);
 	let repoSearch = $state("");
-	let branchSearch = $state("");
+	let showRepoDropdown = $state(false);
 	let selectedRepo = $state("");
+	let selectedRepoFullName = $state("");
+	let branches = $state<GitBranch[]>([]);
+	let branchesLoading = $state(false);
+	let branchSearch = $state("");
+	let showBranchDropdown = $state(false);
 	let selectedBranch = $state(application?.branch || "");
-	let buildPath = $state("/");
-	let enableSubmodules = $state(false);
+	let buildPath = $state(application?.build_path || "/");
+	let enableSubmodules = $state(application?.enable_submodules || false);
 
 	// Git form state
 	let gitUrl = $state(application?.repo_url || "");
@@ -47,6 +65,40 @@
 	let registryUrl = $state(application?.registry_url || "");
 	let registryUser = $state("");
 	let registryPass = $state("");
+
+	// Derived: provider type from active tab
+	let providerType = $derived(
+		activeTab === "github" ? "github"
+		: activeTab === "gitlab" ? "gitlab"
+		: activeTab === "bitbucket" ? "bitbucket"
+		: activeTab === "gitea" ? "gitea"
+		: ""
+	);
+
+	// Load providers when tab changes to a git provider type
+	$effect(() => {
+		if (providerType) {
+			loadProviders();
+		}
+	});
+
+	// Filter repositories by search
+	let filteredRepositories = $derived(() => {
+		if (!repoSearch.trim()) return repositories;
+		const q = repoSearch.toLowerCase();
+		return repositories.filter(
+			(r) =>
+				r.full_name.toLowerCase().includes(q) ||
+				r.name.toLowerCase().includes(q)
+		);
+	});
+
+	// Filter branches by search
+	let filteredBranches = $derived(() => {
+		if (!branchSearch.trim()) return branches;
+		const q = branchSearch.toLowerCase();
+		return branches.filter((b) => b.name.toLowerCase().includes(q));
+	});
 
 	const tabs = [
 		{ id: "github", label: "GitHub", icon: "github" },
@@ -73,27 +125,139 @@
 		}
 	}
 
-	async function saveSource() {
+	async function loadProviders() {
+		if (!providerType) return;
+		providersLoading = true;
 		try {
-			const updateData: Record<string, any> = {
-				source_type: activeTab,
-			};
-			if (activeTab === "git") {
-				updateData.repo_url = gitUrl;
-				updateData.branch = gitBranch;
-			} else if (activeTab === "docker") {
-				updateData.docker_image = dockerImage;
-				updateData.registry_url = registryUrl;
-			} else {
-				if (selectedRepo) updateData.repo_url = selectedRepo;
-				if (selectedBranch || gitBranch) updateData.branch = selectedBranch || gitBranch;
+			providers = await gitProvidersApi.listByType(providerType);
+			// Auto-select the first provider if only one exists
+			if (providers.length === 1 && !selectedProviderId) {
+				selectedProviderId = providers[0].id;
 			}
-			await applicationsApi.update(application.id, updateData);
+		} catch (e) {
+			console.error("Failed to load providers", e);
+			providers = [];
+		} finally {
+			providersLoading = false;
+		}
+	}
+
+	async function loadRepositories(providerId: string) {
+		if (!providerId || !providerType) return;
+		repositoriesLoading = true;
+		repositories = [];
+		try {
+			repositories = await gitSourceApi.getRepositories(providerId, providerType);
+		} catch (e) {
+			console.error("Failed to load repositories", e);
+			repositories = [];
+		} finally {
+			repositoriesLoading = false;
+		}
+	}
+
+	async function loadBranches(providerId: string, owner: string, repo: string) {
+		if (!providerId || !providerType || !owner || !repo) return;
+		branchesLoading = true;
+		branches = [];
+		try {
+			branches = await gitSourceApi.getBranches(providerId, providerType, owner, repo);
+		} catch (e) {
+			console.error("Failed to load branches", e);
+			branches = [];
+		} finally {
+			branchesLoading = false;
+		}
+	}
+
+	function handleProviderSelect(providerId: string) {
+		selectedProviderId = providerId;
+		selectedRepo = "";
+		selectedRepoFullName = "";
+		selectedBranch = "";
+		repositories = [];
+		branches = [];
+		repoSearch = "";
+		branchSearch = "";
+		showRepoDropdown = false;
+		showBranchDropdown = false;
+		loadRepositories(providerId);
+	}
+
+	function handleRepoSelect(repo: GitRepository) {
+		selectedRepo = repo.name;
+		selectedRepoFullName = repo.full_name;
+		repoSearch = "";
+		showRepoDropdown = false;
+		selectedBranch = "";
+		branches = [];
+		branchSearch = "";
+		// Parse owner/repo from full_name
+		const parts = repo.full_name.split("/");
+		if (parts.length >= 2) {
+			loadBranches(selectedProviderId, parts[0], parts[1]);
+		}
+	}
+
+	function handleBranchSelect(branchName: string) {
+		selectedBranch = branchName;
+		branchSearch = "";
+		showBranchDropdown = false;
+	}
+
+	async function saveSource() {
+		saving = true;
+		try {
+			if (activeTab === "git") {
+				await gitSourceApi.saveGit(application.id, {
+					repo_url: gitUrl,
+					branch: gitBranch,
+					build_path: "/",
+				});
+			} else if (activeTab === "docker") {
+				await gitSourceApi.saveDocker(application.id, {
+					docker_image: dockerImage,
+					registry_url: registryUrl || null,
+					username: registryUser || null,
+					password: registryPass || null,
+				});
+			} else if (providerType && selectedProviderId) {
+				const saveFn = gitSourceApi[`save${activeTab.charAt(0).toUpperCase() + activeTab.slice(1)}` as keyof typeof gitSourceApi] as
+					| ((appId: string, body: Record<string, unknown>) => Promise<{ ok: boolean }>)
+					| undefined;
+				if (saveFn) {
+					await saveFn(application.id, {
+						git_source_id: selectedProviderId,
+						repository: selectedRepoFullName,
+						branch: selectedBranch,
+						build_path: buildPath,
+						enable_submodules: enableSubmodules,
+					});
+				}
+			} else {
+				// Fallback: use the generic update endpoint
+				const updateData: Record<string, any> = {
+					source_type: activeTab,
+				};
+				if (activeTab === "git") {
+					updateData.repo_url = gitUrl;
+					updateData.branch = gitBranch;
+				} else if (activeTab === "docker") {
+					updateData.docker_image = dockerImage;
+					updateData.registry_url = registryUrl;
+				} else {
+					if (selectedRepoFullName) updateData.repo_url = selectedRepoFullName;
+					if (selectedBranch) updateData.branch = selectedBranch;
+				}
+				await applicationsApi.update(application.id, updateData);
+			}
 			saved = true;
 			setTimeout(() => (saved = false), 2000);
 			onUpdate();
 		} catch (e) {
 			console.error("Failed to save source", e);
+		} finally {
+			saving = false;
 		}
 	}
 </script>
@@ -106,10 +270,21 @@
 				class="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium border-b-2 transition-colors {activeTab === tab.id
 					? 'border-primary text-primary'
 					: 'border-transparent text-muted-foreground hover:text-foreground'}"
-				onclick={() => (activeTab = tab.id)}
+				onclick={() => {
+					activeTab = tab.id;
+					selectedRepo = "";
+					selectedRepoFullName = "";
+					selectedBranch = "";
+					repositories = [];
+					branches = [];
+					repoSearch = "";
+					branchSearch = "";
+					showRepoDropdown = false;
+					showBranchDropdown = false;
+				}}
 			>
 				{#if tab.icon === "git"}
-					<GitBranch class="size-4" />
+					<GitBranchIcon class="size-4" />
 				{:else if tab.icon === "docker"}
 					<Container class="size-4" />
 				{:else if tab.icon === "upload"}
@@ -123,21 +298,27 @@
 	</div>
 
 	<!-- GitHub / GitLab / Bitbucket / Gitea provider form -->
-	{#if ["github", "gitlab", "bitbucket", "gitea"].includes(activeTab)}
+	{#if providerType}
 		<div class="space-y-4 pt-2">
 			<div>
 				<Label class="text-sm mb-1.5 block">Account</Label>
 				<div class="flex gap-2">
-					<Input
-						placeholder="Select provider account..."
-						value={selectedProvider}
-						onchange={(e: Event) => {
-							selectedProvider = (e.target as HTMLInputElement).value;
-							selectedRepo = "";
-							selectedBranch = "";
-						}}
-						class="flex-1"
-					/>
+					<div class="relative flex-1">
+						<select
+							class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring appearance-none pr-8"
+							value={selectedProviderId}
+							onchange={(e: Event) => {
+								handleProviderSelect((e.target as HTMLSelectElement).value);
+							}}
+							disabled={providersLoading}
+						>
+							<option value="" disabled>Select provider account...</option>
+							{#each providers as provider (provider.id)}
+								<option value={provider.id}>{provider.name}</option>
+							{/each}
+						</select>
+						<ChevronDown class="absolute right-2 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
+					</div>
 					<Button
 						variant="outline"
 						size="sm"
@@ -146,67 +327,124 @@
 						<Settings class="size-4" />
 					</Button>
 				</div>
-				<p class="text-xs text-muted-foreground mt-1">
-					Configure accounts in <a href="/dashboard/settings/git-providers" class="text-primary hover:underline">Git Providers settings</a>
-				</p>
+				{#if providersLoading}
+					<p class="text-xs text-muted-foreground mt-1 flex items-center gap-1">
+						<Loader2 class="size-3 animate-spin" />
+						Loading accounts...
+					</p>
+				{:else if providers.length === 0}
+					<p class="text-xs text-muted-foreground mt-1">
+						No {activeTab} accounts configured. Add one in
+						<a href="/dashboard/settings/git-providers" class="text-primary hover:underline">Git Providers settings</a>.
+					</p>
+				{/if}
 			</div>
 
-			<div>
+			<div class="relative">
 				<Label class="text-sm mb-1.5 block">Repository</Label>
-				<Input
-					placeholder="Search repository..."
-					value={selectedRepo || repoSearch}
-					oninput={(e: Event) => {
-						repoSearch = (e.target as HTMLInputElement).value;
-						if (!repoSearch) selectedRepo = "";
-					}}
-				/>
-				{#if repoSearch && !selectedRepo}
-					<div class="border rounded-md mt-1 max-h-48 overflow-auto">
-						<button
-							class="w-full px-3 py-2 text-left text-sm hover:bg-accent flex justify-between"
-							onclick={() => {
-								selectedRepo = `owner/${repoSearch}`;
-								repoSearch = "";
-							}}
-						>
-							<span>{repoSearch}</span>
-							<span class="text-xs text-muted-foreground">owner/{repoSearch}</span>
-						</button>
+				<div class="relative">
+					<Search class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+					<Input
+						placeholder="Search repository..."
+						class="pl-9"
+						value={selectedRepoFullName || repoSearch}
+						onfocus={() => {
+							if (selectedProviderId) showRepoDropdown = true;
+						}}
+						oninput={(e: Event) => {
+							repoSearch = (e.target as HTMLInputElement).value;
+							showRepoDropdown = true;
+						}}
+						disabled={!selectedProviderId || repositoriesLoading}
+					/>
+					{#if repositoriesLoading}
+						<Loader2 class="absolute right-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground animate-spin" />
+					{/if}
+				</div>
+				{#if showRepoDropdown && selectedProviderId}
+					<div class="border rounded-md mt-1 max-h-48 overflow-auto bg-background z-10 shadow-md">
+						{#if filteredRepositories().length === 0}
+							<div class="px-3 py-4 text-center text-sm text-muted-foreground">
+								{#if repositoriesLoading}
+									<Loader2 class="size-4 animate-spin mx-auto" />
+								{:else}
+									{#if repoSearch}
+										No repositories matching "{repoSearch}"
+									{:else}
+										No repositories found
+									{/if}
+								{/if}
+							</div>
+						{:else}
+							{#each filteredRepositories() as repo (repo.full_name)}
+								<button
+									class="w-full px-3 py-2 text-left text-sm hover:bg-accent flex justify-between items-center {selectedRepoFullName === repo.full_name ? 'bg-accent' : ''}"
+									onclick={() => handleRepoSelect(repo)}
+								>
+									<div class="flex items-center gap-2 min-w-0">
+										<span class="truncate font-medium">{repo.full_name}</span>
+										{#if repo.private}
+											<Badge variant="outline" class="text-xs shrink-0">Private</Badge>
+										{/if}
+									</div>
+									{#if selectedRepoFullName === repo.full_name}
+										<Check class="size-4 text-primary shrink-0" />
+									{/if}
+								</button>
+							{/each}
+						{/if}
 					</div>
 				{/if}
 			</div>
 
-			<div>
+			<div class="relative">
 				<Label class="text-sm mb-1.5 block">Branch</Label>
-				<Input
-					placeholder="Select branch..."
-					value={selectedBranch || branchSearch}
-					oninput={(e: Event) => {
-						branchSearch = (e.target as HTMLInputElement).value;
-						if (!branchSearch) selectedBranch = "";
-					}}
-				/>
-				{#if branchSearch && !selectedBranch && selectedRepo}
-					<div class="border rounded-md mt-1 max-h-48 overflow-auto">
-						<button
-							class="w-full px-3 py-2 text-left text-sm hover:bg-accent"
-							onclick={() => {
-								selectedBranch = branchSearch;
-								branchSearch = "";
-							}}
-						>
-							{branchSearch}
-						</button>
-						<button
-							class="w-full px-3 py-2 text-left text-sm hover:bg-accent"
-							onclick={() => {
-								selectedBranch = "main";
-								branchSearch = "";
-							}}
-						>
-							main
-						</button>
+				<div class="relative">
+					<GitBranchIcon class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+					<Input
+						placeholder="Select branch..."
+						class="pl-9"
+						value={selectedBranch || branchSearch}
+						onfocus={() => {
+							if (selectedRepoFullName) showBranchDropdown = true;
+						}}
+						oninput={(e: Event) => {
+							branchSearch = (e.target as HTMLInputElement).value;
+							showBranchDropdown = true;
+						}}
+						disabled={!selectedRepoFullName || branchesLoading}
+					/>
+					{#if branchesLoading}
+						<Loader2 class="absolute right-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground animate-spin" />
+					{/if}
+				</div>
+				{#if showBranchDropdown && selectedRepoFullName}
+					<div class="border rounded-md mt-1 max-h-48 overflow-auto bg-background z-10 shadow-md">
+						{#if filteredBranches().length === 0}
+							<div class="px-3 py-4 text-center text-sm text-muted-foreground">
+								{#if branchesLoading}
+									<Loader2 class="size-4 animate-spin mx-auto" />
+								{:else}
+									{#if branchSearch}
+										No branches matching "{branchSearch}"
+									{:else}
+										No branches found
+									{/if}
+								{/if}
+							</div>
+						{:else}
+							{#each filteredBranches() as branch (branch.name)}
+								<button
+									class="w-full px-3 py-2 text-left text-sm hover:bg-accent flex justify-between items-center {selectedBranch === branch.name ? 'bg-accent' : ''}"
+									onclick={() => handleBranchSelect(branch.name)}
+								>
+									<span class="font-mono">{branch.name}</span>
+									{#if selectedBranch === branch.name}
+										<Check class="size-4 text-primary shrink-0" />
+									{/if}
+								</button>
+							{/each}
+						{/if}
 					</div>
 				{/if}
 			</div>
@@ -226,9 +464,14 @@
 				<Label for="submodules" class="text-sm font-normal">Enable Submodules</Label>
 			</div>
 
-			<Button onclick={saveSource} disabled={!selectedRepo} class="w-full">
-				<Save class="size-4 mr-2" />
-				Save {activeTab} Source
+			<Button onclick={saveSource} disabled={!selectedRepoFullName || !selectedBranch || saving} class="w-full">
+				{#if saving}
+					<Loader2 class="size-4 mr-2 animate-spin" />
+					Saving...
+				{:else}
+					<Save class="size-4 mr-2" />
+					Save {activeTab.charAt(0).toUpperCase() + activeTab.slice(1)} Source
+				{/if}
 			</Button>
 		</div>
 
@@ -253,9 +496,14 @@
 				<Input placeholder="/" value="/" />
 			</div>
 
-			<Button onclick={saveSource} disabled={!gitUrl} class="w-full">
-				<Save class="size-4 mr-2" />
-				Save Git Source
+			<Button onclick={saveSource} disabled={!gitUrl || saving} class="w-full">
+				{#if saving}
+					<Loader2 class="size-4 mr-2 animate-spin" />
+					Saving...
+				{:else}
+					<Save class="size-4 mr-2" />
+					Save Git Source
+				{/if}
 			</Button>
 		</div>
 
@@ -289,9 +537,14 @@
 				</div>
 			</div>
 
-			<Button onclick={saveSource} disabled={!dockerImage} class="w-full">
-				<Save class="size-4 mr-2" />
-				Save Docker Source
+			<Button onclick={saveSource} disabled={!dockerImage || saving} class="w-full">
+				{#if saving}
+					<Loader2 class="size-4 mr-2 animate-spin" />
+					Saving...
+				{:else}
+					<Save class="size-4 mr-2" />
+					Save Docker Source
+				{/if}
 			</Button>
 		</div>
 
@@ -304,13 +557,31 @@
 					const input = document.createElement("input");
 					input.type = "file";
 					input.accept = ".zip,.tar.gz,.tgz";
-					input.onchange = () => {
-						console.log("File selected");
+					input.onchange = async () => {
+						const file = input.files?.[0];
+						if (!file) return;
+						saving = true;
+						try {
+							const formData = new FormData();
+							formData.append("file", file);
+							await gitSourceApi.uploadZip(application.id, formData);
+							saved = true;
+							setTimeout(() => (saved = false), 2000);
+							onUpdate();
+						} catch (e) {
+							console.error("Failed to upload", e);
+						} finally {
+							saving = false;
+						}
 					};
 					input.click();
 				}}
 			>
-				<UploadCloud class="size-10 mx-auto text-muted-foreground mb-3" />
+				{#if saving}
+					<Loader2 class="size-10 mx-auto text-muted-foreground mb-3 animate-spin" />
+				{:else}
+					<UploadCloud class="size-10 mx-auto text-muted-foreground mb-3" />
+				{/if}
 				<p class="text-sm font-medium">Drag and drop or click to upload</p>
 				<p class="text-xs text-muted-foreground mt-1">Supports .zip, .tar.gz, .tgz</p>
 			</div>
@@ -324,3 +595,6 @@
 		</div>
 	{/if}
 </div>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<svelte:window onclick={() => { showRepoDropdown = false; showBranchDropdown = false; }} />

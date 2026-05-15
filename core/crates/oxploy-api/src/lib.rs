@@ -185,16 +185,6 @@ fn not_found() -> axum::response::Response {
     resp
 }
 
-#[allow(dead_code)]
-fn internal_error() -> axum::response::Response {
-    use axum::body::Body;
-    use http::StatusCode;
-
-    let mut resp = axum::response::Response::new(Body::from("Not Found"));
-    *resp.status_mut() = StatusCode::NOT_FOUND;
-    resp
-}
-
 fn internal_error() -> axum::response::Response {
     use axum::body::Body;
     use http::StatusCode;

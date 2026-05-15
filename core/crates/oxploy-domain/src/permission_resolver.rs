@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 use crate::permissions::{Action, Permission, PermissionSet, ResourceType};
 
@@ -204,6 +205,7 @@ fn role_permission_set(role: &str) -> PermissionSet {
 /// assert!(member.can(Action::Delete, ResourceType::Server));
 /// ```
 #[must_use]
+#[instrument(skip_all)]
 pub fn resolve_permissions(role: &str, custom: &[(Action, ResourceType)]) -> PermissionResolver {
     let baseline = role_permission_set(role);
 
@@ -225,6 +227,7 @@ pub fn resolve_permissions(role: &str, custom: &[(Action, ResourceType)]) -> Per
 /// [`CustomPermission`] entries that can explicitly *deny* permissions that
 /// the role would normally grant.
 #[must_use]
+#[instrument(skip_all)]
 pub fn resolve_permissions_with_mode(
     role: &str,
     custom: &[CustomPermission],

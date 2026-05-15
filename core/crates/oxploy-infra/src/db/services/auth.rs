@@ -8,6 +8,7 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, DeleteResult, EntityTrait,
     QueryFilter, Set,
 };
+use tracing::instrument;
 use ulid::Ulid;
 
 use crate::db::entities::{account, api_key, member, session, two_factor, user};
@@ -26,6 +27,7 @@ use crate::db::entities::{account, api_key, member, session, two_factor, user};
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the insert fails (e.g. unique constraint on `email`).
+#[instrument(skip_all)]
 pub async fn create_user(
     db: &DatabaseConnection,
     email: String,
@@ -74,6 +76,7 @@ pub async fn create_user(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_user_by_id(
     db: &DatabaseConnection,
     id: &str,
@@ -86,6 +89,7 @@ pub async fn find_user_by_id(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_user_by_email(
     db: &DatabaseConnection,
     email: &str,
@@ -94,6 +98,7 @@ pub async fn find_user_by_email(
 }
 
 /// Count total users in the database.
+#[instrument(skip_all)]
 pub async fn count_users(db: &DatabaseConnection) -> Result<u64, DbErr> {
     use sea_orm::PaginatorTrait;
     user::Entity::find().into_json().count(db).await
@@ -107,6 +112,7 @@ pub async fn count_users(db: &DatabaseConnection) -> Result<u64, DbErr> {
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the update fails or no matching row is found.
+#[instrument(skip_all)]
 pub async fn update_user(
     db: &DatabaseConnection,
     _id: &str,
@@ -120,6 +126,7 @@ pub async fn update_user(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_all_users(db: &DatabaseConnection) -> Result<Vec<user::Model>, DbErr> {
     user::Entity::find().all(db).await
 }
@@ -129,6 +136,7 @@ pub async fn find_all_users(db: &DatabaseConnection) -> Result<Vec<user::Model>,
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
+#[instrument(skip_all)]
 pub async fn delete_user(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     user::Entity::delete_by_id(id).exec(db).await
 }
@@ -144,6 +152,7 @@ pub async fn delete_user(db: &DatabaseConnection, id: &str) -> Result<DeleteResu
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the insert fails.
+#[instrument(skip_all)]
 pub async fn create_session(
     db: &DatabaseConnection,
     user_id: String,
@@ -175,6 +184,7 @@ pub async fn create_session(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_session_by_token(
     db: &DatabaseConnection,
     token: &str,
@@ -187,6 +197,7 @@ pub async fn find_session_by_token(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
+#[instrument(skip_all)]
 pub async fn delete_session(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     session::Entity::delete_by_id(id).exec(db).await
 }
@@ -196,6 +207,7 @@ pub async fn delete_session(db: &DatabaseConnection, id: &str) -> Result<DeleteR
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the update fails.
+#[instrument(skip_all)]
 pub async fn revoke_session(db: &DatabaseConnection, id: &str) -> Result<(), DbErr> {
     session::Entity::update_many()
         .col_expr(session::Column::IsRevoked, sea_orm::sea_query::Expr::value(true))
@@ -214,6 +226,7 @@ pub async fn revoke_session(db: &DatabaseConnection, id: &str) -> Result<(), DbE
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the update fails.
+#[instrument(skip_all)]
 pub async fn touch_session_last_active(db: &DatabaseConnection, id: &str) -> Result<(), DbErr> {
     let now = Utc::now().naive_utc();
     session::Entity::update_many()
@@ -230,6 +243,7 @@ pub async fn touch_session_last_active(db: &DatabaseConnection, id: &str) -> Res
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
+#[instrument(skip_all)]
 pub async fn delete_sessions_for_user(
     db: &DatabaseConnection,
     user_id: &str,
@@ -242,6 +256,7 @@ pub async fn delete_sessions_for_user(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
+#[instrument(skip_all)]
 pub async fn cleanup_expired_sessions(db: &DatabaseConnection) -> Result<DeleteResult, DbErr> {
     let now = Utc::now().naive_utc();
     session::Entity::delete_many().filter(session::Column::ExpiresAt.lt(now)).exec(db).await
@@ -258,6 +273,7 @@ pub async fn cleanup_expired_sessions(db: &DatabaseConnection) -> Result<DeleteR
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the insert fails.
+#[instrument(skip_all)]
 pub async fn create_api_key(
     db: &DatabaseConnection,
     name: String,
@@ -300,6 +316,7 @@ pub async fn create_api_key(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_api_key_by_prefix(
     db: &DatabaseConnection,
     prefix: &str,
@@ -312,6 +329,7 @@ pub async fn find_api_key_by_prefix(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
+#[instrument(skip_all)]
 pub async fn delete_api_key(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     api_key::Entity::delete_by_id(id).exec(db).await
 }
@@ -328,6 +346,7 @@ pub async fn delete_api_key(db: &DatabaseConnection, id: &str) -> Result<DeleteR
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the insert fails.
+#[instrument(skip_all)]
 pub async fn create_two_factor(
     db: &DatabaseConnection,
     user_id: String,
@@ -349,6 +368,7 @@ pub async fn create_two_factor(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_two_factor_by_user(
     db: &DatabaseConnection,
     user_id: &str,
@@ -369,6 +389,7 @@ pub async fn find_two_factor_by_user(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the insert fails.
+#[instrument(skip_all)]
 pub async fn create_account(
     db: &DatabaseConnection,
     user_id: String,
@@ -407,6 +428,7 @@ pub async fn create_account(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_account_by_id(
     db: &DatabaseConnection,
     id: &str,
@@ -419,6 +441,7 @@ pub async fn find_account_by_id(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_credentials_account_by_user(
     db: &DatabaseConnection,
     user_id: &str,
@@ -435,6 +458,7 @@ pub async fn find_credentials_account_by_user(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
+#[instrument(skip_all)]
 pub async fn delete_account(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     account::Entity::delete_by_id(id).exec(db).await
 }
@@ -444,6 +468,7 @@ pub async fn delete_account(db: &DatabaseConnection, id: &str) -> Result<DeleteR
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the update operation fails.
+#[instrument(skip_all)]
 pub async fn update_credentials_account(
     db: &DatabaseConnection,
     active: account::ActiveModel,
@@ -456,6 +481,7 @@ pub async fn update_credentials_account(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_accounts_with_reset_token(
     db: &DatabaseConnection,
 ) -> Result<Vec<account::Model>, DbErr> {
@@ -471,6 +497,7 @@ pub async fn find_accounts_with_reset_token(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
 pub async fn find_accounts_with_confirmation_token(
     db: &DatabaseConnection,
 ) -> Result<Vec<account::Model>, DbErr> {
@@ -486,6 +513,7 @@ pub async fn find_accounts_with_confirmation_token(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the update fails.
+#[instrument(skip_all)]
 pub async fn update_two_factor_backup_codes(
     db: &DatabaseConnection,
     id: &str,
@@ -1131,6 +1159,7 @@ mod tests {
 ///
 /// Looks up the `member` table for the user's default membership.
 /// Falls back to `"default"` if no membership is found.
+#[instrument(skip_all)]
 pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
     member::Entity::find()
         .filter(member::Column::UserId.eq(user_id))
@@ -1148,6 +1177,7 @@ pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &
 }
 
 /// Find any organization ID for a user (first membership found).
+#[instrument(skip_all)]
 pub async fn find_any_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
     member::Entity::find()
         .filter(member::Column::UserId.eq(user_id))

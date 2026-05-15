@@ -10,6 +10,7 @@
 #![warn(missing_docs)]
 
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // PreviewDeploymentConfig
@@ -174,6 +175,7 @@ impl std::fmt::Display for PreviewLifecycle {
 ///     "pr-1-short"
 /// );
 /// ```
+#[instrument(skip_all)]
 pub fn generate_preview_subdomain(app_name: &str, pr_number: u64) -> String {
     // Sanitize the app name: lowercase, replace underscores with hyphens,
     // strip non-alphanumeric/non-hyphen characters, take first 8 chars.
@@ -251,6 +253,7 @@ fn collapse_hyphens(s: &str) -> String {
 /// assert!(!should_destroy_preview("feature/new", &closed));
 /// assert!(!should_destroy_preview("feature/new", &[]));
 /// ```
+#[instrument(skip_all)]
 pub fn should_destroy_preview(branch: &str, closed_branches: &[&str]) -> bool {
     closed_branches.contains(&branch)
 }

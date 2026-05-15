@@ -11,6 +11,8 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+use tracing::instrument;
+
 /// Check if any changed files match the watch paths patterns.
 ///
 /// If `watch_paths` is empty, always returns `true` (deploy unconditionally).
@@ -42,6 +44,7 @@
 ///     &["docs/README.md".to_string()],
 /// ));
 /// ```
+#[instrument(skip_all)]
 pub fn should_deploy(watch_paths: &[String], changed_files: &[String]) -> bool {
     if watch_paths.is_empty() {
         return true;

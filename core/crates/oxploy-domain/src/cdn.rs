@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 use serde::Serialize;
+use tracing::instrument;
 
 /// Identified CDN provider (or lack thereof).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -848,6 +849,7 @@ fn ip_in_cidr(ip: u32, network: u32, prefix_len: u8) -> bool {
 ///
 /// The detected [`CdnProvider`].
 #[must_use]
+#[instrument(skip_all)]
 pub fn detect_cdn(ip: &str) -> CdnProvider {
     let Some(ip_num) = parse_ipv4(ip.trim()) else {
         return CdnProvider::Unknown;

@@ -9,6 +9,7 @@
 
 use octocrab::Octocrab;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 use crate::error::ProviderError;
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
@@ -80,6 +81,7 @@ impl GitHubClient {
     }
 
     /// Get information about a repository.
+    #[instrument(skip_all)]
     pub async fn get_repo(&self, owner: &str, repo: &str) -> Result<RepoInfo, ProviderError> {
         let repo_handler = self.inner.repos(owner, repo);
         let r = repo_handler.get().await.map_err(|e| map_octo_err("github", &e))?;
@@ -102,6 +104,7 @@ impl GitHubClient {
     }
 
     /// List branches of a repository.
+    #[instrument(skip_all)]
     pub async fn list_branches(
         &self,
         owner: &str,
@@ -127,6 +130,7 @@ impl GitHubClient {
     }
 
     /// Get a specific branch of a repository.
+    #[instrument(skip_all)]
     pub async fn get_branch(
         &self,
         owner: &str,
@@ -143,6 +147,7 @@ impl GitHubClient {
     }
 
     /// List deployments of a repository.
+    #[instrument(skip_all)]
     pub async fn list_deployments(
         &self,
         owner: &str,
@@ -180,6 +185,7 @@ impl GitHubClient {
     }
 
     /// Create a webhook on a repository.
+    #[instrument(skip_all)]
     pub async fn create_webhook(
         &self,
         owner: &str,
@@ -209,6 +215,7 @@ impl GitHubClient {
     }
 
     /// Delete a webhook from a repository.
+    #[instrument(skip_all)]
     pub async fn delete_webhook(
         &self,
         owner: &str,

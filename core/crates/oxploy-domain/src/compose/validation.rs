@@ -7,6 +7,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use tracing::instrument;
+
 use crate::compose::ComposeSpecification;
 
 /// Validation error for compose files.
@@ -69,6 +71,7 @@ pub enum ValidationError {
 /// # Errors
 ///
 /// Returns a `Vec<ValidationError>` if any issues are found.
+#[instrument(skip_all)]
 pub fn validate_compose(spec: &ComposeSpecification) -> Result<(), Vec<ValidationError>> {
     let mut errors = Vec::new();
 

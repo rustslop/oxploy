@@ -5,6 +5,8 @@
 //! Installs Docker, initializes Swarm, creates networks, deploys Traefik,
 //! and joins the remote server to the Oxploy cluster.
 
+use tracing::instrument;
+
 use crate::error::InfraError;
 use crate::process::ProcessExecutor;
 use crate::ssh::SshClient;
@@ -57,6 +59,7 @@ fi
 "#;
 
 /// Provision a remote server: install Docker, init Swarm, create network.
+#[instrument(skip_all)]
 pub async fn provision_server(client: &SshClient) -> Result<ProvisionResult, InfraError> {
     let executor = crate::process::RemoteExecutor::new(client);
 
@@ -99,6 +102,7 @@ pub struct ProvisionResult {
 }
 
 /// Check server prerequisites (Docker version, available disk, etc.).
+#[instrument(skip_all)]
 pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesReport, InfraError> {
     let executor = crate::process::RemoteExecutor::new(client);
 

@@ -8,6 +8,7 @@
 )]
 
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 use crate::error::{ProviderError, reqwest_to_provider_error};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
@@ -101,6 +102,7 @@ impl BitbucketClient {
     /// Get repository information.
     ///
     /// `repo_slug` should be `{workspace}/{repo_slug}`.
+    #[instrument(skip_all)]
     pub async fn get_repo(&self, repo_slug: &str) -> Result<RepoInfo, ProviderError> {
         let url = format!("{BITBUCKET_API}/repositories/{repo_slug}");
 
@@ -158,6 +160,7 @@ impl BitbucketClient {
     ///
     /// Queries `GET /2.0/repositories?role=member` with optional workspace filter
     /// and pagination.
+    #[instrument(skip_all)]
     pub async fn list_repositories(
         &self,
         workspace: Option<&str>,
@@ -231,6 +234,7 @@ impl BitbucketClient {
     }
 
     /// List branches of a repository.
+    #[instrument(skip_all)]
     pub async fn list_branches(&self, repo_slug: &str) -> Result<Vec<Branch>, ProviderError> {
         let url = format!("{BITBUCKET_API}/repositories/{repo_slug}/refs/branches");
 
@@ -269,6 +273,7 @@ impl BitbucketClient {
     }
 
     /// Get a specific branch.
+    #[instrument(skip_all)]
     pub async fn get_branch(&self, repo_slug: &str, branch: &str) -> Result<Branch, ProviderError> {
         let encoded_branch = branch.replace('/', "%2F");
         let url =
@@ -303,6 +308,7 @@ impl BitbucketClient {
     /// List deployments.
     ///
     /// Note: Bitbucket Cloud has no native deployments API in v2. Returns empty.
+    #[instrument(skip_all)]
     pub async fn list_deployments(
         &self,
         _repo_slug: &str,
@@ -311,6 +317,7 @@ impl BitbucketClient {
     }
 
     /// Create a webhook on a repository.
+    #[instrument(skip_all)]
     pub async fn create_webhook(
         &self,
         repo_slug: &str,
@@ -357,6 +364,7 @@ impl BitbucketClient {
     }
 
     /// Delete a webhook from a repository.
+    #[instrument(skip_all)]
     pub async fn delete_webhook(&self, repo_slug: &str, hook_id: i64) -> Result<(), ProviderError> {
         let uuid = format!("{{{hook_id}}}");
         let encoded_uuid = base64_urlsafe(&uuid);

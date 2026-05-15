@@ -621,3 +621,96 @@ pub async fn check_server_prerequisites(
 
     Ok(Json(report))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use oxploy_infra::db::entities::enums::{ServerStatus, ServerTypeEnum};
+
+    fn make_server_model() -> oxploy_infra::db::entities::server::Model {
+        oxploy_infra::db::entities::server::Model {
+            server_id: "srv_1".to_string(),
+            name: "Test Server".to_string(),
+            description: Some("A test server".to_string()),
+            ip_address: "192.168.1.100".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            app_name: "test-server".to_string(),
+            enable_docker_cleanup: false,
+            created_at: "2025-01-01".to_string(),
+            updated_at: "2025-01-01".to_string(),
+            organization_id: "org_1".to_string(),
+            server_status: ServerStatus::Active,
+            server_type: ServerTypeEnum::Deploy,
+            command: "docker".to_string(),
+            ssh_key_id: None,
+            metrics_config: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn server_response_from_model() {
+        let model = make_server_model();
+        let resp = ServerResponse::from(model);
+        assert_eq!(resp.id, "srv_1");
+        assert_eq!(resp.name, "Test Server");
+        assert_eq!(resp.ip_address, "192.168.1.100");
+        assert_eq!(resp.port, 22);
+        assert_eq!(resp.username, "root");
+        assert_eq!(resp.organization_id, "org_1");
+    }
+
+    #[test]
+    fn create_server_request_deserialization() {
+        let json = r#"{
+            "name": "My Server",
+            "ip_address": "10.0.0.1",
+            "port": 22,
+            "username": "deploy",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "My Server");
+        assert_eq!(req.ip_address, "10.0.0.1");
+        assert_eq!(req.port, Some(22));
+        assert_eq!(req.username, "deploy");
+    }
+
+    #[test]
+    fn update_server_request_partial() {
+        let json = r#"{"name": "Updated Name"}"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name.as_deref(), Some("Updated Name"));
+        assert!(req.ip_address.is_none());
+    }
+
+    #[test]
+    fn setup_monitoring_request_deserialization() {
+        let json = r#"{"refresh_rate": 30, "port": 9100}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(30));
+        assert_eq!(req.port, Some(9100));
+    }
+
+    #[test]
+    fn server_response_status_not_empty() {
+        let model = make_server_model();
+        let resp = ServerResponse::from(model);
+        assert!(!resp.status.is_empty());
+        assert!(!resp.server_type.is_empty());
+    }
+
+    #[test]
+    fn server_model_command_field() {
+        let model = make_server_model();
+        assert_eq!(model.command, "docker");
+    }
+
+    #[test]
+    fn server_model_empty_command() {
+        let mut model = make_server_model();
+        model.command = String::new();
+        assert!(model.command.is_empty());
+    }
+}

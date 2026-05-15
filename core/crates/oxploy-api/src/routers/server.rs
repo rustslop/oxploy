@@ -239,6 +239,10 @@ pub async fn count(
 }
 
 /// Validate server configuration (SSH + Docker connectivity).
+///
+/// For local server: checks Docker daemon directly.
+/// For remote servers: checks TCP reachability on SSH port and Docker daemon
+/// via the configured Docker host (if SSH-tunneled).
 #[instrument(skip_all)]
 pub async fn validate(
     auth: AuthUser,
@@ -250,8 +254,14 @@ pub async fn validate(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    let addr = format!("{}:{}", server.ip_address, server.port);
-    let ssh_ok = tokio::net::TcpStream::connect(&addr).await.is_ok();
+    let is_local = server.server_id == "local";
+    let ssh_ok = if is_local {
+        true
+    } else {
+        let addr = format!("{}:{}", server.ip_address, server.port);
+        tokio::net::TcpStream::connect(&addr).await.is_ok()
+    };
+
     let docker_ok = state.docker.ping().await.is_ok();
 
     Ok(Json(serde_json::json!({

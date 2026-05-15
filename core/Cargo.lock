@@ -4275,6 +4275,7 @@ dependencies = [
  "oxploy-test-support",
  "oxploy-traefik",
  "rand 0.9.4",
+ "reqwest",
  "ring",
  "sea-orm",
  "serde",

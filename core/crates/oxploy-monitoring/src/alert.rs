@@ -107,8 +107,7 @@ impl AlertEvaluator {
                     current_value: cpu_usage,
                     threshold: cpu_threshold,
                     message: format!(
-                        "CPU usage at {:.1}% exceeds threshold of {:.1}%",
-                        cpu_usage, cpu_threshold
+                        "CPU usage at {cpu_usage:.1}% exceeds threshold of {cpu_threshold:.1}%",
                     ),
                 });
             }
@@ -121,8 +120,7 @@ impl AlertEvaluator {
                     current_value: memory_usage,
                     threshold: memory_threshold,
                     message: format!(
-                        "Memory usage at {:.1}% exceeds threshold of {:.1}%",
-                        memory_usage, memory_threshold
+                        "Memory usage at {memory_usage:.1}% exceeds threshold of {memory_threshold:.1}%",
                     ),
                 });
             }
@@ -135,8 +133,7 @@ impl AlertEvaluator {
                     current_value: disk_usage,
                     threshold: disk_threshold,
                     message: format!(
-                        "Disk usage at {:.1}% exceeds threshold of {:.1}%",
-                        disk_usage, disk_threshold
+                        "Disk usage at {disk_usage:.1}% exceeds threshold of {disk_threshold:.1}%",
                     ),
                 });
             }
@@ -209,6 +206,7 @@ pub async fn dispatch_alerts(
 /// # Errors
 ///
 /// Returns a [`MonitorError`] if metric collection or dispatching fails.
+#[allow(clippy::cast_precision_loss)]
 pub async fn evaluate_and_dispatch(
     thresholds: &AlertThreshold,
     server_name: &str,
@@ -247,7 +245,7 @@ pub async fn evaluate_and_dispatch(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::float_cmp)]
 mod tests {
     use super::*;
 

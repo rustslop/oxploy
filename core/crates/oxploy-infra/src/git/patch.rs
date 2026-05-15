@@ -55,6 +55,7 @@ pub async fn apply_patches(
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to query patches: {e}")))?;
 
+    #[allow(clippy::cast_possible_truncation)]
     let count = patches.len() as u32;
     if count == 0 {
         info!("no enabled patches to apply");
@@ -134,6 +135,7 @@ pub async fn apply_patches_for_compose(
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to query patches: {e}")))?;
 
+    #[allow(clippy::cast_possible_truncation)]
     let count = patches.len() as u32;
     if count == 0 {
         info!("no enabled patches to apply for compose");

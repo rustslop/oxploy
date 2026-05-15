@@ -226,7 +226,7 @@ async fn run_application_deploy_inner(
                 Ok(applied) if applied > 0 => {
                     append_log(
                         &Some(job.log_path.clone()),
-                        &format!("Applied {} patch(es) to build directory", applied),
+                        &format!("Applied {applied} patch(es) to build directory"),
                     )
                     .await;
                 }

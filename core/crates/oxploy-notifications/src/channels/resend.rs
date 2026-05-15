@@ -34,6 +34,7 @@ impl std::fmt::Debug for ResendSender {
 
 #[async_trait::async_trait]
 impl NotificationSender for ResendSender {
+    #[allow(clippy::unnecessary_literal_bound)]
     fn name(&self) -> &str {
         "resend"
     }

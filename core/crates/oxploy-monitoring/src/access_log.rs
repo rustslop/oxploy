@@ -118,6 +118,8 @@ const TOP_N: usize = 20;
 // Parsing
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::cast_possible_truncation)]
+#[allow(clippy::cast_possible_truncation, clippy::similar_names)]
 /// Parse a single Traefik access log line (JSON format).
 ///
 /// Traefik's default access log format is one JSON object per line.
@@ -256,6 +258,7 @@ pub fn parse_access_logs(content: &str) -> Vec<AccessLogEntry> {
         .collect()
 }
 
+#[allow(clippy::cast_precision_loss)]
 /// Compute summary statistics from a slice of access log entries.
 ///
 /// Returns counts by status range, top paths, top hosts, and timing statistics.
@@ -508,7 +511,7 @@ pub fn paginate_entries(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::float_cmp)]
 mod tests {
     use super::*;
 

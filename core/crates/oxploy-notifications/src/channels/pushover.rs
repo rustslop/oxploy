@@ -36,6 +36,7 @@ impl std::fmt::Debug for PushoverSender {
 
 #[async_trait::async_trait]
 impl NotificationSender for PushoverSender {
+    #[allow(clippy::unnecessary_literal_bound)]
     fn name(&self) -> &str {
         "pushover"
     }

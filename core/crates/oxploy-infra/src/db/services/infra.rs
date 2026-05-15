@@ -31,6 +31,7 @@ fn now_rfc3339() -> String {
 }
 
 /// Paginated query result.
+#[derive(Debug)]
 pub struct PaginatedResult<T> {
     /// Items on the current page.
     pub data: Vec<T>,

@@ -83,6 +83,7 @@ fn glob_match(pattern: &str, path: &str) -> bool {
     matched
 }
 
+#[allow(clippy::used_underscore_binding)]
 /// Dynamic programming glob matcher.
 ///
 /// Returns `(matched, star_segment)` where `star_segment` is `Some(idx)` if the

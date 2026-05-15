@@ -847,9 +847,8 @@ fn ip_in_cidr(ip: u32, network: u32, prefix_len: u8) -> bool {
 /// The detected [`CdnProvider`].
 #[must_use]
 pub fn detect_cdn(ip: &str) -> CdnProvider {
-    let ip_num = match parse_ipv4(ip.trim()) {
-        Some(v) => v,
-        None => return CdnProvider::Unknown,
+    let Some(ip_num) = parse_ipv4(ip.trim()) else {
+        return CdnProvider::Unknown;
     };
 
     // Check Cloudflare CIDR ranges.
@@ -933,14 +932,31 @@ mod tests {
     #[test]
     fn test_ip_in_cidr() {
         // 10.0.0.0/8 should contain 10.1.2.3
-        let net = parse_ipv4("10.0.0.0").unwrap();
-        assert!(ip_in_cidr(parse_ipv4("10.1.2.3").unwrap(), net, 8));
+        let Some(net) = parse_ipv4("10.0.0.0") else {
+            unreachable!("hard-coded valid IPv4 literal");
+        };
+        let Some(ip) = parse_ipv4("10.1.2.3") else {
+            unreachable!("hard-coded valid IPv4 literal");
+        };
+        assert!(ip_in_cidr(ip, net, 8));
         // Should not contain 192.168.1.1
-        assert!(!ip_in_cidr(parse_ipv4("192.168.1.1").unwrap(), net, 8));
+        let Some(ip) = parse_ipv4("192.168.1.1") else {
+            unreachable!("hard-coded valid IPv4 literal");
+        };
+        assert!(!ip_in_cidr(ip, net, 8));
         // /32 exact match
-        assert!(ip_in_cidr(parse_ipv4("10.0.0.5").unwrap(), parse_ipv4("10.0.0.5").unwrap(), 32));
+        let Some(a) = parse_ipv4("10.0.0.5") else {
+            unreachable!("hard-coded valid IPv4 literal");
+        };
+        let Some(b) = parse_ipv4("10.0.0.5") else {
+            unreachable!("hard-coded valid IPv4 literal");
+        };
+        assert!(ip_in_cidr(a, b, 32));
         // /0 matches everything
-        assert!(ip_in_cidr(parse_ipv4("192.168.1.1").unwrap(), net, 0));
+        let Some(ip) = parse_ipv4("192.168.1.1") else {
+            unreachable!("hard-coded valid IPv4 literal");
+        };
+        assert!(ip_in_cidr(ip, net, 0));
     }
 
     #[test]

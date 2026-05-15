@@ -308,6 +308,6 @@ mod tests {
         }
         // We can't construct a real RemoteExecutor without an SshClient,
         // but the Debug impl compiles (tested implicitly by the type being used).
-        let _ = format!("{:?}", FakeSshClient);
+        let _ = format!("{FakeSshClient:?}");
     }
 }

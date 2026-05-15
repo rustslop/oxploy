@@ -37,7 +37,7 @@ impl ReverseProxy for CaddyProxy {
         ProxyType::Caddy
     }
 
-    fn container_name(&self) -> &str {
+    fn container_name(&self) -> &'static str {
         "oxploy-caddy"
     }
 
@@ -58,12 +58,12 @@ impl ReverseProxy for CaddyProxy {
         std::fs::create_dir_all(&data_dir).map_err(ProxyError::Io)?;
 
         let main_caddyfile = caddy_dir.join("Caddyfile");
-        if !main_caddyfile.exists() {
+        if main_caddyfile.exists() {
+            debug!("Caddyfile already exists");
+        } else {
             let content = "{\n    admin off\n}\n\nimport sites/*.caddy\n";
             atomic_write(&main_caddyfile, content.as_bytes())?;
             info!("wrote main Caddyfile");
-        } else {
-            debug!("Caddyfile already exists");
         }
 
         Ok(())
@@ -148,6 +148,8 @@ impl ReverseProxy for CaddyProxy {
 
 /// Atomic write — temp file + rename, same pattern as traefik crate.
 fn atomic_write(path: &Path, content: &[u8]) -> Result<(), ProxyError> {
+    use std::io::Write;
+
     let parent = path.parent().ok_or_else(|| {
         ProxyError::InvalidConfig(format!("no parent directory for {}", path.display()))
     })?;
@@ -158,7 +160,6 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<(), ProxyError> {
         .tempfile_in(parent)
         .map_err(ProxyError::Io)?;
 
-    use std::io::Write;
     tmp.write_all(content).map_err(ProxyError::Io)?;
     tmp.flush().map_err(ProxyError::Io)?;
 

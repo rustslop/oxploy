@@ -78,6 +78,17 @@ impl AuthUser {
         }
     }
 
+    /// Resolve the user's organization ID.
+    ///
+    /// Checks the auth context first, then falls back to looking up the
+    /// user's default membership in the database.
+    pub async fn resolve_organization_id(&self, db: &sea_orm::DatabaseConnection) -> String {
+        if let Some(ref org_id) = self.ctx.organization_id {
+            return org_id.to_string();
+        }
+        oxploy_infra::db::services::auth::resolve_default_organization_id(db, &self.user_id()).await
+    }
+
     /// Require that the user is the organization owner.
     ///
     /// # Errors

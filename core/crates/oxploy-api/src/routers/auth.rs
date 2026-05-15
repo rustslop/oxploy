@@ -405,9 +405,10 @@ pub async fn forgot_password(
             auth_service::update_credentials_account(&state.db, update).await?;
         }
 
-        // TODO: send `reset.reset_url` via email here once the notification
-        // service is wired into the auth flow.
-        tracing::info!(email = %body.email, "password reset requested");
+        // Attempt to send the reset URL via email if SMTP is configured.
+        if let Err(e) = send_password_reset_email(&state, &body.email, &reset.reset_url).await {
+            tracing::warn!(error = %e, "failed to send password reset email — user will not receive the link via email");
+        }
     }
 
     // Always return the same generic response to prevent user enumeration.
@@ -525,4 +526,55 @@ pub async fn generate_backup_codes(
 fn parse_expiry(s: &str) -> Result<time::OffsetDateTime, ApiError> {
     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
         .map_err(|_| ApiError::BadRequest("invalid expiry".into()))
+}
+
+/// Send a password reset email using the first configured SMTP channel.
+///
+/// Looks up email notification configs from the DB and uses the first one
+/// to send a password reset link to the requesting user.
+async fn send_password_reset_email(
+    state: &AppState,
+    to: &str,
+    reset_url: &str,
+) -> Result<(), String> {
+    use sea_orm::EntityTrait;
+    use oxploy_infra::db::entities::email_notification;
+
+    let email_config = email_notification::Entity::find()
+        .one(&state.db)
+        .await
+        .map_err(|e| format!("db lookup: {e}"))?;
+
+    let Some(config) = email_config else {
+        tracing::info!("no email notification channel configured — skipping password reset email");
+        return Ok(());
+    };
+
+    let email_sender = oxploy_notifications::channels::EmailSender::new(
+        oxploy_notifications::channels::EmailConfig {
+            smtp_server: config.smtp_server,
+            smtp_port: config.smtp_port as u16,
+            username: config.username,
+            password: config.password,
+            from_address: config.from_address,
+            to_addresses: vec![to.to_owned()],
+        },
+    )
+    .map_err(|e| format!("email sender: {e}"))?;
+
+    let message = oxploy_notifications::types::NotificationMessage {
+        title: "Password Reset Request".into(),
+        body: format!(
+            "You requested a password reset. Click the link below to set a new password:\n\n{reset_url}\n\nIf you did not request this, ignore this email."
+        ),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: Some(reset_url.to_owned()),
+        fields: std::collections::BTreeMap::new(),
+    };
+
+    use oxploy_notifications::channels::NotificationSender;
+    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
+
+    tracing::info!(to = %to, "password reset email sent");
+    Ok(())
 }

@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod ai;
+pub mod api_key;
 pub mod application;
 pub mod audit_log;
 pub mod auth;
@@ -292,6 +293,15 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // SSH Keys
         .route("/ssh-keys", get(ssh_key::list_ssh_keys).post(ssh_key::create_ssh_key))
         .route("/ssh-keys/{id}", get(ssh_key::get_ssh_key).delete(ssh_key::delete_ssh_key))
+        // API Keys
+        .route("/api-keys", get(api_key::list_api_keys).post(api_key::create_api_key))
+        .route(
+            "/api-keys/{id}",
+            get(api_key::get_api_key)
+                .patch(api_key::update_api_key)
+                .delete(api_key::delete_api_key),
+        )
+        .route("/api-keys/{id}/revoke", post(api_key::revoke_api_key))
         // Notifications
         .route(
             "/notifications",

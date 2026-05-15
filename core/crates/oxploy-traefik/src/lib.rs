@@ -90,6 +90,7 @@ impl ReverseProxy for TraefikProxy {
                 (80, 80, "tcp".to_owned()),
                 (443, 443, "tcp".to_owned()),
                 (443, 443, "udp".to_owned()),
+                (8080, 8080, "tcp".to_owned()),
             ],
             network: Some(network_name.to_owned()),
             restart_policy: Some("always".to_owned()),

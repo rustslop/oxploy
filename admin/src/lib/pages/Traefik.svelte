@@ -15,11 +15,12 @@
 	// ── Fetch ────────────────────────────────────────────────────────────
 
 	async function fetchTraefikFile(): Promise<string> {
-		const res = await fetch("/api/v1/settings/traefik/file", { credentials: "include" });
+		const res = await fetch("/api/v1/settings/traefik-file?path=traefik.yml", { credentials: "include" });
 		if (!res.ok) {
 			throw new Error("Failed to fetch Traefik configuration");
 		}
-		return res.text();
+		const data = await res.json();
+		return data.config ?? "";
 	}
 
 	$effect(() => {

@@ -159,3 +159,159 @@ pub async fn delete_ai(
     let result = svc::delete_ai(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": result.rows_affected > 0, "id": id})))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ai_response_serialize_full() {
+        let resp = AiResponse {
+            id: "ai_01".into(),
+            name: "GPT-4".into(),
+            api_url: "https://api.openai.com/v1".into(),
+            model: "gpt-4".into(),
+            is_enabled: true,
+            organization_id: "org-1".into(),
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["id"], "ai_01");
+        assert_eq!(json["name"], "GPT-4");
+        assert_eq!(json["api_url"], "https://api.openai.com/v1");
+        assert_eq!(json["model"], "gpt-4");
+        assert_eq!(json["is_enabled"], true);
+    }
+
+    #[test]
+    fn test_ai_response_serialize_disabled() {
+        let resp = AiResponse {
+            id: "ai_02".into(),
+            name: "Claude".into(),
+            api_url: "https://api.anthropic.com".into(),
+            model: "claude-3".into(),
+            is_enabled: false,
+            organization_id: "default".into(),
+            created_at: "2025-06-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["is_enabled"], false);
+    }
+
+    #[test]
+    fn test_create_ai_request_deserialize_full() {
+        let raw = r#"{"name":"GPT-4","api_url":"https://api.openai.com/v1","api_key":"sk-xxx","model":"gpt-4","organization_id":"org-1"}"#;
+        let req: CreateAiRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.name, "GPT-4");
+        assert_eq!(req.api_url, "https://api.openai.com/v1");
+        assert_eq!(req.api_key, "sk-xxx");
+        assert_eq!(req.model, "gpt-4");
+        assert!(req.is_enabled.is_none());
+    }
+
+    #[test]
+    fn test_create_ai_request_deserialize_with_enabled() {
+        let raw = r#"{"name":"Claude","api_url":"https://api.anthropic.com","api_key":"sk-yyy","model":"claude-3","is_enabled":false,"organization_id":"org-2"}"#;
+        let req: CreateAiRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.is_enabled, Some(false));
+    }
+
+    #[test]
+    fn test_create_ai_request_validate_valid() {
+        let req = CreateAiRequest {
+            name: "Test".into(),
+            api_url: "https://example.com".into(),
+            api_key: "key123".into(),
+            model: "gpt-4".into(),
+            is_enabled: None,
+            organization_id: "org-1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_ai_request_validate_empty_name() {
+        let req = CreateAiRequest {
+            name: "".into(),
+            api_url: "https://example.com".into(),
+            api_key: "key".into(),
+            model: "gpt-4".into(),
+            is_enabled: None,
+            organization_id: "org".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_ai_request_validate_empty_api_url() {
+        let req = CreateAiRequest {
+            name: "Test".into(),
+            api_url: "".into(),
+            api_key: "key".into(),
+            model: "gpt-4".into(),
+            is_enabled: None,
+            organization_id: "org".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_ai_request_validate_empty_model() {
+        let req = CreateAiRequest {
+            name: "Test".into(),
+            api_url: "https://example.com".into(),
+            api_key: "key".into(),
+            model: "".into(),
+            is_enabled: None,
+            organization_id: "org".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_ai_request_deserialize_partial() {
+        let raw = r#"{"name":"Updated","model":"gpt-4o"}"#;
+        let req: UpdateAiRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.name, Some("Updated".into()));
+        assert_eq!(req.model, Some("gpt-4o".into()));
+        assert!(req.api_url.is_none());
+        assert!(req.api_key.is_none());
+        assert!(req.is_enabled.is_none());
+    }
+
+    #[test]
+    fn test_update_ai_request_deserialize_empty() {
+        let raw = r#"{}"#;
+        let req: UpdateAiRequest = serde_json::from_str(raw).unwrap();
+        assert!(req.name.is_none());
+        assert!(req.api_url.is_none());
+        assert!(req.api_key.is_none());
+        assert!(req.model.is_none());
+        assert!(req.is_enabled.is_none());
+    }
+
+    #[test]
+    fn test_update_ai_request_validate_empty_name() {
+        let req = UpdateAiRequest {
+            name: Some("".into()),
+            api_url: None,
+            api_key: None,
+            model: Some("gpt-4".into()),
+            is_enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_ai_request_validate_valid() {
+        let req = UpdateAiRequest {
+            name: Some("New Name".into()),
+            api_url: Some("https://api.new.com".into()),
+            api_key: Some("new-key".into()),
+            model: Some("gpt-4o".into()),
+            is_enabled: Some(true),
+        };
+        assert!(req.validate().is_ok());
+    }
+}

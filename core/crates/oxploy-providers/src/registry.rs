@@ -3,6 +3,7 @@
 #![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::cast_possible_truncation)]
 
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 use crate::error::{ProviderError, reqwest_to_provider_error};
 
@@ -104,6 +105,7 @@ impl RegistryClient {
     /// List tags for an image.
     ///
     /// `image` is the repository name (e.g. `library/nginx`).
+    #[instrument(skip_all)]
     pub async fn list_tags(&self, image: &str) -> Result<Vec<String>, ProviderError> {
         let url = format!("{}/v2/{image}/tags/list", self.url);
 
@@ -135,6 +137,7 @@ impl RegistryClient {
     }
 
     /// Get the manifest for a specific image tag.
+    #[instrument(skip_all)]
     pub async fn get_manifest(&self, image: &str, tag: &str) -> Result<Manifest, ProviderError> {
         let url = format!("{}/v2/{image}/manifests/{tag}", self.url);
 
@@ -205,6 +208,7 @@ impl RegistryClient {
     }
 
     /// Check if the registry is reachable (hits the v2 endpoint).
+    #[instrument(skip_all)]
     pub async fn ping(&self) -> Result<bool, ProviderError> {
         let url = format!("{}/v2/", self.url);
 

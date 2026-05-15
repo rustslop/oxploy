@@ -4,6 +4,7 @@
 
 use regex::Regex;
 use std::sync::LazyLock;
+use tracing::instrument;
 
 /// Valid git branch names per git-check-ref-format rules.
 ///
@@ -20,11 +21,13 @@ static VALID_BRANCH_RE: LazyLock<Regex> =
 ///
 /// This prevents command injection via branch names passed to git
 /// operations.
+#[instrument(skip_all)]
 pub fn is_valid_branch_name(name: &str) -> bool {
     !name.is_empty() && VALID_BRANCH_RE.is_match(name)
 }
 
 /// Validate a git branch name, returning an error with context on failure.
+#[instrument(skip_all)]
 pub fn validate_branch_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("branch name must not be empty".into());

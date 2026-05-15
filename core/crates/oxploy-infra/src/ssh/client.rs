@@ -342,6 +342,7 @@ impl SshClient {
     /// Open an interactive PTY shell session.
     ///
     /// Returns a `PtySession` that can be used to write stdin and read stdout/stderr.
+    #[instrument(skip(self))]
     pub async fn open_pty_shell(&self, cols: u16, rows: u16) -> Result<PtySession, InfraError> {
         let channel =
             self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(e.to_string()))?;
@@ -365,11 +366,13 @@ pub struct PtySession {
 
 impl PtySession {
     /// Write data to the PTY stdin.
+    #[instrument(skip_all)]
     pub async fn write_stdin(&mut self, data: &[u8]) -> Result<(), InfraError> {
         self.channel.data(data).await.map_err(|e| InfraError::Ssh(e.to_string()))
     }
 
     /// Resize the PTY window.
+    #[instrument(skip_all)]
     pub async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), InfraError> {
         self.channel
             .window_change(cols.into(), rows.into(), 0, 0)
@@ -380,6 +383,7 @@ impl PtySession {
     /// Wait for the next output event from the PTY.
     ///
     /// Returns `None` when the channel closes.
+    #[instrument(skip_all)]
     pub async fn recv(&mut self) -> Option<PtyEvent> {
         let msg = self.channel.wait().await?;
         match msg {

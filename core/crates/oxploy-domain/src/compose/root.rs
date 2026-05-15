@@ -6,6 +6,7 @@
 
 use crate::compose::randomize::generate_random_suffix;
 use crate::compose::{ComposeSpecification, apply_suffix, parse_compose, serialize_compose};
+use tracing::instrument;
 
 /// Parse a compose YAML string, apply a random 8-hex suffix to all properties,
 /// and return the modified YAML string.
@@ -16,6 +17,7 @@ use crate::compose::{ComposeSpecification, apply_suffix, parse_compose, serializ
 ///
 /// Returns `DomainError::InvalidComposeYaml` if the input is not valid YAML
 /// or does not conform to the compose specification.
+#[instrument(skip_all)]
 pub fn randomize_compose(yaml: &str) -> Result<String, crate::DomainError> {
     let suffix = generate_random_suffix();
     randomize_compose_with_suffix(yaml, &suffix)
@@ -28,6 +30,7 @@ pub fn randomize_compose(yaml: &str) -> Result<String, crate::DomainError> {
 ///
 /// Returns `DomainError::InvalidComposeYaml` if the input is not valid YAML
 /// or does not conform to the compose specification.
+#[instrument(skip_all)]
 pub fn randomize_compose_with_suffix(
     yaml: &str,
     suffix: &str,
@@ -40,12 +43,14 @@ pub fn randomize_compose_with_suffix(
 /// Apply randomization to an already-parsed specification.
 ///
 /// Maps to: dokploy `randomizeSpecificationFile`
+#[instrument(skip_all)]
 pub fn randomize_spec(spec: &mut ComposeSpecification) {
     let suffix = generate_random_suffix();
     apply_suffix(spec, &suffix);
 }
 
 /// Apply randomization with a specific suffix to an already-parsed specification.
+#[instrument(skip_all)]
 pub fn randomize_spec_with_suffix(spec: &mut ComposeSpecification, suffix: &str) {
     apply_suffix(spec, suffix);
 }

@@ -3,6 +3,7 @@
 #![allow(clippy::missing_errors_doc, clippy::redundant_closure)]
 
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 use crate::error::{ProviderError, reqwest_to_provider_error};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
@@ -91,6 +92,7 @@ impl GitLabClient {
 
     /// Get project information.
     /// List projects accessible to the authenticated user.
+    #[instrument(skip_all)]
     pub async fn list_repositories(
         &self,
         page: Option<u32>,
@@ -160,6 +162,7 @@ impl GitLabClient {
     /// Get a single project's info.
     ///
     /// `project` is the URL-encoded path (e.g. `group%2Fproject` or `group/project`).
+    #[instrument(skip_all)]
     pub async fn get_repo(&self, project: &str) -> Result<RepoInfo, ProviderError> {
         let encoded = urlencoding(project);
         let url = format!("{}/api/v4/projects/{}", self.base_url, encoded);
@@ -214,6 +217,7 @@ impl GitLabClient {
     }
 
     /// List branches of a project.
+    #[instrument(skip_all)]
     pub async fn list_branches(&self, project: &str) -> Result<Vec<Branch>, ProviderError> {
         let encoded = urlencoding(project);
         let url = format!("{}/api/v4/projects/{}/repository/branches", self.base_url, encoded);
@@ -250,6 +254,7 @@ impl GitLabClient {
     }
 
     /// Get a specific branch.
+    #[instrument(skip_all)]
     pub async fn get_branch(&self, project: &str, branch: &str) -> Result<Branch, ProviderError> {
         let encoded = urlencoding(project);
         let url =
@@ -282,6 +287,7 @@ impl GitLabClient {
     }
 
     /// List deployments of a project.
+    #[instrument(skip_all)]
     pub async fn list_deployments(&self, project: &str) -> Result<Vec<Deployment>, ProviderError> {
         let encoded = urlencoding(project);
         let url = format!("{}/api/v4/projects/{}/deployments", self.base_url, encoded);
@@ -333,6 +339,7 @@ impl GitLabClient {
     }
 
     /// Create a webhook on a project.
+    #[instrument(skip_all)]
     pub async fn create_webhook(
         &self,
         project: &str,
@@ -379,6 +386,7 @@ impl GitLabClient {
     }
 
     /// Delete a webhook from a project.
+    #[instrument(skip_all)]
     pub async fn delete_webhook(&self, project: &str, hook_id: i64) -> Result<(), ProviderError> {
         let encoded = urlencoding(project);
         let url = format!("{}/api/v4/projects/{}/hooks/{hook_id}", self.base_url, encoded);

@@ -18,6 +18,7 @@ pub mod volume;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use tracing::instrument;
 
 /// Docker Compose specification parsed from YAML.
 ///
@@ -279,6 +280,7 @@ pub const DOKPLOY_NETWORK: &str = "dokploy-network";
 /// # Errors
 ///
 /// Returns `DomainError::InvalidComposeYaml` if parsing fails.
+#[instrument(skip_all)]
 pub fn parse_compose(yaml: &str) -> Result<ComposeSpecification, crate::DomainError> {
     serde_yaml::from_str(yaml).map_err(|e| crate::DomainError::InvalidComposeYaml(e.to_string()))
 }
@@ -288,6 +290,7 @@ pub fn parse_compose(yaml: &str) -> Result<ComposeSpecification, crate::DomainEr
 /// # Errors
 ///
 /// Returns `DomainError::InvalidComposeYaml` if serialization fails.
+#[instrument(skip_all)]
 pub fn serialize_compose(spec: &ComposeSpecification) -> Result<String, crate::DomainError> {
     serde_yaml::to_string(spec).map_err(|e| crate::DomainError::InvalidComposeYaml(e.to_string()))
 }
@@ -296,6 +299,7 @@ pub fn serialize_compose(spec: &ComposeSpecification) -> Result<String, crate::D
 ///
 /// Order: services, volumes, networks, configs, secrets.
 /// Maps to: dokploy `addSuffixToAllProperties`
+#[instrument(skip_all)]
 pub fn apply_suffix(spec: &mut ComposeSpecification, suffix: &str) {
     service::apply_suffix_to_all_services(spec, suffix);
     volume::apply_suffix_to_all_volumes(spec, suffix);

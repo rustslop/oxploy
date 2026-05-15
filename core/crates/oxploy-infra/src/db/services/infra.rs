@@ -47,6 +47,7 @@ pub struct PaginatedResult<T> {
 }
 
 /// Apply pagination to a SeaORM query. Returns page items + total count.
+#[instrument(skip_all)]
 pub async fn paginate<E: EntityTrait>(
     db: &DatabaseConnection,
     page: u64,
@@ -2437,6 +2438,7 @@ pub async fn update_pushover(
 // ---- Notification FK linker ----
 
 /// Link a channel entity FK to a notification record.
+#[instrument(skip_all)]
 pub async fn link_notification_channel(
     db: &DatabaseConnection,
     notification_id: &str,

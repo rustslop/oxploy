@@ -3,6 +3,7 @@
 #![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::unused_async)]
 
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 use crate::error::{ProviderError, reqwest_to_provider_error};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
@@ -83,6 +84,7 @@ impl GiteaClient {
     }
 
     /// Get repository information.
+    #[instrument(skip_all)]
     pub async fn get_repo(&self, owner: &str, repo: &str) -> Result<RepoInfo, ProviderError> {
         let url = format!("{}/api/v1/repos/{owner}/{repo}", self.base_url);
 
@@ -124,6 +126,7 @@ impl GiteaClient {
     }
 
     /// List repositories accessible to the authenticated user.
+    #[instrument(skip_all)]
     pub async fn list_repositories(
         &self,
         page: Option<u32>,
@@ -183,6 +186,7 @@ impl GiteaClient {
     }
 
     /// List branches of a repository.
+    #[instrument(skip_all)]
     pub async fn list_branches(
         &self,
         owner: &str,
@@ -222,6 +226,7 @@ impl GiteaClient {
     }
 
     /// Get a specific branch.
+    #[instrument(skip_all)]
     pub async fn get_branch(
         &self,
         owner: &str,
@@ -260,6 +265,7 @@ impl GiteaClient {
     ///
     /// Note: Gitea does not have a native deployments API. This returns an
     /// empty list.
+    #[instrument(skip_all)]
     pub async fn list_deployments(
         &self,
         _owner: &str,
@@ -270,6 +276,7 @@ impl GiteaClient {
     }
 
     /// Create a webhook on a repository.
+    #[instrument(skip_all)]
     pub async fn create_webhook(
         &self,
         owner: &str,
@@ -313,6 +320,7 @@ impl GiteaClient {
     }
 
     /// Delete a webhook from a repository.
+    #[instrument(skip_all)]
     pub async fn delete_webhook(
         &self,
         owner: &str,

@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use tokio::process::Command;
+use tracing::instrument;
 
 use crate::error::InfraError;
 use crate::ssh::SshClient;
@@ -187,6 +188,7 @@ impl ProcessExecutor for RemoteExecutor<'_> {
 /// ```
 ///
 /// Maps to: `dokploy/.../execAsyncRemote(serverId, command)`
+#[instrument(skip_all)]
 pub async fn exec_remote(client: &SshClient, command: &str) -> Result<ProcessOutput, InfraError> {
     let executor = RemoteExecutor::new(client);
     executor.exec(command).await
@@ -195,6 +197,7 @@ pub async fn exec_remote(client: &SshClient, command: &str) -> Result<ProcessOut
 /// Execute a command on a remote server with a working directory — convenience function.
 ///
 /// Maps to: `dokploy/.../execAsyncRemote` with implicit `cd` prefix.
+#[instrument(skip_all)]
 pub async fn exec_remote_in_dir(
     client: &SshClient,
     command: &str,
@@ -207,6 +210,7 @@ pub async fn exec_remote_in_dir(
 /// Execute a command on the local machine — convenience function.
 ///
 /// Maps to: `dokploy/.../execAsync(command)`
+#[instrument(skip_all)]
 pub async fn exec_local(command: &str) -> Result<ProcessOutput, InfraError> {
     let executor = LocalExecutor::new();
     executor.exec(command).await

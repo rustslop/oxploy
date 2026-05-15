@@ -1,6 +1,6 @@
 //! Docker Swarm service management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, unused_variables)]
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};

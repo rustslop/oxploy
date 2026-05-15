@@ -5,7 +5,7 @@
 #![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
 
 use crate::compose::randomize::generate_random_suffix;
-use crate::compose::{apply_suffix, parse_compose, serialize_compose, ComposeSpecification};
+use crate::compose::{ComposeSpecification, apply_suffix, parse_compose, serialize_compose};
 
 /// Parse a compose YAML string, apply a random 8-hex suffix to all properties,
 /// and return the modified YAML string.
@@ -124,20 +124,12 @@ volumes:
         let result = randomize_compose_with_suffix(yaml, "a1b2c3d4").unwrap();
         let spec = parse_compose(&result).unwrap();
 
-        let web = spec
-            .services
-            .as_ref()
-            .unwrap()
-            .get("web-a1b2c3d4")
-            .unwrap();
+        let web = spec.services.as_ref().unwrap().get("web-a1b2c3d4").unwrap();
         if let serde_yaml::Value::Sequence(deps) = web.depends_on.as_ref().unwrap() {
             assert_eq!(deps[0], serde_yaml::Value::String("db-a1b2c3d4".into()));
         }
         let vols = web.volumes.as_ref().unwrap();
-        assert_eq!(
-            vols[0],
-            serde_yaml::Value::String("data-a1b2c3d4:/var/lib/data".into())
-        );
+        assert_eq!(vols[0], serde_yaml::Value::String("data-a1b2c3d4:/var/lib/data".into()));
     }
 
     #[test]

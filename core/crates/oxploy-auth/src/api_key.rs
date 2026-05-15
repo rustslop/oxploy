@@ -75,10 +75,10 @@ impl StoredApiKey {
         if self.is_revoked {
             return false;
         }
-        if let Some(expires_at) = self.expires_at {
-            if expires_at <= time::OffsetDateTime::now_utc() {
-                return false;
-            }
+        if let Some(expires_at) = self.expires_at
+            && expires_at <= time::OffsetDateTime::now_utc()
+        {
+            return false;
         }
         true
     }
@@ -360,10 +360,7 @@ mod tests {
             assert!(state.check_and_consume(&stored, 100 + i).is_ok());
         }
         // 6th request should be rate-limited
-        assert!(matches!(
-            state.check_and_consume(&stored, 105),
-            Err(AuthError::RateLimitExceeded)
-        ));
+        assert!(matches!(state.check_and_consume(&stored, 105), Err(AuthError::RateLimitExceeded)));
     }
 
     #[test]

@@ -2,8 +2,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use oxploy_providers::registry::RegistryClient;
 use oxploy_providers::ProviderError;
+use oxploy_providers::registry::RegistryClient;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -26,7 +26,8 @@ fn test_registry_client_trailing_slash_trimmed() {
 
 #[test]
 fn test_registry_client_with_credentials() {
-    let client = RegistryClient::new_with_credentials("https://registry.example.com", "user", "pass");
+    let client =
+        RegistryClient::new_with_credentials("https://registry.example.com", "user", "pass");
     assert_eq!(client.url, "https://registry.example.com");
     assert!(client.credentials.is_some());
     let creds = client.credentials.as_ref().expect("credentials");
@@ -207,10 +208,10 @@ async fn test_registry_get_manifest_success() {
 
     Mock::given(method("GET"))
         .and(path("/v2/library/nginx/manifests/latest"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw::<String>(manifest_body, "application/vnd.docker.distribution.manifest.v2+json"),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_raw::<String>(
+            manifest_body,
+            "application/vnd.docker.distribution.manifest.v2+json",
+        ))
         .mount(&server)
         .await;
 
@@ -244,10 +245,10 @@ async fn test_registry_get_manifest_list() {
 
     Mock::given(method("GET"))
         .and(path("/v2/library/nginx/manifests/latest"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw::<String>(manifest_list_body, "application/vnd.docker.distribution.manifest.list.v2+json"),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_raw::<String>(
+            manifest_list_body,
+            "application/vnd.docker.distribution.manifest.list.v2+json",
+        ))
         .mount(&server)
         .await;
 

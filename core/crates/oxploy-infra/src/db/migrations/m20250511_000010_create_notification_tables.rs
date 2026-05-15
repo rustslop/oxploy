@@ -20,17 +20,8 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Slack::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("slackId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Slack::WebhookUrl)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("slackId")).text().not_null().primary_key())
+                    .col(ColumnDef::new(Slack::WebhookUrl).text().not_null())
                     .col(ColumnDef::new(Slack::Channel).text())
                     .to_owned(),
             )
@@ -42,17 +33,8 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Telegram::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("telegramId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Telegram::BotToken)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("telegramId")).text().not_null().primary_key())
+                    .col(ColumnDef::new(Telegram::BotToken).text().not_null())
                     .col(ColumnDef::new(Telegram::ChatId).text().not_null())
                     .col(ColumnDef::new(Telegram::MessageThreadId).text())
                     .to_owned(),
@@ -65,17 +47,8 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Discord::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("discordId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Discord::WebhookUrl)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("discordId")).text().not_null().primary_key())
+                    .col(ColumnDef::new(Discord::WebhookUrl).text().not_null())
                     .col(ColumnDef::new(Discord::Decoration).boolean())
                     .to_owned(),
             )
@@ -87,26 +60,13 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Email::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("emailId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Email::SmtpServer)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("emailId")).text().not_null().primary_key())
+                    .col(ColumnDef::new(Email::SmtpServer).text().not_null())
                     .col(ColumnDef::new(Email::SmtpPort).integer().not_null())
                     .col(ColumnDef::new(Email::Username).text().not_null())
                     .col(ColumnDef::new(Email::Password).text().not_null())
                     .col(ColumnDef::new(Email::FromAddress).text().not_null())
-                    .col(
-                        ColumnDef::new(Email::ToAddresses)
-                            .array(ColumnType::Text)
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Email::ToAddresses).array(ColumnType::Text).not_null())
                     .to_owned(),
             )
             .await?;
@@ -117,19 +77,10 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Resend::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("resendId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("resendId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Resend::ApiKey).text().not_null())
                     .col(ColumnDef::new(Resend::FromAddress).text().not_null())
-                    .col(
-                        ColumnDef::new(Resend::ToAddresses)
-                            .array(ColumnType::Text)
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Resend::ToAddresses).array(ColumnType::Text).not_null())
                     .to_owned(),
             )
             .await?;
@@ -140,24 +91,10 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Gotify::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("gotifyId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Gotify::ServerUrl)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("gotifyId")).text().not_null().primary_key())
+                    .col(ColumnDef::new(Gotify::ServerUrl).text().not_null())
                     .col(ColumnDef::new(Gotify::AppToken).text().not_null())
-                    .col(
-                        ColumnDef::new(Gotify::Priority)
-                            .integer()
-                            .not_null()
-                            .default(5),
-                    )
+                    .col(ColumnDef::new(Gotify::Priority).integer().not_null().default(5))
                     .col(ColumnDef::new(Gotify::Decoration).boolean())
                     .to_owned(),
             )
@@ -169,21 +106,11 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Ntfy::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("ntfyId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("ntfyId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Ntfy::ServerUrl).text().not_null())
                     .col(ColumnDef::new(Ntfy::Topic).text().not_null())
                     .col(ColumnDef::new(Ntfy::AccessToken).text())
-                    .col(
-                        ColumnDef::new(Ntfy::Priority)
-                            .integer()
-                            .not_null()
-                            .default(3),
-                    )
+                    .col(ColumnDef::new(Ntfy::Priority).integer().not_null().default(3))
                     .to_owned(),
             )
             .await?;
@@ -194,17 +121,8 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Mattermost::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("mattermostId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Mattermost::WebhookUrl)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("mattermostId")).text().not_null().primary_key())
+                    .col(ColumnDef::new(Mattermost::WebhookUrl).text().not_null())
                     .col(ColumnDef::new(Mattermost::Channel).text())
                     .col(ColumnDef::new(Mattermost::Username).text())
                     .to_owned(),
@@ -217,17 +135,9 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Custom::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("customId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("customId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Custom::Endpoint).text().not_null())
-                    .col(
-                        ColumnDef::new(Custom::Headers)
-                            .json_binary(),
-                    )
+                    .col(ColumnDef::new(Custom::Headers).json_binary())
                     .to_owned(),
             )
             .await?;
@@ -238,17 +148,8 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Lark::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("larkId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Lark::WebhookUrl)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("larkId")).text().not_null().primary_key())
+                    .col(ColumnDef::new(Lark::WebhookUrl).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -259,20 +160,10 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Pushover::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("pushoverId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("pushoverId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Pushover::UserKey).text().not_null())
                     .col(ColumnDef::new(Pushover::ApiToken).text().not_null())
-                    .col(
-                        ColumnDef::new(Pushover::Priority)
-                            .integer()
-                            .not_null()
-                            .default(0),
-                    )
+                    .col(ColumnDef::new(Pushover::Priority).integer().not_null().default(0))
                     .col(ColumnDef::new(Pushover::Retry).integer())
                     .col(ColumnDef::new(Pushover::Expire).integer())
                     .to_owned(),
@@ -285,17 +176,8 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Teams::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("teamsId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Teams::WebhookUrl)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("teamsId")).text().not_null().primary_key())
+                    .col(ColumnDef::new(Teams::WebhookUrl).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -314,10 +196,7 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(Notification::Name).text().not_null())
                     .col(
-                        ColumnDef::new(Notification::AppDeploy)
-                            .boolean()
-                            .not_null()
-                            .default(false),
+                        ColumnDef::new(Notification::AppDeploy).boolean().not_null().default(false),
                     )
                     .col(
                         ColumnDef::new(Notification::AppBuildError)
@@ -384,11 +263,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Alias::new("larkId")).text())
                     .col(ColumnDef::new(Alias::new("pushoverId")).text())
                     .col(ColumnDef::new(Alias::new("teamsId")).text())
-                    .col(
-                        ColumnDef::new(Alias::new("organizationId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("organizationId")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -397,45 +272,19 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table(Notification::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Teams::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Pushover::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Lark::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Custom::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Mattermost::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Ntfy::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Gotify::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Resend::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Email::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Discord::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Telegram::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Slack::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(Notification::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Teams::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Pushover::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Lark::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Custom::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Mattermost::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Ntfy::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Gotify::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Resend::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Email::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Discord::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Telegram::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Slack::Table).to_owned()).await?;
         Ok(())
     }
 }

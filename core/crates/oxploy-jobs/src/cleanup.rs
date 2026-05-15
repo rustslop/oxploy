@@ -13,8 +13,8 @@ use tracing::{debug, info, instrument, warn};
 use bollard::models::ContainerSummaryStateEnum;
 use oxploy_infra::docker::DockerClient;
 
-use crate::job::{CleanupJob, CleanupResult};
 use crate::JobResult;
+use crate::job::{CleanupJob, CleanupResult};
 
 // ---------------------------------------------------------------------------
 // Main cleanup entry point
@@ -24,10 +24,7 @@ use crate::JobResult;
 ///
 /// Removes old containers and images to free disk space.
 #[instrument(skip(docker), fields(server_id = %job.server_id))]
-pub async fn run_cleanup(
-    docker: &DockerClient,
-    job: CleanupJob,
-) -> JobResult<CleanupResult> {
+pub async fn run_cleanup(docker: &DockerClient, job: CleanupJob) -> JobResult<CleanupResult> {
     info!(
         prune_dangling = job.prune_dangling,
         min_age_hours = job.min_age_hours,
@@ -41,21 +38,18 @@ pub async fn run_cleanup(
     // 1. Remove stopped containers managed by Oxploy
     let containers = docker.list_containers().await?;
     for container in &containers {
-        if let Some(labels) = &container.labels {
-            if labels.contains_key("com.oxploy.managed") {
-                // Check if the container is stopped (not running)
-                if container.state != Some(ContainerSummaryStateEnum::RUNNING) {
-                    if let Some(id) = &container.id {
-                        match docker.remove_container(id, true).await {
-                            Ok(()) => {
-                                containers_removed += 1;
-                                info!(container_id = %id, "removed stopped container");
-                            }
-                            Err(e) => {
-                                warn!(container_id = %id, error = %e, "failed to remove container");
-                            }
-                        }
-                    }
+        if let Some(labels) = &container.labels
+            && labels.contains_key("com.oxploy.managed")
+            && container.state != Some(ContainerSummaryStateEnum::RUNNING)
+            && let Some(id) = &container.id
+        {
+            match docker.remove_container(id, true).await {
+                Ok(()) => {
+                    containers_removed += 1;
+                    info!(container_id = %id, "removed stopped container");
+                }
+                Err(e) => {
+                    warn!(container_id = %id, error = %e, "failed to remove container");
                 }
             }
         }
@@ -68,9 +62,9 @@ pub async fn run_cleanup(
         if labels.contains_key("com.oxploy.managed") {
             // Check if any container is using this image
             let repo_tags = &image.repo_tags;
-            let image_in_use = containers.iter().any(|c| {
-                c.image.as_deref() == repo_tags.first().map(String::as_str)
-            });
+            let image_in_use = containers
+                .iter()
+                .any(|c| c.image.as_deref() == repo_tags.first().map(String::as_str));
 
             if !image_in_use && !repo_tags.is_empty() {
                 let tag = repo_tags.first().map(String::as_str).unwrap_or("unknown");
@@ -96,19 +90,9 @@ pub async fn run_cleanup(
         bytes_freed += pruned.bytes;
     }
 
-    info!(
-        containers_removed,
-        images_removed,
-        bytes_freed,
-        "Docker cleanup completed"
-    );
+    info!(containers_removed, images_removed, bytes_freed, "Docker cleanup completed");
 
-    Ok(CleanupResult {
-        server_id: job.server_id,
-        images_removed,
-        containers_removed,
-        bytes_freed,
-    })
+    Ok(CleanupResult { server_id: job.server_id, images_removed, containers_removed, bytes_freed })
 }
 
 // ---------------------------------------------------------------------------
@@ -230,11 +214,8 @@ mod tests {
 
     #[test]
     fn cleanup_job_default_fields() {
-        let job = CleanupJob {
-            server_id: "srv_1".to_string(),
-            prune_dangling: true,
-            min_age_hours: 24,
-        };
+        let job =
+            CleanupJob { server_id: "srv_1".to_string(), prune_dangling: true, min_age_hours: 24 };
         assert_eq!(job.server_id, "srv_1");
         assert!(job.prune_dangling);
         assert_eq!(job.min_age_hours, 24);

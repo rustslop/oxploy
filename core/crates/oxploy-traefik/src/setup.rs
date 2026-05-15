@@ -3,7 +3,14 @@
 //! Creates the required directory layout for Traefik's file provider and
 //! writes the default dynamic and static configuration files.
 
-#![allow(clippy::missing_errors_doc, clippy::doc_markdown, clippy::cognitive_complexity, clippy::missing_const_for_fn, clippy::if_not_else, clippy::default_trait_access)]
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::doc_markdown,
+    clippy::cognitive_complexity,
+    clippy::missing_const_for_fn,
+    clippy::if_not_else,
+    clippy::default_trait_access
+)]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -85,20 +85,20 @@ impl NotificationSender for SlackSender {
         }
 
         // Add optional URL
-        if let Some(url) = &message.url {
-            if let Some(blocks) = payload.get_mut("blocks").and_then(|b| b.as_array_mut()) {
-                blocks.push(json!({
-                    "type": "actions",
-                    "elements": [{
-                        "type": "button",
-                        "text": {
-                            "type": "plain_text",
-                            "text": "View Details",
-                        },
-                        "url": url,
-                    }],
-                }));
-            }
+        if let Some(url) = &message.url
+            && let Some(blocks) = payload.get_mut("blocks").and_then(|b| b.as_array_mut())
+        {
+            blocks.push(json!({
+                "type": "actions",
+                "elements": [{
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": "View Details",
+                    },
+                    "url": url,
+                }],
+            }));
         }
 
         // Override channel if specified

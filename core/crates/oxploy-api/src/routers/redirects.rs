@@ -166,9 +166,5 @@ pub async fn generate_redirect_config(
 
     let middleware_names = config.http.middlewares.keys().cloned().collect();
 
-    Ok(Json(GenerateConfigResponse {
-        app_name: entry.application_id,
-        yaml,
-        middleware_names,
-    }))
+    Ok(Json(GenerateConfigResponse { app_name: entry.application_id, yaml, middleware_names }))
 }

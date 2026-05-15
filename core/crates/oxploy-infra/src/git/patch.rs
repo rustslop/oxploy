@@ -69,49 +69,45 @@ pub async fn apply_patches(
         let target = repo_path.join(&p.file_path);
 
         match p.patch_type {
-            PatchType::Create | PatchType::Update => {
-                match write_patch_file(&target, &p.content) {
-                    Ok(()) => {
-                        info!(
-                            patch_id = %p.patch_id,
-                            file_path = %p.file_path,
-                            patch_type = ?p.patch_type,
-                            "applied patch"
-                        );
-                        applied += 1;
-                    }
-                    Err(e) => {
-                        warn!(
-                            patch_id = %p.patch_id,
-                            file_path = %p.file_path,
-                            error = %e,
-                            "failed to apply patch"
-                        );
-                        return Err(e);
-                    }
+            PatchType::Create | PatchType::Update => match write_patch_file(&target, &p.content) {
+                Ok(()) => {
+                    info!(
+                        patch_id = %p.patch_id,
+                        file_path = %p.file_path,
+                        patch_type = ?p.patch_type,
+                        "applied patch"
+                    );
+                    applied += 1;
                 }
-            }
-            PatchType::Delete => {
-                match delete_patch_file(&target) {
-                    Ok(()) => {
-                        info!(
-                            patch_id = %p.patch_id,
-                            file_path = %p.file_path,
-                            "deleted file via patch"
-                        );
-                        applied += 1;
-                    }
-                    Err(e) => {
-                        warn!(
-                            patch_id = %p.patch_id,
-                            file_path = %p.file_path,
-                            error = %e,
-                            "failed to delete file via patch"
-                        );
-                        return Err(e);
-                    }
+                Err(e) => {
+                    warn!(
+                        patch_id = %p.patch_id,
+                        file_path = %p.file_path,
+                        error = %e,
+                        "failed to apply patch"
+                    );
+                    return Err(e);
                 }
-            }
+            },
+            PatchType::Delete => match delete_patch_file(&target) {
+                Ok(()) => {
+                    info!(
+                        patch_id = %p.patch_id,
+                        file_path = %p.file_path,
+                        "deleted file via patch"
+                    );
+                    applied += 1;
+                }
+                Err(e) => {
+                    warn!(
+                        patch_id = %p.patch_id,
+                        file_path = %p.file_path,
+                        error = %e,
+                        "failed to delete file via patch"
+                    );
+                    return Err(e);
+                }
+            },
         }
     }
 
@@ -149,49 +145,45 @@ pub async fn apply_patches_for_compose(
         let target = repo_path.join(&p.file_path);
 
         match p.patch_type {
-            PatchType::Create | PatchType::Update => {
-                match write_patch_file(&target, &p.content) {
-                    Ok(()) => {
-                        info!(
-                            patch_id = %p.patch_id,
-                            file_path = %p.file_path,
-                            patch_type = ?p.patch_type,
-                            "applied compose patch"
-                        );
-                        applied += 1;
-                    }
-                    Err(e) => {
-                        warn!(
-                            patch_id = %p.patch_id,
-                            file_path = %p.file_path,
-                            error = %e,
-                            "failed to apply compose patch"
-                        );
-                        return Err(e);
-                    }
+            PatchType::Create | PatchType::Update => match write_patch_file(&target, &p.content) {
+                Ok(()) => {
+                    info!(
+                        patch_id = %p.patch_id,
+                        file_path = %p.file_path,
+                        patch_type = ?p.patch_type,
+                        "applied compose patch"
+                    );
+                    applied += 1;
                 }
-            }
-            PatchType::Delete => {
-                match delete_patch_file(&target) {
-                    Ok(()) => {
-                        info!(
-                            patch_id = %p.patch_id,
-                            file_path = %p.file_path,
-                            "deleted file via compose patch"
-                        );
-                        applied += 1;
-                    }
-                    Err(e) => {
-                        warn!(
-                            patch_id = %p.patch_id,
-                            file_path = %p.file_path,
-                            error = %e,
-                            "failed to delete file via compose patch"
-                        );
-                        return Err(e);
-                    }
+                Err(e) => {
+                    warn!(
+                        patch_id = %p.patch_id,
+                        file_path = %p.file_path,
+                        error = %e,
+                        "failed to apply compose patch"
+                    );
+                    return Err(e);
                 }
-            }
+            },
+            PatchType::Delete => match delete_patch_file(&target) {
+                Ok(()) => {
+                    info!(
+                        patch_id = %p.patch_id,
+                        file_path = %p.file_path,
+                        "deleted file via compose patch"
+                    );
+                    applied += 1;
+                }
+                Err(e) => {
+                    warn!(
+                        patch_id = %p.patch_id,
+                        file_path = %p.file_path,
+                        error = %e,
+                        "failed to delete file via compose patch"
+                    );
+                    return Err(e);
+                }
+            },
         }
     }
 

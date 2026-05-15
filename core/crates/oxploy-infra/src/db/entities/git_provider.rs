@@ -2,8 +2,8 @@
 
 #![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
 
-use sea_orm::entity::prelude::*;
 use super::enums::GitProviderType;
+use sea_orm::entity::prelude::*;
 
 /// Git provider configuration model.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]

@@ -191,10 +191,7 @@ mod tests {
         // Static should return empty string, all others should be non-empty
         for bt in BuildType::all() {
             if bt.is_static() {
-                assert!(
-                    bt.build_command_prefix().is_empty(),
-                    "{bt:?} should have empty prefix"
-                );
+                assert!(bt.build_command_prefix().is_empty(), "{bt:?} should have empty prefix");
             } else {
                 assert!(
                     !bt.build_command_prefix().is_empty(),

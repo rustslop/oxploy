@@ -4,11 +4,11 @@
 
 pub mod backup;
 pub mod build;
-pub mod restore;
 pub mod cleanup;
 pub mod deploy;
 pub mod job;
 pub mod layer;
+pub mod restore;
 pub mod scheduler;
 
 /// Job execution error type.
@@ -60,7 +60,9 @@ pub enum JobError {
     },
 
     /// Advisory lock not available (another deployment in progress).
-    #[error("advisory lock not available for server {server_id}: deployment for {app_name} already in progress")]
+    #[error(
+        "advisory lock not available for server {server_id}: deployment for {app_name} already in progress"
+    )]
     LockNotAvailable {
         /// The server ID.
         server_id: String,

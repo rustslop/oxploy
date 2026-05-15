@@ -8,11 +8,7 @@ use cookie::{Cookie, SameSite};
 /// In local dev, uses `oxploy_session` without the prefix since `__Host-`
 /// requires the Secure flag which only works over HTTPS.
 pub fn session_cookie_name(secure: bool) -> &'static str {
-    if secure {
-        "__Host-oxploy_session"
-    } else {
-        "oxploy_session"
-    }
+    if secure { "__Host-oxploy_session" } else { "oxploy_session" }
 }
 
 /// The production session cookie name.
@@ -33,7 +29,9 @@ pub fn create_session_cookie(token: &str, secure: bool) -> Cookie<'_> {
         .http_only(true)
         .same_site(SameSite::Lax)
         .path("/")
-        .max_age(cookie::time::Duration::seconds(SESSION_DURATION_SECS.try_into().unwrap_or(i64::MAX)))
+        .max_age(cookie::time::Duration::seconds(
+            SESSION_DURATION_SECS.try_into().unwrap_or(i64::MAX),
+        ))
         .build()
 }
 

@@ -210,11 +210,10 @@ async fn model_to_response(
     db: &sea_orm::DatabaseConnection,
     model: &oxploy_infra::db::entities::custom_role::Model,
 ) -> Result<CustomRoleResponse, ApiError> {
-    let permissions: Vec<String> = serde_json::from_value(model.permissions.clone()).unwrap_or_default();
+    let permissions: Vec<String> =
+        serde_json::from_value(model.permissions.clone()).unwrap_or_default();
 
-    let member_count = db_core::count_members_by_role(db, &model.id)
-        .await
-        .unwrap_or(0) as usize;
+    let member_count = db_core::count_members_by_role(db, &model.id).await.unwrap_or(0) as usize;
 
     Ok(CustomRoleResponse {
         id: model.id.clone(),
@@ -367,10 +366,13 @@ pub async fn members_by_role(
     let mut summaries = Vec::new();
     for member in &members {
         // Look up the user to get email and display name
-        let user = match oxploy_infra::db::services::auth::find_user_by_id(&state.db, &member.user_id).await? {
-            Some(u) => u,
-            None => continue,
-        };
+        let user =
+            match oxploy_infra::db::services::auth::find_user_by_id(&state.db, &member.user_id)
+                .await?
+            {
+                Some(u) => u,
+                None => continue,
+            };
 
         summaries.push(MemberSummary {
             id: member.id.clone(),
@@ -398,8 +400,7 @@ pub async fn get_role_permissions(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("custom role {id} not found")))?;
 
-    let permissions: Vec<String> =
-        serde_json::from_value(role.permissions).unwrap_or_default();
+    let permissions: Vec<String> = serde_json::from_value(role.permissions).unwrap_or_default();
 
     Ok(Json(RolePermissionsResponse { id: role.id, permissions }))
 }
@@ -418,26 +419,18 @@ pub async fn update_role_permissions(
     body.validate()?;
     validate_permissions(&body.permissions)?;
 
-    let role = db_core::update_custom_role(
-        &state.db,
-        &id,
-        None,
-        None,
-        Some(body.permissions.clone()),
-    )
-    .await
-    .map_err(|e| {
-        if matches!(e, sea_orm::DbErr::RecordNotFound(_)) {
-            ApiError::NotFound(format!("custom role {id} not found"))
-        } else {
-            ApiError::from(e)
-        }
-    })?;
+    let role =
+        db_core::update_custom_role(&state.db, &id, None, None, Some(body.permissions.clone()))
+            .await
+            .map_err(|e| {
+                if matches!(e, sea_orm::DbErr::RecordNotFound(_)) {
+                    ApiError::NotFound(format!("custom role {id} not found"))
+                } else {
+                    ApiError::from(e)
+                }
+            })?;
 
-    Ok(Json(RolePermissionsResponse {
-        id: role.id,
-        permissions: body.permissions,
-    }))
+    Ok(Json(RolePermissionsResponse { id: role.id, permissions: body.permissions }))
 }
 
 /// Return available permission resources and actions (RBAC matrix metadata).

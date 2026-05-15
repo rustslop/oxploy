@@ -1,6 +1,13 @@
 //! Docker client wrapper using bollard 0.20.
 
-#![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::result_large_err, clippy::cast_possible_wrap, clippy::map_unwrap_or, clippy::needless_pass_by_value)]
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::redundant_closure,
+    clippy::result_large_err,
+    clippy::cast_possible_wrap,
+    clippy::map_unwrap_or,
+    clippy::needless_pass_by_value
+)]
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -17,7 +24,7 @@ use bollard::query_parameters::{
     UpdateServiceOptionsBuilder,
 };
 use bollard::service::{ServiceSpecMode, ServiceSpecModeReplicated};
-use bollard::{body_full, ClientVersion, Docker};
+use bollard::{ClientVersion, Docker, body_full};
 use futures_core::Stream;
 use tracing::instrument;
 
@@ -141,13 +148,10 @@ impl DockerClient {
         });
 
         // 3. Connect bollard to the local forwarded port
-        let version = ClientVersion {
-            major_version: 1,
-            minor_version: 45,
-        };
+        let version = ClientVersion { major_version: 1, minor_version: 45 };
         let addr = format!("127.0.0.1:{local_port}");
-        let docker = Docker::connect_with_http(addr.as_str(), 120, &version)
-            .map_err(InfraError::Docker)?;
+        let docker =
+            Docker::connect_with_http(addr.as_str(), 120, &version).map_err(InfraError::Docker)?;
 
         Ok(Self { docker })
     }
@@ -194,10 +198,10 @@ impl DockerClient {
             .stderr(true)
             .tail(&tail.to_string())
             .follow(true);
-        if let Some(ts) = since {
-            if let Ok(ts_i32) = ts.try_into() {
-                builder = builder.since(ts_i32);
-            }
+        if let Some(ts) = since
+            && let Ok(ts_i32) = ts.try_into()
+        {
+            builder = builder.since(ts_i32);
         }
         self.docker.logs(id, Some(builder.build()))
     }
@@ -315,7 +319,11 @@ impl DockerClient {
     /// Restart a container.
     #[instrument(skip(self))]
     #[allow(clippy::cast_possible_truncation)]
-    pub async fn restart_container(&self, id: &str, timeout: Option<i64>) -> Result<(), InfraError> {
+    pub async fn restart_container(
+        &self,
+        id: &str,
+        timeout: Option<i64>,
+    ) -> Result<(), InfraError> {
         let options = bollard::query_parameters::RestartContainerOptionsBuilder::default()
             .t(timeout.unwrap_or(10) as i32)
             .build();
@@ -361,11 +369,8 @@ impl DockerClient {
             cmd: Some(cmd.iter().map(|s| (*s).to_string()).collect()),
             ..Default::default()
         };
-        let response = self
-            .docker
-            .create_exec(container_id, config)
-            .await
-            .map_err(InfraError::Docker)?;
+        let response =
+            self.docker.create_exec(container_id, config).await.map_err(InfraError::Docker)?;
         Ok(response.id)
     }
 
@@ -376,20 +381,10 @@ impl DockerClient {
     /// - `output`: a stream of `LogOutput` frames (stdout/stderr)
     /// - `input`: an `AsyncWrite` handle for sending stdin data
     #[instrument(skip(self))]
-    pub async fn start_exec_tty(
-        &self,
-        exec_id: &str,
-    ) -> Result<StartExecResults, InfraError> {
-        let config = StartExecOptions {
-            tty: true,
-            detach: false,
-            output_capacity: None,
-        };
-        let result = self
-            .docker
-            .start_exec(exec_id, Some(config))
-            .await
-            .map_err(InfraError::Docker)?;
+    pub async fn start_exec_tty(&self, exec_id: &str) -> Result<StartExecResults, InfraError> {
+        let config = StartExecOptions { tty: true, detach: false, output_capacity: None };
+        let result =
+            self.docker.start_exec(exec_id, Some(config)).await.map_err(InfraError::Docker)?;
         Ok(result)
     }
 
@@ -403,10 +398,7 @@ impl DockerClient {
     ) -> Result<(), InfraError> {
         use bollard::exec::ResizeExecOptions;
         let options = ResizeExecOptions { height, width };
-        self.docker
-            .resize_exec(exec_id, options)
-            .await
-            .map_err(InfraError::Docker)
+        self.docker.resize_exec(exec_id, options).await.map_err(InfraError::Docker)
     }
 
     /// Upload a tar archive into a container at the specified path.
@@ -421,9 +413,7 @@ impl DockerClient {
         tar_data: Vec<u8>,
     ) -> Result<(), InfraError> {
         use bollard::query_parameters::UploadToContainerOptionsBuilder;
-        let options = UploadToContainerOptionsBuilder::default()
-            .path(dest_path)
-            .build();
+        let options = UploadToContainerOptionsBuilder::default().path(dest_path).build();
         self.docker
             .upload_to_container(container_id, Some(options), body_full(tar_data.into()))
             .await
@@ -442,9 +432,7 @@ impl DockerClient {
         let mut filters = HashMap::new();
         filters.insert("status".to_string(), vec!["running".to_string()]);
         filters.insert("label".to_string(), vec![format!("{label_key}={label_value}")]);
-        let options = ListContainersOptionsBuilder::default()
-            .filters(&filters)
-            .build();
+        let options = ListContainersOptionsBuilder::default().filters(&filters).build();
         let containers =
             self.docker.list_containers(Some(options)).await.map_err(InfraError::Docker)?;
         Ok(containers.into_iter().next().and_then(|c| c.id))
@@ -452,10 +440,7 @@ impl DockerClient {
 
     /// Find a running container for a Swarm service by app name.
     #[instrument(skip(self))]
-    pub async fn find_swarm_container(
-        &self,
-        app_name: &str,
-    ) -> Result<Option<String>, InfraError> {
+    pub async fn find_swarm_container(&self, app_name: &str) -> Result<Option<String>, InfraError> {
         self.find_container_by_label("com.docker.swarm.service.name", app_name).await
     }
 
@@ -467,18 +452,15 @@ impl DockerClient {
         service: &str,
     ) -> Result<Option<String>, InfraError> {
         // Try docker-compose label first (plain compose)
-        if let Some(id) = self
-            .find_container_by_label("com.docker.compose.project", project)
-            .await?
+        if let Some(id) =
+            self.find_container_by_label("com.docker.compose.project", project).await?
         {
             // Narrow by service label if provided
-            if !service.is_empty() {
-                if let Some(svc_id) = self
-                    .find_container_by_label("com.docker.compose.service", service)
-                    .await?
-                {
-                    return Ok(Some(svc_id));
-                }
+            if !service.is_empty()
+                && let Some(svc_id) =
+                    self.find_container_by_label("com.docker.compose.service", service).await?
+            {
+                return Ok(Some(svc_id));
             }
             return Ok(Some(id));
         }
@@ -521,11 +503,8 @@ impl DockerClient {
                     }
                 }
                 // Check exit code
-                let inspect = self
-                    .docker
-                    .inspect_exec(&exec_id)
-                    .await
-                    .map_err(InfraError::Docker)?;
+                let inspect =
+                    self.docker.inspect_exec(&exec_id).await.map_err(InfraError::Docker)?;
                 let exit_code = inspect.exit_code.unwrap_or(-1);
                 Ok(ExecResult { stdout, stderr, exit_code })
             }
@@ -545,10 +524,7 @@ impl DockerClient {
         &self,
         config: ServiceSpec,
     ) -> Result<bollard::models::ServiceCreateResponse, InfraError> {
-        self.docker
-            .create_service(config, None)
-            .await
-            .map_err(InfraError::Docker)
+        self.docker.create_service(config, None).await.map_err(InfraError::Docker)
     }
 
     /// Inspect a Swarm service by name or ID.
@@ -557,10 +533,7 @@ impl DockerClient {
         &self,
         name: &str,
     ) -> Result<bollard::models::Service, InfraError> {
-        self.docker
-            .inspect_service(name, None)
-            .await
-            .map_err(InfraError::Docker)
+        self.docker.inspect_service(name, None).await.map_err(InfraError::Docker)
     }
 
     /// Update a Swarm service (for rolling deploys).
@@ -577,13 +550,8 @@ impl DockerClient {
         let version_i32: i32 = version
             .try_into()
             .map_err(|_| InfraError::OperationFailed("Service version too large for i32".into()))?;
-        let options = UpdateServiceOptionsBuilder::default()
-            .version(version_i32)
-            .build();
-        self.docker
-            .update_service(name, spec, options, None)
-            .await
-            .map_err(InfraError::Docker)?;
+        let options = UpdateServiceOptionsBuilder::default().version(version_i32).build();
+        self.docker.update_service(name, spec, options, None).await.map_err(InfraError::Docker)?;
         Ok(())
     }
 
@@ -600,23 +568,16 @@ impl DockerClient {
     #[instrument(skip(self))]
     pub async fn scale_service(&self, name: &str, replicas: u64) -> Result<(), InfraError> {
         let service = self.inspect_service(name).await?;
-        let version = service
-            .version
-            .and_then(|v| v.index)
-            .ok_or_else(|| InfraError::OperationFailed(format!(
-                "Service '{name}' has no version index"
-            )))?;
+        let version = service.version.and_then(|v| v.index).ok_or_else(|| {
+            InfraError::OperationFailed(format!("Service '{name}' has no version index"))
+        })?;
 
         let mut spec: ServiceSpec = service
             .spec
-            .ok_or_else(|| InfraError::OperationFailed(format!(
-                "Service '{name}' has no spec"
-            )))?;
+            .ok_or_else(|| InfraError::OperationFailed(format!("Service '{name}' has no spec")))?;
 
         spec.mode = Some(ServiceSpecMode {
-            replicated: Some(ServiceSpecModeReplicated {
-                replicas: Some(replicas as i64),
-            }),
+            replicated: Some(ServiceSpecModeReplicated { replicas: Some(replicas as i64) }),
             ..Default::default()
         });
 
@@ -629,10 +590,7 @@ impl DockerClient {
         &self,
         filter: Option<HashMap<String, Vec<String>>>,
     ) -> Result<Vec<bollard::models::Service>, InfraError> {
-        let options = ListServicesOptions {
-            filters: filter,
-            status: None,
-        };
+        let options = ListServicesOptions { filters: filter, status: None };
         self.docker.list_services(Some(options)).await.map_err(InfraError::Docker)
     }
 
@@ -661,9 +619,7 @@ impl DockerClient {
         image: &str,
         auth: Option<bollard::auth::DockerCredentials>,
     ) -> impl Stream<Item = Result<bollard::models::CreateImageInfo, bollard::errors::Error>> {
-        let options = CreateImageOptionsBuilder::default()
-            .from_image(image)
-            .build();
+        let options = CreateImageOptionsBuilder::default().from_image(image).build();
         self.docker.create_image(Some(options), None, auth)
     }
 
@@ -702,10 +658,7 @@ impl DockerClient {
         auth: Option<bollard::auth::DockerCredentials>,
     ) -> impl Stream<Item = Result<bollard::models::PushImageInfo, bollard::errors::Error>> {
         use bollard::query_parameters::PushImageOptions;
-        let options = PushImageOptions {
-            tag: Some(image.to_string()),
-            platform: None,
-        };
+        let options = PushImageOptions { tag: Some(image.to_string()), platform: None };
         self.docker.push_image(image, Some(options), auth)
     }
 
@@ -729,10 +682,7 @@ impl DockerClient {
     /// Start an existing stopped container.
     #[instrument(skip(self))]
     pub async fn start_container_by_name(&self, name: &str) -> Result<(), InfraError> {
-        self.docker
-            .start_container(name, None)
-            .await
-            .map_err(InfraError::Docker)
+        self.docker.start_container(name, None).await.map_err(InfraError::Docker)
     }
 
     /// Build a Docker image from a build context directory.
@@ -782,8 +732,7 @@ impl DockerClient {
             map
         });
 
-        self.docker
-            .build_image(options, creds, Some(body_full(tar_data.into())))
+        self.docker.build_image(options, creds, Some(body_full(tar_data.into())))
     }
 
     /// Remove an image from the local daemon.
@@ -800,9 +749,7 @@ impl DockerClient {
 
     /// List images on the Docker daemon.
     #[instrument(skip(self))]
-    pub async fn list_images(
-        &self,
-    ) -> Result<Vec<bollard::models::ImageSummary>, InfraError> {
+    pub async fn list_images(&self) -> Result<Vec<bollard::models::ImageSummary>, InfraError> {
         self.docker
             .list_images(None::<bollard::query_parameters::ListImagesOptions>)
             .await
@@ -853,14 +800,8 @@ impl DockerClient {
 
     /// Create a Docker volume with the given name.
     #[instrument(skip(self))]
-    pub async fn create_volume(
-        &self,
-        name: &str,
-    ) -> Result<bollard::models::Volume, InfraError> {
-        let config = VolumeCreateRequest {
-            name: Some(name.to_string()),
-            ..Default::default()
-        };
+    pub async fn create_volume(&self, name: &str) -> Result<bollard::models::Volume, InfraError> {
+        let config = VolumeCreateRequest { name: Some(name.to_string()), ..Default::default() };
         self.docker.create_volume(config).await.map_err(InfraError::Docker)
     }
 
@@ -896,7 +837,8 @@ impl DockerClient {
     #[instrument(skip(self))]
     pub async fn is_swarm_active(&self) -> Result<bool, InfraError> {
         let info = self.docker.info().await.map_err(InfraError::Docker)?;
-        Ok(info.swarm.is_some() && info.swarm.as_ref().is_some_and(|s| s.local_node_state.is_some()))
+        Ok(info.swarm.is_some()
+            && info.swarm.as_ref().is_some_and(|s| s.local_node_state.is_some()))
     }
 
     // ---------------------------------------------------------------------------
@@ -914,7 +856,9 @@ impl DockerClient {
 
     /// Prune stopped containers.
     #[instrument(skip(self))]
-    pub async fn prune_containers(&self) -> Result<bollard::models::ContainerPruneResponse, InfraError> {
+    pub async fn prune_containers(
+        &self,
+    ) -> Result<bollard::models::ContainerPruneResponse, InfraError> {
         self.docker
             .prune_containers(None::<bollard::query_parameters::PruneContainersOptions>)
             .await
@@ -932,7 +876,9 @@ impl DockerClient {
 
     /// Prune the build cache.
     #[instrument(skip(self))]
-    pub async fn prune_build_cache(&self) -> Result<bollard::models::BuildPruneResponse, InfraError> {
+    pub async fn prune_build_cache(
+        &self,
+    ) -> Result<bollard::models::BuildPruneResponse, InfraError> {
         self.docker
             .prune_build(None::<bollard::query_parameters::PruneBuildOptions>)
             .await
@@ -951,11 +897,7 @@ impl DockerClient {
             ..Default::default()
         };
 
-        let node_id = self
-            .docker
-            .init_swarm(request)
-            .await
-            .map_err(InfraError::Docker)?;
+        let node_id = self.docker.init_swarm(request).await.map_err(InfraError::Docker)?;
 
         tracing::info!(node_id = %node_id, "initialized Docker Swarm");
         Ok(node_id)
@@ -978,10 +920,7 @@ impl DockerClient {
             data_path_addr: None,
         };
 
-        self.docker
-            .join_swarm(config)
-            .await
-            .map_err(InfraError::Docker)?;
+        self.docker.join_swarm(config).await.map_err(InfraError::Docker)?;
 
         tracing::info!(remote_address, "joined Docker Swarm");
         Ok(())
@@ -992,16 +931,11 @@ impl DockerClient {
     /// If `force` is true, the node leaves even if it is a manager.
     #[instrument(skip(self))]
     pub async fn leave_swarm(&self, force: bool) -> Result<(), InfraError> {
-        use bollard::query_parameters::{LeaveSwarmOptionsBuilder};
+        use bollard::query_parameters::LeaveSwarmOptionsBuilder;
 
-        let options = LeaveSwarmOptionsBuilder::default()
-            .force(force)
-            .build();
+        let options = LeaveSwarmOptionsBuilder::default().force(force).build();
 
-        self.docker
-            .leave_swarm(Some(options))
-            .await
-            .map_err(InfraError::Docker)?;
+        self.docker.leave_swarm(Some(options)).await.map_err(InfraError::Docker)?;
 
         tracing::info!(force, "left Docker Swarm");
         Ok(())
@@ -1009,9 +943,7 @@ impl DockerClient {
 
     /// List Docker Swarm nodes.
     #[instrument(skip(self))]
-    pub async fn list_nodes(
-        &self,
-    ) -> Result<Vec<bollard::models::Node>, InfraError> {
+    pub async fn list_nodes(&self) -> Result<Vec<bollard::models::Node>, InfraError> {
         self.docker
             .list_nodes(None::<bollard::query_parameters::ListNodesOptions>)
             .await
@@ -1028,9 +960,7 @@ fn build_tar_from_path(dockerfile_path: &str) -> Vec<u8> {
     let base = if path.is_dir() {
         path.to_path_buf()
     } else {
-        path.parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| path.to_path_buf())
+        path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| path.to_path_buf())
     };
 
     let mut archive = Vec::new();
@@ -1084,11 +1014,7 @@ mod tests {
 
     #[test]
     fn exec_result_default_values() {
-        let result = ExecResult {
-            stdout: String::new(),
-            stderr: String::new(),
-            exit_code: 0,
-        };
+        let result = ExecResult { stdout: String::new(), stderr: String::new(), exit_code: 0 };
         assert!(result.stdout.is_empty());
         assert!(result.stderr.is_empty());
         assert_eq!(result.exit_code, 0);

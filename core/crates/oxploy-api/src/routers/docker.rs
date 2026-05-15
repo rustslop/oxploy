@@ -278,3 +278,160 @@ pub struct UploadParams {
     /// Destination path inside the container.
     pub path: Option<String>,
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---------------------------------------------------------------------------
+    // RemoveContainerParams
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_remove_container_params_default_deserialize() {
+        let params: RemoveContainerParams = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!params.force);
+    }
+
+    #[test]
+    fn test_remove_container_params_force_true() {
+        let params: RemoveContainerParams =
+            serde_json::from_value(serde_json::json!({"force": true})).unwrap();
+        assert!(params.force);
+    }
+
+    #[test]
+    fn test_remove_container_params_force_false() {
+        let params: RemoveContainerParams =
+            serde_json::from_value(serde_json::json!({"force": false})).unwrap();
+        assert!(!params.force);
+    }
+
+    #[test]
+    fn test_remove_container_params_force_string_rejects() {
+        let result: Result<RemoveContainerParams, _> =
+            serde_json::from_value(serde_json::json!({"force": "yes"}));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_remove_container_params_extra_fields_ignored() {
+        let params: RemoveContainerParams = serde_json::from_value(serde_json::json!({
+            "force": true,
+            "unexpected": "data"
+        }))
+        .unwrap();
+        assert!(params.force);
+    }
+
+    #[test]
+    fn test_remove_container_params_from_query_string() {
+        // Simulates ?force=true in a query string.
+        let params: RemoveContainerParams =
+            serde_urlencoded::from_str("force=true").unwrap();
+        assert!(params.force);
+    }
+
+    #[test]
+    fn test_remove_container_params_empty_query_string() {
+        let params: RemoveContainerParams = serde_urlencoded::from_str("").unwrap();
+        assert!(!params.force);
+    }
+
+    // ---------------------------------------------------------------------------
+    // UploadParams
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_upload_params_with_path() {
+        let params: UploadParams =
+            serde_json::from_value(serde_json::json!({"path": "/var/www"})).unwrap();
+        assert_eq!(params.path.as_deref(), Some("/var/www"));
+    }
+
+    #[test]
+    fn test_upload_params_path_missing() {
+        let params: UploadParams = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(params.path.is_none());
+    }
+
+    #[test]
+    fn test_upload_params_path_null() {
+        let params: UploadParams =
+            serde_json::from_value(serde_json::json!({"path": null})).unwrap();
+        assert!(params.path.is_none());
+    }
+
+    #[test]
+    fn test_upload_params_empty_string_path() {
+        let params: UploadParams =
+            serde_json::from_value(serde_json::json!({"path": ""})).unwrap();
+        // Empty string is still Some("")
+        assert_eq!(params.path.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn test_upload_params_from_query_string() {
+        let params: UploadParams = serde_urlencoded::from_str("path=/app/uploads").unwrap();
+        assert_eq!(params.path.as_deref(), Some("/app/uploads"));
+    }
+
+    #[test]
+    fn test_upload_params_from_query_string_no_path() {
+        let params: UploadParams = serde_urlencoded::from_str("").unwrap();
+        assert!(params.path.is_none());
+    }
+
+    #[test]
+    fn test_upload_params_extra_fields_ignored() {
+        let params: UploadParams = serde_json::from_value(serde_json::json!({
+            "path": "/tmp",
+            "size": 1024
+        }))
+        .unwrap();
+        assert_eq!(params.path.as_deref(), Some("/tmp"));
+    }
+
+    // ---------------------------------------------------------------------------
+    // Response JSON patterns (the handlers return serde_json::Value)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_ok_response_serialization() {
+        let value = serde_json::json!({"ok": true});
+        let serialized = serde_json::to_string(&value).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(parsed["ok"], true);
+    }
+
+    #[test]
+    fn test_upload_response_shape() {
+        let value = serde_json::json!({
+            "ok": true,
+            "container_id": "abc123",
+            "path": "/var/www",
+            "size": 4096
+        });
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["container_id"], "abc123");
+        assert_eq!(value["path"], "/var/www");
+        assert_eq!(value["size"], 4096);
+    }
+
+    #[test]
+    fn test_ok_response_roundtrip() {
+        let original = serde_json::json!({"ok": true});
+        let serialized = serde_json::to_vec(&original).unwrap();
+        let deserialized: serde_json::Value = serde_json::from_slice(&serialized).unwrap();
+        assert_eq!(original, deserialized);
+    }
+
+    #[test]
+    fn test_empty_json_object_roundtrip() {
+        let original = serde_json::json!({});
+        let serialized = serde_json::to_string(&original).unwrap();
+        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(original, deserialized);
+    }
+}

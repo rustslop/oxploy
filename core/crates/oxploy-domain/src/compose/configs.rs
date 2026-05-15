@@ -4,8 +4,8 @@
 
 #![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
 
-use crate::compose::randomize::add_suffix;
 use crate::compose::ComposeSpecification;
+use crate::compose::randomize::add_suffix;
 use std::collections::HashMap;
 
 /// Apply suffix to all configs (root definitions + service references).
@@ -17,10 +17,7 @@ pub fn apply_suffix_to_all_configs(spec: &mut ComposeSpecification, suffix: &str
 
 /// Add suffix to root-level config definition keys.
 /// Maps to: dokploy addSuffixToConfigsRoot
-fn suffix_root_configs(
-    spec: &mut ComposeSpecification,
-    suffix: &str,
-) -> HashMap<String, String> {
+fn suffix_root_configs(spec: &mut ComposeSpecification, suffix: &str) -> HashMap<String, String> {
     let Some(configs) = spec.configs.take() else {
         return HashMap::new();
     };
@@ -66,13 +63,9 @@ fn suffix_configs_value(
     suffix: &str,
 ) -> serde_yaml::Value {
     match configs {
-        serde_yaml::Value::Sequence(arr) => {
-            serde_yaml::Value::Sequence(
-                arr.iter()
-                    .map(|v| suffix_config_item(v, rename_map, suffix))
-                    .collect(),
-            )
-        }
+        serde_yaml::Value::Sequence(arr) => serde_yaml::Value::Sequence(
+            arr.iter().map(|v| suffix_config_item(v, rename_map, suffix)).collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -107,10 +100,7 @@ fn suffix_config_item(
 
 /// Rename a config using the rename map or falling back to suffix.
 fn rename_config(name: &str, rename_map: &HashMap<String, String>, suffix: &str) -> String {
-    rename_map
-        .get(name)
-        .cloned()
-        .unwrap_or_else(|| add_suffix(name, suffix))
+    rename_map.get(name).cloned().unwrap_or_else(|| add_suffix(name, suffix))
 }
 
 #[cfg(test)]
@@ -133,10 +123,7 @@ configs:
         let configs = spec.configs.unwrap();
         assert!(configs.contains_key("nginx_conf-a1b2c3d4"));
         assert!(configs.contains_key("app_config-a1b2c3d4"));
-        assert_eq!(
-            rename_map.get("nginx_conf").unwrap(),
-            "nginx_conf-a1b2c3d4"
-        );
+        assert_eq!(rename_map.get("nginx_conf").unwrap(), "nginx_conf-a1b2c3d4");
     }
 
     #[test]
@@ -159,14 +146,8 @@ configs:
         let app = spec.services.as_ref().unwrap().get("app").unwrap();
         let configs = app.configs.as_ref().unwrap();
         if let serde_yaml::Value::Sequence(arr) = configs {
-            assert_eq!(
-                arr[0],
-                serde_yaml::Value::String("nginx_conf-a1b2c3d4".into())
-            );
-            assert_eq!(
-                arr[1],
-                serde_yaml::Value::String("app_config-a1b2c3d4".into())
-            );
+            assert_eq!(arr[0], serde_yaml::Value::String("nginx_conf-a1b2c3d4".into()));
+            assert_eq!(arr[1], serde_yaml::Value::String("app_config-a1b2c3d4".into()));
         } else {
             panic!("expected sequence");
         }
@@ -197,9 +178,7 @@ configs:
                 );
                 assert_eq!(
                     map.get(&serde_yaml::Value::String("target".into())),
-                    Some(&serde_yaml::Value::String(
-                        "/etc/nginx/nginx.conf".into()
-                    ))
+                    Some(&serde_yaml::Value::String("/etc/nginx/nginx.conf".into()))
                 );
             }
         } else {

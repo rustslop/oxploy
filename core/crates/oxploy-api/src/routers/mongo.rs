@@ -399,9 +399,8 @@ pub async fn change_password(
     let container = &existing.app_name;
     let escaped = body.new_password.replace('\'', "\\'");
     let db_user = &existing.database_user;
-    let alter_cmd = format!(
-        "mongosh --eval 'db.changeUserPassword(\"{db_user}\", \"{escaped}\")' admin"
-    );
+    let alter_cmd =
+        format!("mongosh --eval 'db.changeUserPassword(\"{db_user}\", \"{escaped}\")' admin");
     let result = state.docker.exec_in_container(container, "sh", &alter_cmd).await;
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {

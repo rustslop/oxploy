@@ -211,7 +211,11 @@ pub async fn preview_deploy(
         body.branch.clone(),
         body.pull_request_number.to_string(),
         body.pull_request_number.to_string(),
-        format!("https://github.com/{}/pull/{}", app.owner.as_deref().unwrap_or(""), body.pull_request_number),
+        format!(
+            "https://github.com/{}/pull/{}",
+            app.owner.as_deref().unwrap_or(""),
+            body.pull_request_number
+        ),
         String::new(),
         String::new(),
         subdomain.clone(),
@@ -222,17 +226,27 @@ pub async fn preview_deploy(
     // Spawn the actual deployment in the background
     let deploy_state = state.clone();
     let deploy_app_name = app.app_name.clone();
-    let deploy_docker_image = app.docker_image.clone().unwrap_or_else(|| "nginx:alpine".to_string());
+    let deploy_docker_image =
+        app.docker_image.clone().unwrap_or_else(|| "nginx:alpine".to_string());
     let preview_id_for_spawn = preview.preview_deployment_id.clone();
     tokio::spawn(async move {
-        let container_name = format!("{deploy_app_name}-preview-{}", &preview_id_for_spawn[..8.min(preview_id_for_spawn.len())]);
-        let mut labels: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let container_name = format!(
+            "{deploy_app_name}-preview-{}",
+            &preview_id_for_spawn[..8.min(preview_id_for_spawn.len())]
+        );
+        let mut labels: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         labels.insert("com.oxploy.type".into(), "preview".into());
         labels.insert("com.oxploy.previewId".into(), preview_id_for_spawn.clone());
 
         match deploy_state
             .docker
-            .create_and_start(&container_name, &deploy_docker_image, std::collections::HashMap::new(), labels)
+            .create_and_start(
+                &container_name,
+                &deploy_docker_image,
+                std::collections::HashMap::new(),
+                labels,
+            )
             .await
         {
             Ok(_) => {
@@ -283,11 +297,8 @@ pub async fn destroy_preview_deploy(
     }
 
     // Stop and remove the preview container
-    let container_name = format!(
-        "{}-preview-{}",
-        _app.app_name,
-        &preview_id[..8.min(preview_id.len())]
-    );
+    let container_name =
+        format!("{}-preview-{}", _app.app_name, &preview_id[..8.min(preview_id.len())]);
     let _ = state.docker.stop_container(&container_name, Some(5)).await;
     let _ = state.docker.remove_container(&container_name, true).await;
 
@@ -304,7 +315,8 @@ mod tests {
 
     #[test]
     fn test_preview_deploy_request_deserialize() {
-        let json = r#"{"branch": "feature-x", "commit_sha": "abc123def456", "pull_request_number": 42}"#;
+        let json =
+            r#"{"branch": "feature-x", "commit_sha": "abc123def456", "pull_request_number": 42}"#;
         let req: PreviewDeployRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.branch, "feature-x");
         assert_eq!(req.commit_sha, "abc123def456");

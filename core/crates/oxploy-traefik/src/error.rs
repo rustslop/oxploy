@@ -49,7 +49,8 @@ mod tests {
 
     #[test]
     fn io_error_display() {
-        let err = TraefikError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "file not found"));
+        let err =
+            TraefikError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "file not found"));
         let msg = err.to_string();
         assert!(msg.contains("I/O error"));
         assert!(msg.contains("file not found"));

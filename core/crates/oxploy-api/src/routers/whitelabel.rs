@@ -8,10 +8,7 @@
 #![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{
-    Json,
-    extract::State,
-};
+use axum::{Json, extract::State};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 

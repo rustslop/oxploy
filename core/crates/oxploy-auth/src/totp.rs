@@ -211,10 +211,8 @@ mod tests {
     fn test_verify_totp_at_roundtrip() {
         let secret = generate_secret().unwrap();
         let totp = create_totp(&secret, TOTP_ISSUER, "test").unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let code = totp.generate(now / TOTP_STEP);
         assert!(verify_totp_at(&secret, &code, now).unwrap());
     }

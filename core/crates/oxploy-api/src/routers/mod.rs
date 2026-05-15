@@ -166,10 +166,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/public-ip", get(server::public_ip))
         .route("/servers/{id}/build", post(server::build_servers))
         .route("/servers/{id}/setup-server", post(server::setup_server))
-        .route(
-            "/servers/{id}/prerequisites",
-            get(server::check_server_prerequisites),
-        )
+        .route("/servers/{id}/prerequisites", get(server::check_server_prerequisites))
         // Applications
         .route(
             "/applications",
@@ -635,17 +632,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Security
         .route("/security", get(security::list_security).post(security::create_security))
         .route("/security/{id}", get(security::get_security).delete(security::delete_security))
-        .route(
-            "/security/{id}/generate-config",
-            post(security::generate_security_config),
-        )
+        .route("/security/{id}/generate-config", post(security::generate_security_config))
         // Redirects
         .route("/redirects", get(redirects::list_redirects).post(redirects::create_redirect))
         .route("/redirects/{id}", get(redirects::get_redirect).delete(redirects::delete_redirect))
-        .route(
-            "/redirects/{id}/generate-config",
-            post(redirects::generate_redirect_config),
-        )
+        .route("/redirects/{id}/generate-config", post(redirects::generate_redirect_config))
         // Volume Backups
         .route(
             "/volume-backups",
@@ -673,18 +664,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/audit-logs/{id}", get(audit_log::get_audit_log))
         // Template Marketplace
         .route("/templates", get(templates::list_templates))
-        .route(
-            "/templates/{name}",
-            get(templates::get_template),
-        )
-        .route(
-            "/templates/{name}/preview",
-            post(templates::preview_template),
-        )
-        .route(
-            "/templates/{name}/deploy",
-            post(templates::deploy_template),
-        )
+        .route("/templates/{name}", get(templates::get_template))
+        .route("/templates/{name}/preview", post(templates::preview_template))
+        .route("/templates/{name}/deploy", post(templates::deploy_template))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
         // Enterprise (cloud) feature routes
@@ -692,10 +674,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // File upload routes get a larger body limit (100 MB).
         .merge(
             Router::new()
-                .route(
-                    "/docker/containers/{id}/upload",
-                    post(docker::upload_file_to_container),
-                )
+                .route("/docker/containers/{id}/upload", post(docker::upload_file_to_container))
                 .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
                 .with_state(state.clone()),
         )

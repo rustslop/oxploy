@@ -227,3 +227,232 @@ pub async fn detect_cdn_provider(
 
     Ok(Json(response))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- DomainResponse (Serialize) ----
+
+    #[test]
+    fn test_domain_response_serialize_full() {
+        let resp = DomainResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            host: "app.example.com".into(),
+            https: true,
+            port: Some(443),
+            path: Some("/api".into()),
+            service_name: Some("web".into()),
+            application_id: Some("app-id-1".into()),
+            compose_id: Some("compose-id-1".into()),
+            certificate_type: "letsencrypt".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize DomainResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["host"], "app.example.com");
+        assert_eq!(json["https"], true);
+        assert_eq!(json["port"], 443);
+        assert_eq!(json["path"], "/api");
+        assert_eq!(json["service_name"], "web");
+        assert_eq!(json["application_id"], "app-id-1");
+        assert_eq!(json["compose_id"], "compose-id-1");
+        assert_eq!(json["certificate_type"], "letsencrypt");
+    }
+
+    #[test]
+    fn test_domain_response_serialize_minimal() {
+        let resp = DomainResponse {
+            id: "01J0000000000000000000001".into(),
+            host: "bare.example.com".into(),
+            https: false,
+            port: None,
+            path: None,
+            service_name: None,
+            application_id: None,
+            compose_id: None,
+            certificate_type: "none".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize minimal DomainResponse");
+        assert_eq!(json["host"], "bare.example.com");
+        assert_eq!(json["https"], false);
+        assert_eq!(json["port"], serde_json::Value::Null);
+        assert_eq!(json["path"], serde_json::Value::Null);
+        assert_eq!(json["service_name"], serde_json::Value::Null);
+        assert_eq!(json["application_id"], serde_json::Value::Null);
+        assert_eq!(json["compose_id"], serde_json::Value::Null);
+        assert_eq!(json["certificate_type"], "none");
+    }
+
+    // ---- CreateDomainRequest (Deserialize) ----
+
+    #[test]
+    fn test_create_domain_request_deserialize_minimal() {
+        let raw = r#"{"host":"app.example.com"}"#;
+        let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize minimal");
+        assert_eq!(req.host, "app.example.com");
+        assert!(!req.https); // default
+        assert!(req.port.is_none());
+        assert!(req.path.is_none());
+        assert_eq!(req.certificate_type, "none"); // default
+        assert!(req.application_id.is_none());
+        assert!(req.compose_id.is_none());
+    }
+
+    #[test]
+    fn test_create_domain_request_deserialize_full() {
+        let raw = r#"{
+            "host":"app.example.com",
+            "https":true,
+            "port":8443,
+            "path":"/v2",
+            "certificate_type":"letsencrypt",
+            "application_id":"app-1",
+            "compose_id":"comp-1"
+        }"#;
+        let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize full");
+        assert_eq!(req.host, "app.example.com");
+        assert!(req.https);
+        assert_eq!(req.port, Some(8443));
+        assert_eq!(req.path.as_deref(), Some("/v2"));
+        assert_eq!(req.certificate_type, "letsencrypt");
+        assert_eq!(req.application_id.as_deref(), Some("app-1"));
+        assert_eq!(req.compose_id.as_deref(), Some("comp-1"));
+    }
+
+    #[test]
+    fn test_create_domain_request_deserialize_https_explicit_false() {
+        let raw = r#"{"host":"app.example.com","https":false}"#;
+        let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(!req.https);
+    }
+
+    #[test]
+    fn test_create_domain_request_deserialize_custom_cert() {
+        let raw = r#"{"host":"app.example.com","certificate_type":"custom"}"#;
+        let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.certificate_type, "custom");
+    }
+
+    #[test]
+    fn test_create_domain_request_deserialize_null_optionals() {
+        let raw = r#"{"host":"app.example.com","port":null,"path":null,"application_id":null,"compose_id":null}"#;
+        let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.port.is_none());
+        assert!(req.path.is_none());
+        assert!(req.application_id.is_none());
+        assert!(req.compose_id.is_none());
+    }
+
+    // ---- ListDomainsQuery (Deserialize) ----
+
+    #[test]
+    fn test_list_domains_query_deserialize_empty() {
+        let raw = r#"{}"#;
+        let req: ListDomainsQuery = serde_json::from_str(raw).expect("deserialize empty query");
+        assert!(req.application_id.is_none());
+        assert!(req.page.is_none());
+        assert!(req.per_page.is_none());
+    }
+
+    #[test]
+    fn test_list_domains_query_deserialize_with_filters() {
+        let raw = r#"{"application_id":"app-1","page":2,"per_page":25}"#;
+        let req: ListDomainsQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.application_id.as_deref(), Some("app-1"));
+        assert_eq!(req.page, Some(2));
+        assert_eq!(req.per_page, Some(25));
+    }
+
+    #[test]
+    fn test_list_domains_query_pagination_defaults() {
+        let req = ListDomainsQuery {
+            application_id: None,
+            page: None,
+            per_page: None,
+        };
+        let params = req.pagination();
+        assert_eq!(params.page, 1);
+        assert_eq!(params.per_page, 50);
+
+        let req2 = ListDomainsQuery {
+            application_id: None,
+            page: Some(0),
+            per_page: Some(300),
+        };
+        let params2 = req2.pagination();
+        assert_eq!(params2.page, 1); // max(0, 1) => 1
+        assert_eq!(params2.per_page, 200); // clamp(1, 200)
+    }
+
+    // ---- DetectCdnQuery (Deserialize) ----
+
+    #[test]
+    fn test_detect_cdn_query_deserialize() {
+        let raw = r#"{"ip":"1.1.1.1"}"#;
+        let req: DetectCdnQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.ip, "1.1.1.1");
+    }
+
+    #[test]
+    fn test_detect_cdn_query_deserialize_ipv6() {
+        let raw = r#"{"ip":"2606:4700:4700::1111"}"#;
+        let req: DetectCdnQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.ip, "2606:4700:4700::1111");
+    }
+
+    // ---- DetectCdnResponse (Serialize) ----
+
+    #[test]
+    fn test_detect_cdn_response_serialize_cdn() {
+        let resp = DetectCdnResponse {
+            provider: CdnProvider::Cloudflare,
+            display_name: "Cloudflare".into(),
+            warning_message: "Domain is behind Cloudflare - actual IP is masked by Cloudflare proxy"
+                .into(),
+            is_cdn: true,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize DetectCdnResponse");
+        assert_eq!(json["provider"], "cloudflare");
+        assert_eq!(json["display_name"], "Cloudflare");
+        assert!(json["warning_message"].as_str().unwrap().contains("Cloudflare"));
+        assert_eq!(json["is_cdn"], true);
+    }
+
+    #[test]
+    fn test_detect_cdn_response_serialize_unknown() {
+        let resp = DetectCdnResponse {
+            provider: CdnProvider::Unknown,
+            display_name: "None".into(),
+            warning_message: String::new(),
+            is_cdn: false,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["provider"], "unknown");
+        assert_eq!(json["display_name"], "None");
+        assert_eq!(json["warning_message"], "");
+        assert_eq!(json["is_cdn"], false);
+    }
+
+    #[test]
+    fn test_detect_cdn_response_serialize_all_providers() {
+        for (provider, expected) in &[
+            (CdnProvider::Cloudflare, "cloudflare"),
+            (CdnProvider::CloudFront, "cloudfront"),
+            (CdnProvider::Fastly, "fastly"),
+            (CdnProvider::BunnyCdn, "bunnycdn"),
+            (CdnProvider::Arvancloud, "arvancloud"),
+            (CdnProvider::Generic, "generic"),
+            (CdnProvider::Unknown, "unknown"),
+        ] {
+            let resp = DetectCdnResponse {
+                provider: *provider,
+                display_name: provider.display_name().to_string(),
+                warning_message: provider.warning_message().to_string(),
+                is_cdn: provider.is_cdn(),
+            };
+            let json = serde_json::to_value(&resp).unwrap_or_else(|e| panic!("{expected}: {e}"));
+            assert_eq!(json["provider"], *expected, "mismatch for {expected}");
+        }
+    }
+}

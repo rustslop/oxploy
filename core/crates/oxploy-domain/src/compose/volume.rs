@@ -5,8 +5,8 @@
 
 #![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
 
-use crate::compose::randomize::add_suffix;
 use crate::compose::ComposeSpecification;
+use crate::compose::randomize::add_suffix;
 use std::collections::HashMap;
 
 /// Apply suffix to all volumes (root definitions + service references).
@@ -21,10 +21,7 @@ pub fn apply_suffix_to_all_volumes(spec: &mut ComposeSpecification, suffix: &str
 /// Add suffix to root-level volume definition keys.
 /// Returns old-name -> new-name mapping.
 /// Maps to: dokploy addSuffixToVolumesRoot
-fn suffix_root_volumes(
-    spec: &mut ComposeSpecification,
-    suffix: &str,
-) -> HashMap<String, String> {
+fn suffix_root_volumes(spec: &mut ComposeSpecification, suffix: &str) -> HashMap<String, String> {
     let Some(volumes) = spec.volumes.take() else {
         return HashMap::new();
     };
@@ -60,10 +57,8 @@ fn suffix_service_volumes(
             continue;
         };
 
-        let new_volumes = volumes
-            .into_iter()
-            .map(|v| suffix_volume_ref(&v, rename_map, suffix))
-            .collect();
+        let new_volumes =
+            volumes.into_iter().map(|v| suffix_volume_ref(&v, rename_map, suffix)).collect();
 
         svc.volumes = Some(new_volumes);
     }
@@ -89,10 +84,8 @@ fn suffix_volume_ref(
                 {
                     return vol.clone();
                 }
-                let new_source = rename_map
-                    .get(source)
-                    .cloned()
-                    .unwrap_or_else(|| add_suffix(source, suffix));
+                let new_source =
+                    rename_map.get(source).cloned().unwrap_or_else(|| add_suffix(source, suffix));
                 return serde_yaml::Value::String(format!("{new_source}:{}", parts[1]));
             }
             vol.clone()
@@ -101,29 +94,27 @@ fn suffix_volume_ref(
         serde_yaml::Value::Mapping(map) => {
             let mut new_map = map.clone();
             // Check if it's a named volume (not bind)
-            let is_volume = map
-                .get(serde_yaml::Value::String("type".into()))
-                .is_none_or(|v| v == "volume");
+            let is_volume =
+                map.get(serde_yaml::Value::String("type".into())).is_none_or(|v| v == "volume");
 
-            if is_volume {
-                if let Some(serde_yaml::Value::String(source)) =
+            if is_volume
+                && let Some(serde_yaml::Value::String(source)) =
                     map.get(serde_yaml::Value::String("source".into()))
+            {
+                // Skip bind-like sources
+                if !source.starts_with("./")
+                    && !source.starts_with('/')
+                    && !source.starts_with('$')
+                    && !source.is_empty()
                 {
-                    // Skip bind-like sources
-                    if !source.starts_with("./")
-                        && !source.starts_with('/')
-                        && !source.starts_with('$')
-                        && !source.is_empty()
-                    {
-                        let new_source = rename_map
-                            .get(source)
-                            .cloned()
-                            .unwrap_or_else(|| add_suffix(source, suffix));
-                        new_map.insert(
-                            serde_yaml::Value::String("source".into()),
-                            serde_yaml::Value::String(new_source),
-                        );
-                    }
+                    let new_source = rename_map
+                        .get(source)
+                        .cloned()
+                        .unwrap_or_else(|| add_suffix(source, suffix));
+                    new_map.insert(
+                        serde_yaml::Value::String("source".into()),
+                        serde_yaml::Value::String(new_source),
+                    );
                 }
             }
             serde_yaml::Value::Mapping(new_map)
@@ -170,12 +161,7 @@ volumes:
 "#;
         let mut spec = parse_compose(yaml).unwrap();
         apply_suffix_to_all_volumes(&mut spec, "a1b2c3d4");
-        let app = spec
-            .services
-            .as_ref()
-            .unwrap()
-            .get("app")
-            .unwrap();
+        let app = spec.services.as_ref().unwrap().get("app").unwrap();
         let vols = app.volumes.as_ref().unwrap();
         // data should be suffixed
         assert_eq!(vols[0], serde_yaml::Value::String("data-a1b2c3d4:/var/lib/data".into()));
@@ -203,12 +189,7 @@ volumes:
 "#;
         let mut spec = parse_compose(yaml).unwrap();
         apply_suffix_to_all_volumes(&mut spec, "a1b2c3d4");
-        let app = spec
-            .services
-            .as_ref()
-            .unwrap()
-            .get("app")
-            .unwrap();
+        let app = spec.services.as_ref().unwrap().get("app").unwrap();
         let vols = app.volumes.as_ref().unwrap();
         // Named volume should be suffixed
         if let serde_yaml::Value::Mapping(map) = &vols[0] {
@@ -250,17 +231,9 @@ volumes:
 "#;
         let mut spec = parse_compose(yaml).unwrap();
         apply_suffix_to_all_volumes(&mut spec, "a1b2c3d4");
-        let app = spec
-            .services
-            .as_ref()
-            .unwrap()
-            .get("app")
-            .unwrap();
+        let app = spec.services.as_ref().unwrap().get("app").unwrap();
         let vols = app.volumes.as_ref().unwrap();
         // The splitn(2, ':') keeps the rest intact
-        assert_eq!(
-            vols[0],
-            serde_yaml::Value::String("data-a1b2c3d4:/var/lib/data:rw".into())
-        );
+        assert_eq!(vols[0], serde_yaml::Value::String("data-a1b2c3d4:/var/lib/data:rw".into()));
     }
 }

@@ -26,13 +26,7 @@ impl UserBan {
     /// Create a permanent ban.
     #[must_use]
     pub fn permanent(reason: String, banned_by: String, now_secs: u64) -> Self {
-        Self {
-            permanent: true,
-            expires_at: None,
-            reason,
-            banned_by,
-            issued_at: now_secs,
-        }
+        Self { permanent: true, expires_at: None, reason, banned_by, issued_at: now_secs }
     }
 
     /// Create a temporary ban that expires after `duration_secs`.

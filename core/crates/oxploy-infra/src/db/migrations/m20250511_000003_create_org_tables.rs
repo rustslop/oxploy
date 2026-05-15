@@ -49,10 +49,7 @@ impl MigrationTrait for Migration {
                     .col(text(OrganizationRole::OrganizationId).not_null())
                     .foreign_key(
                         ForeignKey::create()
-                            .from(
-                                OrganizationRole::Table,
-                                OrganizationRole::OrganizationId,
-                            )
+                            .from(OrganizationRole::Table, OrganizationRole::OrganizationId)
                             .to(Organization::Table, Organization::Id)
                             .on_delete(ForeignKeyAction::Cascade),
                     )
@@ -113,66 +110,18 @@ impl MigrationTrait for Migration {
                     .col(text(Member::Role).not_null())
                     .col(timestamp(Member::CreatedAt).not_null())
                     .col(ColumnDef::new(Member::TeamId).text())
-                    .col(
-                        boolean(Member::IsDefault)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanCreateProjects)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanAccessToSSHKeys)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanCreateServices)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanDeleteProjects)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanDeleteServices)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanAccessToDocker)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanAccessToAPI)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanAccessToGitProviders)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanAccessToTraefikFiles)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanDeleteEnvironments)
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Member::CanCreateEnvironments)
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(boolean(Member::IsDefault).not_null().default(false))
+                    .col(boolean(Member::CanCreateProjects).not_null().default(false))
+                    .col(boolean(Member::CanAccessToSSHKeys).not_null().default(false))
+                    .col(boolean(Member::CanCreateServices).not_null().default(false))
+                    .col(boolean(Member::CanDeleteProjects).not_null().default(false))
+                    .col(boolean(Member::CanDeleteServices).not_null().default(false))
+                    .col(boolean(Member::CanAccessToDocker).not_null().default(false))
+                    .col(boolean(Member::CanAccessToAPI).not_null().default(false))
+                    .col(boolean(Member::CanAccessToGitProviders).not_null().default(false))
+                    .col(boolean(Member::CanAccessToTraefikFiles).not_null().default(false))
+                    .col(boolean(Member::CanDeleteEnvironments).not_null().default(false))
+                    .col(boolean(Member::CanCreateEnvironments).not_null().default(false))
                     .col(
                         ColumnDef::new(Alias::new("accessedProjects"))
                             .array(ColumnType::String(StringLen::None)),
@@ -255,22 +204,10 @@ impl MigrationTrait for Migration {
             .await?;
 
         // Drop in reverse creation order.
-        manager
-            .drop_table(Table::drop().table(Invitation::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Member::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(
-                Table::drop()
-                    .table(OrganizationRole::Table)
-                    .to_owned(),
-            )
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Organization::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(Invitation::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Member::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(OrganizationRole::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Organization::Table).to_owned()).await?;
         Ok(())
     }
 }

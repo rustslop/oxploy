@@ -2,9 +2,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use oxploy_providers::ProviderError;
 use oxploy_providers::gitea::GiteaClient;
 use oxploy_providers::webhook::{GitProvider, WebhookEventKind};
-use oxploy_providers::ProviderError;
 
 fn make_headers(event_type: &str, header_name: &str) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
@@ -52,7 +52,8 @@ fn test_push_event_with_gogs_header() {
     // Gogs compatibility header
     let headers = make_headers("push", "x-gogs-event");
 
-    let event = GiteaClient::parse_webhook_payload(&headers, body, None).expect("parse push via gogs header");
+    let event = GiteaClient::parse_webhook_payload(&headers, body, None)
+        .expect("parse push via gogs header");
     assert_eq!(event.provider, GitProvider::Gitea);
     assert_eq!(event.kind, WebhookEventKind::Push);
     assert_eq!(event.r#ref.as_deref(), Some("refs/heads/develop"));
@@ -92,7 +93,8 @@ fn test_create_branch_event_parsed_as_push() {
     let body = body.as_bytes();
     let headers = make_headers("create", "x-gitea-event");
 
-    let event = GiteaClient::parse_webhook_payload(&headers, body, None).expect("parse branch create");
+    let event =
+        GiteaClient::parse_webhook_payload(&headers, body, None).expect("parse branch create");
     assert_eq!(event.kind, WebhookEventKind::Push);
     assert_eq!(event.r#ref.as_deref(), Some("new-branch"));
 }
@@ -161,7 +163,8 @@ fn test_no_event_header_falls_back_to_push() {
     let body = body.as_bytes();
     let headers = reqwest::header::HeaderMap::new();
 
-    let event = GiteaClient::parse_webhook_payload(&headers, body, None).expect("parse without event header");
+    let event = GiteaClient::parse_webhook_payload(&headers, body, None)
+        .expect("parse without event header");
     assert_eq!(event.kind, WebhookEventKind::Push);
 }
 

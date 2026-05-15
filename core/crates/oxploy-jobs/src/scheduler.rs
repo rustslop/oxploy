@@ -49,9 +49,7 @@ pub struct JobScheduler {
 
 impl std::fmt::Debug for JobScheduler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JobScheduler")
-            .field("job_ids", &self.job_ids)
-            .finish_non_exhaustive()
+        f.debug_struct("JobScheduler").field("job_ids", &self.job_ids).finish_non_exhaustive()
     }
 }
 
@@ -63,12 +61,7 @@ impl JobScheduler {
         docker: DockerClient,
     ) -> Result<Self, JobSchedulerError> {
         let inner = InnerScheduler::new().await?;
-        Ok(Self {
-            inner,
-            job_ids: Arc::new(RwLock::new(HashMap::new())),
-            db,
-            docker,
-        })
+        Ok(Self { inner, job_ids: Arc::new(RwLock::new(HashMap::new())), db, docker })
     }
 
     /// Load all enabled schedules from DB and register them as cron jobs.
@@ -76,9 +69,7 @@ impl JobScheduler {
     /// Call once at startup after construction.
     #[instrument(skip(self))]
     pub async fn load_from_db(&self) -> Result<usize, JobError> {
-        let schedules = find_enabled_schedules(&self.db)
-            .await
-            .map_err(JobError::Database)?;
+        let schedules = find_enabled_schedules(&self.db).await.map_err(JobError::Database)?;
 
         let count = schedules.len();
         info!(count, "loading schedules from database");
@@ -119,12 +110,12 @@ impl JobScheduler {
         let mut count = 0;
 
         // Check web_server_settings for local cleanup
-        if let Ok(Some(settings)) = web_server_settings::Entity::find().one(&self.db).await {
-            if settings.enable_docker_cleanup {
-                self.register_cleanup_job("local", "50 23 * * *").await?;
-                count += 1;
-                info!("registered nightly Docker cleanup for local server");
-            }
+        if let Ok(Some(settings)) = web_server_settings::Entity::find().one(&self.db).await
+            && settings.enable_docker_cleanup
+        {
+            self.register_cleanup_job("local", "50 23 * * *").await?;
+            count += 1;
+            info!("registered nightly Docker cleanup for local server");
         }
 
         // Check each remote server for cleanup
@@ -142,11 +133,7 @@ impl JobScheduler {
     }
 
     /// Register a single Docker cleanup cron job for a server.
-    async fn register_cleanup_job(
-        &self,
-        server_id: &str,
-        cron_expr: &str,
-    ) -> Result<(), JobError> {
+    async fn register_cleanup_job(&self, server_id: &str, cron_expr: &str) -> Result<(), JobError> {
         let docker = self.docker.clone();
         let server_id_owned = server_id.to_string();
 
@@ -185,9 +172,10 @@ impl JobScheduler {
         })
         .map_err(|e| JobError::Other(format!("invalid cleanup cron expression: {e}")))?;
 
-        self.inner.add(job).await.map_err(|e| {
-            JobError::Other(format!("failed to add cleanup cron job: {e}"))
-        })?;
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add cleanup cron job: {e}")))?;
 
         Ok(())
     }
@@ -278,9 +266,10 @@ impl JobScheduler {
     pub async fn remove_schedule(&self, schedule_id: &str) -> Result<(), JobError> {
         let uuid = self.job_ids.write().await.remove(schedule_id);
         if let Some(uuid) = uuid {
-            self.inner.remove(&uuid).await.map_err(|e| {
-                JobError::Other(format!("failed to remove cron job {uuid}: {e}"))
-            })?;
+            self.inner
+                .remove(&uuid)
+                .await
+                .map_err(|e| JobError::Other(format!("failed to remove cron job {uuid}: {e}")))?;
             info!(schedule_id, job_id = %uuid, "removed cron job");
         }
         Ok(())
@@ -383,12 +372,9 @@ async fn dispatch_application_schedule(
             app_name = %ctx.app_name,
             "no running container found for application schedule"
         );
-        let _ = update_deployment_status(db, &deployment.deployment_id, DeploymentStatus::Error)
-            .await;
-        return Err(JobError::Other(format!(
-            "no running container for app '{}'",
-            ctx.app_name
-        )));
+        let _ =
+            update_deployment_status(db, &deployment.deployment_id, DeploymentStatus::Error).await;
+        return Err(JobError::Other(format!("no running container for app '{}'", ctx.app_name)));
     };
 
     info!(
@@ -479,15 +465,9 @@ async fn dispatch_compose_schedule(
                 ))
             })?
     } else {
-        docker
-            .find_compose_container(&ctx.app_name, service)
-            .await
-            .map_err(|e| {
-                JobError::Other(format!(
-                    "failed to find compose container for '{}': {e}",
-                    ctx.app_name
-                ))
-            })?
+        docker.find_compose_container(&ctx.app_name, service).await.map_err(|e| {
+            JobError::Other(format!("failed to find compose container for '{}': {e}", ctx.app_name))
+        })?
     };
 
     let Some(container_id) = container_id else {
@@ -497,8 +477,8 @@ async fn dispatch_compose_schedule(
             service,
             "no running container found for compose schedule"
         );
-        let _ = update_deployment_status(db, &deployment.deployment_id, DeploymentStatus::Error)
-            .await;
+        let _ =
+            update_deployment_status(db, &deployment.deployment_id, DeploymentStatus::Error).await;
         return Err(JobError::Other(format!(
             "no running container for compose '{}' service '{service}'",
             ctx.app_name
@@ -594,10 +574,10 @@ mod tests {
     fn cron_expression_standard_format() {
         // Standard 5-field cron: min hour day month dow
         let expressions = [
-            "*/5 * * * *",     // every 5 minutes
-            "0 2 * * *",       // daily at 2am
-            "0 0 * * 0",       // weekly on Sunday
-            "0 0 1 * *",       // monthly on the 1st
+            "*/5 * * * *", // every 5 minutes
+            "0 2 * * *",   // daily at 2am
+            "0 0 * * 0",   // weekly on Sunday
+            "0 0 1 * *",   // monthly on the 1st
         ];
         for expr in &expressions {
             // Just verify they're parseable strings; tokio-cron-scheduler

@@ -278,11 +278,7 @@ pub async fn get_access_logs(
     let sort_desc = query.sort_desc.unwrap_or(true);
 
     let (data, total_count) = oxploy_monitoring::access_log::paginate_entries(
-        entries,
-        page_index,
-        page_size,
-        sort_by,
-        sort_desc,
+        entries, page_index, page_size, sort_by, sort_desc,
     );
 
     Ok(Json(AccessLogsResponse { data, total_count }))
@@ -348,9 +344,7 @@ async fn read_access_log_file(data_dir: &str) -> Result<String, ApiError> {
         }
         Err(e) => {
             tracing::warn!(error = %e, path = %access_log_path.display(), "failed to read access log");
-            Err(ApiError::Internal(format!(
-                "failed to read access log: {e}"
-            )))
+            Err(ApiError::Internal(format!("failed to read access log: {e}")))
         }
     }
 }

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
-use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use fake::Fake;
 use fake::faker::internet::en::{FreeEmail, Username};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
@@ -45,11 +45,7 @@ pub fn generate_hash(length: usize) -> String {
     let byte_len = length.div_ceil(2);
     let random_bytes: [u8; 128] = rand::rng().random();
     let hex_str = hex::encode(&random_bytes[..byte_len]);
-    if hex_str.len() > length {
-        hex_str[..length].to_owned()
-    } else {
-        hex_str
-    }
+    if hex_str.len() > length { hex_str[..length].to_owned() } else { hex_str }
 }
 
 /// Generate a random alphanumeric password.
@@ -108,11 +104,8 @@ pub fn parse_timestamp_s(date_str: &str) -> String {
         return tm.unix_timestamp().to_string();
     }
     // Try date-only format like "2025-01-01"
-    let padded = if date_str.len() == 10 {
-        format!("{date_str}T00:00:00Z")
-    } else {
-        date_str.to_owned()
-    };
+    let padded =
+        if date_str.len() == 10 { format!("{date_str}T00:00:00Z") } else { date_str.to_owned() };
     if let Ok(tm) =
         time::OffsetDateTime::parse(&padded, &time::format_description::well_known::Rfc3339)
     {
@@ -128,11 +121,8 @@ pub fn parse_timestamp_ms(date_str: &str) -> String {
     {
         return (tm.unix_timestamp_nanos() / 1_000_000).to_string();
     }
-    let padded = if date_str.len() == 10 {
-        format!("{date_str}T00:00:00Z")
-    } else {
-        date_str.to_owned()
-    };
+    let padded =
+        if date_str.len() == 10 { format!("{date_str}T00:00:00Z") } else { date_str.to_owned() };
     if let Ok(tm) =
         time::OffsetDateTime::parse(&padded, &time::format_description::well_known::Rfc3339)
     {
@@ -181,18 +171,12 @@ pub struct JwtResult {
 pub fn generate_jwt(options: GenerateJwtOptions) -> JwtResult {
     if let Some(length) = options.length {
         let random_bytes: [u8; 256] = rand::rng().random();
-        return JwtResult {
-            token: hex::encode(&random_bytes[..length]),
-        };
+        return JwtResult { token: hex::encode(&random_bytes[..length]) };
     }
 
-    let secret = options
-        .secret
-        .unwrap_or_else(|| hex::encode(rand::rng().random::<[u8; 32]>()));
+    let secret = options.secret.unwrap_or_else(|| hex::encode(rand::rng().random::<[u8; 32]>()));
 
-    let mut payload = options
-        .payload
-        .unwrap_or_else(|| serde_json::json!({}));
+    let mut payload = options.payload.unwrap_or_else(|| serde_json::json!({}));
     if payload.get("iss").is_none() {
         payload["iss"] = serde_json::json!("oxploy");
     }
@@ -329,10 +313,8 @@ fn resolve_placeholder<S: BuildHasher>(
                     .token;
                 }
                 // Single param that is not a number: treat as secret name
-                let secret = variables
-                    .get(params[0])
-                    .cloned()
-                    .unwrap_or_else(|| params[0].to_owned());
+                let secret =
+                    variables.get(params[0]).cloned().unwrap_or_else(|| params[0].to_owned());
                 return generate_jwt(GenerateJwtOptions {
                     secret: Some(secret),
                     ..Default::default()
@@ -342,15 +324,11 @@ fn resolve_placeholder<S: BuildHasher>(
             // Two params: secret:payload
             let secret_name = params[0];
             let payload_name = params[1];
-            let secret = variables
-                .get(secret_name)
-                .cloned()
-                .unwrap_or_else(|| secret_name.to_owned());
+            let secret =
+                variables.get(secret_name).cloned().unwrap_or_else(|| secret_name.to_owned());
 
-            let payload_str = variables
-                .get(payload_name)
-                .cloned()
-                .unwrap_or_else(|| payload_name.to_owned());
+            let payload_str =
+                variables.get(payload_name).cloned().unwrap_or_else(|| payload_name.to_owned());
 
             let trimmed = payload_str.trim();
             let payload = if trimmed.starts_with('{') && trimmed.ends_with('}') {
@@ -359,19 +337,12 @@ fn resolve_placeholder<S: BuildHasher>(
                 None
             };
 
-            generate_jwt(GenerateJwtOptions {
-                secret: Some(secret),
-                payload,
-                ..Default::default()
-            })
-            .token
+            generate_jwt(GenerateJwtOptions { secret: Some(secret), payload, ..Default::default() })
+                .token
         }
         "username" => generate_username(),
         "email" => generate_email(),
-        other => variables
-            .get(other)
-            .cloned()
-            .unwrap_or_else(|| format!("${{{other}}}")),
+        other => variables.get(other).cloned().unwrap_or_else(|| format!("${{{other}}}")),
     }
 }
 
@@ -381,10 +352,7 @@ mod tests {
     use super::*;
 
     fn test_schema() -> Schema {
-        Schema {
-            server_ip: "192.168.1.1".to_string(),
-            project_name: "myproject".to_string(),
-        }
+        Schema { server_ip: "192.168.1.1".to_string(), project_name: "myproject".to_string() }
     }
 
     #[test]
@@ -398,10 +366,7 @@ mod tests {
 
     #[test]
     fn generate_random_domain_truncates_long_project_name() {
-        let schema = Schema {
-            server_ip: "10.0.0.1".to_string(),
-            project_name: "a".repeat(60),
-        };
+        let schema = Schema { server_ip: "10.0.0.1".to_string(), project_name: "a".repeat(60) };
         let domain = generate_random_domain(&schema);
         // Should not exceed reasonable domain length
         assert!(domain.len() < 120);
@@ -410,10 +375,7 @@ mod tests {
 
     #[test]
     fn generate_random_domain_replaces_ipv6_colons() {
-        let schema = Schema {
-            server_ip: "::1".to_string(),
-            project_name: "test".to_string(),
-        };
+        let schema = Schema { server_ip: "::1".to_string(), project_name: "test".to_string() };
         let domain = generate_random_domain(&schema);
         assert!(!domain.contains(':'));
         assert!(domain.contains("-1"));
@@ -524,10 +486,7 @@ mod tests {
 
     #[test]
     fn generate_jwt_with_length_returns_hex() {
-        let result = generate_jwt(GenerateJwtOptions {
-            length: Some(16),
-            ..Default::default()
-        });
+        let result = generate_jwt(GenerateJwtOptions { length: Some(16), ..Default::default() });
         assert_eq!(result.token.len(), 32); // 16 bytes = 32 hex chars
         assert!(result.token.chars().all(|c| c.is_ascii_hexdigit()));
     }

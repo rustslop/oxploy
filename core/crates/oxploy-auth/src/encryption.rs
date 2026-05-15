@@ -50,9 +50,7 @@ pub fn decrypt(key: &[u8], encoded: &str) -> Result<String, AuthError> {
         .map_err(|e| AuthError::Encryption { reason: format!("base64 decode failed: {e}") })?;
 
     if combined.len() < NONCE_SIZE + 1 {
-        return Err(AuthError::Encryption {
-            reason: "ciphertext too short".to_string(),
-        });
+        return Err(AuthError::Encryption { reason: "ciphertext too short".to_string() });
     }
 
     let (nonce_bytes, ciphertext) = combined.split_at(NONCE_SIZE);
@@ -80,9 +78,8 @@ pub fn generate_key() -> String {
 ///
 /// Returns [`AuthError::Encryption`] if the hex string is invalid or wrong length.
 pub fn parse_key(hex_key: &str) -> Result<Vec<u8>, AuthError> {
-    hex::decode(hex_key).map_err(|e| AuthError::Encryption {
-        reason: format!("invalid key hex: {e}"),
-    })
+    hex::decode(hex_key)
+        .map_err(|e| AuthError::Encryption { reason: format!("invalid key hex: {e}") })
 }
 
 #[cfg(test)]

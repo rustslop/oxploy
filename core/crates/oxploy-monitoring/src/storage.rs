@@ -154,7 +154,7 @@ impl SampleStore {
         // Write atomically: write to a temp file, then rename.
         let file_name = file_path
             .file_name()
-            .map_or("data.jsonl".to_string(), |n| n.to_string_lossy().to_string());
+            .map_or_else(|| "data.jsonl".to_string(), |n| n.to_string_lossy().to_string());
         let temp_path = file_path.with_file_name(format!(".{file_name}.tmp"));
 
         use std::io::Write;

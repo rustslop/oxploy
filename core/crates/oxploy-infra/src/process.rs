@@ -116,11 +116,7 @@ impl ProcessExecutor for LocalExecutor {
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
 
-        Ok(ProcessOutput {
-            exit_code,
-            stdout,
-            stderr,
-        })
+        Ok(ProcessOutput { exit_code, stdout, stderr })
     }
 }
 
@@ -147,9 +143,7 @@ impl<'a> RemoteExecutor<'a> {
 
 impl std::fmt::Debug for RemoteExecutor<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RemoteExecutor")
-            .field("client", &self.client.config())
-            .finish()
+        f.debug_struct("RemoteExecutor").field("client", &self.client.config()).finish()
     }
 }
 
@@ -169,9 +163,8 @@ impl ProcessExecutor for RemoteExecutor<'_> {
         work_dir: &Path,
     ) -> Result<ProcessOutput, InfraError> {
         // On the remote side, prefix with `cd <dir> &&` to set the working directory.
-        let dir_str = work_dir
-            .to_str()
-            .ok_or_else(|| InfraError::InvalidPath(work_dir.to_path_buf()))?;
+        let dir_str =
+            work_dir.to_str().ok_or_else(|| InfraError::InvalidPath(work_dir.to_path_buf()))?;
         let full_command = format!("cd {dir_str} && {command}");
         self.exec(&full_command).await
     }
@@ -194,10 +187,7 @@ impl ProcessExecutor for RemoteExecutor<'_> {
 /// ```
 ///
 /// Maps to: `dokploy/.../execAsyncRemote(serverId, command)`
-pub async fn exec_remote(
-    client: &SshClient,
-    command: &str,
-) -> Result<ProcessOutput, InfraError> {
+pub async fn exec_remote(client: &SshClient, command: &str) -> Result<ProcessOutput, InfraError> {
     let executor = RemoteExecutor::new(client);
     executor.exec(command).await
 }
@@ -237,10 +227,7 @@ mod tests {
     #[tokio::test]
     async fn local_executor_exit_code() {
         let executor = LocalExecutor::new();
-        let output = executor
-            .exec("exit 42")
-            .await
-            .expect("exit should produce output");
+        let output = executor.exec("exit 42").await.expect("exit should produce output");
         assert_eq!(output.exit_code, 42);
         assert!(!output.success());
     }
@@ -248,20 +235,16 @@ mod tests {
     #[tokio::test]
     async fn local_executor_stderr() {
         let executor = LocalExecutor::new();
-        let output = executor
-            .exec("echo oops >&2")
-            .await
-            .expect("stderr echo should produce output");
+        let output =
+            executor.exec("echo oops >&2").await.expect("stderr echo should produce output");
         assert!(output.stderr.contains("oops"));
     }
 
     #[tokio::test]
     async fn local_executor_exec_in_dir() {
         let executor = LocalExecutor::new();
-        let output = executor
-            .exec_in_dir("pwd", Path::new("/tmp"))
-            .await
-            .expect("pwd should succeed");
+        let output =
+            executor.exec_in_dir("pwd", Path::new("/tmp")).await.expect("pwd should succeed");
         assert!(output.stdout.contains("/tmp"));
     }
 
@@ -282,18 +265,10 @@ mod tests {
 
     #[tokio::test]
     async fn process_output_success() {
-        let ok = ProcessOutput {
-            exit_code: 0,
-            stdout: "ok".into(),
-            stderr: String::new(),
-        };
+        let ok = ProcessOutput { exit_code: 0, stdout: "ok".into(), stderr: String::new() };
         assert!(ok.success());
 
-        let fail = ProcessOutput {
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: "err".into(),
-        };
+        let fail = ProcessOutput { exit_code: 1, stdout: String::new(), stderr: "err".into() };
         assert!(!fail.success());
     }
 

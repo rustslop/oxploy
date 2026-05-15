@@ -20,10 +20,7 @@ impl MigrationTrait for Migration {
                     .table(Application::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Alias::new("applicationId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
+                        ColumnDef::new(Alias::new("applicationId")).text().not_null().primary_key(),
                     )
                     .col(ColumnDef::new(Application::Name).text().not_null())
                     .col(ColumnDef::new(Application::AppName).text().not_null().unique_key())
@@ -35,21 +32,9 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Application::PreviewBuildSecrets).text())
                     .col(ColumnDef::new(Application::PreviewLabels).json())
                     .col(ColumnDef::new(Application::PreviewWildcard).text())
-                    .col(
-                        ColumnDef::new(Application::PreviewPort)
-                            .integer()
-                            .default(3000),
-                    )
-                    .col(
-                        ColumnDef::new(Application::PreviewHttps)
-                            .boolean()
-                            .default(false),
-                    )
-                    .col(
-                        ColumnDef::new(Application::PreviewPath)
-                            .text()
-                            .default("/"),
-                    )
+                    .col(ColumnDef::new(Application::PreviewPort).integer().default(3000))
+                    .col(ColumnDef::new(Application::PreviewHttps).boolean().default(false))
+                    .col(ColumnDef::new(Application::PreviewPath).text().default("/"))
                     .col(
                         ColumnDef::new(Application::PreviewCertificateType)
                             .custom(Alias::new("certificate_type"))
@@ -57,11 +42,7 @@ impl MigrationTrait for Migration {
                             .default("none"),
                     )
                     .col(ColumnDef::new(Application::PreviewCustomCertResolver).text())
-                    .col(
-                        ColumnDef::new(Application::PreviewLimit)
-                            .integer()
-                            .default(3),
-                    )
+                    .col(ColumnDef::new(Application::PreviewLimit).integer().default(3))
                     .col(
                         ColumnDef::new(Application::IsPreviewDeploymentsActive)
                             .boolean()
@@ -72,11 +53,7 @@ impl MigrationTrait for Migration {
                             .boolean()
                             .default(true),
                     )
-                    .col(
-                        ColumnDef::new(Application::RollbackActive)
-                            .boolean()
-                            .default(false),
-                    )
+                    .col(ColumnDef::new(Application::RollbackActive).boolean().default(false))
                     .col(ColumnDef::new(Application::BuildArgs).text())
                     .col(ColumnDef::new(Application::BuildSecrets).text())
                     .col(ColumnDef::new(Application::MemoryReservation).text())
@@ -96,56 +73,32 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default("github"),
                     )
-                    .col(
-                        ColumnDef::new(Application::CleanCache)
-                            .boolean()
-                            .default(false),
-                    )
+                    .col(ColumnDef::new(Application::CleanCache).boolean().default(false))
                     .col(ColumnDef::new(Application::Repository).text())
                     .col(ColumnDef::new(Application::Owner).text())
                     .col(ColumnDef::new(Application::Branch).text())
-                    .col(
-                        ColumnDef::new(Application::BuildPath)
-                            .text()
-                            .default("/"),
-                    )
+                    .col(ColumnDef::new(Application::BuildPath).text().default("/"))
                     .col(
                         ColumnDef::new(Application::TriggerType)
                             .custom(Alias::new("trigger_type"))
                             .default("push"),
                     )
-                    .col(
-                        ColumnDef::new(Application::AutoDeploy)
-                            .boolean()
-                            .default(true),
-                    )
+                    .col(ColumnDef::new(Application::AutoDeploy).boolean().default(true))
                     .col(ColumnDef::new(Application::GitlabProjectId).integer())
                     .col(ColumnDef::new(Application::GitlabRepository).text())
                     .col(ColumnDef::new(Application::GitlabOwner).text())
                     .col(ColumnDef::new(Application::GitlabBranch).text())
-                    .col(
-                        ColumnDef::new(Application::GitlabBuildPath)
-                            .text()
-                            .default("/"),
-                    )
+                    .col(ColumnDef::new(Application::GitlabBuildPath).text().default("/"))
                     .col(ColumnDef::new(Application::GitlabPathNamespace).text())
                     .col(ColumnDef::new(Application::GiteaRepository).text())
                     .col(ColumnDef::new(Application::GiteaOwner).text())
                     .col(ColumnDef::new(Application::GiteaBranch).text())
-                    .col(
-                        ColumnDef::new(Application::GiteaBuildPath)
-                            .text()
-                            .default("/"),
-                    )
+                    .col(ColumnDef::new(Application::GiteaBuildPath).text().default("/"))
                     .col(ColumnDef::new(Application::BitbucketRepository).text())
                     .col(ColumnDef::new(Application::BitbucketRepositorySlug).text())
                     .col(ColumnDef::new(Application::BitbucketOwner).text())
                     .col(ColumnDef::new(Application::BitbucketBranch).text())
-                    .col(
-                        ColumnDef::new(Application::BitbucketBuildPath)
-                            .text()
-                            .default("/"),
-                    )
+                    .col(ColumnDef::new(Application::BitbucketBuildPath).text().default("/"))
                     .col(ColumnDef::new(Application::Username).text())
                     .col(ColumnDef::new(Application::Password).text())
                     .col(ColumnDef::new(Application::DockerImage).text())
@@ -160,64 +113,22 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(false),
                     )
-                    .col(
-                        ColumnDef::new(Application::Dockerfile)
-                            .text()
-                            .default("Dockerfile"),
-                    )
+                    .col(ColumnDef::new(Application::Dockerfile).text().default("Dockerfile"))
                     .col(ColumnDef::new(Application::DockerContextPath).text())
                     .col(ColumnDef::new(Application::DockerBuildStage).text())
                     .col(ColumnDef::new(Application::DropBuildPath).text())
-                    .col(
-                        ColumnDef::new(Application::HealthCheckSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::RestartPolicySwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::PlacementSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::UpdateConfigSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::RollbackConfigSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::ModeSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::LabelsSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::NetworkSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::StopGracePeriodSwarm)
-                            .big_integer(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::EndpointSpecSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::UlimitsSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Application::Replicas)
-                            .integer()
-                            .not_null()
-                            .default(1),
-                    )
+                    .col(ColumnDef::new(Application::HealthCheckSwarm).json())
+                    .col(ColumnDef::new(Application::RestartPolicySwarm).json())
+                    .col(ColumnDef::new(Application::PlacementSwarm).json())
+                    .col(ColumnDef::new(Application::UpdateConfigSwarm).json())
+                    .col(ColumnDef::new(Application::RollbackConfigSwarm).json())
+                    .col(ColumnDef::new(Application::ModeSwarm).json())
+                    .col(ColumnDef::new(Application::LabelsSwarm).json())
+                    .col(ColumnDef::new(Application::NetworkSwarm).json())
+                    .col(ColumnDef::new(Application::StopGracePeriodSwarm).big_integer())
+                    .col(ColumnDef::new(Application::EndpointSpecSwarm).json())
+                    .col(ColumnDef::new(Application::UlimitsSwarm).json())
+                    .col(ColumnDef::new(Application::Replicas).integer().not_null().default(1))
                     .col(
                         ColumnDef::new(Application::ApplicationStatus)
                             .custom(Alias::new("application_status"))
@@ -230,16 +141,8 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default("nixpacks"),
                     )
-                    .col(
-                        ColumnDef::new(Application::RailpackVersion)
-                            .text()
-                            .default("0.15.4"),
-                    )
-                    .col(
-                        ColumnDef::new(Application::HerokuVersion)
-                            .text()
-                            .default("24"),
-                    )
+                    .col(ColumnDef::new(Application::RailpackVersion).text().default("0.15.4"))
+                    .col(ColumnDef::new(Application::HerokuVersion).text().default("24"))
                     .col(ColumnDef::new(Application::PublishDirectory).text())
                     .col(ColumnDef::new(Application::IsStaticSpa).boolean())
                     .col(
@@ -256,11 +159,7 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(Alias::new("registryId")).text())
                     .col(ColumnDef::new(Alias::new("rollbackRegistryId")).text())
-                    .col(
-                        ColumnDef::new(Alias::new("environmentId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("githubId")).text())
                     .col(ColumnDef::new(Alias::new("gitlabId")).text())
                     .col(ColumnDef::new(Alias::new("giteaId")).text())
@@ -278,27 +177,12 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Compose::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("composeId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("composeId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Compose::Name).text().not_null())
-                    .col(
-                        ColumnDef::new(Compose::AppName)
-                            .text()
-                            .not_null()
-                            .unique_key(),
-                    )
+                    .col(ColumnDef::new(Compose::AppName).text().not_null().unique_key())
                     .col(ColumnDef::new(Compose::Description).text())
                     .col(ColumnDef::new(Compose::Env).text())
-                    .col(
-                        ColumnDef::new(Compose::ComposeFile)
-                            .text()
-                            .not_null()
-                            .default(""),
-                    )
+                    .col(ColumnDef::new(Compose::ComposeFile).text().not_null().default(""))
                     .col(ColumnDef::new(Compose::RefreshToken).text())
                     .col(
                         ColumnDef::new(Compose::SourceType)
@@ -315,11 +199,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Compose::Repository).text())
                     .col(ColumnDef::new(Compose::Owner).text())
                     .col(ColumnDef::new(Compose::Branch).text())
-                    .col(
-                        ColumnDef::new(Compose::AutoDeploy)
-                            .boolean()
-                            .default(true),
-                    )
+                    .col(ColumnDef::new(Compose::AutoDeploy).boolean().default(true))
                     .col(ColumnDef::new(Compose::GitlabProjectId).integer())
                     .col(ColumnDef::new(Compose::GitlabRepository).text())
                     .col(ColumnDef::new(Compose::GitlabOwner).text())
@@ -335,12 +215,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Compose::CustomGitUrl).text())
                     .col(ColumnDef::new(Compose::CustomGitBranch).text())
                     .col(ColumnDef::new(Compose::CustomGitSSHKeyId).text())
-                    .col(
-                        ColumnDef::new(Compose::Command)
-                            .text()
-                            .not_null()
-                            .default(""),
-                    )
+                    .col(ColumnDef::new(Compose::Command).text().not_null().default(""))
                     .col(
                         ColumnDef::new(Compose::EnableSubmodules)
                             .boolean()
@@ -353,18 +228,8 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default("./docker-compose.yml"),
                     )
-                    .col(
-                        ColumnDef::new(Compose::Suffix)
-                            .text()
-                            .not_null()
-                            .default(""),
-                    )
-                    .col(
-                        ColumnDef::new(Compose::Randomize)
-                            .boolean()
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(ColumnDef::new(Compose::Suffix).text().not_null().default(""))
+                    .col(ColumnDef::new(Compose::Randomize).boolean().not_null().default(false))
                     .col(
                         ColumnDef::new(Compose::IsolatedDeployment)
                             .boolean()
@@ -388,21 +253,14 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default("idle"),
                     )
-                    .col(
-                        ColumnDef::new(Alias::new("environmentId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
                     .col(
                         ColumnDef::new(Compose::CreatedAt)
                             .text()
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(
-                        ColumnDef::new(Compose::WatchPaths)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Compose::WatchPaths).array(ColumnType::Text))
                     .col(ColumnDef::new(Alias::new("githubId")).text())
                     .col(ColumnDef::new(Alias::new("gitlabId")).text())
                     .col(ColumnDef::new(Alias::new("bitbucketId")).text())
@@ -418,12 +276,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Deployment::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("deploymentId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("deploymentId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Deployment::Title).text().not_null())
                     .col(ColumnDef::new(Deployment::Description).text())
                     .col(
@@ -431,20 +284,12 @@ impl MigrationTrait for Migration {
                             .custom(Alias::new("deployment_status"))
                             .default("running"),
                     )
-                    .col(
-                        ColumnDef::new(Deployment::LogPath)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Deployment::LogPath).text().not_null())
                     .col(ColumnDef::new(Deployment::Pid).text())
                     .col(ColumnDef::new(Alias::new("applicationId")).text())
                     .col(ColumnDef::new(Alias::new("composeId")).text())
                     .col(ColumnDef::new(Alias::new("serverId")).text())
-                    .col(
-                        ColumnDef::new(Deployment::IsPreviewDeployment)
-                            .boolean()
-                            .default(false),
-                    )
+                    .col(ColumnDef::new(Deployment::IsPreviewDeployment).boolean().default(false))
                     .col(ColumnDef::new(Alias::new("previewDeploymentId")).text())
                     .col(
                         ColumnDef::new(Deployment::CreatedAt)
@@ -470,30 +315,12 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Domain::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("domainId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("domainId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Domain::Host).text().not_null())
-                    .col(
-                        ColumnDef::new(Domain::Https)
-                            .boolean()
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        ColumnDef::new(Domain::Port)
-                            .integer()
-                            .default(3000),
-                    )
+                    .col(ColumnDef::new(Domain::Https).boolean().not_null().default(false))
+                    .col(ColumnDef::new(Domain::Port).integer().default(3000))
                     .col(ColumnDef::new(Domain::CustomEntrypoint).text())
-                    .col(
-                        ColumnDef::new(Domain::Path)
-                            .text()
-                            .default("/"),
-                    )
+                    .col(ColumnDef::new(Domain::Path).text().default("/"))
                     .col(ColumnDef::new(Domain::ServiceName).text())
                     .col(
                         ColumnDef::new(Domain::DomainType)
@@ -517,17 +344,8 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default("none"),
                     )
-                    .col(
-                        ColumnDef::new(Domain::InternalPath)
-                            .text()
-                            .default("/"),
-                    )
-                    .col(
-                        ColumnDef::new(Domain::StripPath)
-                            .boolean()
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(ColumnDef::new(Domain::InternalPath).text().default("/"))
+                    .col(ColumnDef::new(Domain::StripPath).boolean().not_null().default(false))
                     .col(
                         ColumnDef::new(Domain::Middlewares)
                             .array(ColumnType::String(StringLen::None))
@@ -549,48 +367,20 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .primary_key(),
                     )
-                    .col(
-                        ColumnDef::new(PreviewDeployment::Branch)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(PreviewDeployment::Branch).text().not_null())
                     .col(ColumnDef::new(PreviewDeployment::PullRequestId).text())
-                    .col(
-                        ColumnDef::new(PreviewDeployment::PullRequestNumber)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(PreviewDeployment::PullRequestURL)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(PreviewDeployment::PullRequestTitle)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(PreviewDeployment::PullRequestCommentId)
-                            .text(),
-                    )
+                    .col(ColumnDef::new(PreviewDeployment::PullRequestNumber).text().not_null())
+                    .col(ColumnDef::new(PreviewDeployment::PullRequestURL).text().not_null())
+                    .col(ColumnDef::new(PreviewDeployment::PullRequestTitle).text().not_null())
+                    .col(ColumnDef::new(PreviewDeployment::PullRequestCommentId).text())
                     .col(
                         ColumnDef::new(PreviewDeployment::PreviewStatus)
                             .custom(Alias::new("application_status"))
                             .not_null()
                             .default("idle"),
                     )
-                    .col(
-                        ColumnDef::new(PreviewDeployment::AppName)
-                            .text()
-                            .not_null()
-                            .unique_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("applicationId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(PreviewDeployment::AppName).text().not_null().unique_key())
+                    .col(ColumnDef::new(Alias::new("applicationId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("domainId")).text())
                     .col(
                         ColumnDef::new(PreviewDeployment::CreatedAt)
@@ -607,21 +397,11 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table(PreviewDeployment::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Domain::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Deployment::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Compose::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Application::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(PreviewDeployment::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Domain::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Deployment::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Compose::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Application::Table).to_owned()).await?;
         Ok(())
     }
 }

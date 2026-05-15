@@ -4,11 +4,7 @@
 //! Reads template TOML files from a configurable directory and exposes
 //! list, detail, preview, and deploy endpoints.
 
-#![allow(
-    missing_docs,
-    clippy::missing_errors_doc,
-    clippy::items_after_statements
-)]
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements)]
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -184,9 +180,7 @@ pub async fn list_templates(
         };
 
         // Accept .toml and .json template files
-        let is_valid_ext = path
-            .extension()
-            .map_or(false, |ext| ext == "toml" || ext == "json");
+        let is_valid_ext = path.extension().map_or(false, |ext| ext == "toml" || ext == "json");
         if !is_valid_ext {
             continue;
         }
@@ -217,27 +211,13 @@ pub async fn list_templates(
         };
 
         let meta = &raw["metadata"];
-        let title = meta
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&name)
-            .to_owned();
+        let title = meta.get("name").and_then(|v| v.as_str()).unwrap_or(&name).to_owned();
         let description = meta.get("description").and_then(|v| v.as_str()).map(String::from);
         let category = meta.get("category").and_then(|v| v.as_str()).map(String::from);
         let logo = meta.get("logo").and_then(|v| v.as_str()).map(String::from);
-        let featured = meta
-            .get("featured")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let featured = meta.get("featured").and_then(|v| v.as_bool()).unwrap_or(false);
 
-        summaries.push(TemplateSummary {
-            name,
-            title,
-            description,
-            category,
-            logo,
-            featured,
-        });
+        summaries.push(TemplateSummary { name, title, description, category, logo, featured });
     }
 
     Ok(Json(summaries))
@@ -257,11 +237,7 @@ pub async fn get_template(
     auth.require_permission(Action::Read, ResourceType::Application)?;
 
     // Reject path-traversal characters
-    if name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
-        || name.contains("..")
-    {
+    if name.contains('/') || name.contains('\\') || name.contains('\0') || name.contains("..") {
         return Err(ApiError::BadRequest("invalid template name".to_owned()));
     }
 
@@ -274,9 +250,7 @@ pub async fn get_template(
         } else if let Ok(c) = std::fs::read_to_string(dir.join(format!("{name}.json"))) {
             (c, false)
         } else {
-            return Err(ApiError::NotFound(format!(
-                "template '{name}' not found"
-            )));
+            return Err(ApiError::NotFound(format!("template '{name}' not found")));
         };
 
     let raw: serde_json::Value = if is_toml {
@@ -290,28 +264,18 @@ pub async fn get_template(
     };
 
     let meta = &raw["metadata"];
-    let title = meta
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&name)
-        .to_owned();
+    let title = meta.get("name").and_then(|v| v.as_str()).unwrap_or(&name).to_owned();
     let description = meta.get("description").and_then(|v| v.as_str()).map(String::from);
     let category = meta.get("category").and_then(|v| v.as_str()).map(String::from);
     let logo = meta.get("logo").and_then(|v| v.as_str()).map(String::from);
-    let featured = meta
-        .get("featured")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let featured = meta.get("featured").and_then(|v| v.as_bool()).unwrap_or(false);
     let author = meta.get("author").and_then(|v| v.as_str()).map(String::from);
     let source = meta.get("source").and_then(|v| v.as_str()).map(String::from);
     let version = meta.get("version").and_then(|v| v.as_str()).map(String::from);
 
     // Compose content: may be a URL in metadata or inline compose
-    let compose_content = meta
-        .get("composeContent")
-        .and_then(|v| v.as_str())
-        .map(String::from)
-        .or_else(|| {
+    let compose_content =
+        meta.get("composeContent").and_then(|v| v.as_str()).map(String::from).or_else(|| {
             raw.get("config")
                 .and_then(|c| c.get("compose"))
                 .and_then(|v| v.as_str())
@@ -347,10 +311,7 @@ fn parse_variable_definitions(raw: &serde_json::Value) -> HashMap<String, Templa
     let vars = raw.get("variables");
 
     // Also check "config.env" for object-style env definitions
-    let config_env = raw
-        .get("config")
-        .and_then(|c| c.get("env"))
-        .filter(|v| v.is_object());
+    let config_env = raw.get("config").and_then(|c| c.get("env")).filter(|v| v.is_object());
 
     if let Some(vars) = vars {
         if let Some(obj) = vars.as_object() {
@@ -369,10 +330,7 @@ fn parse_variable_definitions(raw: &serde_json::Value) -> HashMap<String, Templa
                     }
                     serde_json::Value::Object(map) => {
                         let def = TemplateVariableDef {
-                            default: map
-                                .get("default")
-                                .and_then(|v| v.as_str())
-                                .map(String::from),
+                            default: map.get("default").and_then(|v| v.as_str()).map(String::from),
                             label: map.get("label").and_then(|v| v.as_str()).map(String::from),
                             description: map
                                 .get("description")
@@ -411,12 +369,7 @@ fn parse_variable_definitions(raw: &serde_json::Value) -> HashMap<String, Templa
             let default = value.as_str().map(String::from);
             defs.insert(
                 key.clone(),
-                TemplateVariableDef {
-                    default,
-                    label: None,
-                    description: None,
-                    required: false,
-                },
+                TemplateVariableDef { default, label: None, description: None, required: false },
             );
         }
     }
@@ -438,11 +391,7 @@ pub async fn preview_template(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
 
-    if name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
-        || name.contains("..")
-    {
+    if name.contains('/') || name.contains('\\') || name.contains('\0') || name.contains("..") {
         return Err(ApiError::BadRequest("invalid template name".to_owned()));
     }
 
@@ -454,9 +403,7 @@ pub async fn preview_template(
         } else if let Ok(c) = std::fs::read_to_string(dir.join(format!("{name}.json"))) {
             (c, false)
         } else {
-            return Err(ApiError::NotFound(format!(
-                "template '{name}' not found"
-            )));
+            return Err(ApiError::NotFound(format!("template '{name}' not found")));
         };
 
     let raw: serde_json::Value = if is_toml {
@@ -471,18 +418,13 @@ pub async fn preview_template(
 
     // Build the schema for helper resolution
     let schema = oxploy_templates::helpers::Schema {
-        server_ip: body
-            .server_ip
-            .unwrap_or_else(|| "127.0.0.1".to_owned()),
-        project_name: body
-            .project_name
-            .unwrap_or_else(|| name.clone()),
+        server_ip: body.server_ip.unwrap_or_else(|| "127.0.0.1".to_owned()),
+        project_name: body.project_name.unwrap_or_else(|| name.clone()),
     };
 
     // Build the complete template from the parsed data
     let complete = build_complete_template(&raw, &body.variables);
-    let processed =
-        oxploy_templates::processors::process_template(&complete, &schema);
+    let processed = oxploy_templates::processors::process_template(&complete, &schema);
 
     // Extract the compose content if present (URL or inline)
     let compose_content = raw
@@ -498,9 +440,8 @@ pub async fn preview_template(
         });
 
     // If there is inline compose content, resolve variables in it
-    let resolved_compose = compose_content.map(|c| {
-        oxploy_templates::helpers::process_value(&c, &body.variables, &schema)
-    });
+    let resolved_compose = compose_content
+        .map(|c| oxploy_templates::helpers::process_value(&c, &body.variables, &schema));
 
     // Build mount content previews
     let mount_previews: Vec<serde_json::Value> = processed
@@ -585,17 +526,12 @@ fn build_complete_template(
         .and_then(|c| c.get("env"))
         .cloned()
         .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-    let template_env: oxploy_templates::processors::TemplateEnv =
-        serde_json::from_value(env).unwrap_or(oxploy_templates::processors::TemplateEnv::Object(
-            HashMap::new(),
-        ));
+    let template_env: oxploy_templates::processors::TemplateEnv = serde_json::from_value(env)
+        .unwrap_or(oxploy_templates::processors::TemplateEnv::Object(HashMap::new()));
 
     // Parse mounts from config
-    let mounts: Option<Vec<oxploy_templates::processors::MountConfig>> = raw
-        .get("config")
-        .and_then(|c| c.get("mounts"))
-        .and_then(|v| v.as_array())
-        .map(|arr| {
+    let mounts: Option<Vec<oxploy_templates::processors::MountConfig>> =
+        raw.get("config").and_then(|c| c.get("mounts")).and_then(|v| v.as_array()).map(|arr| {
             arr.iter()
                 .filter_map(|item| {
                     Some(oxploy_templates::processors::MountConfig {
@@ -607,10 +543,7 @@ fn build_complete_template(
         });
 
     // Parse isolated flag
-    let isolated = raw
-        .get("config")
-        .and_then(|c| c.get("isolated"))
-        .and_then(|v| v.as_bool());
+    let isolated = raw.get("config").and_then(|c| c.get("isolated")).and_then(|v| v.as_bool());
 
     oxploy_templates::processors::CompleteTemplate {
         metadata: raw.get("metadata").cloned().unwrap_or_default(),
@@ -651,11 +584,7 @@ pub async fn deploy_template(
 ) -> Result<Json<DeployTemplateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
 
-    if name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
-        || name.contains("..")
-    {
+    if name.contains('/') || name.contains('\\') || name.contains('\0') || name.contains("..") {
         return Err(ApiError::BadRequest("invalid template name".to_owned()));
     }
 
@@ -671,9 +600,7 @@ pub async fn deploy_template(
         } else if let Ok(c) = std::fs::read_to_string(dir.join(format!("{name}.json"))) {
             (c, false)
         } else {
-            return Err(ApiError::NotFound(format!(
-                "template '{name}' not found"
-            )));
+            return Err(ApiError::NotFound(format!("template '{name}' not found")));
         };
 
     let raw: serde_json::Value = if is_toml {
@@ -700,10 +627,7 @@ pub async fn deploy_template(
             .or_else(|| envs.first())
             .map(|e| e.environment_id.clone())
             .ok_or_else(|| {
-                ApiError::NotFound(format!(
-                    "no environment found for project {}",
-                    body.project_id
-                ))
+                ApiError::NotFound(format!("no environment found for project {}", body.project_id))
             })?
     };
 
@@ -715,8 +639,7 @@ pub async fn deploy_template(
 
     // Build and process the template
     let complete = build_complete_template(&raw, &body.variables);
-    let processed =
-        oxploy_templates::processors::process_template(&complete, &schema);
+    let processed = oxploy_templates::processors::process_template(&complete, &schema);
 
     // Generate compose content from the template
     // Use inline compose if available, otherwise generate from processed data
@@ -724,11 +647,7 @@ pub async fn deploy_template(
         .get("metadata")
         .and_then(|m| m.get("composeContent"))
         .and_then(|v| v.as_str())
-        .or_else(|| {
-            raw.get("config")
-                .and_then(|c| c.get("compose"))
-                .and_then(|v| v.as_str())
-        })
+        .or_else(|| raw.get("config").and_then(|c| c.get("compose")).and_then(|v| v.as_str()))
     {
         // Resolve variables in the inline compose
         oxploy_templates::helpers::process_value(inline, &body.variables, &schema)
@@ -788,12 +707,7 @@ fn generate_compose_from_processed(
     let (domain, port) = processed
         .domains
         .first()
-        .map(|d| {
-            (
-                d.host.clone().unwrap_or_default(),
-                d.port,
-            )
-        })
+        .map(|d| (d.host.clone().unwrap_or_default(), d.port))
         .unwrap_or_else(|| (String::new(), 80));
 
     // Build a basic compose from the template data
@@ -807,18 +721,14 @@ fn generate_compose_from_processed(
     // Add Traefik labels if we have a domain
     if !domain.is_empty() {
         compose.push_str("    labels:\n");
-        compose.push_str(&format!(
-            "      - \"traefik.enable=true\"\n"
-        ));
+        compose.push_str(&format!("      - \"traefik.enable=true\"\n"));
         compose.push_str(&format!(
             "      - \"traefik.http.routers.{service_name}.rule=Host(`{domain}`)\"\n"
         ));
         compose.push_str(&format!(
             "      - \"traefik.http.routers.{service_name}.entrypoints=websecure\"\n"
         ));
-        compose.push_str(&format!(
-            "      - \"traefik.http.routers.{service_name}.tls=true\"\n"
-        ));
+        compose.push_str(&format!("      - \"traefik.http.routers.{service_name}.tls=true\"\n"));
         compose.push_str(&format!(
             "      - \"traefik.http.services.{service_name}.loadbalancer.server.port={port}\"\n"
         ));
@@ -836,10 +746,7 @@ fn generate_compose_from_processed(
     if !processed.mounts.is_empty() {
         compose.push_str("    # Template mounts (configure as volumes):\n");
         for m in &processed.mounts {
-            compose.push_str(&format!(
-                "    #   {file_path}\n",
-                file_path = m.file_path
-            ));
+            compose.push_str(&format!("    #   {file_path}\n", file_path = m.file_path));
         }
     }
 

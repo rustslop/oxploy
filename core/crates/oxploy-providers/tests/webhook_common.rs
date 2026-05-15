@@ -2,8 +2,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use oxploy_providers::webhook::{GitProvider, WebhookEvent, WebhookEventKind};
 use oxploy_providers::ProviderError;
+use oxploy_providers::webhook::{GitProvider, WebhookEvent, WebhookEventKind};
 
 // ===========================================================================
 // Provider detection from headers
@@ -67,18 +67,12 @@ fn test_webhook_event_serialization_round_trip() {
 
 #[test]
 fn test_webhook_event_kind_serialization_snake_case() {
-    assert_eq!(
-        serde_json::to_string(&WebhookEventKind::Push).expect("serialize"),
-        "\"push\""
-    );
+    assert_eq!(serde_json::to_string(&WebhookEventKind::Push).expect("serialize"), "\"push\"");
     assert_eq!(
         serde_json::to_string(&WebhookEventKind::PullRequest).expect("serialize"),
         "\"pull_request\""
     );
-    assert_eq!(
-        serde_json::to_string(&WebhookEventKind::Tag).expect("serialize"),
-        "\"tag\""
-    );
+    assert_eq!(serde_json::to_string(&WebhookEventKind::Tag).expect("serialize"), "\"tag\"");
     assert_eq!(
         serde_json::to_string(&WebhookEventKind::Deployment).expect("serialize"),
         "\"deployment\""
@@ -90,8 +84,7 @@ fn test_webhook_event_kind_deserialization() {
     let push: WebhookEventKind = serde_json::from_str("\"push\"").expect("deserialize push");
     assert_eq!(push, WebhookEventKind::Push);
 
-    let pr: WebhookEventKind =
-        serde_json::from_str("\"pull_request\"").expect("deserialize pr");
+    let pr: WebhookEventKind = serde_json::from_str("\"pull_request\"").expect("deserialize pr");
     assert_eq!(pr, WebhookEventKind::PullRequest);
 
     let tag: WebhookEventKind = serde_json::from_str("\"tag\"").expect("deserialize tag");
@@ -108,22 +101,10 @@ fn test_webhook_event_kind_deserialization() {
 
 #[test]
 fn test_git_provider_serialization() {
-    assert_eq!(
-        serde_json::to_string(&GitProvider::Github).expect("serialize"),
-        "\"github\""
-    );
-    assert_eq!(
-        serde_json::to_string(&GitProvider::Gitlab).expect("serialize"),
-        "\"gitlab\""
-    );
-    assert_eq!(
-        serde_json::to_string(&GitProvider::Gitea).expect("serialize"),
-        "\"gitea\""
-    );
-    assert_eq!(
-        serde_json::to_string(&GitProvider::Bitbucket).expect("serialize"),
-        "\"bitbucket\""
-    );
+    assert_eq!(serde_json::to_string(&GitProvider::Github).expect("serialize"), "\"github\"");
+    assert_eq!(serde_json::to_string(&GitProvider::Gitlab).expect("serialize"), "\"gitlab\"");
+    assert_eq!(serde_json::to_string(&GitProvider::Gitea).expect("serialize"), "\"gitea\"");
+    assert_eq!(serde_json::to_string(&GitProvider::Bitbucket).expect("serialize"), "\"bitbucket\"");
 }
 
 #[test]
@@ -163,8 +144,7 @@ fn test_webhook_struct_serialization() {
     };
 
     let json = serde_json::to_string(&webhook).expect("serialize");
-    let deserialized: oxploy_providers::Webhook =
-        serde_json::from_str(&json).expect("deserialize");
+    let deserialized: oxploy_providers::Webhook = serde_json::from_str(&json).expect("deserialize");
 
     assert_eq!(deserialized.id, 42);
     assert_eq!(deserialized.url, "https://example.com/hook");
@@ -190,17 +170,11 @@ fn test_reqwest_to_provider_error_classifies_correctly() {
     assert!(msg.contains("API error from test"));
     assert!(msg.contains("500"));
 
-    let err = ProviderError::Auth {
-        provider: "test".to_owned(),
-        reason: "bad token".to_owned(),
-    };
+    let err = ProviderError::Auth { provider: "test".to_owned(), reason: "bad token".to_owned() };
     let msg = err.to_string();
     assert!(msg.contains("authentication failed"));
 
-    let err = ProviderError::NotFound {
-        provider: "test".to_owned(),
-        resource: "repo".to_owned(),
-    };
+    let err = ProviderError::NotFound { provider: "test".to_owned(), resource: "repo".to_owned() };
     let msg = err.to_string();
     assert!(msg.contains("not found"));
 
@@ -211,10 +185,8 @@ fn test_reqwest_to_provider_error_classifies_correctly() {
     let msg = err.to_string();
     assert!(msg.contains("rate limit"));
 
-    let err = ProviderError::Parse {
-        provider: "test".to_owned(),
-        reason: "invalid json".to_owned(),
-    };
+    let err =
+        ProviderError::Parse { provider: "test".to_owned(), reason: "invalid json".to_owned() };
     let msg = err.to_string();
     assert!(msg.contains("failed to parse"));
 

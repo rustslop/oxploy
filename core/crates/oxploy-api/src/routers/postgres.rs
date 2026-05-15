@@ -426,10 +426,7 @@ pub async fn change_password(
         "psql -U postgres -c \"ALTER USER postgres WITH PASSWORD '{}';\"",
         body.new_password.replace('\'', "''")
     );
-    let result = state
-        .docker
-        .exec_in_container(container, "sh", &alter_cmd)
-        .await;
+    let result = state.docker.exec_in_container(container, "sh", &alter_cmd).await;
 
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {

@@ -20,18 +20,10 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Project::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("projectId"))
-                            .text()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("projectId")).text().primary_key())
                     .col(text(Project::Name).not_null())
                     .col(ColumnDef::new(Project::Description).text())
-                    .col(
-                        text(Project::CreatedAt)
-                            .not_null()
-                            .default(Expr::current_timestamp()),
-                    )
+                    .col(text(Project::CreatedAt).not_null().default(Expr::current_timestamp()))
                     .col(text(Project::OrganizationId).not_null())
                     .foreign_key(
                         ForeignKey::create()
@@ -50,18 +42,10 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Environment::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("environmentId"))
-                            .text()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("environmentId")).text().primary_key())
                     .col(text(Environment::Name).not_null())
                     .col(ColumnDef::new(Environment::Description).text())
-                    .col(
-                        text(Environment::CreatedAt)
-                            .not_null()
-                            .default(Expr::current_timestamp()),
-                    )
+                    .col(text(Environment::CreatedAt).not_null().default(Expr::current_timestamp()))
                     .col(text(Environment::Env).not_null().default(""))
                     .col(text(Environment::ProjectId).not_null())
                     .foreign_key(
@@ -70,11 +54,7 @@ impl MigrationTrait for Migration {
                             .to(Project::Table, Alias::new("projectId"))
                             .on_delete(ForeignKeyAction::Cascade),
                     )
-                    .col(
-                        boolean(Environment::IsDefault)
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(boolean(Environment::IsDefault).not_null().default(false))
                     .to_owned(),
             )
             .await?;
@@ -84,12 +64,8 @@ impl MigrationTrait for Migration {
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         // Drop in reverse creation order.
-        manager
-            .drop_table(Table::drop().table(Environment::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Project::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(Environment::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Project::Table).to_owned()).await?;
         Ok(())
     }
 }

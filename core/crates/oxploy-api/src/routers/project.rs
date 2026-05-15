@@ -207,3 +207,76 @@ pub async fn duplicate_project(
 
     Ok(Json(ProjectResponse::from(new_project)))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_project_response_serialization() {
+        let resp = ProjectResponse {
+            id: "proj_01".to_string(),
+            name: "My Project".to_string(),
+            description: Some("A test project".to_string()),
+            organization_id: "org_01".to_string(),
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+            updated_at: "2025-01-02T00:00:00Z".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["id"], "proj_01");
+        assert_eq!(json["name"], "My Project");
+        assert_eq!(json["description"], "A test project");
+        assert_eq!(json["organization_id"], "org_01");
+    }
+
+    #[test]
+    fn test_create_project_request_deserialize() {
+        let json = r#"{"name":"New Project","description":"Desc","organization_id":"org_1"}"#;
+        let req: CreateProjectRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "New Project");
+        assert_eq!(req.description, Some("Desc".to_string()));
+        assert_eq!(req.organization_id, Some("org_1".to_string()));
+    }
+
+    #[test]
+    fn test_create_project_request_minimal() {
+        let json = r#"{"name":"Minimal"}"#;
+        let req: CreateProjectRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "Minimal");
+        assert!(req.description.is_none());
+        assert!(req.organization_id.is_none());
+    }
+
+    #[test]
+    fn test_update_project_request_deserialize() {
+        let json = r#"{"name":"Updated","description":"New desc"}"#;
+        let req: UpdateProjectRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, Some("Updated".to_string()));
+        assert_eq!(req.description, Some("New desc".to_string()));
+    }
+
+    #[test]
+    fn test_update_project_request_partial() {
+        let json = r#"{"name":"OnlyName"}"#;
+        let req: UpdateProjectRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, Some("OnlyName".to_string()));
+        assert!(req.description.is_none());
+    }
+
+    #[test]
+    fn test_duplicate_project_request_deserialize() {
+        let json = r#"{"name":"Cloned Project","description":"Cloned desc"}"#;
+        let req: DuplicateProjectRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "Cloned Project");
+        assert_eq!(req.description, Some("Cloned desc".to_string()));
+    }
+
+    #[test]
+    fn test_duplicate_project_request_no_desc() {
+        let json = r#"{"name":"Clone"}"#;
+        let req: DuplicateProjectRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "Clone");
+        assert!(req.description.is_none());
+    }
+}

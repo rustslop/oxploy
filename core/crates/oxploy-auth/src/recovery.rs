@@ -4,8 +4,8 @@
 //! if the user loses their TOTP device. Codes are argon2-hashed before
 //! storage, matching the spec's security requirements.
 
-use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use argon2::password_hash::SaltString;
+use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use rand::RngCore;
 
 use crate::error::AuthError;

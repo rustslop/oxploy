@@ -47,7 +47,9 @@ impl CdnProvider {
     #[must_use]
     pub const fn warning_message(&self) -> &'static str {
         match self {
-            Self::Cloudflare => "Domain is behind Cloudflare - actual IP is masked by Cloudflare proxy",
+            Self::Cloudflare => {
+                "Domain is behind Cloudflare - actual IP is masked by Cloudflare proxy"
+            }
             Self::CloudFront => "Domain is behind CloudFront - actual IP is masked by CDN proxy",
             Self::Fastly => "Domain is behind Fastly - actual IP is masked by CDN proxy",
             Self::BunnyCdn => "Domain is behind Bunny CDN - actual IP is masked by CDN proxy",
@@ -853,37 +855,37 @@ pub fn detect_cdn(ip: &str) -> CdnProvider {
 
     // Check Cloudflare CIDR ranges.
     for cidr in CLOUDFLARE_RANGES {
-        if let Some((network, prefix)) = parse_cidr(cidr) {
-            if ip_in_cidr(ip_num, network, prefix) {
-                return CdnProvider::Cloudflare;
-            }
+        if let Some((network, prefix)) = parse_cidr(cidr)
+            && ip_in_cidr(ip_num, network, prefix)
+        {
+            return CdnProvider::Cloudflare;
         }
     }
 
     // Check CloudFront CIDR ranges.
     for cidr in CLOUDFRONT_RANGES {
-        if let Some((network, prefix)) = parse_cidr(cidr) {
-            if ip_in_cidr(ip_num, network, prefix) {
-                return CdnProvider::CloudFront;
-            }
+        if let Some((network, prefix)) = parse_cidr(cidr)
+            && ip_in_cidr(ip_num, network, prefix)
+        {
+            return CdnProvider::CloudFront;
         }
     }
 
     // Check Fastly CIDR ranges.
     for cidr in FASTLY_RANGES {
-        if let Some((network, prefix)) = parse_cidr(cidr) {
-            if ip_in_cidr(ip_num, network, prefix) {
-                return CdnProvider::Fastly;
-            }
+        if let Some((network, prefix)) = parse_cidr(cidr)
+            && ip_in_cidr(ip_num, network, prefix)
+        {
+            return CdnProvider::Fastly;
         }
     }
 
     // Check Arvancloud CIDR ranges.
     for cidr in ARVANCLOUD_RANGES {
-        if let Some((network, prefix)) = parse_cidr(cidr) {
-            if ip_in_cidr(ip_num, network, prefix) {
-                return CdnProvider::Arvancloud;
-            }
+        if let Some((network, prefix)) = parse_cidr(cidr)
+            && ip_in_cidr(ip_num, network, prefix)
+        {
+            return CdnProvider::Arvancloud;
         }
     }
 

@@ -108,11 +108,8 @@ async fn init_swarm(docker: &DockerClient) -> Result<()> {
 
 async fn create_network(docker: &DockerClient) -> Result<()> {
     let network_name = "oxploy-network";
-    let net_type = if docker.is_swarm_active().await.unwrap_or(false) {
-        "overlay"
-    } else {
-        "bridge"
-    };
+    let net_type =
+        if docker.is_swarm_active().await.unwrap_or(false) { "overlay" } else { "bridge" };
 
     match docker.create_network(network_name, net_type).await {
         Ok(_) => info!(network = network_name, net_type, "Network created"),
@@ -150,28 +147,20 @@ async fn start_proxy_container(
     // Stop any OTHER proxy containers that might be using ports 80/443
     let known_containers = ["oxploy-traefik", "oxploy-caddy"];
     for name in &known_containers {
-        if name != &container_name {
-            if let Ok(info) = docker.inspect_container(name).await {
-                let running = info
-                    .state
-                    .as_ref()
-                    .and_then(|s| s.running)
-                    .unwrap_or(false);
-                if running {
-                    info!(container = name, "Stopping conflicting proxy container");
-                    let _ = docker.remove_container(name, true).await;
-                }
+        if name != &container_name
+            && let Ok(info) = docker.inspect_container(name).await
+        {
+            let running = info.state.as_ref().and_then(|s| s.running).unwrap_or(false);
+            if running {
+                info!(container = name, "Stopping conflicting proxy container");
+                let _ = docker.remove_container(name, true).await;
             }
         }
     }
 
     // Check if already running — inspect returns Ok even if stopped, so check state
     if let Ok(info) = docker.inspect_container(container_name).await {
-        let running = info
-            .state
-            .as_ref()
-            .and_then(|s| s.running)
-            .unwrap_or(false);
+        let running = info.state.as_ref().and_then(|s| s.running).unwrap_or(false);
         if running {
             info!(proxy = %proxy.proxy_type(), "Proxy container already running");
             return Ok(());
@@ -197,10 +186,7 @@ async fn start_proxy_container(
             spec.env,
             spec.labels,
             spec.binds,
-            spec.port_bindings
-                .iter()
-                .map(|(h, c, p)| (*h, *c, p.as_str()))
-                .collect::<Vec<_>>(),
+            spec.port_bindings.iter().map(|(h, c, p)| (*h, *c, p.as_str())).collect::<Vec<_>>(),
             spec.network.as_deref(),
             spec.restart_policy.as_deref(),
             spec.cmd,
@@ -284,9 +270,7 @@ async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
     service_spec.name = Some(service_name.to_string());
     service_spec.task_template = Some(task);
     service_spec.mode = Some(bollard::service::ServiceSpecMode {
-        replicated: Some(bollard::service::ServiceSpecModeReplicated {
-            replicas: Some(1),
-        }),
+        replicated: Some(bollard::service::ServiceSpecModeReplicated { replicas: Some(1) }),
         ..Default::default()
     });
 

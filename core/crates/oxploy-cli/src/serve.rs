@@ -12,7 +12,11 @@ pub struct ServeArgs {
     #[arg(long, default_value = "0.0.0.0:3000")]
     pub bind: String,
     /// Database URL.
-    #[arg(long, env = "DATABASE_URL", default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy")]
+    #[arg(
+        long,
+        env = "DATABASE_URL",
+        default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+    )]
     pub database_url: String,
     /// Session secret.
     #[arg(long, env = "OXPLOY_SECRET", default_value = "change-me-in-production")]
@@ -81,10 +85,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let schedule_count = scheduler.load_from_db().await.unwrap_or(0);
     tracing::info!(schedule_count, "scheduler loaded");
 
-    scheduler
-        .start()
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to start scheduler: {e}"))?;
+    scheduler.start().await.map_err(|e| anyhow::anyhow!("failed to start scheduler: {e}"))?;
 
     // Register nightly Docker cleanup crons from server settings
     match scheduler.register_cleanup_crons().await {
@@ -97,15 +98,12 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let scheduler_arc = std::sync::Arc::new(scheduler);
     state.scheduler = Some(scheduler_arc.clone());
 
-    let app = oxploy_api::app(state)
-        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let app = oxploy_api::app(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
 
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     tracing::info!(bind = %args.bind, "Oxploy server listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
 
     tracing::info!("Server shut down gracefully");
     Ok(())
@@ -114,9 +112,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 /// Wait for Ctrl+C or SIGTERM.
 async fn shutdown_signal() {
     let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
+        tokio::signal::ctrl_c().await.expect("failed to install Ctrl+C handler");
     };
 
     #[cfg(unix)]
@@ -197,7 +193,9 @@ async fn verify_infrastructure(docker: &oxploy_infra::docker::DockerClient) {
     match docker.is_swarm_active().await {
         Ok(true) => {}
         Ok(false) => {
-            tracing::warn!("Docker Swarm is not active. Run 'oxploy setup' to provision infrastructure.");
+            tracing::warn!(
+                "Docker Swarm is not active. Run 'oxploy setup' to provision infrastructure."
+            );
         }
         Err(e) => {
             tracing::warn!(error = %e, "Cannot check Swarm status — continuing without verification");

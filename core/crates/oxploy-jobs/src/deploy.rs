@@ -11,7 +11,18 @@
 //! 5. Generate Traefik config for domains
 //! 6. Update deployment status in DB
 
-#![allow(clippy::match_bool, clippy::unnecessary_struct_initialization, clippy::used_underscore_binding, clippy::similar_names, clippy::unnecessary_cast, clippy::cast_lossless, clippy::useless_conversion, clippy::single_match_else, clippy::match_same_arms, clippy::match_like_matches_macro)]
+#![allow(
+    clippy::match_bool,
+    clippy::unnecessary_struct_initialization,
+    clippy::used_underscore_binding,
+    clippy::similar_names,
+    clippy::unnecessary_cast,
+    clippy::cast_lossless,
+    clippy::useless_conversion,
+    clippy::single_match_else,
+    clippy::match_same_arms,
+    clippy::match_like_matches_macro
+)]
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,12 +32,15 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 use tracing::{debug, info, instrument, warn};
 
 use bollard::models::{
-    ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated, ServiceSpecUpdateConfig,
-    ServiceSpecUpdateConfigFailureActionEnum, ServiceSpecUpdateConfigOrderEnum,
-    TaskSpec, TaskSpecContainerSpec, TaskSpecResources, TaskSpecRestartPolicy,
-    TaskSpecRestartPolicyConditionEnum, Limit, ResourceObject,
+    Limit, ResourceObject, ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated,
+    ServiceSpecUpdateConfig, ServiceSpecUpdateConfigFailureActionEnum,
+    ServiceSpecUpdateConfigOrderEnum, TaskSpec, TaskSpecContainerSpec, TaskSpecResources,
+    TaskSpecRestartPolicy, TaskSpecRestartPolicyConditionEnum,
 };
-use oxploy_domain::compose::{apply_suffix, parse_compose, randomize::generate_random_suffix, serialize_compose, ComposeSpecification};
+use oxploy_domain::compose::{
+    ComposeSpecification, apply_suffix, parse_compose, randomize::generate_random_suffix,
+    serialize_compose,
+};
 use oxploy_domain::env::EnvResolver;
 use oxploy_domain::traefik::{
     TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikRouter, TraefikServer,
@@ -42,7 +56,7 @@ use oxploy_infra::db::services::core::{
 };
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::error::InfraError;
-use oxploy_infra::git::{GitAuth, clone_repo_with_branch, apply_patches};
+use oxploy_infra::git::{GitAuth, apply_patches, clone_repo_with_branch};
 
 use crate::build::{self, generate_image_tag};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
@@ -64,11 +78,7 @@ impl RegistryAuth {
     /// Create a new registry auth config.
     #[must_use]
     pub fn new(registry_url: String, username: String, password: String) -> Self {
-        Self {
-            registry_url,
-            username,
-            password,
-        }
+        Self { registry_url, username, password }
     }
 
     /// Convert to a bollard [`DockerCredentials`].
@@ -92,7 +102,9 @@ impl RegistryAuth {
 async fn append_log(log_path: &Option<String>, line: &str) {
     if let Some(path) = log_path {
         use tokio::io::AsyncWriteExt;
-        if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await {
+        if let Ok(mut file) =
+            tokio::fs::OpenOptions::new().create(true).append(true).open(path).await
+        {
             let _ = file.write_all(format!("{line}\n").as_bytes()).await;
         }
     }
@@ -166,7 +178,9 @@ pub async fn run_application_deploy(
 
     if let Err(ref e) = result {
         warn!(error = %e, "application deployment failed, updating status");
-        if let Err(status_err) = update_deployment_status(db, &deployment_id, DeploymentStatus::Error).await {
+        if let Err(status_err) =
+            update_deployment_status(db, &deployment_id, DeploymentStatus::Error).await
+        {
             warn!(error = %status_err, "failed to update deployment status to error");
         }
     }
@@ -181,7 +195,11 @@ async fn run_application_deploy_inner(
 ) -> JobResult<DeployResult> {
     // 1. Acquire advisory lock (one deploy per server)
     let acquired = layer::acquire_deploy_job_lock(db, &job).await?;
-    append_log(&Some(job.log_path.clone()), &format!("--- Deployment started for {} ---", job.app_name)).await;
+    append_log(
+        &Some(job.log_path.clone()),
+        &format!("--- Deployment started for {} ---", job.app_name),
+    )
+    .await;
     if !acquired {
         return Err(JobError::LockNotAvailable {
             server_id: job.server_id.clone().unwrap_or_default(),
@@ -200,7 +218,11 @@ async fn run_application_deploy_inner(
 
     // 3. Resolve environment variables (three-level)
     let env_vars = resolve_app_env_vars(db, &app).await?;
-    append_log(&Some(job.log_path.clone()), &format!("Resolved {} environment variables", env_vars.len())).await;
+    append_log(
+        &Some(job.log_path.clone()),
+        &format!("Resolved {} environment variables", env_vars.len()),
+    )
+    .await;
 
     // 4. Determine source type and build strategy
     let source_type = job.source_type.as_str();
@@ -218,7 +240,11 @@ async fn run_application_deploy_inner(
         _ => {
             // For git/github/gitlab/bitbucket/gitea sources: clone + build
             let build_dir = clone_and_prepare(&job).await?;
-            append_log(&Some(job.log_path.clone()), &format!("Cloned repository to {}", build_dir.display())).await;
+            append_log(
+                &Some(job.log_path.clone()),
+                &format!("Cloned repository to {}", build_dir.display()),
+            )
+            .await;
 
             // Apply enabled patches (file create/update/delete) to the cloned repo
             // before building, so patched files are picked up during the build.
@@ -337,11 +363,7 @@ pub async fn run_compose_deploy(
 
     // 4. Apply randomization suffix if enabled
     let suffix = if job.randomize {
-        if job.suffix.is_empty() {
-            generate_random_suffix()
-        } else {
-            job.suffix.clone()
-        }
+        if job.suffix.is_empty() { generate_random_suffix() } else { job.suffix.clone() }
     } else {
         String::new()
     };
@@ -355,11 +377,7 @@ pub async fn run_compose_deploy(
     let compose_yaml = serialize_compose(&spec)?;
 
     // 6. Count services for the result
-    let service_count = spec
-        .services
-        .as_ref()
-        .map(|s| s.len())
-        .unwrap_or(0);
+    let service_count = spec.services.as_ref().map(|s| s.len()).unwrap_or(0);
 
     // 7. Deploy compose (write to a temp file, then docker stack deploy or
     //    docker-compose equivalent)
@@ -407,9 +425,8 @@ async fn resolve_app_env_vars(
 
     // 1. Project-level env vars
     // Load project via the environment -> project chain
-    if let Ok(Some(environment)) = EnvironmentEntity::find_by_id(app.environment_id.clone())
-        .one(db)
-        .await
+    if let Ok(Some(environment)) =
+        EnvironmentEntity::find_by_id(app.environment_id.clone()).one(db).await
     {
         // Environment env vars
         if let Ok(pairs) = parse_env_string(&environment.env) {
@@ -419,25 +436,23 @@ async fn resolve_app_env_vars(
         }
 
         // Project env vars (from project record)
-        if let Ok(Some(project)) = ProjectEntity::find_by_id(environment.project_id.clone())
-            .one(db)
-            .await
+        if let Ok(Some(project)) =
+            ProjectEntity::find_by_id(environment.project_id.clone()).one(db).await
+            && let Ok(pairs) = parse_env_string(&project.env)
         {
-            if let Ok(pairs) = parse_env_string(&project.env) {
-                for (k, v) in pairs {
-                    // Only insert if not already set (environment overrides project)
-                    merged.entry(k).or_insert(v);
-                }
+            for (k, v) in pairs {
+                // Only insert if not already set (environment overrides project)
+                merged.entry(k).or_insert(v);
             }
         }
     }
 
     // 2. Application-level env vars (highest priority)
-    if let Some(env_str) = &app.env {
-        if let Ok(pairs) = parse_env_string(env_str) {
-            for (k, v) in pairs {
-                merged.insert(k, v);
-            }
+    if let Some(env_str) = &app.env
+        && let Ok(pairs) = parse_env_string(env_str)
+    {
+        for (k, v) in pairs {
+            merged.insert(k, v);
         }
     }
 
@@ -476,10 +491,8 @@ async fn resolve_registry_auth(
         return Ok(None);
     };
 
-    let registry = RegistryEntity::find_by_id(id.to_owned())
-        .one(db)
-        .await
-        .map_err(JobError::Database)?;
+    let registry =
+        RegistryEntity::find_by_id(id.to_owned()).one(db).await.map_err(JobError::Database)?;
 
     match registry {
         Some(reg) => {
@@ -488,11 +501,7 @@ async fn resolve_registry_auth(
                 registry_url = %reg.registry_url,
                 "resolved registry auth for build"
             );
-            Ok(Some(RegistryAuth::new(
-                reg.registry_url,
-                reg.username,
-                reg.password,
-            )))
+            Ok(Some(RegistryAuth::new(reg.registry_url, reg.username, reg.password)))
         }
         None => {
             warn!(registry_id = id, "registry not found, proceeding without auth");
@@ -522,10 +531,7 @@ fn parse_env_string(env_str: &str) -> Result<Vec<(String, String)>, serde_json::
     }
 
     // Fallback: parse as KEY=VALUE lines
-    Ok(env_str
-        .lines()
-        .filter_map(|line| EnvResolver::parse_env_line(line))
-        .collect())
+    Ok(env_str.lines().filter_map(|line| EnvResolver::parse_env_line(line)).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -540,13 +546,9 @@ async fn clone_and_prepare(job: &DeployJob) -> JobResult<PathBuf> {
     // Create a build directory under /tmp
     let build_dir = std::env::temp_dir().join(format!("oxploy-build-{}", job.deployment_id));
     if build_dir.exists() {
-        tokio::fs::remove_dir_all(&build_dir)
-            .await
-            .map_err(JobError::Io)?;
+        tokio::fs::remove_dir_all(&build_dir).await.map_err(JobError::Io)?;
     }
-    tokio::fs::create_dir_all(&build_dir)
-        .await
-        .map_err(JobError::Io)?;
+    tokio::fs::create_dir_all(&build_dir).await.map_err(JobError::Io)?;
 
     let auth = GitAuth {
         ssh_key_path: job.ssh_key_path.clone(),
@@ -589,10 +591,10 @@ async fn clone_and_prepare(job: &DeployJob) -> JobResult<PathBuf> {
 /// Build a git URL from the job's repository, owner, and source type.
 fn build_git_url(job: &DeployJob) -> JobResult<String> {
     // For custom git URLs
-    if let Some(ref url) = job.repository {
-        if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("git@") {
-            return Ok(url.clone());
-        }
+    if let Some(ref url) = job.repository
+        && (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("git@"))
+    {
+        return Ok(url.clone());
     }
 
     // For GitHub/GitLab/Bitbucket/Gitea
@@ -605,7 +607,9 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
         "gitlab" => format!("https://gitlab.com/{owner}/{repo}.git"),
         "bitbucket" => format!("https://bitbucket.org/{owner}/{repo}.git"),
         "gitea" => {
-            let base = job.gitea_url.as_deref()
+            let base = job
+                .gitea_url
+                .as_deref()
                 .filter(|u| !u.is_empty())
                 .unwrap_or("https://gitea.example.com");
             let base = base.trim_end_matches('/');
@@ -637,11 +641,8 @@ async fn deploy_docker_image(
     image_tag: &str,
 ) -> JobResult<crate::build::BuildOutput> {
     // Prefer docker_image, then repository (which stores the image name for docker source type)
-    let actual_image = job
-        .docker_image
-        .as_deref()
-        .or(job.repository.as_deref())
-        .unwrap_or(image_tag);
+    let actual_image =
+        job.docker_image.as_deref().or(job.repository.as_deref()).unwrap_or(image_tag);
 
     info!(image = %actual_image, "pulling Docker image");
 
@@ -664,10 +665,7 @@ async fn deploy_docker_image(
 
     info!(image = %actual_image, "Docker image pulled");
 
-    Ok(crate::build::BuildOutput {
-        image_tag: actual_image.to_owned(),
-        size_bytes: None,
-    })
+    Ok(crate::build::BuildOutput { image_tag: actual_image.to_owned(), size_bytes: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -686,10 +684,7 @@ async fn create_or_update_swarm_service(
     job: &DeployJob,
 ) -> JobResult<()> {
     // Build env vec
-    let env_list: Vec<String> = env_vars
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect();
+    let env_list: Vec<String> = env_vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
 
     // Build labels for Oxploy management
     let mut labels = HashMap::new();
@@ -711,10 +706,7 @@ async fn create_or_update_swarm_service(
         image: Some(image_tag.to_owned()),
         env: Some(env_list),
         labels: Some(labels),
-        command: job
-            .command
-            .clone()
-            .map(|c| vec![c]),
+        command: job.command.clone().map(|c| vec![c]),
         args: job.args.clone().and_then(|a| serde_json::from_str(&a).ok()),
         ..Default::default()
     };
@@ -726,12 +718,8 @@ async fn create_or_update_swarm_service(
             ..Default::default()
         }),
         resources: Some(TaskSpecResources {
-            limits: Some(Limit {
-                ..Default::default()
-            }),
-            reservations: Some(ResourceObject {
-                ..Default::default()
-            }),
+            limits: Some(Limit { ..Default::default() }),
+            reservations: Some(ResourceObject { ..Default::default() }),
             ..Default::default()
         }),
         ..Default::default()
@@ -740,9 +728,7 @@ async fn create_or_update_swarm_service(
     let spec = ServiceSpec {
         name: Some(service_name.to_owned()),
         mode: Some(ServiceSpecMode {
-            replicated: Some(ServiceSpecModeReplicated {
-                replicas: Some(i64::from(replicas)),
-            }),
+            replicated: Some(ServiceSpecModeReplicated { replicas: Some(i64::from(replicas)) }),
             ..Default::default()
         }),
         task_template: Some(task_spec),
@@ -754,10 +740,7 @@ async fn create_or_update_swarm_service(
     match docker.inspect_service(service_name).await {
         Ok(existing) => {
             // Service exists: update it with the new spec
-            let version = existing
-                .version
-                .and_then(|v| v.index)
-                .unwrap_or(0) as u64;
+            let version = existing.version.and_then(|v| v.index).unwrap_or(0) as u64;
             info!(
                 service = %service_name,
                 version,
@@ -788,11 +771,7 @@ async fn create_or_update_swarm_service(
 /// Writes a YAML file to `/etc/oxploy/traefik/dynamic/{appName}.yml`.
 /// The config includes a router (Host rule) and a service (load balancer to
 /// the Swarm service on the internal port).
-fn generate_traefik_config(
-    app_name: &str,
-    internal_port: Option<i32>,
-    _image_tag: &str,
-) {
+fn generate_traefik_config(app_name: &str, internal_port: Option<i32>, _image_tag: &str) {
     let port = internal_port.unwrap_or(80);
 
     let router_name = format!("oxploy-{app_name}-router");
@@ -803,16 +782,11 @@ fn generate_traefik_config(
 
     let service_url = format!("http://{app_name}:{port}");
 
-    routers.insert(
-        router_name,
-        TraefikRouter::new(host_rule(app_name), service_name.clone()),
-    );
+    routers.insert(router_name, TraefikRouter::new(host_rule(app_name), service_name.clone()));
 
     services.insert(
         service_name,
-        TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(
-            service_url,
-        )])),
+        TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(service_url)])),
     );
 
     let config =
@@ -822,15 +796,15 @@ fn generate_traefik_config(
         std::path::PathBuf::from("/etc/oxploy/traefik/dynamic").join(format!("{app_name}.yml"));
 
     // Ensure parent directory exists
-    if let Some(parent) = config_path.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            warn!(
-                path = %parent.display(),
-                error = %e,
-                "could not create Traefik config directory"
-            );
-            return;
-        }
+    if let Some(parent) = config_path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        warn!(
+            path = %parent.display(),
+            error = %e,
+            "could not create Traefik config directory"
+        );
+        return;
     }
 
     // Write atomically via tempfile
@@ -860,14 +834,10 @@ async fn deploy_compose_stack(
     compose_type: &str,
 ) -> JobResult<()> {
     let compose_dir = std::env::temp_dir().join(format!("oxploy-compose-{app_name}"));
-    tokio::fs::create_dir_all(&compose_dir)
-        .await
-        .map_err(JobError::Io)?;
+    tokio::fs::create_dir_all(&compose_dir).await.map_err(JobError::Io)?;
 
     let compose_path = compose_dir.join("docker-compose.yml");
-    tokio::fs::write(&compose_path, compose_yaml)
-        .await
-        .map_err(JobError::Io)?;
+    tokio::fs::write(&compose_path, compose_yaml).await.map_err(JobError::Io)?;
 
     match compose_type {
         "stack" => {
@@ -906,15 +876,11 @@ async fn deploy_compose_stack(
                 .stderr(std::process::Stdio::piped())
                 .output()
                 .await
-                .map_err(|e| {
-                    JobError::Other(format!("docker compose up failed: {e}"))
-                })?;
+                .map_err(|e| JobError::Other(format!("docker compose up failed: {e}")))?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(JobError::DeployFailed(format!(
-                    "docker compose up failed: {stderr}"
-                )));
+                return Err(JobError::DeployFailed(format!("docker compose up failed: {stderr}")));
             }
         }
     }

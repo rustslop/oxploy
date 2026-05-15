@@ -140,3 +140,131 @@ pub async fn create_ssh_key(
     .await?;
     Ok(Json(SshKeyResponse::from(key)))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- SshKeyResponse (Serialize) ----
+
+    #[test]
+    fn test_ssh_key_response_serialize_full() {
+        let resp = SshKeyResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            name: "deploy-key".into(),
+            description: Some("Production deploy key".into()),
+            public_key: "ssh-ed25519 AAAAC3N... user@host".into(),
+            last_used_at: Some("2025-06-15T10:00:00Z".into()),
+            created_at: "2025-06-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize SshKeyResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["name"], "deploy-key");
+        assert_eq!(json["description"], "Production deploy key");
+        assert!(json["public_key"].as_str().unwrap().starts_with("ssh-ed25519"));
+        assert_eq!(json["last_used_at"], "2025-06-15T10:00:00Z");
+        assert_eq!(json["created_at"], "2025-06-01T00:00:00Z");
+    }
+
+    #[test]
+    fn test_ssh_key_response_serialize_optional_none() {
+        let resp = SshKeyResponse {
+            id: "01J0000000000000000000001".into(),
+            name: "key".into(),
+            description: None,
+            public_key: "ssh-rsa AAAAB3... user".into(),
+            last_used_at: None,
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["description"], serde_json::Value::Null);
+        assert_eq!(json["last_used_at"], serde_json::Value::Null);
+    }
+
+    // ---- ListSshKeysQuery (Deserialize) ----
+
+    #[test]
+    fn test_list_ssh_keys_query_deserialize_empty() {
+        let raw = r#"{}"#;
+        let req: ListSshKeysQuery = serde_json::from_str(raw).expect("deserialize empty query");
+        assert!(req.organization_id.is_none());
+        assert!(req.page.is_none());
+        assert!(req.per_page.is_none());
+    }
+
+    #[test]
+    fn test_list_ssh_keys_query_deserialize_with_filters() {
+        let raw = r#"{"organization_id":"org-1","page":3,"per_page":20}"#;
+        let req: ListSshKeysQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.organization_id.as_deref(), Some("org-1"));
+        assert_eq!(req.page, Some(3));
+        assert_eq!(req.per_page, Some(20));
+    }
+
+    #[test]
+    fn test_list_ssh_keys_query_pagination_defaults() {
+        let req = ListSshKeysQuery {
+            organization_id: None,
+            page: None,
+            per_page: None,
+        };
+        let params = req.pagination();
+        assert_eq!(params.page, 1);
+        assert_eq!(params.per_page, 50);
+
+        let req2 = ListSshKeysQuery {
+            organization_id: None,
+            page: Some(0),
+            per_page: Some(500),
+        };
+        let params2 = req2.pagination();
+        assert_eq!(params2.page, 1);
+        assert_eq!(params2.per_page, 200);
+    }
+
+    // ---- CreateSshKeyRequest (Deserialize) ----
+
+    #[test]
+    fn test_create_ssh_key_request_deserialize_minimal() {
+        let raw = r#"{"name":"my-key","public_key":"ssh-ed25519 AAAAC3... user@host"}"#;
+        let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize minimal");
+        assert_eq!(req.name, "my-key");
+        assert_eq!(req.public_key, "ssh-ed25519 AAAAC3... user@host");
+        assert!(req.description.is_none());
+        assert!(req.organization_id.is_none());
+    }
+
+    #[test]
+    fn test_create_ssh_key_request_deserialize_full() {
+        let raw = r#"{
+            "name":"my-key",
+            "description":"A deploy key for staging",
+            "public_key":"ssh-rsa AAAAB3NzaC1yc2E... user@host",
+            "organization_id":"org-abc"
+        }"#;
+        let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize full");
+        assert_eq!(req.name, "my-key");
+        assert_eq!(req.description.as_deref(), Some("A deploy key for staging"));
+        assert_eq!(
+            req.public_key,
+            "ssh-rsa AAAAB3NzaC1yc2E... user@host"
+        );
+        assert_eq!(req.organization_id.as_deref(), Some("org-abc"));
+    }
+
+    #[test]
+    fn test_create_ssh_key_request_deserialize_null_optionals() {
+        let raw = r#"{"name":"key","public_key":"ssh-ed25519 AAAA... u@h","description":null,"organization_id":null}"#;
+        let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.description.is_none());
+        assert!(req.organization_id.is_none());
+    }
+
+    #[test]
+    fn test_create_ssh_key_request_deserialize_empty_string_name_fails_validation() {
+        let raw = r#"{"name":"","public_key":"ssh-ed25519 AAAA... u@h"}"#;
+        let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.validate().is_err());
+    }
+}

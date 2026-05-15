@@ -2,9 +2,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use oxploy_providers::ProviderError;
 use oxploy_providers::github::GitHubClient;
 use oxploy_providers::webhook::{GitProvider, WebhookEventKind};
-use oxploy_providers::ProviderError;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -45,7 +45,10 @@ fn test_valid_signature_accepted() {
 fn test_invalid_signature_rejected() {
     let secret = "my-webhook-secret";
     let body = br#"{"ref":"refs/heads/main","after":"abc123"}"#;
-    let headers = make_headers("push", Some("sha256=0000000000000000000000000000000000000000000000000000000000000000"));
+    let headers = make_headers(
+        "push",
+        Some("sha256=0000000000000000000000000000000000000000000000000000000000000000"),
+    );
 
     let result = GitHubClient::parse_webhook_payload(&headers, body, Some(secret));
     assert!(result.is_err());
@@ -96,7 +99,8 @@ fn test_signature_without_sha256_prefix_rejected() {
 
 #[test]
 fn test_no_secret_verification_skipped() {
-    let body = br#"{"ref":"refs/heads/main","after":"abc123","repository":{"full_name":"owner/repo"}}"#;
+    let body =
+        br#"{"ref":"refs/heads/main","after":"abc123","repository":{"full_name":"owner/repo"}}"#;
     let headers = make_headers("push", None);
 
     // No secret provided -> signature verification is skipped
@@ -143,7 +147,8 @@ fn test_push_event_missing_fields_defaults() {
     let body = body.as_bytes();
     let headers = make_headers("push", None);
 
-    let event = GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse push with missing fields");
+    let event = GitHubClient::parse_webhook_payload(&headers, body, None)
+        .expect("parse push with missing fields");
     assert_eq!(event.kind, WebhookEventKind::Push);
     assert!(event.r#ref.is_none());
     assert!(event.commit_sha.is_none());
@@ -199,7 +204,8 @@ fn test_create_tag_event_parsed_as_tag() {
     let body = body.as_bytes();
     let headers = make_headers("create", None);
 
-    let event = GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse tag create");
+    let event =
+        GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse tag create");
     assert_eq!(event.kind, WebhookEventKind::Tag);
     assert_eq!(event.r#ref.as_deref(), Some("v1.0.0"));
     assert_eq!(event.commit_sha.as_deref(), Some("cafe12345678"));
@@ -217,7 +223,8 @@ fn test_create_branch_event_parsed_as_push() {
     let body = body.as_bytes();
     let headers = make_headers("create", None);
 
-    let event = GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse branch create");
+    let event =
+        GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse branch create");
     assert_eq!(event.kind, WebhookEventKind::Push);
     assert_eq!(event.r#ref.as_deref(), Some("new-branch"));
 }
@@ -241,7 +248,8 @@ fn test_deployment_event_parsed_correctly() {
     let body = body.as_bytes();
     let headers = make_headers("deployment", None);
 
-    let event = GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse deployment");
+    let event =
+        GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse deployment");
     assert_eq!(event.kind, WebhookEventKind::Deployment);
     assert_eq!(event.r#ref.as_deref(), Some("main"));
     assert_eq!(event.commit_sha.as_deref(), Some("abcd12345678"));
@@ -262,7 +270,8 @@ fn test_unknown_event_type_falls_back_to_push() {
     let body = body.as_bytes();
     let headers = make_headers("issues", None);
 
-    let event = GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse unknown event");
+    let event =
+        GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse unknown event");
     assert_eq!(event.kind, WebhookEventKind::Push);
 }
 
@@ -305,7 +314,8 @@ fn test_empty_body_accepted_with_defaults() {
     let body = b"{}";
     let headers = make_headers("push", None);
 
-    let event = GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse empty body");
+    let event =
+        GitHubClient::parse_webhook_payload(&headers, body, None).expect("parse empty body");
     assert_eq!(event.provider, GitProvider::Github);
     assert!(event.r#ref.is_none());
     assert!(event.commit_sha.is_none());

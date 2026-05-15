@@ -14,14 +14,7 @@ pub struct Migration;
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        let tables = [
-            "application",
-            "compose",
-            "notification",
-            "server",
-            "schedule",
-            "project",
-        ];
+        let tables = ["application", "compose", "notification", "server", "schedule", "project"];
 
         for table in tables {
             // Skip if table doesn't exist yet (may not have been created by earlier migrations)
@@ -30,11 +23,7 @@ impl MigrationTrait for Migration {
             }
 
             // Only add the column if it doesn't already exist.
-            if manager
-                .has_column(table, "updatedAt")
-                .await
-                .unwrap_or(false)
-            {
+            if manager.has_column(table, "updatedAt").await.unwrap_or(false) {
                 continue;
             }
 
@@ -54,18 +43,11 @@ impl MigrationTrait for Migration {
 
             // Back-fill existing rows: set updatedAt = createdAt.
             // Only attempt if the table has a createdAt column.
-            if manager
-                .has_column(table, "createdAt")
-                .await
-                .unwrap_or(false)
-            {
+            if manager.has_column(table, "createdAt").await.unwrap_or(false) {
                 let sql = format!(
                     "UPDATE \"{table}\" SET \"updatedAt\" = \"createdAt\" WHERE \"updatedAt\" = '1970-01-01T00:00:00.000Z'"
                 );
-                manager
-                    .get_connection()
-                    .execute_unprepared(&sql)
-                    .await?;
+                manager.get_connection().execute_unprepared(&sql).await?;
             }
         }
 
@@ -73,21 +55,10 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        let tables = [
-            "application",
-            "compose",
-            "notification",
-            "server",
-            "schedule",
-            "project",
-        ];
+        let tables = ["application", "compose", "notification", "server", "schedule", "project"];
 
         for table in tables {
-            if manager
-                .has_column(table, "updatedAt")
-                .await
-                .unwrap_or(false)
-            {
+            if manager.has_column(table, "updatedAt").await.unwrap_or(false) {
                 manager
                     .alter_table(
                         Table::alter()

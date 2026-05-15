@@ -25,9 +25,7 @@ impl MigrationTrait for Migration {
                     .col(text(User::Id).primary_key())
                     .col(text(Alias::new("firstName")).not_null().default(""))
                     .col(text(Alias::new("lastName")).not_null().default(""))
-                    .col(
-                        boolean(Alias::new("isRegistered")).not_null().default(false),
-                    )
+                    .col(boolean(Alias::new("isRegistered")).not_null().default(false))
                     .col(
                         text(Alias::new("expirationDate"))
                             .not_null()
@@ -48,40 +46,16 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Alias::new("ban_expires")).timestamp())
                     .col(timestamp(Alias::new("updated_at")).not_null())
                     .col(text(User::Role).not_null().default("user"))
-                    .col(
-                        boolean(Alias::new("enablePaidFeatures")).not_null().default(false),
-                    )
-                    .col(
-                        boolean(Alias::new("allowImpersonation"))
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Alias::new("enableEnterpriseFeatures"))
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(boolean(Alias::new("enablePaidFeatures")).not_null().default(false))
+                    .col(boolean(Alias::new("allowImpersonation")).not_null().default(false))
+                    .col(boolean(Alias::new("enableEnterpriseFeatures")).not_null().default(false))
                     .col(ColumnDef::new(Alias::new("licenseKey")).text())
-                    .col(
-                        boolean(Alias::new("isValidEnterpriseLicense"))
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(boolean(Alias::new("isValidEnterpriseLicense")).not_null().default(false))
                     .col(ColumnDef::new(Alias::new("stripeCustomerId")).text())
                     .col(ColumnDef::new(Alias::new("stripeSubscriptionId")).text())
-                    .col(
-                        integer(Alias::new("serversQuantity")).not_null().default(0),
-                    )
-                    .col(
-                        boolean(Alias::new("sendInvoiceNotifications"))
-                            .not_null()
-                            .default(false),
-                    )
-                    .col(
-                        boolean(Alias::new("isEnterpriseCloud"))
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(integer(Alias::new("serversQuantity")).not_null().default(0))
+                    .col(boolean(Alias::new("sendInvoiceNotifications")).not_null().default(false))
+                    .col(boolean(Alias::new("isEnterpriseCloud")).not_null().default(false))
                     .col(ColumnDef::new(Alias::new("trustedOrigins")).json())
                     .col(ColumnDef::new(Alias::new("bookmarkedTemplates")).json())
                     .to_owned(),
@@ -111,11 +85,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Account::RefreshTokenExpiresAt).timestamp())
                     .col(ColumnDef::new(Account::Scope).text())
                     .col(ColumnDef::new(Account::Password).text())
-                    .col(
-                        boolean(Alias::new("is2FAEnabled"))
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(boolean(Alias::new("is2FAEnabled")).not_null().default(false))
                     .col(timestamp(Account::CreatedAt).not_null())
                     .col(timestamp(Account::UpdatedAt).not_null())
                     .col(ColumnDef::new(Alias::new("resetPasswordToken")).text())
@@ -199,11 +169,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Apikey::Start).text())
                     .col(ColumnDef::new(Apikey::Prefix).text())
                     .col(text(Apikey::Key).not_null())
-                    .col(
-                        text(Apikey::ConfigId)
-                            .not_null()
-                            .default("default"),
-                    )
+                    .col(text(Apikey::ConfigId).not_null().default("default"))
                     .col(text(Apikey::ReferenceId).not_null())
                     .foreign_key(
                         ForeignKey::create()
@@ -266,27 +232,13 @@ impl MigrationTrait for Migration {
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         // Drop in reverse creation order to respect FK constraints.
-        manager
-            .drop_table(Table::drop().table(SsoProvider::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Apikey::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Session::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(TwoFactor::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Verification::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Account::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(User::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(SsoProvider::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Apikey::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Session::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(TwoFactor::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Verification::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Account::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(User::Table).to_owned()).await?;
         Ok(())
     }
 }

@@ -10,10 +10,7 @@ pub fn traefik_service_compose(
     port: u16,
     env_vars: &[(String, String)],
 ) -> String {
-    let env_lines: Vec<String> = env_vars
-        .iter()
-        .map(|(k, v)| format!("      - {k}={v}"))
-        .collect();
+    let env_lines: Vec<String> = env_vars.iter().map(|(k, v)| format!("      - {k}={v}")).collect();
     let env_block = if env_lines.is_empty() {
         String::new()
     } else {
@@ -50,13 +47,7 @@ mod tests {
 
     #[test]
     fn basic_compose_generation() {
-        let output = traefik_service_compose(
-            "myapp",
-            "nginx:latest",
-            "example.com",
-            80,
-            &[],
-        );
+        let output = traefik_service_compose("myapp", "nginx:latest", "example.com", 80, &[]);
         assert!(output.contains("version: \"3.8\""));
         assert!(output.contains("myapp:"));
         assert!(output.contains("image: nginx:latest"));
@@ -71,7 +62,8 @@ mod tests {
             ("DATABASE_URL".to_owned(), "postgres://localhost:5432/db".to_owned()),
             ("API_KEY".to_owned(), "secret123".to_owned()),
         ];
-        let output = traefik_service_compose("myapp", "node:20", "app.example.com", 3000, &env_vars);
+        let output =
+            traefik_service_compose("myapp", "node:20", "app.example.com", 3000, &env_vars);
         assert!(output.contains("environment:"));
         assert!(output.contains("DATABASE_URL=postgres://localhost:5432/db"));
         assert!(output.contains("API_KEY=secret123"));

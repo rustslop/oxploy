@@ -16,8 +16,8 @@ use tracing::{info, instrument, warn};
 use oxploy_domain::types::BuildType;
 use oxploy_infra::docker::DockerClient;
 
-use crate::deploy::BuildContext;
 use crate::JobError;
+use crate::deploy::BuildContext;
 
 // ---------------------------------------------------------------------------
 // Build result
@@ -58,10 +58,7 @@ pub async fn dispatch_build(
         BuildType::HerokuBuildpacks => build_heroku_buildpacks(ctx).await,
         BuildType::PaketoBuildpacks => build_paketo_buildpacks(ctx).await,
         // The enum is non_exhaustive, so we need a fallback
-        _ => Err(JobError::UnsupportedBuildType(format!(
-            "{:?}",
-            ctx.build_type
-        ))),
+        _ => Err(JobError::UnsupportedBuildType(format!("{:?}", ctx.build_type))),
     }
 }
 
@@ -120,7 +117,12 @@ async fn build_dockerfile(
                         // Write build log to deployment log file for WebSocket streaming
                         if let Some(ref log_path) = ctx.log_path {
                             use tokio::io::AsyncWriteExt;
-                            if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(log_path).await {
+                            if let Ok(mut file) = tokio::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(log_path)
+                                .await
+                            {
                                 let _ = file.write_all(format!("{line}\n").as_bytes()).await;
                             }
                         }
@@ -133,10 +135,7 @@ async fn build_dockerfile(
 
     info!(tag = %tag, "Dockerfile build completed");
 
-    Ok(BuildOutput {
-        image_tag: tag.clone(),
-        size_bytes: None,
-    })
+    Ok(BuildOutput { image_tag: tag.clone(), size_bytes: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -170,17 +169,12 @@ async fn build_nixpacks(ctx: &BuildContext) -> Result<BuildOutput, JobError> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::BuildFailed(format!(
-            "nixpacks build failed: {stderr}"
-        )));
+        return Err(JobError::BuildFailed(format!("nixpacks build failed: {stderr}")));
     }
 
     info!(tag = %ctx.image_tag, "Nixpacks build completed");
 
-    Ok(BuildOutput {
-        image_tag: ctx.image_tag.clone(),
-        size_bytes: None,
-    })
+    Ok(BuildOutput { image_tag: ctx.image_tag.clone(), size_bytes: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -193,10 +187,7 @@ async fn build_nixpacks(ctx: &BuildContext) -> Result<BuildOutput, JobError> {
 /// from the publish directory. The Dockerfile is generated in-memory and
 /// built via the Docker API.
 #[instrument(skip(docker, ctx), fields(app_name = %ctx.app_name))]
-async fn build_static(
-    docker: &DockerClient,
-    ctx: &BuildContext,
-) -> Result<BuildOutput, JobError> {
+async fn build_static(docker: &DockerClient, ctx: &BuildContext) -> Result<BuildOutput, JobError> {
     info!(
         app_name = %ctx.app_name,
         build_dir = %ctx.build_dir.display(),
@@ -204,10 +195,7 @@ async fn build_static(
     );
 
     // Create a temporary Dockerfile for nginx static serving
-    let publish_dir = ctx
-        .publish_directory
-        .as_deref()
-        .unwrap_or(".");
+    let publish_dir = ctx.publish_directory.as_deref().unwrap_or(".");
 
     let dockerfile_content = format!(
         r#"FROM nginx:alpine
@@ -219,9 +207,7 @@ CMD ["nginx", "-g", "daemon off;"]
 
     let build_dir = &ctx.build_dir;
     let dockerfile_path = build_dir.join("Dockerfile.static");
-    tokio::fs::write(&dockerfile_path, &dockerfile_content)
-        .await
-        .map_err(JobError::Io)?;
+    tokio::fs::write(&dockerfile_path, &dockerfile_content).await.map_err(JobError::Io)?;
 
     let dockerfile_path_str = dockerfile_path.to_string_lossy().to_string();
     let mut stream = docker.build_image_with_auth(
@@ -248,10 +234,7 @@ CMD ["nginx", "-g", "daemon off;"]
 
     info!(tag = %ctx.image_tag, "static build completed");
 
-    Ok(BuildOutput {
-        image_tag: ctx.image_tag.clone(),
-        size_bytes: None,
-    })
+    Ok(BuildOutput { image_tag: ctx.image_tag.clone(), size_bytes: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -320,20 +303,13 @@ async fn build_paketo_buildpacks(ctx: &BuildContext) -> Result<BuildOutput, JobE
 /// Heroku Buildpacks, Paketo Buildpacks) are returned as `false`.
 #[must_use]
 pub fn is_build_type_supported(build_type: &BuildType) -> bool {
-    matches!(
-        build_type,
-        BuildType::Dockerfile | BuildType::Nixpacks | BuildType::Static
-    )
+    matches!(build_type, BuildType::Dockerfile | BuildType::Nixpacks | BuildType::Static)
 }
 
 /// Return the list of all supported build types.
 #[must_use]
 pub fn supported_build_types() -> Vec<BuildType> {
-    vec![
-        BuildType::Dockerfile,
-        BuildType::Nixpacks,
-        BuildType::Static,
-    ]
+    vec![BuildType::Dockerfile, BuildType::Nixpacks, BuildType::Static]
 }
 
 /// Resolve build arguments by merging explicit build_args with environment
@@ -344,12 +320,12 @@ fn resolve_build_args(
 ) -> HashMap<String, String> {
     let mut args = HashMap::new();
 
-    if let Some(raw) = build_args {
-        if let Ok(pairs) = serde_json::from_str::<Vec<(String, String)>>(raw) {
-            for (key, value) in pairs {
-                let resolved = resolve_env_references(&value, env_vars);
-                args.insert(key, resolved);
-            }
+    if let Some(raw) = build_args
+        && let Ok(pairs) = serde_json::from_str::<Vec<(String, String)>>(raw)
+    {
+        for (key, value) in pairs {
+            let resolved = resolve_env_references(&value, env_vars);
+            args.insert(key, resolved);
         }
     }
 

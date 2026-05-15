@@ -12,9 +12,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 ///
 /// Uses SQLite in-memory for unit tests.
 pub async fn test_db() -> sea_orm::DatabaseConnection {
-    sea_orm::Database::connect("sqlite::memory:")
-        .await
-        .expect("failed to create test database")
+    sea_orm::Database::connect("sqlite::memory:").await.expect("failed to create test database")
 }
 
 /// Create an in-memory SQLite database with the auth schema applied.
@@ -68,7 +66,8 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
             "trustedOrigins" TEXT,
             "bookmarkedTemplates" TEXT
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create user table");
@@ -91,7 +90,8 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
             "is_revoked"   BOOLEAN NOT NULL DEFAULT 0,
             "last_active_at" TEXT
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create session table");
@@ -124,7 +124,8 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
             "permissions" TEXT,
             "metadata"    TEXT
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create apikey table");
@@ -139,7 +140,8 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
             "backup_codes" TEXT NOT NULL,
             "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create two_factor table");
@@ -168,7 +170,8 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
             "confirmationToken" TEXT,
             "confirmationExpiresAt" TEXT
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create account table");
@@ -197,7 +200,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "metadata"    TEXT,
             "owner_id"    TEXT NOT NULL REFERENCES "user"("id")
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create organization table");
@@ -215,7 +219,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "organization_id" TEXT NOT NULL REFERENCES "organization"("id"),
             "env"             TEXT NOT NULL DEFAULT ''
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create project table");
@@ -233,7 +238,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "project_id"    TEXT NOT NULL REFERENCES "project"("projectId") ON DELETE CASCADE,
             "is_default"    INTEGER NOT NULL DEFAULT 0
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create environment table");
@@ -260,7 +266,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "ssh_key_id"  TEXT,
             "metrics_config" TEXT NOT NULL DEFAULT '{}'
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create server table");
@@ -371,7 +378,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "buildServerId" TEXT,
             "buildRegistryId" TEXT
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create application table");
@@ -428,7 +436,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "giteaId"   TEXT,
             "serverId"  TEXT
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create compose table");
@@ -459,7 +468,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "volumeBackupId" TEXT,
             "buildServerId" TEXT
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create deployment table");
@@ -488,7 +498,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "created_at" TEXT NOT NULL,
             "updatedAt"  TEXT NOT NULL DEFAULT ''
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create schedule table");
@@ -518,7 +529,8 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "registry_type"  TEXT NOT NULL,
             "organization_id" TEXT NOT NULL REFERENCES "organization"("id")
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create registry table");
@@ -537,7 +549,8 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "last_used_at"   TEXT,
             "organizationId" TEXT NOT NULL REFERENCES "organization"("id")
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create ssh-key table");
@@ -574,7 +587,8 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "teamsId"        TEXT,
             "organizationId" TEXT NOT NULL REFERENCES "organization"("id")
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create notification table");
@@ -603,7 +617,8 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "stripPath"             INTEGER NOT NULL DEFAULT 0,
             "middlewares"           TEXT DEFAULT '[]'
         )
-        "#.into(),
+        "#
+        .into(),
     ))
     .await
     .expect("failed to create domain table");

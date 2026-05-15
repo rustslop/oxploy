@@ -100,43 +100,43 @@ impl AlertEvaluator {
     ) -> Vec<Alert> {
         let mut alerts = Vec::new();
 
-        if let Some(cpu_threshold) = thresholds.cpu_percent {
-            if cpu_usage > cpu_threshold {
-                alerts.push(Alert {
-                    metric: "cpu".to_string(),
-                    current_value: cpu_usage,
-                    threshold: cpu_threshold,
-                    message: format!(
-                        "CPU usage at {cpu_usage:.1}% exceeds threshold of {cpu_threshold:.1}%",
-                    ),
-                });
-            }
+        if let Some(cpu_threshold) = thresholds.cpu_percent
+            && cpu_usage > cpu_threshold
+        {
+            alerts.push(Alert {
+                metric: "cpu".to_string(),
+                current_value: cpu_usage,
+                threshold: cpu_threshold,
+                message: format!(
+                    "CPU usage at {cpu_usage:.1}% exceeds threshold of {cpu_threshold:.1}%",
+                ),
+            });
         }
 
-        if let Some(memory_threshold) = thresholds.memory_percent {
-            if memory_usage > memory_threshold {
-                alerts.push(Alert {
-                    metric: "memory".to_string(),
-                    current_value: memory_usage,
-                    threshold: memory_threshold,
-                    message: format!(
-                        "Memory usage at {memory_usage:.1}% exceeds threshold of {memory_threshold:.1}%",
-                    ),
-                });
-            }
+        if let Some(memory_threshold) = thresholds.memory_percent
+            && memory_usage > memory_threshold
+        {
+            alerts.push(Alert {
+                metric: "memory".to_string(),
+                current_value: memory_usage,
+                threshold: memory_threshold,
+                message: format!(
+                    "Memory usage at {memory_usage:.1}% exceeds threshold of {memory_threshold:.1}%",
+                ),
+            });
         }
 
-        if let Some(disk_threshold) = thresholds.disk_percent {
-            if disk_usage > disk_threshold {
-                alerts.push(Alert {
-                    metric: "disk".to_string(),
-                    current_value: disk_usage,
-                    threshold: disk_threshold,
-                    message: format!(
-                        "Disk usage at {disk_usage:.1}% exceeds threshold of {disk_threshold:.1}%",
-                    ),
-                });
-            }
+        if let Some(disk_threshold) = thresholds.disk_percent
+            && disk_usage > disk_threshold
+        {
+            alerts.push(Alert {
+                metric: "disk".to_string(),
+                current_value: disk_usage,
+                threshold: disk_threshold,
+                message: format!(
+                    "Disk usage at {disk_usage:.1}% exceeds threshold of {disk_threshold:.1}%",
+                ),
+            });
         }
 
         if !alerts.is_empty() {
@@ -166,8 +166,11 @@ pub async fn dispatch_alerts(
     }
 
     let body_lines: Vec<String> = alerts.iter().map(|a| format!("- {a}")).collect();
-    let body =
-        format!("Server \"{server_name}\" triggered {} alert(s):\n{}", alerts.len(), body_lines.join("\n"));
+    let body = format!(
+        "Server \"{server_name}\" triggered {} alert(s):\n{}",
+        alerts.len(),
+        body_lines.join("\n")
+    );
 
     let message = oxploy_notifications::NotificationMessage::new(
         format!("Server Alert: {server_name}"),

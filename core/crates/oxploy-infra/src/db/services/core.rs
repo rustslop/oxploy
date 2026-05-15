@@ -4,10 +4,15 @@
 //! and returns `DbErr` on failure. IDs are generated via ULID; text timestamps use
 //! RFC 3339 via `chrono::Utc`.
 
-#![allow(clippy::missing_errors_doc, clippy::doc_markdown, clippy::too_many_lines, clippy::wildcard_imports)]
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::doc_markdown,
+    clippy::too_many_lines,
+    clippy::wildcard_imports
+)]
 
-use sea_orm::*;
 use sea_orm::sea_query::Expr;
+use sea_orm::*;
 use tracing::instrument;
 
 use crate::db::entities::enums::{
@@ -72,10 +77,7 @@ pub async fn find_organizations_by_owner(
     db: &DatabaseConnection,
     owner_id: &str,
 ) -> Result<Vec<organization::Model>, DbErr> {
-    organization::Entity::find()
-        .filter(organization::Column::OwnerId.eq(owner_id))
-        .all(db)
-        .await
+    organization::Entity::find().filter(organization::Column::OwnerId.eq(owner_id)).all(db).await
 }
 
 /// List all organizations.
@@ -166,10 +168,7 @@ pub async fn find_projects_by_organization(
     db: &DatabaseConnection,
     org_id: &str,
 ) -> Result<Vec<project::Model>, DbErr> {
-    project::Entity::find()
-        .filter(project::Column::OrganizationId.eq(org_id))
-        .all(db)
-        .await
+    project::Entity::find().filter(project::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
 /// Update optional fields on an existing project.
@@ -203,16 +202,12 @@ pub async fn delete_project(
     db: &DatabaseConnection,
     project_id: &str,
 ) -> Result<DeleteResult, DbErr> {
-    project::Entity::delete_by_id(project_id.to_owned())
-        .exec(db)
-        .await
+    project::Entity::delete_by_id(project_id.to_owned()).exec(db).await
 }
 
 /// List all projects (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_projects(
-    db: &DatabaseConnection,
-) -> Result<Vec<project::Model>, DbErr> {
+pub async fn find_all_projects(db: &DatabaseConnection) -> Result<Vec<project::Model>, DbErr> {
     project::Entity::find().all(db).await
 }
 
@@ -246,10 +241,7 @@ pub async fn find_environments_by_project(
     db: &DatabaseConnection,
     project_id: &str,
 ) -> Result<Vec<environment::Model>, DbErr> {
-    environment::Entity::find()
-        .filter(environment::Column::ProjectId.eq(project_id))
-        .all(db)
-        .await
+    environment::Entity::find().filter(environment::Column::ProjectId.eq(project_id)).all(db).await
 }
 
 /// Find a single environment by its primary key (`environmentId`).
@@ -258,9 +250,7 @@ pub async fn find_environment_by_id(
     db: &DatabaseConnection,
     environment_id: &str,
 ) -> Result<Option<environment::Model>, DbErr> {
-    environment::Entity::find_by_id(environment_id.to_owned())
-        .one(db)
-        .await
+    environment::Entity::find_by_id(environment_id.to_owned()).one(db).await
 }
 
 /// Duplicate an environment within the same project.
@@ -279,8 +269,8 @@ pub async fn duplicate_environment(
         .one(db)
         .await?
         .ok_or_else(|| {
-            DbErr::RecordNotFound(format!("environment {source_environment_id} not found"))
-        })?;
+        DbErr::RecordNotFound(format!("environment {source_environment_id} not found"))
+    })?;
 
     let model = environment::ActiveModel {
         environment_id: Set(generate_id()),
@@ -311,9 +301,7 @@ pub async fn duplicate_project(
     let source = project::Entity::find_by_id(source_project_id.to_owned())
         .one(db)
         .await?
-        .ok_or_else(|| {
-            DbErr::RecordNotFound(format!("project {source_project_id} not found"))
-        })?;
+        .ok_or_else(|| DbErr::RecordNotFound(format!("project {source_project_id} not found")))?;
 
     let model = project::ActiveModel {
         project_id: Set(generate_id()),
@@ -470,9 +458,7 @@ pub async fn find_application_by_id(
     db: &DatabaseConnection,
     application_id: &str,
 ) -> Result<Option<application::Model>, DbErr> {
-    application::Entity::find_by_id(application_id.to_owned())
-        .one(db)
-        .await
+    application::Entity::find_by_id(application_id.to_owned()).one(db).await
 }
 
 /// List all applications in an environment.
@@ -481,10 +467,7 @@ pub async fn find_applications_by_environment(
     db: &DatabaseConnection,
     env_id: &str,
 ) -> Result<Vec<application::Model>, DbErr> {
-    application::Entity::find()
-        .filter(application::Column::EnvironmentId.eq(env_id))
-        .all(db)
-        .await
+    application::Entity::find().filter(application::Column::EnvironmentId.eq(env_id)).all(db).await
 }
 
 /// List all applications (unfiltered).
@@ -512,9 +495,7 @@ pub async fn delete_application(
     db: &DatabaseConnection,
     application_id: &str,
 ) -> Result<DeleteResult, DbErr> {
-    application::Entity::delete_by_id(application_id.to_owned())
-        .exec(db)
-        .await
+    application::Entity::delete_by_id(application_id.to_owned()).exec(db).await
 }
 
 // ===========================================================================
@@ -596,9 +577,7 @@ pub async fn find_compose_by_id(
 
 /// List all compose services (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_composes(
-    db: &DatabaseConnection,
-) -> Result<Vec<compose::Model>, DbErr> {
+pub async fn find_all_composes(db: &DatabaseConnection) -> Result<Vec<compose::Model>, DbErr> {
     compose::Entity::find().all(db).await
 }
 
@@ -629,9 +608,7 @@ pub async fn delete_compose(
     db: &DatabaseConnection,
     compose_id: &str,
 ) -> Result<DeleteResult, DbErr> {
-    compose::Entity::delete_by_id(compose_id.to_owned())
-        .exec(db)
-        .await
+    compose::Entity::delete_by_id(compose_id.to_owned()).exec(db).await
 }
 
 // ===========================================================================
@@ -686,9 +663,7 @@ pub async fn update_deployment_status(
     let existing = deployment::Entity::find_by_id(deployment_id.to_owned())
         .one(db)
         .await?
-        .ok_or_else(|| {
-            DbErr::RecordNotFound(format!("deployment {deployment_id} not found"))
-        })?;
+        .ok_or_else(|| DbErr::RecordNotFound(format!("deployment {deployment_id} not found")))?;
 
     let mut active: deployment::ActiveModel = existing.into();
     active.status = Set(Some(status));
@@ -713,19 +688,14 @@ pub async fn update_deployment_status(
 ///
 /// Maps to: dokploy/packages/server/src/utils/startup/cancel-deployments.ts
 #[instrument(skip(db))]
-pub async fn cancel_stale_running_deployments(
-    db: &DatabaseConnection,
-) -> Result<u64, DbErr> {
+pub async fn cancel_stale_running_deployments(db: &DatabaseConnection) -> Result<u64, DbErr> {
     use deployment::Column;
 
     let now = now_rfc3339();
 
     // Bulk UPDATE: set status = cancelled, finished_at = now WHERE status = running
     let result = deployment::Entity::update_many()
-        .col_expr(
-            Column::Status,
-            Expr::cust("'cancelled'::deployment_status"),
-        )
+        .col_expr(Column::Status, Expr::cust("'cancelled'::deployment_status"))
         .col_expr(Column::FinishedAt, Expr::value(now))
         .filter(Column::Status.eq(DeploymentStatus::Running))
         .exec(db)
@@ -770,9 +740,7 @@ pub async fn delete_deployment(
     db: &DatabaseConnection,
     deployment_id: &str,
 ) -> Result<DeleteResult, DbErr> {
-    deployment::Entity::delete_by_id(deployment_id.to_owned())
-        .exec(db)
-        .await
+    deployment::Entity::delete_by_id(deployment_id.to_owned()).exec(db).await
 }
 
 /// Delete all deployments for a given application except the most recent one.
@@ -795,9 +763,7 @@ pub async fn clear_old_deployments(
     let mut deleted = 0u64;
     for d in &all[1..] {
         if d.deployment_id != *keep_id {
-            deployment::Entity::delete_by_id(d.deployment_id.clone())
-                .exec(db)
-                .await?;
+            deployment::Entity::delete_by_id(d.deployment_id.clone()).exec(db).await?;
             deleted += 1;
         }
     }
@@ -859,10 +825,7 @@ pub async fn search_applications(
         condition = condition.add(Column::EnvironmentId.eq(eid.to_owned()));
     }
 
-    let total = application::Entity::find()
-        .filter(condition.clone())
-        .count(db)
-        .await?;
+    let total = application::Entity::find().filter(condition.clone()).count(db).await?;
 
     let items = application::Entity::find()
         .filter(condition)
@@ -929,17 +892,12 @@ pub async fn find_servers_by_organization(
     db: &DatabaseConnection,
     org_id: &str,
 ) -> Result<Vec<server::Model>, DbErr> {
-    server::Entity::find()
-        .filter(server::Column::OrganizationId.eq(org_id))
-        .all(db)
-        .await
+    server::Entity::find().filter(server::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
 /// List all servers (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_servers(
-    db: &DatabaseConnection,
-) -> Result<Vec<server::Model>, DbErr> {
+pub async fn find_all_servers(db: &DatabaseConnection) -> Result<Vec<server::Model>, DbErr> {
     server::Entity::find().all(db).await
 }
 
@@ -958,9 +916,7 @@ pub async fn delete_server(
     db: &DatabaseConnection,
     server_id: &str,
 ) -> Result<DeleteResult, DbErr> {
-    server::Entity::delete_by_id(server_id.to_owned())
-        .exec(db)
-        .await
+    server::Entity::delete_by_id(server_id.to_owned()).exec(db).await
 }
 
 // ===========================================================================
@@ -1012,9 +968,7 @@ pub async fn find_schedule_by_id(
 
 /// List all schedules (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_schedules(
-    db: &DatabaseConnection,
-) -> Result<Vec<schedule::Model>, DbErr> {
+pub async fn find_all_schedules(db: &DatabaseConnection) -> Result<Vec<schedule::Model>, DbErr> {
     schedule::Entity::find().all(db).await
 }
 
@@ -1024,10 +978,7 @@ pub async fn find_enabled_schedules(
     db: &DatabaseConnection,
 ) -> Result<Vec<schedule::Model>, DbErr> {
     use schedule::Column;
-    schedule::Entity::find()
-        .filter(Column::Enabled.eq(true))
-        .all(db)
-        .await
+    schedule::Entity::find().filter(Column::Enabled.eq(true)).all(db).await
 }
 
 /// Update a schedule by primary key.
@@ -1045,9 +996,7 @@ pub async fn delete_schedule(
     db: &DatabaseConnection,
     schedule_id: &str,
 ) -> Result<DeleteResult, DbErr> {
-    schedule::Entity::delete_by_id(schedule_id.to_owned())
-        .exec(db)
-        .await
+    schedule::Entity::delete_by_id(schedule_id.to_owned()).exec(db).await
 }
 
 // ===========================================================================
@@ -1105,9 +1054,7 @@ pub async fn find_custom_role_by_id(
     db: &DatabaseConnection,
     id: &str,
 ) -> Result<Option<crate::db::entities::custom_role::Model>, DbErr> {
-    crate::db::entities::custom_role::Entity::find_by_id(id.to_owned())
-        .one(db)
-        .await
+    crate::db::entities::custom_role::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
 /// List all custom roles for an organization.
@@ -1162,28 +1109,17 @@ pub async fn update_custom_role(
 
 /// Delete a custom role by its primary key.
 #[instrument(skip(db), fields(role_id = %id))]
-pub async fn delete_custom_role(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
-    crate::db::entities::custom_role::Entity::delete_by_id(id.to_owned())
-        .exec(db)
-        .await
+pub async fn delete_custom_role(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    crate::db::entities::custom_role::Entity::delete_by_id(id.to_owned()).exec(db).await
 }
 
 /// Count the number of members assigned a specific custom role.
 ///
 /// Members are identified by their `role` field matching the role ID.
 #[instrument(skip(db), fields(role_id = %role_id))]
-pub async fn count_members_by_role(
-    db: &DatabaseConnection,
-    role_id: &str,
-) -> Result<u64, DbErr> {
+pub async fn count_members_by_role(db: &DatabaseConnection, role_id: &str) -> Result<u64, DbErr> {
     use member::Column;
-    member::Entity::find()
-        .filter(Column::Role.eq(role_id.to_owned()))
-        .count(db)
-        .await
+    member::Entity::find().filter(Column::Role.eq(role_id.to_owned())).count(db).await
 }
 
 /// Find members assigned a specific custom role.
@@ -1193,10 +1129,7 @@ pub async fn find_members_by_role(
     role_id: &str,
 ) -> Result<Vec<member::Model>, DbErr> {
     use member::Column;
-    member::Entity::find()
-        .filter(Column::Role.eq(role_id.to_owned()))
-        .all(db)
-        .await
+    member::Entity::find().filter(Column::Role.eq(role_id.to_owned())).all(db).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1254,9 +1187,8 @@ mod test_support {
     async fn test_find_organization_by_id_returns_none_for_nonexistent() {
         let db = create_test_db_core().await;
 
-        let found = find_organization_by_id(&db, "nonexistent-org-id")
-            .await
-            .expect("failed to query");
+        let found =
+            find_organization_by_id(&db, "nonexistent-org-id").await.expect("failed to query");
         assert!(found.is_none());
     }
 
@@ -1266,17 +1198,15 @@ mod test_support {
         let (user_id, _) = setup(&db).await;
 
         // Create a second user + org to verify owner filtering
-        let other_user =
-            create_user(&db, "other-owner@example.com".into(), true)
-                .await
-                .expect("failed to create second user");
+        let other_user = create_user(&db, "other-owner@example.com".into(), true)
+            .await
+            .expect("failed to create second user");
         create_organization(&db, "Other Org".into(), other_user.id)
             .await
             .expect("failed to create other org");
 
-        let orgs = find_organizations_by_owner(&db, &user_id)
-            .await
-            .expect("failed to find orgs by owner");
+        let orgs =
+            find_organizations_by_owner(&db, &user_id).await.expect("failed to find orgs by owner");
         assert_eq!(orgs.len(), 1, "should only return orgs for the given owner");
         assert_eq!(orgs[0].name, "Test Org");
     }
@@ -1304,10 +1234,9 @@ mod test_support {
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
-        let updated =
-            update_organization(&db, &org.id, Some("Only Name".into()), None)
-                .await
-                .expect("failed to update org");
+        let updated = update_organization(&db, &org.id, Some("Only Name".into()), None)
+            .await
+            .expect("failed to update org");
 
         assert_eq!(updated.name, "Only Name");
         // Slug should remain None since we did not set it
@@ -1337,9 +1266,8 @@ mod test_support {
     async fn test_find_project_by_id_returns_none_for_nonexistent() {
         let db = create_test_db_core().await;
 
-        let found = find_project_by_id(&db, "nonexistent-project-id")
-            .await
-            .expect("failed to query");
+        let found =
+            find_project_by_id(&db, "nonexistent-project-id").await.expect("failed to query");
         assert!(found.is_none());
     }
 
@@ -1356,12 +1284,8 @@ mod test_support {
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
-        create_project(&db, "P1".into(), org.id.clone())
-            .await
-            .expect("failed to create P1");
-        create_project(&db, "P2".into(), org.id.clone())
-            .await
-            .expect("failed to create P2");
+        create_project(&db, "P1".into(), org.id.clone()).await.expect("failed to create P1");
+        create_project(&db, "P2".into(), org.id.clone()).await.expect("failed to create P2");
 
         let all = find_all_projects(&db).await.expect("failed to list projects");
         assert_eq!(all.len(), 2);
@@ -1408,9 +1332,8 @@ mod test_support {
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
-        let result = delete_project(&db, &project.project_id)
-            .await
-            .expect("failed to delete project");
+        let result =
+            delete_project(&db, &project.project_id).await.expect("failed to delete project");
         assert_eq!(result.rows_affected, 1);
 
         let found = find_project_by_id(&db, &project.project_id)
@@ -1523,10 +1446,9 @@ mod test_support {
         let db = create_test_db_core().await;
 
         // 1. Create user
-        let user =
-            create_user(&db, "chain-test@example.com".into(), true)
-                .await
-                .expect("failed to create user");
+        let user = create_user(&db, "chain-test@example.com".into(), true)
+            .await
+            .expect("failed to create user");
         let user_id = user.id.clone();
 
         // 2. Create org under user
@@ -1542,14 +1464,12 @@ mod test_support {
         let project_id = project.project_id.clone();
 
         // 4. Create environments under project
-        let prod =
-            create_environment(&db, "production".into(), project_id.clone())
-                .await
-                .expect("failed to create prod env");
-        let staging =
-            create_environment(&db, "staging".into(), project_id.clone())
-                .await
-                .expect("failed to create staging env");
+        let prod = create_environment(&db, "production".into(), project_id.clone())
+            .await
+            .expect("failed to create prod env");
+        let staging = create_environment(&db, "staging".into(), project_id.clone())
+            .await
+            .expect("failed to create staging env");
 
         // Verify the full chain
         let found_org = find_organization_by_id(&db, &org_id)
@@ -1564,9 +1484,8 @@ mod test_support {
             .expect("project not found");
         assert_eq!(found_project.organization_id, org_id);
 
-        let envs = find_environments_by_project(&db, &project_id)
-            .await
-            .expect("failed to list envs");
+        let envs =
+            find_environments_by_project(&db, &project_id).await.expect("failed to list envs");
         // auto-created "production" + 2 explicitly created = 3
         assert_eq!(envs.len(), 3);
         assert!(envs.iter().any(|e| e.environment_id == prod.environment_id));
@@ -1609,16 +1528,31 @@ mod test_support {
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
-        create_server(&db, "s1".into(), "1.2.3.4".into(), 22, "root".into(), "s1".into(), org.id.clone())
-            .await
-            .expect("failed to create server 1");
-        create_server(&db, "s2".into(), "5.6.7.8".into(), 22, "root".into(), "s2".into(), org.id.clone())
-            .await
-            .expect("failed to create server 2");
+        create_server(
+            &db,
+            "s1".into(),
+            "1.2.3.4".into(),
+            22,
+            "root".into(),
+            "s1".into(),
+            org.id.clone(),
+        )
+        .await
+        .expect("failed to create server 1");
+        create_server(
+            &db,
+            "s2".into(),
+            "5.6.7.8".into(),
+            22,
+            "root".into(),
+            "s2".into(),
+            org.id.clone(),
+        )
+        .await
+        .expect("failed to create server 2");
 
-        let servers = find_servers_by_organization(&db, &org.id)
-            .await
-            .expect("failed to find servers");
+        let servers =
+            find_servers_by_organization(&db, &org.id).await.expect("failed to find servers");
         assert_eq!(servers.len(), 2);
     }
 
@@ -1712,9 +1646,10 @@ mod test_support {
     async fn test_create_and_find_deployment() {
         let db = create_test_db_core().await;
 
-        let deployment = create_deployment(&db, "Deploy v1".into(), "/var/log/deploy.log".into(), None, None)
-            .await
-            .expect("failed to create deployment");
+        let deployment =
+            create_deployment(&db, "Deploy v1".into(), "/var/log/deploy.log".into(), None, None)
+                .await
+                .expect("failed to create deployment");
 
         assert!(!deployment.deployment_id.is_empty());
         assert_eq!(deployment.title, "Deploy v1");
@@ -1762,21 +1697,29 @@ mod test_support {
         let db = create_test_db_core().await;
 
         create_schedule(
-            &db, "S1".into(), "* * * * *".into(), "echo 1".into(),
-            ShellType::Sh, ScheduleType::Application, "svc1".into(),
+            &db,
+            "S1".into(),
+            "* * * * *".into(),
+            "echo 1".into(),
+            ShellType::Sh,
+            ScheduleType::Application,
+            "svc1".into(),
         )
         .await
         .expect("failed to create schedule 1");
         create_schedule(
-            &db, "S2".into(), "0 * * * *".into(), "echo 2".into(),
-            ShellType::Bash, ScheduleType::Compose, "svc2".into(),
+            &db,
+            "S2".into(),
+            "0 * * * *".into(),
+            "echo 2".into(),
+            ShellType::Bash,
+            ScheduleType::Compose,
+            "svc2".into(),
         )
         .await
         .expect("failed to create schedule 2");
 
-        let all = find_all_schedules(&db)
-            .await
-            .expect("failed to list schedules");
+        let all = find_all_schedules(&db).await.expect("failed to list schedules");
         assert_eq!(all.len(), 2);
     }
 }

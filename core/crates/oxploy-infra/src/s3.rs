@@ -6,7 +6,13 @@
 //! Cloudflare R2, MinIO, and any S3-compatible endpoint via custom
 //! `endpoint_url`.
 
-#![allow(clippy::missing_errors_doc, clippy::doc_markdown, clippy::missing_docs_in_private_items, clippy::redundant_closure, missing_docs)]
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::doc_markdown,
+    clippy::missing_docs_in_private_items,
+    clippy::redundant_closure,
+    missing_docs
+)]
 
 use std::time::Duration;
 
@@ -15,11 +21,8 @@ use aws_sdk_s3::{
     config::{Credentials, Region},
     error::SdkError,
     operation::{
-        copy_object::CopyObjectError,
-        delete_object::DeleteObjectError,
-        get_object::GetObjectError,
-        head_object::HeadObjectError,
-        list_objects_v2::ListObjectsV2Error,
+        copy_object::CopyObjectError, delete_object::DeleteObjectError, get_object::GetObjectError,
+        head_object::HeadObjectError, list_objects_v2::ListObjectsV2Error,
         put_object::PutObjectError,
     },
     primitives::ByteStream,
@@ -121,19 +124,16 @@ impl S3Service {
                 "oxploy-static",
             ));
 
-        if let Some(endpoint) = endpoint_url {
-            if !endpoint.is_empty() {
-                loader = loader.endpoint_url(endpoint);
-            }
+        if let Some(endpoint) = endpoint_url
+            && !endpoint.is_empty()
+        {
+            loader = loader.endpoint_url(endpoint);
         }
 
         let sdk_config = loader.load().await;
         let client = Client::new(&sdk_config);
 
-        Ok(Self {
-            client,
-            bucket: bucket.to_owned(),
-        })
+        Ok(Self { client, bucket: bucket.to_owned() })
     }
 
     /// Return the default bucket name.
@@ -163,32 +163,20 @@ impl S3Service {
     /// Returns the full object body as `Vec<u8>`.
     #[instrument(skip(self), fields(key, bucket = %self.bucket))]
     pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, S3Error> {
-        let response = self
-            .client
-            .get_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .send()
-            .await;
+        let response = self.client.get_object().bucket(&self.bucket).key(key).send().await;
 
         let response = match response {
             Ok(resp) => resp,
             Err(SdkError::ServiceError(err))
                 if matches!(err.err(), GetObjectError::NoSuchKey(_)) =>
             {
-                return Err(S3Error::NotFound {
-                    bucket: self.bucket.clone(),
-                    key: key.to_owned(),
-                });
+                return Err(S3Error::NotFound { bucket: self.bucket.clone(), key: key.to_owned() });
             }
             Err(e) => return Err(e.into()),
         };
 
-        let body = response
-            .body
-            .collect()
-            .await
-            .map_err(|e| S3Error::BodyReadError(e.to_string()))?;
+        let body =
+            response.body.collect().await.map_err(|e| S3Error::BodyReadError(e.to_string()))?;
 
         Ok(body.into_bytes().to_vec())
     }
@@ -196,12 +184,7 @@ impl S3Service {
     /// Delete an object by key from the configured bucket.
     #[instrument(skip(self), fields(key, bucket = %self.bucket))]
     pub async fn delete_object(&self, key: &str) -> Result<(), S3Error> {
-        self.client
-            .delete_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .send()
-            .await?;
+        self.client.delete_object().bucket(&self.bucket).key(key).send().await?;
 
         Ok(())
     }
@@ -209,14 +192,7 @@ impl S3Service {
     /// Check whether an object exists in the configured bucket.
     #[instrument(skip(self), fields(key, bucket = %self.bucket))]
     pub async fn object_exists(&self, key: &str) -> Result<bool, S3Error> {
-        match self
-            .client
-            .head_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .send()
-            .await
-        {
+        match self.client.head_object().bucket(&self.bucket).key(key).send().await {
             Ok(_) => Ok(true),
             Err(SdkError::ServiceError(err))
                 if matches!(err.err(), HeadObjectError::NotFound(_)) =>
@@ -235,19 +211,11 @@ impl S3Service {
     /// Pass an empty prefix to list the entire bucket.
     #[instrument(skip(self), fields(prefix, bucket = %self.bucket))]
     pub async fn list_objects(&self, prefix: &str) -> Result<Vec<String>, S3Error> {
-        let response = self
-            .client
-            .list_objects_v2()
-            .bucket(&self.bucket)
-            .prefix(prefix)
-            .send()
-            .await?;
+        let response =
+            self.client.list_objects_v2().bucket(&self.bucket).prefix(prefix).send().await?;
 
-        let keys: Vec<String> = response
-            .contents()
-            .iter()
-            .filter_map(|obj| obj.key().map(|k| k.to_owned()))
-            .collect();
+        let keys: Vec<String> =
+            response.contents().iter().filter_map(|obj| obj.key().map(|k| k.to_owned())).collect();
 
         Ok(keys)
     }

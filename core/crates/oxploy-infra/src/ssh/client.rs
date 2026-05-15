@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use russh::ChannelMsg;
 use russh::client;
-use russh::keys::{PublicKey, PrivateKeyWithHashAlg, PublicKeyBase64, load_secret_key, decode_secret_key};
+use russh::keys::{
+    PrivateKeyWithHashAlg, PublicKey, PublicKeyBase64, decode_secret_key, load_secret_key,
+};
 use russh_sftp::client::SftpSession;
 use tracing::instrument;
 
@@ -58,7 +60,9 @@ impl client::Handler for ClientHandler {
                 if line.is_empty() || line.starts_with('#') {
                     continue;
                 }
-                if let Some(stored_key) = line.strip_prefix(&format!("{}:{} ", self.host, self.port)) {
+                if let Some(stored_key) =
+                    line.strip_prefix(&format!("{}:{} ", self.host, self.port))
+                {
                     if stored_key == key_base64 {
                         return Ok(true);
                     }
@@ -116,9 +120,7 @@ pub struct SshClient {
 
 impl std::fmt::Debug for SshClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SshClient")
-            .field("config", &self.config)
-            .finish_non_exhaustive()
+        f.debug_struct("SshClient").field("config", &self.config).finish_non_exhaustive()
     }
 }
 
@@ -264,7 +266,8 @@ impl SshClient {
         let key_pair = load_secret_key(key_path, passphrase)
             .map_err(|e| InfraError::Ssh(format!("Failed to load key: {e}")))?;
 
-        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair), known_hosts_path).await
+        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair), known_hosts_path)
+            .await
     }
 
     /// Connect to an SSH server with an in-memory SSH key.
@@ -280,7 +283,8 @@ impl SshClient {
         let key_pair = decode_secret_key(key_content, passphrase)
             .map_err(|e| InfraError::Ssh(format!("Failed to decode key: {e}")))?;
 
-        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair), known_hosts_path).await
+        Self::connect_with_key_pair(host, port, username, Arc::new(key_pair), known_hosts_path)
+            .await
     }
 
     /// Internal: connect using a pre-loaded key pair.
@@ -297,10 +301,8 @@ impl SshClient {
             .await
             .map_err(|e| InfraError::Ssh(e.to_string()))?;
 
-        let hash_alg = handle
-            .best_supported_rsa_hash()
-            .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+        let hash_alg =
+            handle.best_supported_rsa_hash().await.map_err(|e| InfraError::Ssh(e.to_string()))?;
 
         let auth_key = PrivateKeyWithHashAlg::new(key_pair, hash_alg.flatten());
 
@@ -340,34 +342,16 @@ impl SshClient {
     /// Open an interactive PTY shell session.
     ///
     /// Returns a `PtySession` that can be used to write stdin and read stdout/stderr.
-    pub async fn open_pty_shell(
-        &self,
-        cols: u16,
-        rows: u16,
-    ) -> Result<PtySession, InfraError> {
-        let channel = self
-            .handle
-            .channel_open_session()
+    pub async fn open_pty_shell(&self, cols: u16, rows: u16) -> Result<PtySession, InfraError> {
+        let channel =
+            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(e.to_string()))?;
+
+        channel
+            .request_pty(false, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
             .await
             .map_err(|e| InfraError::Ssh(e.to_string()))?;
 
-        channel
-            .request_pty(
-                false,
-                "xterm-256color",
-                cols.into(),
-                rows.into(),
-                0,
-                0,
-                &[],
-            )
-            .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
-
-        channel
-            .request_shell(true)
-            .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+        channel.request_shell(true).await.map_err(|e| InfraError::Ssh(e.to_string()))?;
 
         Ok(PtySession { channel })
     }
@@ -382,10 +366,7 @@ pub struct PtySession {
 impl PtySession {
     /// Write data to the PTY stdin.
     pub async fn write_stdin(&mut self, data: &[u8]) -> Result<(), InfraError> {
-        self.channel
-            .data(data)
-            .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))
+        self.channel.data(data).await.map_err(|e| InfraError::Ssh(e.to_string()))
     }
 
     /// Resize the PTY window.

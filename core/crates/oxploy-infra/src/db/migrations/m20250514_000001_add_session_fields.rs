@@ -17,7 +17,9 @@ impl MigrationTrait for Migration {
             .alter_table(
                 Table::alter()
                     .table(Session::Table)
-                    .add_column(ColumnDef::new(Session::IsRevoked).boolean().not_null().default(false))
+                    .add_column(
+                        ColumnDef::new(Session::IsRevoked).boolean().not_null().default(false),
+                    )
                     .add_column(ColumnDef::new(Session::LastActiveAt).timestamp())
                     .to_owned(),
             )

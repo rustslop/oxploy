@@ -4,8 +4,8 @@
 
 #![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
 
-use crate::compose::randomize::add_suffix;
 use crate::compose::ComposeSpecification;
+use crate::compose::randomize::add_suffix;
 use std::collections::HashMap;
 
 /// Apply suffix to all secrets (root definitions + service references).
@@ -17,10 +17,7 @@ pub fn apply_suffix_to_all_secrets(spec: &mut ComposeSpecification, suffix: &str
 
 /// Add suffix to root-level secret definition keys.
 /// Maps to: dokploy addSuffixToSecretsRoot
-fn suffix_root_secrets(
-    spec: &mut ComposeSpecification,
-    suffix: &str,
-) -> HashMap<String, String> {
+fn suffix_root_secrets(spec: &mut ComposeSpecification, suffix: &str) -> HashMap<String, String> {
     let Some(secrets) = spec.secrets.take() else {
         return HashMap::new();
     };
@@ -66,13 +63,9 @@ fn suffix_secrets_value(
     suffix: &str,
 ) -> serde_yaml::Value {
     match secrets {
-        serde_yaml::Value::Sequence(arr) => {
-            serde_yaml::Value::Sequence(
-                arr.iter()
-                    .map(|v| suffix_secret_item(v, rename_map, suffix))
-                    .collect(),
-            )
-        }
+        serde_yaml::Value::Sequence(arr) => serde_yaml::Value::Sequence(
+            arr.iter().map(|v| suffix_secret_item(v, rename_map, suffix)).collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -107,10 +100,7 @@ fn suffix_secret_item(
 
 /// Rename a secret using the rename map or falling back to suffix.
 fn rename_secret(name: &str, rename_map: &HashMap<String, String>, suffix: &str) -> String {
-    rename_map
-        .get(name)
-        .cloned()
-        .unwrap_or_else(|| add_suffix(name, suffix))
+    rename_map.get(name).cloned().unwrap_or_else(|| add_suffix(name, suffix))
 }
 
 #[cfg(test)]
@@ -133,10 +123,7 @@ secrets:
         let secrets = spec.secrets.unwrap();
         assert!(secrets.contains_key("db_password-a1b2c3d4"));
         assert!(secrets.contains_key("api_key-a1b2c3d4"));
-        assert_eq!(
-            rename_map.get("db_password").unwrap(),
-            "db_password-a1b2c3d4"
-        );
+        assert_eq!(rename_map.get("db_password").unwrap(), "db_password-a1b2c3d4");
     }
 
     #[test]
@@ -159,14 +146,8 @@ secrets:
         let app = spec.services.as_ref().unwrap().get("app").unwrap();
         let secrets = app.secrets.as_ref().unwrap();
         if let serde_yaml::Value::Sequence(arr) = secrets {
-            assert_eq!(
-                arr[0],
-                serde_yaml::Value::String("db_password-a1b2c3d4".into())
-            );
-            assert_eq!(
-                arr[1],
-                serde_yaml::Value::String("api_key-a1b2c3d4".into())
-            );
+            assert_eq!(arr[0], serde_yaml::Value::String("db_password-a1b2c3d4".into()));
+            assert_eq!(arr[1], serde_yaml::Value::String("api_key-a1b2c3d4".into()));
         } else {
             panic!("expected sequence");
         }

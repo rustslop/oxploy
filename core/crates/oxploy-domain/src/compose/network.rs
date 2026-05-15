@@ -20,10 +20,7 @@ pub fn apply_suffix_to_all_networks(spec: &mut ComposeSpecification, suffix: &st
 /// Add suffix to root-level network definition keys.
 /// `dokploy-network` is preserved unchanged.
 /// Maps to: dokploy addSuffixToNetworksRoot
-fn suffix_root_networks(
-    spec: &mut ComposeSpecification,
-    suffix: &str,
-) -> HashMap<String, String> {
+fn suffix_root_networks(spec: &mut ComposeSpecification, suffix: &str) -> HashMap<String, String> {
     let Some(networks) = spec.networks.take() else {
         return HashMap::new();
     };
@@ -75,18 +72,16 @@ fn suffix_network_value(
 ) -> serde_yaml::Value {
     match networks {
         // Array form: ["frontend", "backend"]
-        serde_yaml::Value::Sequence(arr) => {
-            serde_yaml::Value::Sequence(
-                arr.iter()
-                    .map(|v| match v {
-                        serde_yaml::Value::String(s) => {
-                            serde_yaml::Value::String(rename_network(s, rename_map, suffix))
-                        }
-                        other => other.clone(),
-                    })
-                    .collect(),
-            )
-        }
+        serde_yaml::Value::Sequence(arr) => serde_yaml::Value::Sequence(
+            arr.iter()
+                .map(|v| match v {
+                    serde_yaml::Value::String(s) => {
+                        serde_yaml::Value::String(rename_network(s, rename_map, suffix))
+                    }
+                    other => other.clone(),
+                })
+                .collect(),
+        ),
         // Object form: { frontend: { aliases: [...] }, backend: null }
         serde_yaml::Value::Mapping(map) => {
             let mut new_map = serde_yaml::Mapping::new();
@@ -110,10 +105,7 @@ fn rename_network(name: &str, rename_map: &HashMap<String, String>, suffix: &str
     if name == DOKPLOY_NETWORK {
         return name.to_string();
     }
-    rename_map
-        .get(name)
-        .cloned()
-        .unwrap_or_else(|| add_suffix(name, suffix))
+    rename_map.get(name).cloned().unwrap_or_else(|| add_suffix(name, suffix))
 }
 
 #[cfg(test)]
@@ -196,18 +188,13 @@ networks:
             assert!(map.contains_key(&serde_yaml::Value::String("frontend-a1b2c3d4".into())));
             assert!(map.contains_key(&serde_yaml::Value::String("dokploy-network".into())));
             // aliases should be preserved
-            let aliases_val = map
-                .get(&serde_yaml::Value::String("frontend-a1b2c3d4".into()))
-                .unwrap();
+            let aliases_val =
+                map.get(&serde_yaml::Value::String("frontend-a1b2c3d4".into())).unwrap();
             if let serde_yaml::Value::Mapping(alias_map) = aliases_val {
-                let aliases = alias_map
-                    .get(&serde_yaml::Value::String("aliases".into()))
-                    .unwrap();
+                let aliases = alias_map.get(&serde_yaml::Value::String("aliases".into())).unwrap();
                 assert_eq!(
                     aliases,
-                    &serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(
-                        "myapp".into()
-                    )])
+                    &serde_yaml::Value::Sequence(vec![serde_yaml::Value::String("myapp".into())])
                 );
             }
         } else {

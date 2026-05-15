@@ -39,12 +39,7 @@ impl AccountLockout {
     /// Create a lockout tracker with custom thresholds.
     #[must_use]
     pub fn with_config(max_attempts: u32, lockout_duration_secs: u64) -> Self {
-        Self {
-            failed_attempts: 0,
-            max_attempts,
-            locked_until: None,
-            lockout_duration_secs,
-        }
+        Self { failed_attempts: 0, max_attempts, locked_until: None, lockout_duration_secs }
     }
 
     /// Check if the account is currently locked.

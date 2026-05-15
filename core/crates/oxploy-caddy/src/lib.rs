@@ -26,9 +26,7 @@ pub struct CaddyProxy {
 
 impl Default for CaddyProxy {
     fn default() -> Self {
-        Self {
-            image: "caddy:2-alpine".to_owned(),
-        }
+        Self { image: "caddy:2-alpine".to_owned() }
     }
 }
 
@@ -81,10 +79,7 @@ impl ReverseProxy for CaddyProxy {
                 ("com.oxploy.managed".to_owned(), "true".to_owned()),
                 ("com.oxploy.proxy".to_owned(), "caddy".to_owned()),
             ]),
-            binds: vec![
-                format!("{caddy_dir}:/etc/caddy:rw"),
-                format!("{data_dir}:/data:rw"),
-            ],
+            binds: vec![format!("{caddy_dir}:/etc/caddy:rw"), format!("{data_dir}:/data:rw")],
             port_bindings: vec![
                 (80, 80, "tcp".to_owned()),
                 (443, 443, "tcp".to_owned()),
@@ -106,9 +101,7 @@ impl ReverseProxy for CaddyProxy {
         std::fs::create_dir_all(&sites_dir).map_err(ProxyError::Io)?;
 
         let domains = if config.domains.is_empty() {
-            return Err(ProxyError::InvalidConfig(
-                "At least one domain is required".to_owned(),
-            ));
+            return Err(ProxyError::InvalidConfig("At least one domain is required".to_owned()));
         } else {
             config.domains.join(", ")
         };
@@ -132,9 +125,7 @@ impl ReverseProxy for CaddyProxy {
     }
 
     fn remove_app_config(&self, base_path: &Path, app_name: &str) -> Result<(), ProxyError> {
-        let path = base_path
-            .join("caddy/sites")
-            .join(format!("{app_name}.caddy"));
+        let path = base_path.join("caddy/sites").join(format!("{app_name}.caddy"));
         match std::fs::remove_file(&path) {
             Ok(()) => {
                 debug!(app = app_name, "removed Caddy site config");
@@ -227,14 +218,9 @@ mod tests {
         let proxy = CaddyProxy::default();
         proxy.write_initial_config(dir.path()).unwrap();
 
-        let config = ProxyAppConfig {
-            domains: vec!["app.example.com".to_owned()],
-            port: 3000,
-            https: true,
-        };
-        proxy
-            .write_app_config(dir.path(), "myapp", &config)
-            .unwrap();
+        let config =
+            ProxyAppConfig { domains: vec!["app.example.com".to_owned()], port: 3000, https: true };
+        proxy.write_app_config(dir.path(), "myapp", &config).unwrap();
 
         let path = dir.path().join("caddy/sites/myapp.caddy");
         assert!(path.exists());
@@ -252,17 +238,11 @@ mod tests {
         let proxy = CaddyProxy::default();
         proxy.write_initial_config(dir.path()).unwrap();
 
-        let config = ProxyAppConfig {
-            domains: vec!["dev.local".to_owned()],
-            port: 8080,
-            https: false,
-        };
-        proxy
-            .write_app_config(dir.path(), "devapp", &config)
-            .unwrap();
+        let config =
+            ProxyAppConfig { domains: vec!["dev.local".to_owned()], port: 8080, https: false };
+        proxy.write_app_config(dir.path(), "devapp", &config).unwrap();
 
-        let content =
-            std::fs::read_to_string(dir.path().join("caddy/sites/devapp.caddy")).unwrap();
+        let content = std::fs::read_to_string(dir.path().join("caddy/sites/devapp.caddy")).unwrap();
         assert!(content.contains("tls internal"));
     }
 
@@ -272,11 +252,8 @@ mod tests {
         let proxy = CaddyProxy::default();
         proxy.write_initial_config(dir.path()).unwrap();
 
-        let config = ProxyAppConfig {
-            domains: vec!["rm.local".to_owned()],
-            port: 3000,
-            https: false,
-        };
+        let config =
+            ProxyAppConfig { domains: vec!["rm.local".to_owned()], port: 3000, https: false };
         proxy.write_app_config(dir.path(), "rmme", &config).unwrap();
         assert!(dir.path().join("caddy/sites/rmme.caddy").exists());
 
@@ -301,6 +278,9 @@ mod tests {
         assert_eq!(spec.name, "oxploy-caddy");
         assert_eq!(spec.port_bindings.len(), 3);
         assert!(spec.binds.iter().any(|b| b.contains("/etc/caddy")));
-        assert!(!spec.binds.iter().any(|b| b.contains("docker.sock")), "Caddy should not mount docker.sock");
+        assert!(
+            !spec.binds.iter().any(|b| b.contains("docker.sock")),
+            "Caddy should not mount docker.sock"
+        );
     }
 }

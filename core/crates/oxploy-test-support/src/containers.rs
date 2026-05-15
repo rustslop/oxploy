@@ -3,8 +3,8 @@
 //! Provides Postgres and Docker-in-Docker (DinD) containers for
 //! testing real database and Docker operations.
 
-use testcontainers::runners::AsyncRunner;
 use testcontainers::ContainerAsync;
+use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
 
 /// A running Postgres test container with connection details.
@@ -43,18 +43,12 @@ impl PostgresContainer {
             .expect("failed to start Postgres container");
 
         let host = container.get_host().await.expect("failed to get host");
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("failed to get port");
+        let port = container.get_host_port_ipv4(5432).await.expect("failed to get port");
 
         let connection_string =
             format!("postgres://oxploy:oxploy_test_password@{host}:{port}/oxploy_test");
 
-        Self {
-            container,
-            connection_string,
-        }
+        Self { container, connection_string }
     }
 
     /// Get the connection string for SeaORM.
@@ -75,9 +69,7 @@ impl PostgresContainer {
 /// This applies all Oxploy migrations to create the schema.
 pub async fn run_migrations(db: &sea_orm::DatabaseConnection) {
     use sea_orm_migration::MigratorTrait;
-    oxploy_infra::db::migrations::Migrator::up(db, None)
-        .await
-        .expect("failed to run migrations");
+    oxploy_infra::db::migrations::Migrator::up(db, None).await.expect("failed to run migrations");
 }
 
 /// Create a fully migrated Postgres test database.

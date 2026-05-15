@@ -8,10 +8,7 @@
 #![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{
-    Json,
-    extract::State,
-};
+use axum::{Json, extract::State};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 
@@ -241,10 +238,7 @@ pub async fn get_license_features(
     auth.require_admin()?;
 
     let store = LICENSE_STORE.read().await;
-    let tier = store
-        .as_ref()
-        .map(|l| l.tier.clone())
-        .unwrap_or(LicenseTier::Free);
+    let tier = store.as_ref().map(|l| l.tier.clone()).unwrap_or(LicenseTier::Free);
 
     let features = all_features(&tier);
 

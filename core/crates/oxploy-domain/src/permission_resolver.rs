@@ -361,19 +361,14 @@ mod tests {
 
     #[test]
     fn custom_grant_adds_to_member_baseline() {
-        let resolver = resolve_permissions(
-            "member",
-            &[(Action::Delete, ResourceType::Server)],
-        );
+        let resolver = resolve_permissions("member", &[(Action::Delete, ResourceType::Server)]);
         assert!(resolver.can(Action::Delete, ResourceType::Server));
     }
 
     #[test]
     fn custom_grant_does_not_remove_existing() {
-        let resolver = resolve_permissions(
-            "member",
-            &[(Action::Delete, ResourceType::Application)],
-        );
+        let resolver =
+            resolve_permissions("member", &[(Action::Delete, ResourceType::Application)]);
         // Member already can read applications; adding delete should not remove read
         assert!(resolver.can(Action::Read, ResourceType::Application));
         assert!(resolver.can(Action::Delete, ResourceType::Application));
@@ -383,10 +378,7 @@ mod tests {
     fn multiple_custom_grants() {
         let resolver = resolve_permissions(
             "member",
-            &[
-                (Action::Delete, ResourceType::Server),
-                (Action::Admin, ResourceType::Settings),
-            ],
+            &[(Action::Delete, ResourceType::Server), (Action::Admin, ResourceType::Settings)],
         );
         assert!(resolver.can(Action::Delete, ResourceType::Server));
         assert!(resolver.can(Action::Admin, ResourceType::Settings));
@@ -494,29 +486,17 @@ mod tests {
         let map = resolver.to_map();
 
         // Member can read applications
-        assert_eq!(
-            map.permissions.get("application:read"),
-            Some(&true)
-        );
+        assert_eq!(map.permissions.get("application:read"), Some(&true));
         // Member cannot delete servers
-        assert_eq!(
-            map.permissions.get("server:delete"),
-            Some(&false)
-        );
+        assert_eq!(map.permissions.get("server:delete"), Some(&false));
     }
 
     #[test]
     fn to_map_custom_grants_are_reflected() {
-        let resolver = resolve_permissions(
-            "member",
-            &[(Action::Delete, ResourceType::Server)],
-        );
+        let resolver = resolve_permissions("member", &[(Action::Delete, ResourceType::Server)]);
         let map = resolver.to_map();
 
-        assert_eq!(
-            map.permissions.get("server:delete"),
-            Some(&true)
-        );
+        assert_eq!(map.permissions.get("server:delete"), Some(&true));
     }
 
     #[test]

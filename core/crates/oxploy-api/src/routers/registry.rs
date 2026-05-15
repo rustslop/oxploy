@@ -147,3 +147,206 @@ pub async fn delete_registry(
     oxploy_infra::db::services::infra::delete_registry(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- RegistryResponse (Serialize) ----
+
+    #[test]
+    fn test_registry_response_serialize_full() {
+        let resp = RegistryResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            registry_name: "my-registry".into(),
+            image_prefix: Some("my-org/".into()),
+            username: "deploy-user".into(),
+            registry_url: "https://ghcr.io".into(),
+            registry_type: "cloud".into(),
+            organization_id: "org-1".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize RegistryResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["registry_name"], "my-registry");
+        assert_eq!(json["image_prefix"], "my-org/");
+        assert_eq!(json["username"], "deploy-user");
+        assert_eq!(json["registry_url"], "https://ghcr.io");
+        assert_eq!(json["registry_type"], "cloud");
+        assert_eq!(json["organization_id"], "org-1");
+    }
+
+    #[test]
+    fn test_registry_response_serialize_optional_none() {
+        let resp = RegistryResponse {
+            id: "01J0000000000000000000001".into(),
+            registry_name: "reg".into(),
+            image_prefix: None,
+            username: "user".into(),
+            registry_url: "https://registry.example.com".into(),
+            registry_type: "self-hosted".into(),
+            organization_id: "default".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["image_prefix"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn test_registry_response_serialize_self_hosted_type() {
+        let resp = RegistryResponse {
+            id: "01J0000000000000000000001".into(),
+            registry_name: "local".into(),
+            image_prefix: None,
+            username: "admin".into(),
+            registry_url: "https://registry.local".into(),
+            registry_type: "self-hosted".into(),
+            organization_id: "default".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["registry_type"], "self-hosted");
+    }
+
+    // ---- ListRegistryQuery (Deserialize) ----
+
+    #[test]
+    fn test_list_registry_query_deserialize_empty() {
+        let raw = r#"{}"#;
+        let req: ListRegistryQuery = serde_json::from_str(raw).expect("deserialize empty query");
+        assert!(req.organization_id.is_none());
+        assert!(req.page.is_none());
+        assert!(req.per_page.is_none());
+    }
+
+    #[test]
+    fn test_list_registry_query_deserialize_with_filters() {
+        let raw = r#"{"organization_id":"org-1","page":2,"per_page":100}"#;
+        let req: ListRegistryQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.organization_id.as_deref(), Some("org-1"));
+        assert_eq!(req.page, Some(2));
+        assert_eq!(req.per_page, Some(100));
+    }
+
+    #[test]
+    fn test_list_registry_query_deserialize_only_org() {
+        let raw = r#"{"organization_id":"org-xyz"}"#;
+        let req: ListRegistryQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.organization_id.as_deref(), Some("org-xyz"));
+        assert!(req.page.is_none());
+        assert!(req.per_page.is_none());
+    }
+
+    // ---- CreateRegistryRequest (Deserialize) ----
+
+    #[test]
+    fn test_create_registry_request_deserialize_cloud() {
+        let raw = r#"{
+            "registry_name":"ghcr",
+            "username":"octocat",
+            "password":"ghp_xxx",
+            "registry_url":"https://ghcr.io",
+            "registry_type":"cloud",
+            "organization_id":"org-1"
+        }"#;
+        let req: CreateRegistryRequest = serde_json::from_str(raw).expect("deserialize cloud registry");
+        assert_eq!(req.registry_name, "ghcr");
+        assert!(req.image_prefix.is_none());
+        assert_eq!(req.username, "octocat");
+        assert_eq!(req.password, "ghp_xxx");
+        assert_eq!(req.registry_url, "https://ghcr.io");
+        assert_eq!(req.registry_type, "cloud");
+        assert_eq!(req.organization_id, "org-1");
+    }
+
+    #[test]
+    fn test_create_registry_request_deserialize_self_hosted() {
+        let raw = r#"{
+            "registry_name":"local-reg",
+            "image_prefix":"myorg/",
+            "username":"admin",
+            "password":"secret123",
+            "registry_url":"https://registry.local:5000",
+            "registry_type":"self-hosted",
+            "organization_id":"org-2"
+        }"#;
+        let req: CreateRegistryRequest =
+            serde_json::from_str(raw).expect("deserialize self-hosted registry");
+        assert_eq!(req.registry_name, "local-reg");
+        assert_eq!(req.image_prefix.as_deref(), Some("myorg/"));
+        assert_eq!(req.username, "admin");
+        assert_eq!(req.password, "secret123");
+        assert_eq!(req.registry_url, "https://registry.local:5000");
+        assert_eq!(req.registry_type, "self-hosted");
+        assert_eq!(req.organization_id, "org-2");
+    }
+
+    #[test]
+    fn test_create_registry_request_deserialize_null_image_prefix() {
+        let raw = r#"{
+            "registry_name":"reg",
+            "image_prefix":null,
+            "username":"u",
+            "password":"p",
+            "registry_url":"https://r.example.com",
+            "registry_type":"cloud",
+            "organization_id":"o1"
+        }"#;
+        let req: CreateRegistryRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.image_prefix.is_none());
+    }
+
+    #[test]
+    fn test_create_registry_request_deserialize_empty_name_fails_validation() {
+        let raw = r#"{
+            "registry_name":"",
+            "username":"u",
+            "password":"p",
+            "registry_url":"https://r.example.com",
+            "registry_type":"cloud",
+            "organization_id":"o1"
+        }"#;
+        let req: CreateRegistryRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_registry_request_deserialize_empty_org_fails_validation() {
+        let raw = r#"{
+            "registry_name":"reg",
+            "username":"u",
+            "password":"p",
+            "registry_url":"https://r.example.com",
+            "registry_type":"cloud",
+            "organization_id":""
+        }"#;
+        let req: CreateRegistryRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_registry_request_deserialize_invalid_url_fails_validation() {
+        let raw = r#"{
+            "registry_name":"reg",
+            "username":"u",
+            "password":"p",
+            "registry_url":"not-a-url",
+            "registry_type":"cloud",
+            "organization_id":"o1"
+        }"#;
+        let req: CreateRegistryRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_registry_request_deserialize_case_insensitive_type() {
+        let raw = r#"{
+            "registry_name":"Reg",
+            "username":"u",
+            "password":"p",
+            "registry_url":"https://r.example.com",
+            "registry_type":"CLOUD",
+            "organization_id":"o1"
+        }"#;
+        let req: CreateRegistryRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.registry_type, "CLOUD");
+    }
+}

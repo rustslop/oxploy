@@ -104,9 +104,7 @@ pub async fn gpu_info() -> Result<GpuInfo, InfraError> {
         .output()
         .await?;
     // nvidia-smi doesn't have a direct CUDA version query, so we parse from the help
-    let cuda_version_output = tokio::process::Command::new("nvidia-smi")
-        .output()
-        .await?;
+    let cuda_version_output = tokio::process::Command::new("nvidia-smi").output().await?;
     let cuda_version = parse_cuda_version_from_help(&cuda_version_output.stdout);
 
     // Query total memory
@@ -115,10 +113,8 @@ pub async fn gpu_info() -> Result<GpuInfo, InfraError> {
         .arg("--format=csv,noheader,nounits")
         .output()
         .await?;
-    let total_memory_bytes = parse_single_line(&mem_output.stdout)
-        .parse::<u64>()
-        .unwrap_or(0)
-        * 1_048_576; // Convert MiB to bytes
+    let total_memory_bytes =
+        parse_single_line(&mem_output.stdout).parse::<u64>().unwrap_or(0) * 1_048_576; // Convert MiB to bytes
 
     // Query GPU count
     let count_output = tokio::process::Command::new("nvidia-smi")
@@ -209,12 +205,7 @@ pub struct GpuDeviceRequest {
 
 /// Parse the first non-empty line from command output.
 fn parse_single_line(output: &[u8]) -> String {
-    String::from_utf8_lossy(output)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_owned()
+    String::from_utf8_lossy(output).lines().next().unwrap_or("").trim().to_owned()
 }
 
 /// Parse CUDA version from nvidia-smi help output.
@@ -226,7 +217,8 @@ fn parse_cuda_version_from_help(output: &[u8]) -> String {
     for line in text.lines() {
         if let Some(idx) = line.find("CUDA Version:") {
             let after = &line[idx + "CUDA Version:".len()..];
-            let version: String = after.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            let version: String =
+                after.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
             return version.trim().to_owned();
         }
     }
@@ -261,7 +253,8 @@ mod tests {
 
     #[test]
     fn test_parse_cuda_version_from_help() {
-        let output = b"| NVIDIA-SMI 535.129.03   Driver Version: 535.129.03   CUDA Version: 12.2     |\n";
+        let output =
+            b"| NVIDIA-SMI 535.129.03   Driver Version: 535.129.03   CUDA Version: 12.2     |\n";
         assert_eq!(parse_cuda_version_from_help(output), "12.2");
     }
 
@@ -278,7 +271,11 @@ mod tests {
         assert_eq!(config.device_requests.len(), 1);
         assert_eq!(config.device_requests[0].count, -1);
         assert_eq!(
-            config.environment.iter().find(|(k, _)| k == "NVIDIA_VISIBLE_DEVICES").map(|(_, v)| v.as_str()),
+            config
+                .environment
+                .iter()
+                .find(|(k, _)| k == "NVIDIA_VISIBLE_DEVICES")
+                .map(|(_, v)| v.as_str()),
             Some("all")
         );
     }
@@ -288,7 +285,11 @@ mod tests {
         let config = setup_gpu_passthrough(2);
         assert_eq!(config.device_requests[0].count, 2);
         assert_eq!(
-            config.environment.iter().find(|(k, _)| k == "NVIDIA_VISIBLE_DEVICES").map(|(_, v)| v.as_str()),
+            config
+                .environment
+                .iter()
+                .find(|(k, _)| k == "NVIDIA_VISIBLE_DEVICES")
+                .map(|(_, v)| v.as_str()),
             Some("0..2")
         );
     }
@@ -298,7 +299,11 @@ mod tests {
         let config = setup_gpu_passthrough(1);
         assert_eq!(config.device_requests[0].count, 1);
         assert_eq!(
-            config.environment.iter().find(|(k, _)| k == "NVIDIA_VISIBLE_DEVICES").map(|(_, v)| v.as_str()),
+            config
+                .environment
+                .iter()
+                .find(|(k, _)| k == "NVIDIA_VISIBLE_DEVICES")
+                .map(|(_, v)| v.as_str()),
             Some("0..1")
         );
     }

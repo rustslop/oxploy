@@ -1688,8 +1688,8 @@ pub async fn test_resend(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("resend config {fk} not found")))?;
-    let to_addresses: Vec<String> = serde_json::from_value(resend.to_addresses.clone())
-        .unwrap_or_default();
+    let to_addresses: Vec<String> =
+        serde_json::from_value(resend.to_addresses.clone()).unwrap_or_default();
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
@@ -1857,7 +1857,9 @@ pub async fn test_custom(
     let mut dispatcher = NotificationDispatcher::new();
     let mut headers = std::collections::BTreeMap::new();
     if let Some(h) = &custom.headers {
-        if let Ok(map) = serde_json::from_value::<std::collections::BTreeMap<String, String>>(h.clone()) {
+        if let Ok(map) =
+            serde_json::from_value::<std::collections::BTreeMap<String, String>>(h.clone())
+        {
             headers = map;
         }
     }
@@ -1890,9 +1892,9 @@ pub async fn test_lark(
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    let fk = notification.lark_id.ok_or_else(|| {
-        ApiError::NotFound("Lark channel not linked to this notification".into())
-    })?;
+    let fk = notification
+        .lark_id
+        .ok_or_else(|| ApiError::NotFound("Lark channel not linked to this notification".into()))?;
     let lark = oxploy_infra::db::entities::lark::Entity::find_by_id(&fk)
         .one(&state.db)
         .await?
@@ -2000,5 +2002,450 @@ pub async fn test_pushover(
             serde_json::json!({"status": "ok", "message": "Test notification sent to pushover"}),
         )),
         Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- NotificationResponse (Serialize) ----
+
+    #[test]
+    fn test_notification_response_serialize_full() {
+        let resp = NotificationResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            name: "Slack Alerts".into(),
+            notification_type: r#""slack""#.into(),
+            service_type: Some("application".into()),
+            service_id: Some("01JZZ0000000000000000001".into()),
+            created_at: "2025-06-15T10:00:00Z".into(),
+            updated_at: "2025-06-15T12:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize NotificationResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["name"], "Slack Alerts");
+        assert_eq!(json["notification_type"], r#""slack""#);
+        assert_eq!(json["service_type"], "application");
+        assert_eq!(json["service_id"], "01JZZ0000000000000000001");
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+        assert_eq!(json["updated_at"], "2025-06-15T12:00:00Z");
+    }
+
+    #[test]
+    fn test_notification_response_serialize_optional_none() {
+        let resp = NotificationResponse {
+            id: "01J0000000000000000000001".into(),
+            name: "Test".into(),
+            notification_type: r#""discord""#.into(),
+            service_type: None,
+            service_id: None,
+            created_at: "2025-01-01T00:00:00Z".into(),
+            updated_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert!(json.get("service_type").is_some());
+        assert_eq!(json["service_type"], serde_json::Value::Null);
+        assert_eq!(json["service_id"], serde_json::Value::Null);
+    }
+
+    // ---- CreateNotificationRequest (Deserialize) ----
+
+    #[test]
+    fn test_create_notification_request_deserialize_minimal() {
+        let raw = r#"{"name":"My Notif","notification_type":"slack"}"#;
+        let req: CreateNotificationRequest =
+            serde_json::from_str(raw).expect("deserialize minimal request");
+        assert_eq!(req.name, "My Notif");
+        assert_eq!(req.notification_type, "slack");
+        assert!(req.webhook_url.is_none());
+        assert!(req.server_url.is_none());
+        assert!(req.app_token.is_none());
+        assert!(req.access_token.is_none());
+        assert!(req.chat_id.is_none());
+        assert!(req.from_address.is_none());
+        assert!(req.to_addresses.is_none());
+        assert!(req.smtp_host.is_none());
+        assert!(req.smtp_port.is_none());
+        assert!(req.smtp_user.is_none());
+        assert!(req.smtp_password.is_none());
+        assert!(req.service_type.is_none());
+        assert!(req.service_id.is_none());
+    }
+
+    #[test]
+    fn test_create_notification_request_deserialize_all_fields() {
+        let raw = r#"{
+            "name":"Email Notif",
+            "notification_type":"email",
+            "webhook_url":"https://hook.example.com",
+            "server_url":"https://smtp.example.com",
+            "app_token":"tok123",
+            "access_token":"at456",
+            "chat_id":"-100",
+            "from_address":"from@example.com",
+            "to_addresses":["a@b.com","c@d.com"],
+            "smtp_host":"smtp.example.com",
+            "smtp_port":587,
+            "smtp_user":"user",
+            "smtp_password":"pass",
+            "service_type":"application",
+            "service_id":"app-id-1"
+        }"#;
+        let req: CreateNotificationRequest =
+            serde_json::from_str(raw).expect("deserialize full request");
+        assert_eq!(req.name, "Email Notif");
+        assert_eq!(req.notification_type, "email");
+        assert_eq!(req.webhook_url.as_deref(), Some("https://hook.example.com"));
+        assert_eq!(req.server_url.as_deref(), Some("https://smtp.example.com"));
+        assert_eq!(req.app_token.as_deref(), Some("tok123"));
+        assert_eq!(req.access_token.as_deref(), Some("at456"));
+        assert_eq!(req.chat_id.as_deref(), Some("-100"));
+        assert_eq!(req.from_address.as_deref(), Some("from@example.com"));
+        let to_addrs = req.to_addresses.as_deref().expect("to_addresses");
+        assert_eq!(to_addrs.len(), 2);
+        assert_eq!(to_addrs[0], "a@b.com");
+        assert_eq!(to_addrs[1], "c@d.com");
+        assert_eq!(req.smtp_host.as_deref(), Some("smtp.example.com"));
+        assert_eq!(req.smtp_port, Some(587));
+        assert_eq!(req.smtp_user.as_deref(), Some("user"));
+        assert_eq!(req.smtp_password.as_deref(), Some("pass"));
+        assert_eq!(req.service_type.as_deref(), Some("application"));
+        assert_eq!(req.service_id.as_deref(), Some("app-id-1"));
+    }
+
+    #[test]
+    fn test_create_notification_request_deserialize_all_notification_types() {
+        for ntype in &[
+            "slack", "discord", "telegram", "email", "resend", "gotify", "ntfy",
+            "mattermost", "pushover", "custom", "lark", "teams",
+        ] {
+            let raw = serde_json::json!({"name": format!("Test {ntype}"), "notification_type": ntype});
+            let req: CreateNotificationRequest =
+                serde_json::from_value(raw).unwrap_or_else(|e| panic!("failed for {ntype}: {e}"));
+            assert_eq!(req.notification_type, *ntype);
+        }
+    }
+
+    // ---- UpdateNotificationRequest (Deserialize) ----
+
+    #[test]
+    fn test_update_notification_request_deserialize_minimal() {
+        let raw = r#"{}"#;
+        let req: UpdateNotificationRequest =
+            serde_json::from_str(raw).expect("deserialize empty update");
+        assert!(req.name.is_none());
+        assert!(req.notification_type.is_none());
+        assert!(req.app_deploy.is_none());
+        assert!(req.app_build_error.is_none());
+        assert!(req.database_backup.is_none());
+        assert!(req.volume_backup.is_none());
+        assert!(req.dokploy_restart.is_none());
+        assert!(req.dokploy_backup.is_none());
+        assert!(req.docker_cleanup.is_none());
+        assert!(req.server_threshold.is_none());
+    }
+
+    #[test]
+    fn test_update_notification_request_deserialize_partial() {
+        let raw = r#"{"name":"Updated Name","app_deploy":true,"docker_cleanup":false}"#;
+        let req: UpdateNotificationRequest =
+            serde_json::from_str(raw).expect("deserialize partial update");
+        assert_eq!(req.name.as_deref(), Some("Updated Name"));
+        assert!(req.notification_type.is_none());
+        assert_eq!(req.app_deploy, Some(true));
+        assert!(req.app_build_error.is_none());
+        assert_eq!(req.docker_cleanup, Some(false));
+    }
+
+    #[test]
+    fn test_update_notification_request_deserialize_full() {
+        let raw = r#"{
+            "name":"Full Update",
+            "notification_type":"telegram",
+            "app_deploy":true,
+            "app_build_error":true,
+            "database_backup":false,
+            "volume_backup":false,
+            "dokploy_restart":true,
+            "dokploy_backup":true,
+            "docker_cleanup":false,
+            "server_threshold":true
+        }"#;
+        let req: UpdateNotificationRequest =
+            serde_json::from_str(raw).expect("deserialize full update");
+        assert_eq!(req.name.as_deref(), Some("Full Update"));
+        assert_eq!(req.notification_type.as_deref(), Some("telegram"));
+        assert_eq!(req.app_deploy, Some(true));
+        assert_eq!(req.app_build_error, Some(true));
+        assert_eq!(req.database_backup, Some(false));
+        assert_eq!(req.volume_backup, Some(false));
+        assert_eq!(req.dokploy_restart, Some(true));
+        assert_eq!(req.dokploy_backup, Some(true));
+        assert_eq!(req.docker_cleanup, Some(false));
+        assert_eq!(req.server_threshold, Some(true));
+    }
+
+    // ---- ChannelCreateResponse (Serialize) ----
+
+    #[test]
+    fn test_channel_create_response_serialize() {
+        let resp = ChannelCreateResponse {
+            notification_id: "notif-abc".into(),
+            channel_id: "chan-xyz".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize ChannelCreateResponse");
+        assert_eq!(json["notification_id"], "notif-abc");
+        assert_eq!(json["channel_id"], "chan-xyz");
+    }
+
+    // ---- SlackChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_slack_channel_request_deserialize_required_only() {
+        let raw = r#"{"name":"Slack","webhook_url":"https://hooks.slack.com/xxx"}"#;
+        let req: SlackChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Slack");
+        assert_eq!(req.webhook_url, "https://hooks.slack.com/xxx");
+        assert!(req.channel.is_none());
+    }
+
+    #[test]
+    fn test_slack_channel_request_deserialize_with_optional() {
+        let raw = r##"{"name":"Slack","webhook_url":"https://hooks.slack.com/xxx","channel":"#alerts"}"##;
+        let req: SlackChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.channel.as_deref(), Some("#alerts"));
+    }
+
+    // ---- DiscordChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_discord_channel_request_deserialize_required_only() {
+        let raw = r#"{"name":"Discord","webhook_url":"https://discord.com/api/webhooks/xxx"}"#;
+        let req: DiscordChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Discord");
+        assert_eq!(req.webhook_url, "https://discord.com/api/webhooks/xxx");
+        assert!(req.decoration.is_none());
+    }
+
+    #[test]
+    fn test_discord_channel_request_deserialize_with_decoration() {
+        let raw = r#"{"name":"Discord","webhook_url":"https://discord.com/api/webhooks/xxx","decoration":true}"#;
+        let req: DiscordChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.decoration, Some(true));
+    }
+
+    // ---- TelegramChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_telegram_channel_request_deserialize_required_only() {
+        let raw = r#"{"name":"TG","bot_token":"123:abc","chat_id":"-100"}"#;
+        let req: TelegramChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "TG");
+        assert_eq!(req.bot_token, "123:abc");
+        assert_eq!(req.chat_id, "-100");
+        assert!(req.message_thread_id.is_none());
+    }
+
+    #[test]
+    fn test_telegram_channel_request_deserialize_with_thread() {
+        let raw = r#"{"name":"TG","bot_token":"123:abc","chat_id":"-100","message_thread_id":"42"}"#;
+        let req: TelegramChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.message_thread_id.as_deref(), Some("42"));
+    }
+
+    // ---- EmailChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_email_channel_request_deserialize() {
+        let raw = r#"{
+            "name":"Email",
+            "smtp_server":"smtp.gmail.com",
+            "smtp_port":587,
+            "username":"user@gmail.com",
+            "password":"secret",
+            "from_address":"no-reply@example.com",
+            "to_addresses":["admin@example.com"]
+        }"#;
+        let req: EmailChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Email");
+        assert_eq!(req.smtp_server, "smtp.gmail.com");
+        assert_eq!(req.smtp_port, 587);
+        assert_eq!(req.from_address, "no-reply@example.com");
+        assert_eq!(req.to_addresses, vec!["admin@example.com"]);
+    }
+
+    #[test]
+    fn test_email_channel_request_deserialize_empty_to_addresses() {
+        let raw = r#"{
+            "name":"Email","smtp_server":"smtp.x","smtp_port":25,
+            "username":"u","password":"p","from_address":"f@x.com","to_addresses":[]
+        }"#;
+        let req: EmailChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.to_addresses.is_empty());
+    }
+
+    // ---- ResendChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_resend_channel_request_deserialize() {
+        let raw = r#"{
+            "name":"Resend",
+            "api_key":"re_abc",
+            "from_address":"onboarding@resend.dev",
+            "to_addresses":["user@example.com"]
+        }"#;
+        let req: ResendChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Resend");
+        assert_eq!(req.api_key, "re_abc");
+        assert_eq!(req.from_address, "onboarding@resend.dev");
+        assert_eq!(req.to_addresses, vec!["user@example.com"]);
+    }
+
+    // ---- GotifyChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_gotify_channel_request_deserialize_required_only() {
+        let raw = r#"{"name":"Gotify","server_url":"https://gotify.example.com","app_token":"tok"}"#;
+        let req: GotifyChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Gotify");
+        assert_eq!(req.server_url, "https://gotify.example.com");
+        assert_eq!(req.app_token, "tok");
+        assert!(req.priority.is_none());
+        assert!(req.decoration.is_none());
+    }
+
+    #[test]
+    fn test_gotify_channel_request_deserialize_with_optionals() {
+        let raw = r#"{"name":"Gotify","server_url":"https://gotify.example.com","app_token":"tok","priority":8,"decoration":false}"#;
+        let req: GotifyChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.priority, Some(8));
+        assert_eq!(req.decoration, Some(false));
+    }
+
+    // ---- NtfyChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_ntfy_channel_request_deserialize_required_only() {
+        let raw = r#"{"name":"Ntfy","server_url":"https://ntfy.sh","topic":"alerts"}"#;
+        let req: NtfyChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Ntfy");
+        assert_eq!(req.server_url, "https://ntfy.sh");
+        assert_eq!(req.topic, "alerts");
+        assert!(req.access_token.is_none());
+        assert!(req.priority.is_none());
+    }
+
+    #[test]
+    fn test_ntfy_channel_request_deserialize_with_optionals() {
+        let raw = r#"{"name":"Ntfy","server_url":"https://ntfy.sh","topic":"alerts","access_token":"tk","priority":4}"#;
+        let req: NtfyChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.access_token.as_deref(), Some("tk"));
+        assert_eq!(req.priority, Some(4));
+    }
+
+    // ---- MattermostChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_mattermost_channel_request_deserialize_required_only() {
+        let raw = r#"{"name":"MM","webhook_url":"https://mattermost.example.com/hooks/xxx"}"#;
+        let req: MattermostChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "MM");
+        assert!(req.channel.is_none());
+        assert!(req.username.is_none());
+    }
+
+    #[test]
+    fn test_mattermost_channel_request_deserialize_full() {
+        let raw = r#"{"name":"MM","webhook_url":"https://mattermost.example.com/hooks/xxx","channel":"town-square","username":"oxploy-bot"}"#;
+        let req: MattermostChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.channel.as_deref(), Some("town-square"));
+        assert_eq!(req.username.as_deref(), Some("oxploy-bot"));
+    }
+
+    // ---- CustomChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_custom_channel_request_deserialize_required_only() {
+        let raw = r#"{"name":"Webhook","endpoint":"https://example.com/hook"}"#;
+        let req: CustomChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Webhook");
+        assert_eq!(req.endpoint, "https://example.com/hook");
+        assert!(req.headers.is_none());
+    }
+
+    #[test]
+    fn test_custom_channel_request_deserialize_with_headers() {
+        let raw = r#"{"name":"Webhook","endpoint":"https://example.com/hook","headers":{"Authorization":"Bearer x","X-Custom":"val"}}"#;
+        let req: CustomChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        let headers = req.headers.expect("headers present");
+        assert_eq!(headers["Authorization"], "Bearer x");
+        assert_eq!(headers["X-Custom"], "val");
+    }
+
+    #[test]
+    fn test_custom_channel_request_deserialize_with_null_headers() {
+        let raw = r#"{"name":"Webhook","endpoint":"https://example.com/hook","headers":null}"#;
+        let req: CustomChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.headers.is_none());
+    }
+
+    // ---- LarkChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_lark_channel_request_deserialize() {
+        let raw = r#"{"name":"Lark","webhook_url":"https://open.larksuite.com/open-apis/bot/v2/hook/xxx"}"#;
+        let req: LarkChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Lark");
+        assert_eq!(
+            req.webhook_url,
+            "https://open.larksuite.com/open-apis/bot/v2/hook/xxx"
+        );
+    }
+
+    // ---- TeamsChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_teams_channel_request_deserialize() {
+        let raw = r#"{"name":"Teams","webhook_url":"https://example.webhook.office.com/webhookb2/xxx"}"#;
+        let req: TeamsChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Teams");
+        assert_eq!(
+            req.webhook_url,
+            "https://example.webhook.office.com/webhookb2/xxx"
+        );
+    }
+
+    // ---- PushoverChannelRequest (Deserialize) ----
+
+    #[test]
+    fn test_pushover_channel_request_deserialize_required_only() {
+        let raw = r#"{"name":"Pushover","user_key":"u123","api_token":"a456"}"#;
+        let req: PushoverChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Pushover");
+        assert_eq!(req.user_key, "u123");
+        assert_eq!(req.api_token, "a456");
+        assert!(req.priority.is_none());
+        assert!(req.retry.is_none());
+        assert!(req.expire.is_none());
+    }
+
+    #[test]
+    fn test_pushover_channel_request_deserialize_with_optionals() {
+        let raw = r#"{"name":"Pushover","user_key":"u123","api_token":"a456","priority":2,"retry":30,"expire":600}"#;
+        let req: PushoverChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.priority, Some(2));
+        assert_eq!(req.retry, Some(30));
+        assert_eq!(req.expire, Some(600));
+    }
+
+    #[test]
+    fn test_pushover_channel_request_deserialize_zero_optionals() {
+        let raw = r#"{"name":"Pushover","user_key":"u123","api_token":"a456","priority":0,"retry":0,"expire":0}"#;
+        let req: PushoverChannelRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.priority, Some(0));
+        assert_eq!(req.retry, Some(0));
+        assert_eq!(req.expire, Some(0));
     }
 }

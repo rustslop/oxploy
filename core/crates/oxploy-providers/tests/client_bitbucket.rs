@@ -2,8 +2,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use oxploy_providers::bitbucket::BitbucketClient;
 use oxploy_providers::ProviderError;
+use oxploy_providers::bitbucket::BitbucketClient;
 
 // ===========================================================================
 // Client construction
@@ -141,12 +141,7 @@ fn test_clone_link_serialization_round_trip() {
 }
 
 /// Helper to replicate the classify_status logic for testing.
-fn classify_status_test(
-    provider: &str,
-    status: u16,
-    body: &str,
-    resource: &str,
-) -> ProviderError {
+fn classify_status_test(provider: &str, status: u16, body: &str, resource: &str) -> ProviderError {
     match status {
         401 | 403 => ProviderError::Auth { provider: provider.to_owned(), reason: body.to_owned() },
         404 => {

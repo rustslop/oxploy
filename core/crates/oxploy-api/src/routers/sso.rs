@@ -200,9 +200,8 @@ pub async fn create_provider(
     let mut store = SSO_STORE.write().await;
     store.push(provider);
 
-    let created = store
-        .last()
-        .ok_or_else(|| ApiError::Internal("SSO provider was not persisted".into()))?;
+    let created =
+        store.last().ok_or_else(|| ApiError::Internal("SSO provider was not persisted".into()))?;
 
     let response = SsoProviderResponse {
         id,
@@ -347,9 +346,7 @@ pub async fn sso_login(
         .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
 
     if !provider.enabled {
-        return Err(ApiError::Forbidden(format!(
-            "SSO provider {provider_id} is disabled"
-        )));
+        return Err(ApiError::Forbidden(format!("SSO provider {provider_id} is disabled")));
     }
 
     // Stub: generate a placeholder authorization URL.

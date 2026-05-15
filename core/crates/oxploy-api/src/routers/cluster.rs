@@ -83,6 +83,94 @@ pub async fn join_cluster(
     })))
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- ClusterStatusResponse (Serialize) ----
+
+    #[test]
+    fn test_cluster_status_response_serialize_swarm_active() {
+        let resp = ClusterStatusResponse {
+            swarm_active: true,
+            node_id: Some("node-abc-123".into()),
+            node_role: Some("manager".into()),
+            managers: 3,
+            workers: 5,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["swarm_active"], true);
+        assert_eq!(json["node_id"], "node-abc-123");
+        assert_eq!(json["node_role"], "manager");
+        assert_eq!(json["managers"], 3);
+        assert_eq!(json["workers"], 5);
+    }
+
+    #[test]
+    fn test_cluster_status_response_serialize_swarm_inactive() {
+        let resp = ClusterStatusResponse {
+            swarm_active: false,
+            node_id: None,
+            node_role: None,
+            managers: 0,
+            workers: 0,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["swarm_active"], false);
+        assert_eq!(json["node_id"], serde_json::Value::Null);
+        assert_eq!(json["node_role"], serde_json::Value::Null);
+        assert_eq!(json["managers"], 0);
+        assert_eq!(json["workers"], 0);
+    }
+
+    // ---- JoinClusterRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_join_cluster_request_deserialize_valid() {
+        let raw = r#"{"remote_address":"10.0.0.1:2377","join_token":"SWMTKN-1-abc123"}"#;
+        let req: JoinClusterRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.remote_address, "10.0.0.1:2377");
+        assert_eq!(req.join_token, "SWMTKN-1-abc123");
+    }
+
+    #[test]
+    fn test_join_cluster_request_validate_valid() {
+        let req = JoinClusterRequest {
+            remote_address: "10.0.0.1:2377".into(),
+            join_token: "SWMTKN-1-abcdef123456".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_join_cluster_request_validate_empty_remote_address() {
+        let req = JoinClusterRequest {
+            remote_address: "".into(),
+            join_token: "SWMTKN-1-abc".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_join_cluster_request_validate_empty_join_token() {
+        let req = JoinClusterRequest {
+            remote_address: "10.0.0.1:2377".into(),
+            join_token: "".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_join_cluster_request_validate_both_empty() {
+        let req = JoinClusterRequest {
+            remote_address: "".into(),
+            join_token: "".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+}
+
 /// Leave the Docker Swarm cluster.
 #[instrument(skip_all)]
 pub async fn leave_cluster(

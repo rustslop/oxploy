@@ -270,3 +270,117 @@ pub async fn refresh_github_token(
         ),
     }))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // GithubProviderResponse (Serialize only)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn github_provider_response_serialize() {
+        let resp = GithubProviderResponse {
+            id: "prov_abc123".to_string(),
+            name: "my-github".to_string(),
+            provider_type: "github".to_string(),
+            created_at: "2025-01-15T10:30:00Z".to_string(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize GithubProviderResponse");
+        assert_eq!(val["id"], "prov_abc123");
+        assert_eq!(val["name"], "my-github");
+        assert_eq!(val["provider_type"], "github");
+        assert_eq!(val["created_at"], "2025-01-15T10:30:00Z");
+    }
+
+    #[test]
+    fn github_provider_response_serialize_empty_fields() {
+        let resp = GithubProviderResponse {
+            id: String::new(),
+            name: String::new(),
+            provider_type: String::new(),
+            created_at: String::new(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize empty GithubProviderResponse");
+        assert_eq!(val["id"], "");
+        assert_eq!(val["name"], "");
+        assert_eq!(val["provider_type"], "");
+        assert_eq!(val["created_at"], "");
+    }
+
+    // -----------------------------------------------------------------------
+    // GithubWebhookRequest (Deserialize only)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn github_webhook_request_deserialize_push() {
+        let json = r#"{
+            "event": "push",
+            "payload": {
+                "repository": {
+                    "full_name": "octocat/hello-world"
+                },
+                "ref": "refs/heads/main"
+            }
+        }"#;
+        let req: GithubWebhookRequest =
+            serde_json::from_str(json).expect("deserialize GithubWebhookRequest");
+        assert_eq!(req.event, "push");
+        assert_eq!(req.payload["repository"]["full_name"], "octocat/hello-world");
+        assert_eq!(req.payload["ref"], "refs/heads/main");
+    }
+
+    #[test]
+    fn github_webhook_request_deserialize_ping() {
+        let json = r#"{
+            "event": "ping",
+            "payload": {
+                "zen": "Keep it simple"
+            }
+        }"#;
+        let req: GithubWebhookRequest =
+            serde_json::from_str(json).expect("deserialize ping GithubWebhookRequest");
+        assert_eq!(req.event, "ping");
+        assert_eq!(req.payload["zen"], "Keep it simple");
+    }
+
+    #[test]
+    fn github_webhook_request_deserialize_empty_payload() {
+        let json = r#"{
+            "event": "delete",
+            "payload": {}
+        }"#;
+        let req: GithubWebhookRequest =
+            serde_json::from_str(json).expect("deserialize empty-payload GithubWebhookRequest");
+        assert_eq!(req.event, "delete");
+        assert!(req.payload.as_object().expect("payload is object").is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // GithubTokenRefreshResponse (Serialize only)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn github_token_refresh_response_serialize() {
+        let resp = GithubTokenRefreshResponse {
+            status: "acknowledged".to_string(),
+            message: "Token refresh acknowledged for 1 GitHub provider(s).".to_string(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize GithubTokenRefreshResponse");
+        assert_eq!(val["status"], "acknowledged");
+        assert_eq!(val["message"], "Token refresh acknowledged for 1 GitHub provider(s).");
+    }
+
+    #[test]
+    fn github_token_refresh_response_serialize_empty() {
+        let resp = GithubTokenRefreshResponse {
+            status: String::new(),
+            message: String::new(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize empty GithubTokenRefreshResponse");
+        assert_eq!(val["status"], "");
+        assert_eq!(val["message"], "");
+    }
+}

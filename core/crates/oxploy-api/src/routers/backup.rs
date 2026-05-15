@@ -978,3 +978,909 @@ fn spawn_backup_job(
         }
     });
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // =========================================================================
+    // BackupResponse (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn backup_response_serialize_full() {
+        let resp = BackupResponse {
+            id: "bk_abc123".to_string(),
+            app_name: "my-app".to_string(),
+            service_type: "postgres".to_string(),
+            destination_id: "dest_001".to_string(),
+            schedule: "0 2 * * *".to_string(),
+            enabled: true,
+            database: "mydb".to_string(),
+            prefix: "prod".to_string(),
+            keep_latest_count: Some(7),
+            database_type: "postgres".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["id"], "bk_abc123");
+        assert_eq!(json["app_name"], "my-app");
+        assert_eq!(json["service_type"], "postgres");
+        assert_eq!(json["destination_id"], "dest_001");
+        assert_eq!(json["schedule"], "0 2 * * *");
+        assert_eq!(json["enabled"], true);
+        assert_eq!(json["database"], "mydb");
+        assert_eq!(json["prefix"], "prod");
+        assert_eq!(json["keep_latest_count"], 7);
+        assert_eq!(json["database_type"], "postgres");
+    }
+
+    #[test]
+    fn backup_response_serialize_keep_latest_none() {
+        let resp = BackupResponse {
+            id: "bk_none".to_string(),
+            app_name: "app".to_string(),
+            service_type: "mysql".to_string(),
+            destination_id: "dest_002".to_string(),
+            schedule: String::new(),
+            enabled: false,
+            database: "db".to_string(),
+            prefix: String::new(),
+            keep_latest_count: None,
+            database_type: "mysql".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["keep_latest_count"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn backup_response_serialize_empty_strings() {
+        let resp = BackupResponse {
+            id: String::new(),
+            app_name: String::new(),
+            service_type: String::new(),
+            destination_id: String::new(),
+            schedule: String::new(),
+            enabled: false,
+            database: String::new(),
+            prefix: String::new(),
+            keep_latest_count: None,
+            database_type: String::new(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["id"], "");
+        assert_eq!(json["enabled"], false);
+    }
+
+    #[test]
+    fn backup_response_serialize_roundtrip() {
+        let resp = BackupResponse {
+            id: "bk_rt".to_string(),
+            app_name: "rt-app".to_string(),
+            service_type: "mongo".to_string(),
+            destination_id: "dest_rt".to_string(),
+            schedule: "0 0 * * 0".to_string(),
+            enabled: true,
+            database: "mongodb".to_string(),
+            prefix: "staging".to_string(),
+            keep_latest_count: Some(3),
+            database_type: "mongo".to_string(),
+        };
+        let serialized = serde_json::to_string(&resp).unwrap();
+        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized["id"], "bk_rt");
+        assert_eq!(deserialized["app_name"], "rt-app");
+        assert_eq!(deserialized["enabled"], true);
+        assert_eq!(deserialized["keep_latest_count"], 3);
+    }
+
+    // =========================================================================
+    // CreateBackupRequest (Deserialize + Validate)
+    // =========================================================================
+
+    #[test]
+    fn create_backup_request_deserialize_all_fields() {
+        let json = r#"{
+            "service_type": "postgres",
+            "service_id": "srv_001",
+            "database": "mydb",
+            "schedule": "0 2 * * *",
+            "retention": 7,
+            "bucket": "my-bucket",
+            "access_key": "AKIA...",
+            "secret_key": "SECRET...",
+            "endpoint": "https://s3.example.com",
+            "region": "us-east-1"
+        }"#;
+        let req: CreateBackupRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.service_type, "postgres");
+        assert_eq!(req.service_id, "srv_001");
+        assert_eq!(req.database.as_deref(), Some("mydb"));
+        assert_eq!(req.schedule.as_deref(), Some("0 2 * * *"));
+        assert_eq!(req.retention, Some(7));
+        assert_eq!(req.bucket.as_deref(), Some("my-bucket"));
+        assert_eq!(req.access_key.as_deref(), Some("AKIA..."));
+        assert_eq!(req.secret_key.as_deref(), Some("SECRET..."));
+        assert_eq!(req.endpoint.as_deref(), Some("https://s3.example.com"));
+        assert_eq!(req.region.as_deref(), Some("us-east-1"));
+    }
+
+    #[test]
+    fn create_backup_request_deserialize_minimal() {
+        let json = r#"{"service_type": "compose", "service_id": "srv_002"}"#;
+        let req: CreateBackupRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.service_type, "compose");
+        assert_eq!(req.service_id, "srv_002");
+        assert!(req.database.is_none());
+        assert!(req.schedule.is_none());
+        assert!(req.retention.is_none());
+        assert!(req.bucket.is_none());
+        assert!(req.access_key.is_none());
+        assert!(req.secret_key.is_none());
+        assert!(req.endpoint.is_none());
+        assert!(req.region.is_none());
+    }
+
+    #[test]
+    fn create_backup_request_deserialize_optional_fields_null() {
+        let json = r#"{
+            "service_type": "mysql",
+            "service_id": "srv_003",
+            "database": null,
+            "schedule": null,
+            "retention": null,
+            "bucket": null,
+            "access_key": null,
+            "secret_key": null,
+            "endpoint": null,
+            "region": null
+        }"#;
+        let req: CreateBackupRequest = serde_json::from_str(json).unwrap();
+        assert!(req.database.is_none());
+        assert!(req.schedule.is_none());
+        assert!(req.retention.is_none());
+        assert!(req.bucket.is_none());
+    }
+
+    #[test]
+    fn create_backup_request_deserialize_missing_service_type_fails() {
+        let json = r#"{"service_id": "srv_004"}"#;
+        let result = serde_json::from_str::<CreateBackupRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn create_backup_request_deserialize_missing_service_id_fails() {
+        let json = r#"{"service_type": "postgres"}"#;
+        let result = serde_json::from_str::<CreateBackupRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn create_backup_request_deserialize_empty_json_fails() {
+        let result = serde_json::from_str::<CreateBackupRequest>("{}");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn create_backup_request_deserialize_invalid_json_fails() {
+        let result = serde_json::from_str::<CreateBackupRequest>("not json");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn create_backup_request_deserialize_extra_fields_ignored() {
+        let json = r#"{"service_type": "mongo", "service_id": "srv_005", "unexpected": true}"#;
+        let req: CreateBackupRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.service_type, "mongo");
+        assert_eq!(req.service_id, "srv_005");
+    }
+
+    #[test]
+    fn create_backup_request_validate_ok() {
+        let req = CreateBackupRequest {
+            service_type: "postgres".to_string(),
+            service_id: "srv_001".to_string(),
+            database: Some("mydb".to_string()),
+            schedule: Some("0 2 * * *".to_string()),
+            retention: Some(7),
+            bucket: Some("bucket".to_string()),
+            access_key: Some("key".to_string()),
+            secret_key: Some("secret".to_string()),
+            endpoint: Some("https://s3.example.com".to_string()),
+            region: Some("us-east-1".to_string()),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_backup_request_validate_empty_service_type_fails() {
+        let req = CreateBackupRequest {
+            service_type: String::new(),
+            service_id: "srv_001".to_string(),
+            database: None,
+            schedule: None,
+            retention: None,
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            endpoint: None,
+            region: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_backup_request_validate_empty_service_id_fails() {
+        let req = CreateBackupRequest {
+            service_type: "postgres".to_string(),
+            service_id: String::new(),
+            database: None,
+            schedule: None,
+            retention: None,
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            endpoint: None,
+            region: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_backup_request_validate_service_type_too_long_fails() {
+        let req = CreateBackupRequest {
+            service_type: "a".repeat(256),
+            service_id: "srv_001".to_string(),
+            database: None,
+            schedule: None,
+            retention: None,
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            endpoint: None,
+            region: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_backup_request_validate_service_type_at_boundary_passes() {
+        let req = CreateBackupRequest {
+            service_type: "a".repeat(255),
+            service_id: "srv_001".to_string(),
+            database: None,
+            schedule: None,
+            retention: None,
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            endpoint: None,
+            region: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_backup_request_validate_service_id_at_boundary_passes() {
+        let req = CreateBackupRequest {
+            service_type: "postgres".to_string(),
+            service_id: "a".repeat(255),
+            database: None,
+            schedule: None,
+            retention: None,
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            endpoint: None,
+            region: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_backup_request_validate_database_too_long_fails() {
+        let req = CreateBackupRequest {
+            service_type: "postgres".to_string(),
+            service_id: "srv_001".to_string(),
+            database: Some("a".repeat(256)),
+            schedule: None,
+            retention: None,
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            endpoint: None,
+            region: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_backup_request_validate_schedule_too_long_fails() {
+        let req = CreateBackupRequest {
+            service_type: "postgres".to_string(),
+            service_id: "srv_001".to_string(),
+            database: None,
+            schedule: Some("a".repeat(256)),
+            retention: None,
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            endpoint: None,
+            region: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_backup_request_validate_endpoint_too_long_fails() {
+        let req = CreateBackupRequest {
+            service_type: "postgres".to_string(),
+            service_id: "srv_001".to_string(),
+            database: None,
+            schedule: None,
+            retention: None,
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            endpoint: Some("a".repeat(1001)),
+            region: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_backup_request_validate_retention_skip() {
+        // retention has #[garde(skip)] so any value passes
+        let req = CreateBackupRequest {
+            service_type: "postgres".to_string(),
+            service_id: "srv_001".to_string(),
+            database: None,
+            schedule: None,
+            retention: Some(-999),
+            bucket: None,
+            access_key: None,
+            secret_key: None,
+            endpoint: None,
+            region: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    // =========================================================================
+    // RestoreBackupRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn restore_backup_request_deserialize_with_key() {
+        let json = r#"{"s3_key": "backups/myapp/20250101_120000.dump"}"#;
+        let req: RestoreBackupRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.s3_key.as_deref(), Some("backups/myapp/20250101_120000.dump"));
+    }
+
+    #[test]
+    fn restore_backup_request_deserialize_empty_object() {
+        let req: RestoreBackupRequest = serde_json::from_str("{}").unwrap();
+        assert!(req.s3_key.is_none());
+    }
+
+    #[test]
+    fn restore_backup_request_deserialize_null_key() {
+        let json = r#"{"s3_key": null}"#;
+        let req: RestoreBackupRequest = serde_json::from_str(json).unwrap();
+        assert!(req.s3_key.is_none());
+    }
+
+    #[test]
+    fn restore_backup_request_deserialize_empty_string_key() {
+        let json = r#"{"s3_key": ""}"#;
+        let req: RestoreBackupRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.s3_key.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn restore_backup_request_deserialize_invalid_json_fails() {
+        let result = serde_json::from_str::<RestoreBackupRequest>("not json");
+        assert!(result.is_err());
+    }
+
+    // =========================================================================
+    // RestoreResponse (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn restore_response_serialize_full() {
+        let resp = RestoreResponse {
+            ok: true,
+            backup_id: "bk_001".to_string(),
+            s3_key: "backups/myapp/20250101_120000.dump".to_string(),
+            message: "restore job started".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["backup_id"], "bk_001");
+        assert_eq!(json["s3_key"], "backups/myapp/20250101_120000.dump");
+        assert_eq!(json["message"], "restore job started");
+    }
+
+    #[test]
+    fn restore_response_serialize_failed() {
+        let resp = RestoreResponse {
+            ok: false,
+            backup_id: "bk_002".to_string(),
+            s3_key: String::new(),
+            message: "restore failed".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["s3_key"], "");
+    }
+
+    #[test]
+    fn restore_response_serialize_roundtrip() {
+        let resp = RestoreResponse {
+            ok: true,
+            backup_id: "bk_rt".to_string(),
+            s3_key: "backups/prod/db.dump".to_string(),
+            message: "ok".to_string(),
+        };
+        let serialized = serde_json::to_string(&resp).unwrap();
+        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized["ok"], true);
+        assert_eq!(deserialized["backup_id"], "bk_rt");
+        assert_eq!(deserialized["s3_key"], "backups/prod/db.dump");
+    }
+
+    // =========================================================================
+    // ManualBackupResponse (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn manual_backup_response_serialize_success() {
+        let resp = ManualBackupResponse {
+            ok: true,
+            message: "postgres backup job started".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["message"], "postgres backup job started");
+    }
+
+    #[test]
+    fn manual_backup_response_serialize_only_has_ok_and_message() {
+        let resp = ManualBackupResponse {
+            ok: false,
+            message: "error".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 2);
+        assert!(json.get("ok").is_some());
+        assert!(json.get("message").is_some());
+    }
+
+    #[test]
+    fn manual_backup_response_serialize_empty_message() {
+        let resp = ManualBackupResponse {
+            ok: true,
+            message: String::new(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["message"], "");
+    }
+
+    #[test]
+    fn manual_backup_response_serialize_roundtrip() {
+        let resp = ManualBackupResponse {
+            ok: true,
+            message: "mongo backup job started".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["message"], "mongo backup job started");
+    }
+
+    // =========================================================================
+    // ListBackupFilesParams (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn list_backup_files_params_deserialize_with_search() {
+        let json = r#"{"search": "postgres", "server_id": "srv_remote"}"#;
+        let req: ListBackupFilesParams = serde_json::from_str(json).unwrap();
+        assert_eq!(req.search.as_deref(), Some("postgres"));
+        assert_eq!(req.server_id.as_deref(), Some("srv_remote"));
+    }
+
+    #[test]
+    fn list_backup_files_params_deserialize_empty_object() {
+        let req: ListBackupFilesParams = serde_json::from_str("{}").unwrap();
+        assert!(req.search.is_none());
+        assert!(req.server_id.is_none());
+    }
+
+    #[test]
+    fn list_backup_files_params_deserialize_null_fields() {
+        let json = r#"{"search": null, "server_id": null}"#;
+        let req: ListBackupFilesParams = serde_json::from_str(json).unwrap();
+        assert!(req.search.is_none());
+        assert!(req.server_id.is_none());
+    }
+
+    #[test]
+    fn list_backup_files_params_deserialize_only_search() {
+        let json = r#"{"search": "mongo"}"#;
+        let req: ListBackupFilesParams = serde_json::from_str(json).unwrap();
+        assert_eq!(req.search.as_deref(), Some("mongo"));
+        assert!(req.server_id.is_none());
+    }
+
+    #[test]
+    fn list_backup_files_params_deserialize_only_server_id() {
+        let json = r#"{"server_id": "srv_001"}"#;
+        let req: ListBackupFilesParams = serde_json::from_str(json).unwrap();
+        assert!(req.search.is_none());
+        assert_eq!(req.server_id.as_deref(), Some("srv_001"));
+    }
+
+    #[test]
+    fn list_backup_files_params_deserialize_empty_search() {
+        let json = r#"{"search": ""}"#;
+        let req: ListBackupFilesParams = serde_json::from_str(json).unwrap();
+        assert_eq!(req.search.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn list_backup_files_params_deserialize_invalid_json_fails() {
+        let result = serde_json::from_str::<ListBackupFilesParams>("not json");
+        assert!(result.is_err());
+    }
+
+    // =========================================================================
+    // BackupFileEntry (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn backup_file_entry_serialize_file() {
+        let entry = BackupFileEntry {
+            path: "backups/myapp/postgres/20250101_120000.dump".to_string(),
+            name: "20250101_120000.dump".to_string(),
+            size: 1024,
+            is_dir: false,
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["path"], "backups/myapp/postgres/20250101_120000.dump");
+        assert_eq!(json["name"], "20250101_120000.dump");
+        assert_eq!(json["size"], 1024);
+        assert_eq!(json["is_dir"], false);
+    }
+
+    #[test]
+    fn backup_file_entry_serialize_directory() {
+        let entry = BackupFileEntry {
+            path: "backups/myapp/".to_string(),
+            name: "myapp".to_string(),
+            size: 0,
+            is_dir: true,
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["is_dir"], true);
+        assert_eq!(json["size"], 0);
+    }
+
+    #[test]
+    fn backup_file_entry_serialize_empty_strings() {
+        let entry = BackupFileEntry {
+            path: String::new(),
+            name: String::new(),
+            size: 0,
+            is_dir: false,
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["path"], "");
+        assert_eq!(json["name"], "");
+    }
+
+    #[test]
+    fn backup_file_entry_serialize_large_size() {
+        let entry = BackupFileEntry {
+            path: "big.dump".to_string(),
+            name: "big.dump".to_string(),
+            size: u64::MAX,
+            is_dir: false,
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["size"], u64::MAX as i64);
+    }
+
+    #[test]
+    fn backup_file_entry_serialize_roundtrip() {
+        let entry = BackupFileEntry {
+            path: "a/b/c.dump".to_string(),
+            name: "c.dump".to_string(),
+            size: 4096,
+            is_dir: false,
+        };
+        let serialized = serde_json::to_string(&entry).unwrap();
+        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized["path"], "a/b/c.dump");
+        assert_eq!(deserialized["name"], "c.dump");
+        assert_eq!(deserialized["size"], 4096);
+    }
+
+    // =========================================================================
+    // ListBackupFilesResponse (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn list_backup_files_response_serialize_with_files() {
+        let resp = ListBackupFilesResponse {
+            files: vec![
+                BackupFileEntry {
+                    path: "backups/app/a.dump".to_string(),
+                    name: "a.dump".to_string(),
+                    size: 100,
+                    is_dir: false,
+                },
+                BackupFileEntry {
+                    path: "backups/app/".to_string(),
+                    name: "app".to_string(),
+                    size: 0,
+                    is_dir: true,
+                },
+            ],
+            total: 15,
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["files"].as_array().unwrap().len(), 2);
+        assert_eq!(json["total"], 15);
+        assert_eq!(json["files"][0]["name"], "a.dump");
+        assert_eq!(json["files"][1]["is_dir"], true);
+    }
+
+    #[test]
+    fn list_backup_files_response_serialize_empty_files() {
+        let resp = ListBackupFilesResponse {
+            files: vec![],
+            total: 0,
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["files"].as_array().unwrap().len(), 0);
+        assert_eq!(json["total"], 0);
+    }
+
+    #[test]
+    fn list_backup_files_response_serialize_truncated() {
+        // total > files.len() indicates truncation
+        let resp = ListBackupFilesResponse {
+            files: vec![
+                BackupFileEntry {
+                    path: "a".to_string(),
+                    name: "a".to_string(),
+                    size: 1,
+                    is_dir: false,
+                },
+            ],
+            total: 500,
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["files"].as_array().unwrap().len(), 1);
+        assert_eq!(json["total"], 500);
+    }
+
+    #[test]
+    fn list_backup_files_response_serialize_roundtrip() {
+        let resp = ListBackupFilesResponse {
+            files: vec![BackupFileEntry {
+                path: "x/y".to_string(),
+                name: "y".to_string(),
+                size: 42,
+                is_dir: false,
+            }],
+            total: 1,
+        };
+        let serialized = serde_json::to_string(&resp).unwrap();
+        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized["files"][0]["size"], 42);
+        assert_eq!(deserialized["total"], 1);
+    }
+
+    // =========================================================================
+    // RestoreWithLogsRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn restore_with_logs_request_deserialize_all_fields() {
+        let json = r#"{
+            "backup_file": "backups/app/20250101.dump",
+            "database_type": "postgres",
+            "backup_type": "database",
+            "database_id": "pg_001"
+        }"#;
+        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.backup_file, "backups/app/20250101.dump");
+        assert_eq!(req.database_type.as_deref(), Some("postgres"));
+        assert_eq!(req.backup_type.as_deref(), Some("database"));
+        assert_eq!(req.database_id.as_deref(), Some("pg_001"));
+    }
+
+    #[test]
+    fn restore_with_logs_request_deserialize_minimal() {
+        let json = r#"{"backup_file": "backups/app/dump.sql"}"#;
+        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.backup_file, "backups/app/dump.sql");
+        assert!(req.database_type.is_none());
+        assert!(req.backup_type.is_none());
+        assert!(req.database_id.is_none());
+    }
+
+    #[test]
+    fn restore_with_logs_request_deserialize_optional_null() {
+        let json = r#"{
+            "backup_file": "f.dump",
+            "database_type": null,
+            "backup_type": null,
+            "database_id": null
+        }"#;
+        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.backup_file, "f.dump");
+        assert!(req.database_type.is_none());
+        assert!(req.backup_type.is_none());
+        assert!(req.database_id.is_none());
+    }
+
+    #[test]
+    fn restore_with_logs_request_deserialize_missing_backup_file_fails() {
+        let json = r#"{"database_type": "postgres"}"#;
+        let result = serde_json::from_str::<RestoreWithLogsRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn restore_with_logs_request_deserialize_empty_json_fails() {
+        let result = serde_json::from_str::<RestoreWithLogsRequest>("{}");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn restore_with_logs_request_deserialize_invalid_json_fails() {
+        let result = serde_json::from_str::<RestoreWithLogsRequest>("not json");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn restore_with_logs_request_deserialize_extra_fields_ignored() {
+        let json = r#"{"backup_file": "f.dump", "unknown_field": 123}"#;
+        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.backup_file, "f.dump");
+    }
+
+    #[test]
+    fn restore_with_logs_request_deserialize_empty_backup_file() {
+        let json = r#"{"backup_file": ""}"#;
+        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.backup_file, "");
+    }
+
+    // =========================================================================
+    // RestoreWithLogsResponse (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn restore_with_logs_response_serialize_success() {
+        let resp = RestoreWithLogsResponse {
+            ok: true,
+            backup_id: "bk_001".to_string(),
+            message: "restore job started for postgres".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["backup_id"], "bk_001");
+        assert_eq!(json["message"], "restore job started for postgres");
+    }
+
+    #[test]
+    fn restore_with_logs_response_serialize_only_has_three_fields() {
+        let resp = RestoreWithLogsResponse {
+            ok: false,
+            backup_id: "bk_002".to_string(),
+            message: "failed".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 3);
+        assert!(json.get("ok").is_some());
+        assert!(json.get("backup_id").is_some());
+        assert!(json.get("message").is_some());
+    }
+
+    #[test]
+    fn restore_with_logs_response_serialize_roundtrip() {
+        let resp = RestoreWithLogsResponse {
+            ok: true,
+            backup_id: "bk_rt".to_string(),
+            message: "restore job started for mongo".to_string(),
+        };
+        let serialized = serde_json::to_string(&resp).unwrap();
+        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized["ok"], true);
+        assert_eq!(deserialized["backup_id"], "bk_rt");
+        assert_eq!(deserialized["message"], "restore job started for mongo");
+    }
+
+    // =========================================================================
+    // Cross-cutting edge cases
+    // =========================================================================
+
+    #[test]
+    fn all_request_types_reject_null_body() {
+        assert!(serde_json::from_str::<CreateBackupRequest>("null").is_err());
+        assert!(serde_json::from_str::<RestoreBackupRequest>("null").is_err());
+        assert!(serde_json::from_str::<ListBackupFilesParams>("null").is_err());
+        assert!(serde_json::from_str::<RestoreWithLogsRequest>("null").is_err());
+    }
+
+    #[test]
+    fn all_request_types_reject_array_body() {
+        assert!(serde_json::from_str::<CreateBackupRequest>("[]").is_err());
+        assert!(serde_json::from_str::<RestoreBackupRequest>("[]").is_err());
+        assert!(serde_json::from_str::<ListBackupFilesParams>("[]").is_err());
+        assert!(serde_json::from_str::<RestoreWithLogsRequest>("[]").is_err());
+    }
+
+    #[test]
+    fn response_types_produce_valid_json() {
+        let backup = serde_json::to_value(BackupResponse {
+            id: "1".into(),
+            app_name: "a".into(),
+            service_type: "t".into(),
+            destination_id: "d".into(),
+            schedule: "s".into(),
+            enabled: true,
+            database: "db".into(),
+            prefix: "p".into(),
+            keep_latest_count: Some(5),
+            database_type: "dt".into(),
+        })
+        .unwrap();
+        assert!(backup.is_object());
+
+        let restore = serde_json::to_value(RestoreResponse {
+            ok: true,
+            backup_id: "1".into(),
+            s3_key: "k".into(),
+            message: "m".into(),
+        })
+        .unwrap();
+        assert!(restore.is_object());
+
+        let manual = serde_json::to_value(ManualBackupResponse {
+            ok: true,
+            message: "m".into(),
+        })
+        .unwrap();
+        assert!(manual.is_object());
+
+        let file_entry = serde_json::to_value(BackupFileEntry {
+            path: "p".into(),
+            name: "n".into(),
+            size: 0,
+            is_dir: false,
+        })
+        .unwrap();
+        assert!(file_entry.is_object());
+
+        let list_resp = serde_json::to_value(ListBackupFilesResponse {
+            files: vec![],
+            total: 0,
+        })
+        .unwrap();
+        assert!(list_resp.is_object());
+
+        let restore_logs = serde_json::to_value(RestoreWithLogsResponse {
+            ok: true,
+            backup_id: "1".into(),
+            message: "m".into(),
+        })
+        .unwrap();
+        assert!(restore_logs.is_object());
+    }
+}

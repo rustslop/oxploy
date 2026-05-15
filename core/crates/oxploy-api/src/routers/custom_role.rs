@@ -448,3 +448,277 @@ pub async fn get_statements(
 
     Ok(Json(PermissionStatementsResponse { resource_types, actions }))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- CustomRoleResponse (Serialize) ----
+
+    #[test]
+    fn test_custom_role_response_serialize_full() {
+        let resp = CustomRoleResponse {
+            id: "role-abc".into(),
+            name: "Viewer".into(),
+            description: Some("Read-only access".into()),
+            permissions: vec!["application:read".into(), "server:read".into()],
+            member_count: 5,
+            created_at: "2025-06-15T10:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["id"], "role-abc");
+        assert_eq!(json["name"], "Viewer");
+        assert_eq!(json["description"], "Read-only access");
+        assert_eq!(json["permissions"].as_array().unwrap().len(), 2);
+        assert_eq!(json["permissions"][0], "application:read");
+        assert_eq!(json["member_count"], 5);
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+    }
+
+    #[test]
+    fn test_custom_role_response_serialize_minimal() {
+        let resp = CustomRoleResponse {
+            id: "role-min".into(),
+            name: "Empty".into(),
+            description: None,
+            permissions: vec![],
+            member_count: 0,
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["description"], serde_json::Value::Null);
+        assert_eq!(json["permissions"].as_array().unwrap().len(), 0);
+        assert_eq!(json["member_count"], 0);
+    }
+
+    // ---- RolePermissionsResponse (Serialize) ----
+
+    #[test]
+    fn test_role_permissions_response_serialize() {
+        let resp = RolePermissionsResponse {
+            id: "role-xyz".into(),
+            permissions: vec!["application:read".into(), "application:create".into(), "server:read".into()],
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["id"], "role-xyz");
+        assert_eq!(json["permissions"].as_array().unwrap().len(), 3);
+        assert_eq!(json["permissions"][1], "application:create");
+    }
+
+    #[test]
+    fn test_role_permissions_response_serialize_empty() {
+        let resp = RolePermissionsResponse {
+            id: "role-empty".into(),
+            permissions: vec![],
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["permissions"].as_array().unwrap().len(), 0);
+    }
+
+    // ---- MemberSummary (Serialize) ----
+
+    #[test]
+    fn test_member_summary_serialize_full() {
+        let m = MemberSummary {
+            id: "member-1".into(),
+            user_id: "user-1".into(),
+            email: "alice@example.com".into(),
+            display_name: Some("Alice Smith".into()),
+        };
+        let json = serde_json::to_value(&m).expect("serialize");
+        assert_eq!(json["id"], "member-1");
+        assert_eq!(json["user_id"], "user-1");
+        assert_eq!(json["email"], "alice@example.com");
+        assert_eq!(json["display_name"], "Alice Smith");
+    }
+
+    #[test]
+    fn test_member_summary_serialize_no_display_name() {
+        let m = MemberSummary {
+            id: "member-2".into(),
+            user_id: "user-2".into(),
+            email: "bob@example.com".into(),
+            display_name: None,
+        };
+        let json = serde_json::to_value(&m).expect("serialize");
+        assert_eq!(json["display_name"], serde_json::Value::Null);
+    }
+
+    // ---- PermissionStatementsResponse (Serialize) ----
+
+    #[test]
+    fn test_permission_statements_response_serialize() {
+        let resp = PermissionStatementsResponse {
+            resource_types: vec!["application".into(), "server".into(), "member".into()],
+            actions: vec!["read".into(), "create".into(), "update".into(), "delete".into()],
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["resource_types"].as_array().unwrap().len(), 3);
+        assert_eq!(json["actions"].as_array().unwrap().len(), 4);
+        assert_eq!(json["resource_types"][0], "application");
+        assert_eq!(json["actions"][3], "delete");
+    }
+
+    #[test]
+    fn test_permission_statements_response_serialize_empty() {
+        let resp = PermissionStatementsResponse {
+            resource_types: vec![],
+            actions: vec![],
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["resource_types"].as_array().unwrap().len(), 0);
+        assert_eq!(json["actions"].as_array().unwrap().len(), 0);
+    }
+
+    // ---- CreateRoleRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_create_role_request_deserialize_minimal() {
+        let raw = r#"{"name":"Viewer","permissions":[]}"#;
+        let req: CreateRoleRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Viewer");
+        assert!(req.description.is_none());
+        assert!(req.permissions.is_empty());
+    }
+
+    #[test]
+    fn test_create_role_request_deserialize_full() {
+        let raw = r#"{
+            "name":"Deployer",
+            "description":"Can deploy applications",
+            "permissions":["application:read","application:create","application:deploy"]
+        }"#;
+        let req: CreateRoleRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "Deployer");
+        assert_eq!(req.description.as_deref(), Some("Can deploy applications"));
+        assert_eq!(req.permissions.len(), 3);
+    }
+
+    #[test]
+    fn test_create_role_request_validate_valid() {
+        let req = CreateRoleRequest {
+            name: "Viewer".into(),
+            description: Some("Read-only".into()),
+            permissions: vec!["application:read".into()],
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_role_request_validate_empty_name() {
+        let req = CreateRoleRequest {
+            name: "".into(),
+            description: None,
+            permissions: vec![],
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_role_request_validate_name_too_long() {
+        let req = CreateRoleRequest {
+            name: "a".repeat(256).into(),
+            description: None,
+            permissions: vec![],
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_role_request_validate_description_too_long() {
+        let req = CreateRoleRequest {
+            name: "Valid".into(),
+            description: Some("d".repeat(501).into()),
+            permissions: vec![],
+        };
+        assert!(req.validate().is_err());
+    }
+
+    // ---- UpsertRoleRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_upsert_role_request_deserialize_name_only() {
+        let raw = r#"{"name":"NewName"}"#;
+        let req: UpsertRoleRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name.as_deref(), Some("NewName"));
+        assert!(req.description.is_none());
+        assert!(req.permissions.is_none());
+    }
+
+    #[test]
+    fn test_upsert_role_request_deserialize_with_permissions_array() {
+        let raw = r#"{"name":"Updater","permissions":["server:read"]}"#;
+        let req: UpsertRoleRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name.as_deref(), Some("Updater"));
+        assert_eq!(req.permissions, Some(Some(vec!["server:read".into()])));
+    }
+
+    #[test]
+    fn test_upsert_role_request_deserialize_permissions_null() {
+        let raw = r#"{"name":"Keep","permissions":null}"#;
+        let req: UpsertRoleRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name.as_deref(), Some("Keep"));
+        assert_eq!(req.permissions, None);
+    }
+
+    #[test]
+    fn test_upsert_role_request_deserialize_permissions_empty_array() {
+        let raw = r#"{"permissions":[]}"#;
+        let req: UpsertRoleRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.name.is_none());
+        assert_eq!(req.permissions, Some(Some(vec![])));
+    }
+
+    #[test]
+    fn test_upsert_role_request_deserialize_no_permissions_field() {
+        let raw = r#"{"description":"Updated desc"}"#;
+        let req: UpsertRoleRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.name.is_none());
+        assert_eq!(req.description.as_deref(), Some("Updated desc"));
+        assert!(req.permissions.is_none());
+    }
+
+    #[test]
+    fn test_upsert_role_request_validate_valid() {
+        let req = UpsertRoleRequest {
+            name: Some("Valid".into()),
+            description: None,
+            permissions: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    // ---- UpdatePermissionsRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_update_permissions_request_deserialize() {
+        let raw = r#"{"permissions":["application:read","application:deploy","server:read"]}"#;
+        let req: UpdatePermissionsRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.permissions.len(), 3);
+        assert_eq!(req.permissions[1], "application:deploy");
+    }
+
+    #[test]
+    fn test_update_permissions_request_deserialize_empty() {
+        let raw = r#"{"permissions":[]}"#;
+        let req: UpdatePermissionsRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.permissions.is_empty());
+    }
+
+    #[test]
+    fn test_update_permissions_request_validate_too_many() {
+        let req = UpdatePermissionsRequest {
+            permissions: (0..501).map(|i| format!("resource:{i}")).collect(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_permissions_request_validate_within_limit() {
+        let req = UpdatePermissionsRequest {
+            permissions: (0..500).map(|i| format!("resource:{i}")).collect(),
+        };
+        assert!(req.validate().is_ok());
+    }
+}

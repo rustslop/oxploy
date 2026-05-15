@@ -148,3 +148,225 @@ pub async fn unassign_tag(
         "project_id": project_id,
     })))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---------------------------------------------------------------------------
+    // TagResponse (Serialize)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_tag_response_serialize_full() {
+        let resp = TagResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            name: "production".into(),
+            color: Some("#FF0000".into()),
+            organization_id: "01JZZ0000000000000000001".into(),
+            created_at: "2025-06-15T10:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize TagResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["name"], "production");
+        assert_eq!(json["color"], "#FF0000");
+        assert_eq!(json["organization_id"], "01JZZ0000000000000000001");
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+    }
+
+    #[test]
+    fn test_tag_response_serialize_color_none() {
+        let resp = TagResponse {
+            id: "01J0000000000000000000001".into(),
+            name: "staging".into(),
+            color: None,
+            organization_id: "01JZZ0000000000000000002".into(),
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["color"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn test_tag_response_serialize_empty_color() {
+        let resp = TagResponse {
+            id: "01J0000000000000000000003".into(),
+            name: "dev".into(),
+            color: Some("".into()),
+            organization_id: "01JZZ0000000000000000004".into(),
+            created_at: "2025-03-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["color"], "");
+    }
+
+    // ---------------------------------------------------------------------------
+    // CreateTagRequest (Deserialize + Validate)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_create_tag_request_deserialize_minimal() {
+        let raw = r#"{"name":"mytag","organization_id":"org-123"}"#;
+        let req: CreateTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "mytag");
+        assert!(req.color.is_none());
+        assert_eq!(req.organization_id, "org-123");
+    }
+
+    #[test]
+    fn test_create_tag_request_deserialize_with_color() {
+        let raw = r##"{"name":"urgent","color":"#FF0000","organization_id":"org-456"}"##;
+        let req: CreateTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "urgent");
+        assert_eq!(req.color.as_deref(), Some("#FF0000"));
+    }
+
+    #[test]
+    fn test_create_tag_request_deserialize_null_color() {
+        let raw = r#"{"name":"plain","color":null,"organization_id":"org-789"}"#;
+        let req: CreateTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.color.is_none());
+    }
+
+    #[test]
+    fn test_create_tag_request_validate_valid() {
+        let req = CreateTagRequest {
+            name: "production".into(),
+            color: Some("#00FF00".into()),
+            organization_id: "org-1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_tag_request_validate_empty_name() {
+        let req = CreateTagRequest {
+            name: "".into(),
+            color: None,
+            organization_id: "org-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_tag_request_validate_name_too_long() {
+        let req = CreateTagRequest {
+            name: "a".repeat(256),
+            color: None,
+            organization_id: "org-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_tag_request_validate_name_max_length() {
+        let req = CreateTagRequest {
+            name: "a".repeat(255),
+            color: None,
+            organization_id: "org-1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_tag_request_validate_color_too_long() {
+        let req = CreateTagRequest {
+            name: "tag".into(),
+            color: Some("12345678".into()), // 8 chars, max is 7
+            organization_id: "org-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_tag_request_validate_color_max_length() {
+        let req = CreateTagRequest {
+            name: "tag".into(),
+            color: Some("1234567".into()), // 7 chars, exactly at max
+            organization_id: "org-1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_tag_request_validate_no_color_ok() {
+        let req = CreateTagRequest {
+            name: "nocolor".into(),
+            color: None,
+            organization_id: "org-1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_tag_request_deserialize_extra_fields_ignored() {
+        let raw = r##"{"name":"extra","color":"#000","organization_id":"org-1","unexpected":true}"##;
+        let req: CreateTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "extra");
+    }
+
+    // ---------------------------------------------------------------------------
+    // AssignTagRequest (Deserialize)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_assign_tag_request_deserialize() {
+        let raw = r#"{"project_id":"proj-abc"}"#;
+        let req: AssignTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.project_id, "proj-abc");
+    }
+
+    #[test]
+    fn test_assign_tag_request_deserialize_empty_project_id() {
+        let raw = r#"{"project_id":""}"#;
+        let req: AssignTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.project_id, "");
+    }
+
+    #[test]
+    fn test_assign_tag_request_deserialize_extra_fields_ignored() {
+        let raw = r#"{"project_id":"p1","tag_name":"ignored"}"#;
+        let req: AssignTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.project_id, "p1");
+    }
+
+    #[test]
+    fn test_assign_tag_request_deserialize_missing_project_id_rejects() {
+        let raw = r#"{}"#;
+        let result: Result<AssignTagRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+
+    // ---------------------------------------------------------------------------
+    // UnassignTagRequest (Deserialize)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_unassign_tag_request_deserialize() {
+        let raw = r#"{"project_id":"proj-xyz"}"#;
+        let req: UnassignTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.project_id, "proj-xyz");
+    }
+
+    #[test]
+    fn test_unassign_tag_request_deserialize_empty_project_id() {
+        let raw = r#"{"project_id":""}"#;
+        let req: UnassignTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.project_id, "");
+    }
+
+    #[test]
+    fn test_unassign_tag_request_deserialize_extra_fields_ignored() {
+        let raw = r#"{"project_id":"p2","force":true}"#;
+        let req: UnassignTagRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.project_id, "p2");
+    }
+
+    #[test]
+    fn test_unassign_tag_request_deserialize_missing_project_id_rejects() {
+        let raw = r#"{}"#;
+        let result: Result<UnassignTagRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+}

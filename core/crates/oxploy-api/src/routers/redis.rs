@@ -547,3 +547,254 @@ pub async fn search(
     let total = items.len();
     Ok(Json(serde_json::json!({"items": items, "total": total})))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---------- RedisResponse ----------
+
+    #[test]
+    fn redis_response_serialize() {
+        let resp = RedisResponse {
+            id: "redis-01".into(),
+            name: "my-redis".into(),
+            app_name: "my-redis-app".into(),
+            description: Some("Production cache".into()),
+            docker_image: "redis:7-alpine".into(),
+            application_status: "done".into(),
+            environment_id: "env-01".into(),
+            server_id: Some("srv-01".into()),
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let val = serde_json::to_value(&resp).unwrap();
+        assert_eq!(val["id"], "redis-01");
+        assert_eq!(val["name"], "my-redis");
+        assert_eq!(val["app_name"], "my-redis-app");
+        assert_eq!(val["description"], "Production cache");
+        assert_eq!(val["docker_image"], "redis:7-alpine");
+        assert_eq!(val["application_status"], "done");
+        assert_eq!(val["environment_id"], "env-01");
+        assert_eq!(val["server_id"], "srv-01");
+        assert_eq!(val["created_at"], "2025-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn redis_response_serialize_none_fields() {
+        let resp = RedisResponse {
+            id: "redis-02".into(),
+            name: "redis".into(),
+            app_name: "redis-app".into(),
+            description: None,
+            docker_image: "redis:7-alpine".into(),
+            application_status: "idle".into(),
+            environment_id: "env-02".into(),
+            server_id: None,
+            created_at: "2025-06-01T00:00:00Z".into(),
+        };
+        let val = serde_json::to_value(&resp).unwrap();
+        assert!(val["description"].is_null());
+        assert!(val["server_id"].is_null());
+    }
+
+    // ---------- CreateRedisRequest ----------
+
+    #[test]
+    fn create_redis_request_deserialize_valid() {
+        let json = r#"{
+            "name": "my-redis",
+            "app_name": "my-redis-app",
+            "database_password": "secret123",
+            "description": "A cache",
+            "docker_image": "redis:7-alpine",
+            "environment_id": "env-01"
+        }"#;
+        let req: CreateRedisRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "my-redis");
+        assert_eq!(req.app_name, "my-redis-app");
+        assert_eq!(req.database_password, "secret123");
+        assert_eq!(req.description, Some("A cache".into()));
+        assert_eq!(req.docker_image, Some("redis:7-alpine".into()));
+        assert_eq!(req.environment_id, "env-01");
+    }
+
+    #[test]
+    fn create_redis_request_deserialize_minimal() {
+        let json = r#"{
+            "name": "redis",
+            "app_name": "redis-app",
+            "database_password": "pw",
+            "environment_id": "env-01"
+        }"#;
+        let req: CreateRedisRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.description, None);
+        assert_eq!(req.docker_image, None);
+    }
+
+    #[test]
+    fn create_redis_request_validate_passes() {
+        let req = CreateRedisRequest {
+            name: "my-redis".into(),
+            app_name: "my-redis-app".into(),
+            database_password: "secret123".into(),
+            description: Some("A cache".into()),
+            docker_image: Some("redis:7-alpine".into()),
+            environment_id: "env-01".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_redis_request_validate_empty_name_fails() {
+        let req = CreateRedisRequest {
+            name: String::new(),
+            app_name: "app".into(),
+            database_password: "pw".into(),
+            description: None,
+            docker_image: None,
+            environment_id: "env".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_redis_request_validate_name_too_long_fails() {
+        let req = CreateRedisRequest {
+            name: "a".repeat(256),
+            app_name: "app".into(),
+            database_password: "pw".into(),
+            description: None,
+            docker_image: None,
+            environment_id: "env".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_redis_request_validate_empty_env_id_fails() {
+        let req = CreateRedisRequest {
+            name: "redis".into(),
+            app_name: "app".into(),
+            database_password: "pw".into(),
+            description: None,
+            docker_image: None,
+            environment_id: String::new(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    // ---------- SaveEnvironmentRequest ----------
+
+    #[test]
+    fn save_environment_request_deserialize_with_env() {
+        let json = r#"{"env": "KEY=VALUE\nOTHER=VAL2"}"#;
+        let req: SaveEnvironmentRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.env, Some("KEY=VALUE\nOTHER=VAL2".into()));
+    }
+
+    #[test]
+    fn save_environment_request_deserialize_null_env() {
+        let json = r#"{"env": null}"#;
+        let req: SaveEnvironmentRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.env, None);
+    }
+
+    #[test]
+    fn save_environment_request_deserialize_missing_field() {
+        let json = r#"{}"#;
+        let req: SaveEnvironmentRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.env, None);
+    }
+
+    // ---------- SaveConnectionRequest ----------
+
+    #[test]
+    fn save_connection_request_deserialize_with_port() {
+        let json = r#"{"external_port": 6379}"#;
+        let req: SaveConnectionRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.external_port, Some(6379));
+    }
+
+    #[test]
+    fn save_connection_request_deserialize_null_port() {
+        let json = r#"{"external_port": null}"#;
+        let req: SaveConnectionRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.external_port, None);
+    }
+
+    // ---------- ChangeStatusRequest ----------
+
+    #[test]
+    fn change_status_request_deserialize() {
+        let json = r#"{"application_status": "done"}"#;
+        let req: ChangeStatusRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.application_status, "done");
+    }
+
+    #[test]
+    fn change_status_request_roundtrip() {
+        for status in ["idle", "running", "done", "error"] {
+            let json = format!(r#"{{"application_status": "{status}"}}"#);
+            let req: ChangeStatusRequest = serde_json::from_str(&json).unwrap();
+            assert_eq!(req.application_status, status);
+        }
+    }
+
+    // ---------- ChangePasswordRequest ----------
+
+    #[test]
+    fn change_password_request_deserialize() {
+        let json = r#"{"new_password": "super-secret"}"#;
+        let req: ChangePasswordRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.new_password, "super-secret");
+    }
+
+    // ---------- ReadLogsParams ----------
+
+    #[test]
+    fn read_logs_params_deserialize_with_tail() {
+        let json = r#"{"tail": 50}"#;
+        let req: ReadLogsParams = serde_json::from_str(json).unwrap();
+        assert_eq!(req.tail, 50);
+    }
+
+    #[test]
+    fn read_logs_params_default_tail() {
+        let json = r#"{}"#;
+        let req: ReadLogsParams = serde_json::from_str(json).unwrap();
+        assert_eq!(req.tail, 100);
+    }
+
+    // ---------- MoveDatabaseRequest ----------
+
+    #[test]
+    fn move_database_request_deserialize() {
+        let json = r#"{"target_environment_id": "env-new"}"#;
+        let req: MoveDatabaseRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.target_environment_id, "env-new");
+    }
+
+    // ---------- SearchParams ----------
+
+    #[test]
+    fn search_params_deserialize_with_query() {
+        let json = r#"{"q": "redis"}"#;
+        let req: SearchParams = serde_json::from_str(json).unwrap();
+        assert_eq!(req.q, Some("redis".into()));
+    }
+
+    #[test]
+    fn search_params_deserialize_null_query() {
+        let json = r#"{"q": null}"#;
+        let req: SearchParams = serde_json::from_str(json).unwrap();
+        assert_eq!(req.q, None);
+    }
+
+    #[test]
+    fn search_params_deserialize_missing() {
+        let json = r#"{}"#;
+        let req: SearchParams = serde_json::from_str(json).unwrap();
+        assert_eq!(req.q, None);
+    }
+}

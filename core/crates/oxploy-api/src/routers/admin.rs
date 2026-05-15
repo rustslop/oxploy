@@ -66,3 +66,91 @@ pub async fn admin_setup(
 
     Ok(Json(AdminSetupResponse { user_id: user.id, email: body.email, is_admin: true }))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- AdminSetupRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_admin_setup_request_deserialize_minimal() {
+        let raw = r#"{"email":"admin@example.com","password":"longpassword123"}"#;
+        let req: AdminSetupRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.email, "admin@example.com");
+        assert_eq!(req.password, "longpassword123");
+        assert!(req.name.is_none());
+    }
+
+    #[test]
+    fn test_admin_setup_request_deserialize_full() {
+        let raw = r#"{"email":"admin@example.com","password":"supersecret1","name":"Admin User"}"#;
+        let req: AdminSetupRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.email, "admin@example.com");
+        assert_eq!(req.password, "supersecret1");
+        assert_eq!(req.name.as_deref(), Some("Admin User"));
+    }
+
+    #[test]
+    fn test_admin_setup_request_deserialize_null_name() {
+        let raw = r#"{"email":"admin@example.com","password":"password123","name":null}"#;
+        let req: AdminSetupRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.name.is_none());
+    }
+
+    #[test]
+    fn test_admin_setup_request_validate_valid() {
+        let req = AdminSetupRequest {
+            email: "admin@example.com".into(),
+            password: "longpassword123".into(),
+            name: Some("Admin".into()),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_admin_setup_request_validate_invalid_email() {
+        let req = AdminSetupRequest {
+            email: "not-an-email".into(),
+            password: "longpassword123".into(),
+            name: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_admin_setup_request_validate_password_too_short() {
+        let req = AdminSetupRequest {
+            email: "admin@example.com".into(),
+            password: "short".into(),
+            name: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_admin_setup_request_validate_empty_email() {
+        let req = AdminSetupRequest {
+            email: "".into(),
+            password: "longpassword123".into(),
+            name: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    // ---- AdminSetupResponse (Serialize) ----
+
+    #[test]
+    fn test_admin_setup_response_serialize() {
+        let resp = AdminSetupResponse {
+            user_id: "01JABCDEF0123456789ABCDEF".into(),
+            email: "admin@example.com".into(),
+            is_admin: true,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["user_id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["email"], "admin@example.com");
+        assert_eq!(json["is_admin"], true);
+    }
+}

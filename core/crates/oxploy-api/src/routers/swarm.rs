@@ -172,3 +172,100 @@ pub async fn deploy_swarm_service(
         "message": "Swarm service deployed successfully",
     })))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- SwarmServiceSummary (Serialize) ----
+
+    #[test]
+    fn test_swarm_service_summary_serialize_full() {
+        let s = SwarmServiceSummary {
+            id: "svc-abc123".into(),
+            name: "web-app".into(),
+            image: Some("nginx:1.25".into()),
+            replicas: Some(3),
+            desired_replicas: Some(3),
+            update_status: Some("updating (started: 2025-06-15T10:00:00Z)".into()),
+        };
+        let json = serde_json::to_value(&s).expect("serialize");
+        assert_eq!(json["id"], "svc-abc123");
+        assert_eq!(json["name"], "web-app");
+        assert_eq!(json["image"], "nginx:1.25");
+        assert_eq!(json["replicas"], 3);
+        assert_eq!(json["desired_replicas"], 3);
+        assert_eq!(json["update_status"], "updating (started: 2025-06-15T10:00:00Z)");
+    }
+
+    #[test]
+    fn test_swarm_service_summary_serialize_minimal() {
+        let s = SwarmServiceSummary {
+            id: "svc-min".into(),
+            name: "minimal".into(),
+            image: None,
+            replicas: None,
+            desired_replicas: None,
+            update_status: None,
+        };
+        let json = serde_json::to_value(&s).expect("serialize");
+        assert_eq!(json["image"], serde_json::Value::Null);
+        assert_eq!(json["replicas"], serde_json::Value::Null);
+        assert_eq!(json["desired_replicas"], serde_json::Value::Null);
+        assert_eq!(json["update_status"], serde_json::Value::Null);
+    }
+
+    // ---- SwarmNodeSummary (Serialize) ----
+
+    #[test]
+    fn test_swarm_node_summary_serialize_full() {
+        let n = SwarmNodeSummary {
+            id: "node-xyz".into(),
+            hostname: Some("worker-01".into()),
+            status: Some("ready".into()),
+            role: Some("worker".into()),
+            availability: Some("active".into()),
+        };
+        let json = serde_json::to_value(&n).expect("serialize");
+        assert_eq!(json["id"], "node-xyz");
+        assert_eq!(json["hostname"], "worker-01");
+        assert_eq!(json["status"], "ready");
+        assert_eq!(json["role"], "worker");
+        assert_eq!(json["availability"], "active");
+    }
+
+    #[test]
+    fn test_swarm_node_summary_serialize_minimal() {
+        let n = SwarmNodeSummary {
+            id: "node-empty".into(),
+            hostname: None,
+            status: None,
+            role: None,
+            availability: None,
+        };
+        let json = serde_json::to_value(&n).expect("serialize");
+        assert_eq!(json["hostname"], serde_json::Value::Null);
+        assert_eq!(json["status"], serde_json::Value::Null);
+        assert_eq!(json["role"], serde_json::Value::Null);
+        assert_eq!(json["availability"], serde_json::Value::Null);
+    }
+
+    // ---- DeploySwarmRequest (Deserialize) ----
+
+    #[test]
+    fn test_deploy_swarm_request_deserialize() {
+        let raw = r#"{"service_name":"web-app","image":"nginx:latest"}"#;
+        let req: DeploySwarmRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.service_name, "web-app");
+        assert_eq!(req.image, "nginx:latest");
+    }
+
+    #[test]
+    fn test_deploy_swarm_request_deserialize_with_tag() {
+        let raw = r#"{"service_name":"api","image":"myregistry.com/api:v2.1.0"}"#;
+        let req: DeploySwarmRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.service_name, "api");
+        assert_eq!(req.image, "myregistry.com/api:v2.1.0");
+    }
+}

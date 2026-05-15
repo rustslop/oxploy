@@ -1125,7 +1125,11 @@ pub async fn read_app_monitoring(
     Ok(Json(serde_json::to_value(&samples).unwrap_or(serde_json::json!([]))))
 }
 
-/// Drop-deployment: set source to drop and trigger deploy.
+/// Drop-deployment: set source to Docker and trigger deploy.
+///
+/// Used to deploy a pre-built Docker image without source code.
+/// Updates the application source type to Docker, optionally sets a drop build path,
+/// then triggers a normal deployment.
 #[instrument(skip_all)]
 pub async fn drop_deployment(
     auth: AuthUser,
@@ -1143,11 +1147,85 @@ pub async fn drop_deployment(
     if let Some(ref path) = body.drop_build_path {
         active.drop_build_path = Set(Some(path.clone()));
     }
-    oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    let app = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+
+    // Create a deployment record and spawn the deploy job
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("drop-deploy-{}", app.app_name),
+        format!("/var/lib/oxploy/deployments/{id}/log"),
+        Some(id.clone()),
+        None,
+    )
+    .await?;
+
+    let job = oxploy_jobs::job::DeployJob {
+        deployment_id: deployment.deployment_id.clone(),
+        application_id: app.application_id.clone(),
+        environment_id: app.environment_id.clone(),
+        build_type: app.build_type.into(),
+        source_type: "docker".to_string(),
+        docker_image: app.docker_image.clone(),
+        registry_url: app.registry_url.clone(),
+        registry_id: app.registry_id.clone(),
+        repository: None,
+        owner: None,
+        branch: None,
+        build_path: None,
+        dockerfile: None,
+        docker_build_stage: None,
+        build_args: None,
+        build_secrets: None,
+        command: app.command.clone(),
+        args: app.args.as_ref().map(|v| v.to_string()),
+        replicas: app.replicas,
+        enable_submodules: false,
+        clean_cache: None,
+        app_name: app.app_name.clone(),
+        server_id: app.server_id.clone(),
+        internal_port: None,
+        is_preview: false,
+        preview_deployment_id: None,
+        log_path: deployment.log_path.clone(),
+        ssh_key_path: None,
+        git_token: None,
+        gitea_url: None,
+    };
+
+    let db = state.db.clone();
+    let docker = state.docker.clone();
+    let event_bus = state.event_bus.clone();
+    let deployment_id = deployment.deployment_id.clone();
+    let app_name = app.app_name.clone();
+    tokio::spawn(async move {
+        event_bus.broadcast(format!(
+            "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
+        )).await;
+
+        match Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job)).await {
+            Ok(_result) => {
+                tracing::info!(deployment_id = %deployment_id, "drop deploy completed");
+                event_bus.broadcast(format!(
+                    "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
+                )).await;
+            }
+            Err(e) => {
+                tracing::error!(deployment_id = %deployment_id, error = %e, "drop deploy failed");
+                let _ = oxploy_infra::db::services::core::update_deployment_status(
+                    &db,
+                    &deployment_id,
+                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                ).await;
+                event_bus.broadcast(format!(
+                    "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\",\"error\":\"{e}\"}}"
+                )).await;
+            }
+        }
+    });
 
     Ok(Json(serde_json::json!({
-        "deploymentId": "pending",
-        "status": "triggered"
+        "deploymentId": deployment.deployment_id,
+        "status": "running"
     })))
 }
 

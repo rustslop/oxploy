@@ -219,23 +219,32 @@ async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
     let service_name = "oxploy-postgres";
     let cred_path = std::path::Path::new(data_dir).join(".postgres-connection");
 
-    // Skip if already exists — but write a note if credential file is missing
-    if docker.inspect_service(service_name).await.is_ok() {
-        info!("Postgres service already running");
+    // Skip if already exists with published port — but write credential file if missing
+    if let Ok(inspect) = docker.inspect_service(service_name).await {
+        info!("Postgres service already running — ensuring port 5432 is published");
+
+        let mut update_spec = bollard::models::ServiceSpec::default();
+        update_spec.endpoint_spec = Some(bollard::models::EndpointSpec {
+            mode: Some(bollard::models::EndpointSpecModeEnum::VIP),
+            ports: Some(vec![bollard::models::EndpointPortConfig {
+                protocol: Some(bollard::models::EndpointPortConfigProtocolEnum::TCP),
+                published_port: Some(5432_i64),
+                target_port: Some(5432_i64),
+                publish_mode: Some(bollard::models::EndpointPortConfigPublishModeEnum::HOST),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        });
+
+        let version = inspect.version.unwrap_or_default().index.unwrap_or_default();
+        if let Err(e) = docker.update_service(service_name, update_spec, version).await {
+            warn!(error = %e, "Could not update Postgres service port publishing — may already be set");
+        }
+
         if !cred_path.exists() {
-            let note = "# Postgres was deployed by a prior 'oxploy setup' with a different data-dir.\n\
-                        # The original password is in that data-dir's .postgres-connection file.\n\
-                        # Connection: postgres://oxploy:<PASSWORD>@oxploy-postgres:5432/oxploy\n";
-            std::fs::write(&cred_path, note)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let perms = std::fs::Permissions::from_mode(0o600);
-                std::fs::set_permissions(&cred_path, perms)?;
-            }
             warn!(
                 "Postgres service exists but credential file not found at {}. \
-                 Wrote a placeholder — check the original data-dir for the password.",
+                 Use the password from the service's environment variables.",
                 cred_path.display()
             );
         }
@@ -281,10 +290,24 @@ async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
         ..Default::default()
     });
 
+    // Publish port 5432 to localhost so `oxploy serve` can connect
+    service_spec.endpoint_spec = Some(bollard::models::EndpointSpec {
+        mode: Some(bollard::models::EndpointSpecModeEnum::VIP),
+        ports: Some(vec![bollard::models::EndpointPortConfig {
+            protocol: Some(bollard::models::EndpointPortConfigProtocolEnum::TCP),
+            published_port: Some(5432_i64),
+            target_port: Some(5432_i64),
+            publish_mode: Some(bollard::models::EndpointPortConfigPublishModeEnum::HOST),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    });
+
     docker.create_service(service_spec).await?;
 
     // Persist the connection string to disk (mode 600, owner-only read/write)
-    let connection_string = format!("postgres://oxploy:{password}@oxploy-postgres:5432/oxploy");
+    // Use localhost since port 5432 is published to the host
+    let connection_string = format!("postgres://oxploy:{password}@localhost:5432/oxploy");
     std::fs::write(&cred_path, &connection_string)?;
     #[cfg(unix)]
     {

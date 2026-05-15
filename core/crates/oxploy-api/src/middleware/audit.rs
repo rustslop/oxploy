@@ -270,11 +270,7 @@ fn to_pascal_case(s: &str) -> String {
             result.push(ch);
         }
     }
-    if result.is_empty() {
-        String::from("Unknown")
-    } else {
-        result
-    }
+    if result.is_empty() { String::from("Unknown") } else { result }
 }
 
 /// Extract the resource ID from the URL path.

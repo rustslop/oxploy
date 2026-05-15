@@ -370,11 +370,8 @@ mod tests {
 
     #[test]
     fn cleanup_job_serialization() {
-        let job = CleanupJob {
-            server_id: "srv_1".to_string(),
-            prune_dangling: true,
-            min_age_hours: 24,
-        };
+        let job =
+            CleanupJob { server_id: "srv_1".to_string(), prune_dangling: true, min_age_hours: 24 };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: CleanupJob = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.server_id, "srv_1");

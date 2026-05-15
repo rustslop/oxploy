@@ -36,9 +36,7 @@ pub async fn try_acquire_deploy_lock(
     // acquired, false if it is already held by another session.
     let result = sea_orm::Statement::from_string(
         sea_orm::DatabaseBackend::Postgres,
-        format!(
-            "SELECT pg_try_advisory_xact_lock(hashtext('{server_id}')) AS acquired"
-        ),
+        format!("SELECT pg_try_advisory_xact_lock(hashtext('{server_id}')) AS acquired"),
     );
 
     let row = db.query_one(result).await?;
@@ -70,9 +68,7 @@ pub async fn acquire_deploy_job_lock(
     job: &DeployJob,
 ) -> Result<bool, sea_orm::DbErr> {
     match &job.server_id {
-        Some(server_id) if !server_id.is_empty() => {
-            try_acquire_deploy_lock(db, server_id).await
-        }
+        Some(server_id) if !server_id.is_empty() => try_acquire_deploy_lock(db, server_id).await,
         _ => {
             // No server_id means local deploy -- no lock needed
             debug!("no server_id, skipping advisory lock");
@@ -90,9 +86,7 @@ pub async fn acquire_compose_deploy_job_lock(
     job: &ComposeDeployJob,
 ) -> Result<bool, sea_orm::DbErr> {
     match &job.server_id {
-        Some(server_id) if !server_id.is_empty() => {
-            try_acquire_deploy_lock(db, server_id).await
-        }
+        Some(server_id) if !server_id.is_empty() => try_acquire_deploy_lock(db, server_id).await,
         _ => {
             debug!("no server_id, skipping advisory lock");
             Ok(true)
@@ -114,7 +108,7 @@ pub struct LockNotAcquired {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::job::{DeployJob, ComposeDeployJob};
+    use crate::job::{ComposeDeployJob, DeployJob};
     use oxploy_domain::types::BuildType;
 
     fn make_deploy_job(server_id: Option<String>) -> DeployJob {
@@ -170,18 +164,14 @@ mod tests {
 
     #[test]
     fn lock_not_acquired_display() {
-        let err = LockNotAcquired {
-            server_id: "srv_123".to_string(),
-        };
+        let err = LockNotAcquired { server_id: "srv_123".to_string() };
         assert!(err.to_string().contains("srv_123"));
         assert!(err.to_string().contains("advisory lock not acquired"));
     }
 
     #[test]
     fn lock_not_acquired_is_error() {
-        let err = LockNotAcquired {
-            server_id: "srv_1".to_string(),
-        };
+        let err = LockNotAcquired { server_id: "srv_1".to_string() };
         assert!(!err.to_string().is_empty());
     }
 

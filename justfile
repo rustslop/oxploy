@@ -1,21 +1,22 @@
 # Oxploy development commands
 
-# Run all dev servers in background
+# Run all dev servers
 dev:
     #!/usr/bin/env bash
-    bun -C website run dev &
-    cd core && cargo run -p oxploy-cli -- serve &
-    bun -C admin run dev
+    set -m
+    (cd website && bun run dev) &
+    (cd core && cargo run -p oxploy-cli -- serve) &
+    cd admin && bun run dev
 
 # Run specific components
 dev-website:
-    bun -C website run dev
+    cd website && bun run dev
 
 dev-core:
     cd core && cargo run -p oxploy-cli -- serve
 
 dev-admin:
-    bun -C admin run dev
+    cd admin && bun run dev
 
 # Dev with docker-compose (Postgres + Oxploy container)
 dev-docker:
@@ -25,28 +26,52 @@ dev-docker:
 setup proxy="traefik":
     cd core && cargo run -p oxploy-cli -- setup --proxy {{proxy}}
 
+# Initial admin setup
+setup-admin:
+    cd core && cargo run -p oxploy-cli -- setup-admin
+
+# Install all dependencies
+install:
+    cd admin && bun install
+    cd website && bun install
+
 # Build all
-build:
-    bun -C website run build
+build: build-admin build-core build-website
+
+build-admin:
+    cd admin && bun run build
+
+build-core:
     cd core && cargo build --release
-    bun -C admin run build
+
+build-website:
+    cd website && bun run build
 
 # Tests
-test:
-    cd core && cargo nextest run --workspace
-    bun -C admin run test
+test: test-core test-admin
+
+test-core:
+    cd core && cargo test --workspace
+
+test-admin:
+    cd admin && bun run test
 
 # Code quality
 check:
     cd core && cargo clippy --workspace --all-targets -- -D warnings
     cd core && cargo fmt --check
-    bun -C admin run check
-    bun -C admin run lint
+    cd admin && bun run check
 
 fmt:
     cd core && cargo fmt
-    bun -C admin run format
+
+# Database migrations
+mup:
+    cd core && sea-orm-cli migrate up
+
+mdown:
+    cd core && sea-orm-cli migrate down
 
 # Deploy website to Cloudflare
 deploy-website:
-    bun -C website run deploy
+    cd website && bun run deploy

@@ -31,7 +31,9 @@ pub fn auth_config_from_registry(
 ///
 /// Convenience wrapper that takes the stored entity fields directly.
 #[must_use]
-pub fn auth_config_from_entity(registry: &crate::db::entities::registry::Model) -> DockerCredentials {
+pub fn auth_config_from_entity(
+    registry: &crate::db::entities::registry::Model,
+) -> DockerCredentials {
     auth_config_from_registry(
         &registry.registry_url,
         Some(&registry.username),
@@ -67,7 +69,8 @@ pub fn docker_config_auth_entry(
     username: &str,
     password: &str,
 ) -> serde_json::Value {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+    let encoded =
+        base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
 
     serde_json::json!({
         registry_url: { "auth": encoded }
@@ -131,11 +134,10 @@ mod tests {
 
     #[test]
     fn test_docker_config_auth_entry_with_special_chars() {
-        let entry = docker_config_auth_entry("registry.example.com", "user@email.com", "p@ss:w0rd!");
+        let entry =
+            docker_config_auth_entry("registry.example.com", "user@email.com", "p@ss:w0rd!");
         let auth = entry["registry.example.com"]["auth"].as_str().unwrap();
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(auth)
-            .unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD.decode(auth).unwrap();
         assert_eq!(String::from_utf8(decoded).unwrap(), "user@email.com:p@ss:w0rd!");
     }
 
@@ -164,10 +166,7 @@ mod tests {
 
     #[test]
     fn test_normalize_registry_address_plain() {
-        assert_eq!(
-            normalize_registry_address("registry.example.com"),
-            "registry.example.com"
-        );
+        assert_eq!(normalize_registry_address("registry.example.com"), "registry.example.com");
     }
 
     #[test]

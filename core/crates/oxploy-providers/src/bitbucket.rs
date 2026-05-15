@@ -1,6 +1,11 @@
 //! Bitbucket API client.
 
-#![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::match_same_arms, clippy::unused_async)]
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::redundant_closure,
+    clippy::match_same_arms,
+    clippy::unused_async
+)]
 
 use serde::{Deserialize, Serialize};
 
@@ -190,7 +195,8 @@ impl BitbucketClient {
         let repos = values
             .into_iter()
             .map(|item| {
-                let full_name = item.get("full_name").and_then(|f| f.as_str()).unwrap_or_default().to_owned();
+                let full_name =
+                    item.get("full_name").and_then(|f| f.as_str()).unwrap_or_default().to_owned();
                 let private = item.get("is_private").and_then(|p| p.as_bool()).unwrap_or(false);
                 let main_branch = item
                     .get("mainbranch")
@@ -198,7 +204,8 @@ impl BitbucketClient {
                     .and_then(|n| n.as_str())
                     .unwrap_or("main")
                     .to_owned();
-                let description = item.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned());
+                let description =
+                    item.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned());
                 let clone_links = item
                     .get("links")
                     .and_then(|l| l.get("clone"))
@@ -206,8 +213,10 @@ impl BitbucketClient {
                     .map(|arr| {
                         arr.iter()
                             .map(|link| {
-                                let name = link.get("name").and_then(|n| n.as_str()).unwrap_or_default();
-                                let href = link.get("href").and_then(|h| h.as_str()).unwrap_or_default();
+                                let name =
+                                    link.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+                                let href =
+                                    link.get("href").and_then(|h| h.as_str()).unwrap_or_default();
                                 CloneLink { name: name.to_owned(), href: href.to_owned() }
                             })
                             .collect()

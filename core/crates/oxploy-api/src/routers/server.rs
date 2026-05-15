@@ -338,11 +338,7 @@ pub async fn get_default_command(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    let command = if server.command.is_empty() {
-        "docker".to_string()
-    } else {
-        server.command
-    };
+    let command = if server.command.is_empty() { "docker".to_string() } else { server.command };
     Ok(Json(serde_json::json!({"command": command})))
 }
 
@@ -461,8 +457,7 @@ pub async fn setup_monitoring(
     active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
 
     // Ensure monitoring directory exists
-    let monitoring_dir =
-        std::path::PathBuf::from(&state.config.data_dir).join("monitoring");
+    let monitoring_dir = std::path::PathBuf::from(&state.config.data_dir).join("monitoring");
     let _ = std::fs::create_dir_all(&monitoring_dir);
 
     Ok(Json(serde_json::json!({
@@ -731,5 +726,605 @@ mod tests {
         let mut model = make_server_model();
         model.command = String::new();
         assert!(model.command.is_empty());
+    }
+
+    // ── CreateServerRequest deserialize tests ──────────────────────────────
+
+    #[test]
+    fn create_server_request_minimal_fields() {
+        // Only required fields; optional fields omitted entirely.
+        let json = r#"{
+            "name": "Minimal",
+            "ip_address": "10.0.0.1",
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "Minimal");
+        assert_eq!(req.ip_address, "10.0.0.1");
+        assert_eq!(req.username, "root");
+        assert_eq!(req.organization_id, "org_1");
+        assert!(req.port.is_none());
+        assert!(req.ssh_key_id.is_none());
+        assert!(req.server_type.is_none());
+    }
+
+    #[test]
+    fn create_server_request_all_fields() {
+        let json = r#"{
+            "name": "Full Server",
+            "ip_address": "203.0.113.50",
+            "port": 2222,
+            "username": "admin",
+            "ssh_key_id": "key_abc123",
+            "server_type": "remote",
+            "organization_id": "org_xyz"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "Full Server");
+        assert_eq!(req.ip_address, "203.0.113.50");
+        assert_eq!(req.port, Some(2222));
+        assert_eq!(req.username, "admin");
+        assert_eq!(req.ssh_key_id.as_deref(), Some("key_abc123"));
+        assert_eq!(req.server_type.as_deref(), Some("remote"));
+        assert_eq!(req.organization_id, "org_xyz");
+    }
+
+    #[test]
+    fn create_server_request_optional_fields_explicit_null() {
+        // Optional fields sent as `null` should deserialize to `None`.
+        let json = r#"{
+            "name": "NullOpts",
+            "ip_address": "10.0.0.2",
+            "port": null,
+            "username": "deploy",
+            "ssh_key_id": null,
+            "server_type": null,
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert!(req.port.is_none());
+        assert!(req.ssh_key_id.is_none());
+        assert!(req.server_type.is_none());
+    }
+
+    #[test]
+    fn create_server_request_port_boundary_min() {
+        let json = r#"{
+            "name": "BoundaryMin",
+            "ip_address": "10.0.0.3",
+            "port": 1,
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(1));
+    }
+
+    #[test]
+    fn create_server_request_port_boundary_max() {
+        let json = r#"{
+            "name": "BoundaryMax",
+            "ip_address": "10.0.0.4",
+            "port": 65535,
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(65535));
+    }
+
+    #[test]
+    fn create_server_request_empty_string_fields() {
+        // Empty required strings should deserialize but will fail garde validation later.
+        let json = r#"{
+            "name": "",
+            "ip_address": "",
+            "username": "",
+            "organization_id": ""
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "");
+        assert_eq!(req.ip_address, "");
+        assert_eq!(req.username, "");
+        assert_eq!(req.organization_id, "");
+    }
+
+    #[test]
+    fn create_server_request_missing_required_field_fails() {
+        let json = r#"{
+            "name": "MissingOrg",
+            "ip_address": "10.0.0.5",
+            "username": "root"
+        }"#;
+        let result = serde_json::from_str::<CreateServerRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn create_server_request_empty_json_fails() {
+        let result = serde_json::from_str::<CreateServerRequest>("{}");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn create_server_request_unknown_fields_ignored() {
+        // serde default behavior: unknown keys are ignored.
+        let json = r#"{
+            "name": "Extra",
+            "ip_address": "10.0.0.6",
+            "username": "root",
+            "organization_id": "org_1",
+            "unexpected_key": "value"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "Extra");
+    }
+
+    #[test]
+    fn create_server_request_port_zero_is_valid_deserialize() {
+        // Zero port deserializes; garde validation would reject it (range min=1).
+        let json = r#"{
+            "name": "ZeroPort",
+            "ip_address": "10.0.0.7",
+            "port": 0,
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(0));
+    }
+
+    #[test]
+    fn create_server_request_negative_port_deserializes() {
+        // serde_json allows negative numbers for i32; garde range validation would reject.
+        let json = r#"{
+            "name": "NegPort",
+            "ip_address": "10.0.0.8",
+            "port": -1,
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(-1));
+    }
+
+    // ── UpdateServerRequest deserialize tests ──────────────────────────────
+
+    #[test]
+    fn update_server_request_all_fields() {
+        let json = r#"{
+            "name": "New Name",
+            "ip_address": "10.1.1.1",
+            "port": 2222,
+            "username": "admin",
+            "ssh_key_id": "key_updated"
+        }"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name.as_deref(), Some("New Name"));
+        assert_eq!(req.ip_address.as_deref(), Some("10.1.1.1"));
+        assert_eq!(req.port, Some(2222));
+        assert_eq!(req.username.as_deref(), Some("admin"));
+        assert_eq!(req.ssh_key_id.as_deref(), Some("key_updated"));
+    }
+
+    #[test]
+    fn update_server_request_all_null() {
+        let json = r#"{
+            "name": null,
+            "ip_address": null,
+            "port": null,
+            "username": null,
+            "ssh_key_id": null
+        }"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert!(req.name.is_none());
+        assert!(req.ip_address.is_none());
+        assert!(req.port.is_none());
+        assert!(req.username.is_none());
+        assert!(req.ssh_key_id.is_none());
+    }
+
+    #[test]
+    fn update_server_request_single_field() {
+        let json = r#"{"port": 8022}"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(8022));
+        assert!(req.name.is_none());
+        assert!(req.ip_address.is_none());
+        assert!(req.username.is_none());
+        assert!(req.ssh_key_id.is_none());
+    }
+
+    #[test]
+    fn update_server_request_empty_object() {
+        let req: UpdateServerRequest = serde_json::from_str("{}").unwrap();
+        assert!(req.name.is_none());
+        assert!(req.ip_address.is_none());
+        assert!(req.port.is_none());
+        assert!(req.username.is_none());
+        assert!(req.ssh_key_id.is_none());
+    }
+
+    #[test]
+    fn update_server_request_empty_strings() {
+        let json = r#"{
+            "name": "",
+            "ip_address": "",
+            "username": "",
+            "ssh_key_id": ""
+        }"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name.as_deref(), Some(""));
+        assert_eq!(req.ip_address.as_deref(), Some(""));
+        assert_eq!(req.username.as_deref(), Some(""));
+        assert_eq!(req.ssh_key_id.as_deref(), Some(""));
+        assert!(req.port.is_none());
+    }
+
+    #[test]
+    fn update_server_request_unknown_fields_ignored() {
+        let json = r#"{"name": "Test", "foo": "bar"}"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name.as_deref(), Some("Test"));
+    }
+
+    #[test]
+    fn update_server_request_invalid_json_fails() {
+        let result = serde_json::from_str::<UpdateServerRequest>("not json");
+        assert!(result.is_err());
+    }
+
+    // ── SetupMonitoringRequest deserialize tests ───────────────────────────
+
+    #[test]
+    fn setup_monitoring_request_all_fields() {
+        let json = r#"{"refresh_rate": 60, "port": 9090}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(60));
+        assert_eq!(req.port, Some(9090));
+    }
+
+    #[test]
+    fn setup_monitoring_request_empty_object() {
+        let req: SetupMonitoringRequest = serde_json::from_str("{}").unwrap();
+        assert!(req.refresh_rate.is_none());
+        assert!(req.port.is_none());
+    }
+
+    #[test]
+    fn setup_monitoring_request_null_fields() {
+        let json = r#"{"refresh_rate": null, "port": null}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert!(req.refresh_rate.is_none());
+        assert!(req.port.is_none());
+    }
+
+    #[test]
+    fn setup_monitoring_request_zero_values() {
+        let json = r#"{"refresh_rate": 0, "port": 0}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(0));
+        assert_eq!(req.port, Some(0));
+    }
+
+    #[test]
+    fn setup_monitoring_request_only_refresh_rate() {
+        let json = r#"{"refresh_rate": 120}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(120));
+        assert!(req.port.is_none());
+    }
+
+    #[test]
+    fn setup_monitoring_request_only_port() {
+        let json = r#"{"port": 3000}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert!(req.refresh_rate.is_none());
+        assert_eq!(req.port, Some(3000));
+    }
+
+    #[test]
+    fn setup_monitoring_request_large_values() {
+        let json = r#"{"refresh_rate": 4294967295, "port": 4294967295}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(u32::MAX));
+        assert_eq!(req.port, Some(u32::MAX));
+    }
+
+    // ── ServerResponse serialize tests ─────────────────────────────────────
+
+    #[test]
+    fn server_response_serialize_full() {
+        let resp = ServerResponse {
+            id: "srv_abc".to_string(),
+            name: "Production".to_string(),
+            ip_address: "198.51.100.1".to_string(),
+            port: 22,
+            username: "deploy".to_string(),
+            status: "active".to_string(),
+            server_type: "remote".to_string(),
+            organization_id: "org_prod".to_string(),
+            created_at: "2025-06-15T10:30:00Z".to_string(),
+            updated_at: "2025-06-15T12:00:00Z".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["id"], "srv_abc");
+        assert_eq!(json["name"], "Production");
+        assert_eq!(json["ip_address"], "198.51.100.1");
+        assert_eq!(json["port"], 22);
+        assert_eq!(json["username"], "deploy");
+        assert_eq!(json["status"], "active");
+        assert_eq!(json["server_type"], "remote");
+        assert_eq!(json["organization_id"], "org_prod");
+        assert_eq!(json["created_at"], "2025-06-15T10:30:00Z");
+        assert_eq!(json["updated_at"], "2025-06-15T12:00:00Z");
+    }
+
+    #[test]
+    fn server_response_serialize_empty_strings() {
+        let resp = ServerResponse {
+            id: String::new(),
+            name: String::new(),
+            ip_address: String::new(),
+            port: 0,
+            username: String::new(),
+            status: String::new(),
+            server_type: String::new(),
+            organization_id: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["id"], "");
+        assert_eq!(json["name"], "");
+        assert_eq!(json["ip_address"], "");
+        assert_eq!(json["port"], 0);
+        assert_eq!(json["username"], "");
+        assert_eq!(json["status"], "");
+        assert_eq!(json["server_type"], "");
+        assert_eq!(json["organization_id"], "");
+        assert_eq!(json["created_at"], "");
+        assert_eq!(json["updated_at"], "");
+    }
+
+    #[test]
+    fn server_response_serialize_to_json_string_roundtrip() {
+        let resp = ServerResponse {
+            id: "srv_rt".to_string(),
+            name: "Roundtrip".to_string(),
+            ip_address: "10.10.10.10".to_string(),
+            port: 2222,
+            username: "admin".to_string(),
+            status: "idle".to_string(),
+            server_type: "local".to_string(),
+            organization_id: "org_rt".to_string(),
+            created_at: "2024-01-01".to_string(),
+            updated_at: "2024-12-31".to_string(),
+        };
+        let serialized = serde_json::to_string(&resp).unwrap();
+        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized["id"], "srv_rt");
+        assert_eq!(deserialized["name"], "Roundtrip");
+        assert_eq!(deserialized["port"], 2222);
+    }
+
+    #[test]
+    fn server_response_serialize_port_negative() {
+        let resp = ServerResponse {
+            id: "srv_neg".to_string(),
+            name: "NegPort".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: -1,
+            username: "root".to_string(),
+            status: "".to_string(),
+            server_type: "".to_string(),
+            organization_id: "org_1".to_string(),
+            created_at: "".to_string(),
+            updated_at: "".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["port"], -1);
+    }
+
+    #[test]
+    fn server_response_from_model_serializes_correctly() {
+        let model = make_server_model();
+        let resp = ServerResponse::from(model);
+        let json = serde_json::to_value(&resp).unwrap();
+        // Verify the status and server_type fields contain the enum string values
+        let status_str = json["status"].as_str().unwrap();
+        let server_type_str = json["server_type"].as_str().unwrap();
+        assert!(!status_str.is_empty());
+        assert!(!server_type_str.is_empty());
+    }
+
+    #[test]
+    fn server_response_serialize_unicode() {
+        let resp = ServerResponse {
+            id: "srv_Unicode".to_string(),
+            name: "Servidor Español 日本語".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            status: "activo".to_string(),
+            server_type: "remoto".to_string(),
+            organization_id: "org_1".to_string(),
+            created_at: "2025-01-01".to_string(),
+            updated_at: "2025-01-01".to_string(),
+        };
+        let serialized = serde_json::to_string(&resp).unwrap();
+        assert!(serialized.contains("Español"));
+        assert!(serialized.contains("日本語"));
+    }
+
+    // ── CreateServerRequest garde validation tests ─────────────────────────
+
+    #[test]
+    fn create_server_request_validates_ok() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: Some(22),
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_server_request_validation_empty_name_fails() {
+        let req = CreateServerRequest {
+            name: String::new(),
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_empty_ip_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: String::new(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_empty_username_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: String::new(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_empty_organization_id_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: String::new(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_port_out_of_range_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: Some(0), // below min=1
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_port_above_max_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: Some(65536), // above max=65535
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_name_too_long_fails() {
+        let req = CreateServerRequest {
+            name: "a".repeat(101), // max=100
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_ip_too_long_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "a".repeat(256), // max=255
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_username_too_long_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "a".repeat(101), // max=100
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_name_at_boundary_passes() {
+        let req = CreateServerRequest {
+            name: "a".repeat(100), // exactly max=100
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_server_request_validation_port_at_max_passes() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: Some(65535), // exactly max=65535
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_ok());
     }
 }

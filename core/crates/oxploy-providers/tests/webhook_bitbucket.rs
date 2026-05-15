@@ -2,9 +2,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use oxploy_providers::ProviderError;
 use oxploy_providers::bitbucket::BitbucketClient;
 use oxploy_providers::webhook::{GitProvider, WebhookEventKind};
-use oxploy_providers::ProviderError;
 
 fn make_headers(event_key: &str) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
@@ -43,7 +43,8 @@ fn test_repo_push_event_parsed_correctly() {
     let body = body.as_bytes();
     let headers = make_headers("repo:push");
 
-    let event = BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse repo:push");
+    let event =
+        BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse repo:push");
     assert_eq!(event.provider, GitProvider::Bitbucket);
     assert_eq!(event.kind, WebhookEventKind::Push);
     assert_eq!(event.r#ref.as_deref(), Some("main"));
@@ -74,7 +75,8 @@ fn test_repo_push_with_tag() {
     let body = body.as_bytes();
     let headers = make_headers("repo:push");
 
-    let event = BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse tag push");
+    let event =
+        BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse tag push");
     assert_eq!(event.kind, WebhookEventKind::Push);
     assert_eq!(event.r#ref.as_deref(), Some("v1.0.0"));
     assert_eq!(event.commit_sha.as_deref(), Some("tag123456"));
@@ -92,7 +94,8 @@ fn test_repo_push_with_empty_changes() {
     let body = body.as_bytes();
     let headers = make_headers("repo:push");
 
-    let event = BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse empty changes");
+    let event =
+        BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse empty changes");
     assert_eq!(event.kind, WebhookEventKind::Push);
     assert!(event.r#ref.is_none());
     assert!(event.commit_sha.is_none());
@@ -107,7 +110,8 @@ fn test_repo_push_with_no_changes_field() {
     let body = body.as_bytes();
     let headers = make_headers("repo:push");
 
-    let event = BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse no changes");
+    let event =
+        BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse no changes");
     assert_eq!(event.kind, WebhookEventKind::Push);
     assert!(event.r#ref.is_none());
     assert!(event.commit_sha.is_none());
@@ -146,7 +150,8 @@ fn test_pr_created_parsed_correctly() {
     let body = body.as_bytes();
     let headers = make_headers("pullrequest:created");
 
-    let event = BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse PR created");
+    let event =
+        BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse PR created");
     assert_eq!(event.provider, GitProvider::Bitbucket);
     assert_eq!(event.kind, WebhookEventKind::PullRequest);
     assert_eq!(event.r#ref.as_deref(), Some("feature-branch"));
@@ -169,7 +174,8 @@ fn test_pr_updated_parsed_correctly() {
     let body = body.as_bytes();
     let headers = make_headers("pullrequest:updated");
 
-    let event = BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse PR updated");
+    let event =
+        BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse PR updated");
     assert_eq!(event.kind, WebhookEventKind::PullRequest);
     assert_eq!(event.r#ref.as_deref(), Some("updated-branch"));
     assert_eq!(event.commit_sha.as_deref(), Some("updated1234"));
@@ -190,7 +196,8 @@ fn test_pr_fulfilled_parsed_correctly() {
     let body = body.as_bytes();
     let headers = make_headers("pullrequest:fulfilled");
 
-    let event = BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse PR fulfilled");
+    let event =
+        BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse PR fulfilled");
     assert_eq!(event.kind, WebhookEventKind::PullRequest);
     assert_eq!(event.r#ref.as_deref(), Some("merged-branch"));
 }
@@ -208,7 +215,8 @@ fn test_unknown_event_type_falls_back_to_push() {
     let body = body.as_bytes();
     let headers = make_headers("repo:fork");
 
-    let event = BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse unknown");
+    let event =
+        BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse unknown");
     assert_eq!(event.kind, WebhookEventKind::Push);
     assert!(event.r#ref.is_none());
     assert!(event.commit_sha.is_none());
@@ -223,7 +231,8 @@ fn test_no_event_header_falls_back_to_push() {
     let body = body.as_bytes();
     let headers = reqwest::header::HeaderMap::new();
 
-    let event = BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse without header");
+    let event =
+        BitbucketClient::parse_webhook_payload(&headers, body, None).expect("parse without header");
     assert_eq!(event.kind, WebhookEventKind::Push);
 }
 

@@ -6,7 +6,18 @@ use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Application status enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "application_status")]
 pub enum ApplicationStatus {
     #[sea_orm(string_value = "idle")]
@@ -20,7 +31,18 @@ pub enum ApplicationStatus {
 }
 
 /// Certificate type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "certificate_type")]
 pub enum CertificateType {
     #[sea_orm(string_value = "letsencrypt")]
@@ -32,7 +54,18 @@ pub enum CertificateType {
 }
 
 /// Trigger type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "trigger_type")]
 pub enum TriggerType {
     #[sea_orm(string_value = "push")]
@@ -42,7 +75,18 @@ pub enum TriggerType {
 }
 
 /// SQLd node type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "sqld_node")]
 pub enum SqldNode {
     #[sea_orm(string_value = "primary")]
@@ -52,7 +96,18 @@ pub enum SqldNode {
 }
 
 /// Source type enum (for applications).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "source_type")]
 pub enum SourceType {
     #[sea_orm(string_value = "docker")]
@@ -72,7 +127,18 @@ pub enum SourceType {
 }
 
 /// Build type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "build_type")]
 pub enum BuildType {
     #[sea_orm(string_value = "dockerfile")]
@@ -103,7 +169,18 @@ impl From<BuildType> for oxploy_domain::types::BuildType {
 }
 
 /// Source type enum (for compose).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "source_type_compose")]
 pub enum SourceTypeCompose {
     #[sea_orm(string_value = "git")]
@@ -121,7 +198,18 @@ pub enum SourceTypeCompose {
 }
 
 /// Compose type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "compose_type")]
 pub enum ComposeType {
     #[sea_orm(string_value = "docker-compose")]
@@ -131,7 +219,18 @@ pub enum ComposeType {
 }
 
 /// Deployment status enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "deployment_status")]
 pub enum DeploymentStatus {
     #[sea_orm(string_value = "running")]
@@ -145,7 +244,18 @@ pub enum DeploymentStatus {
 }
 
 /// Domain type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "domain_type")]
 pub enum DomainType {
     #[sea_orm(string_value = "compose")]
@@ -157,7 +267,18 @@ pub enum DomainType {
 }
 
 /// Database type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "database_type")]
 pub enum DatabaseType {
     #[sea_orm(string_value = "postgres")]
@@ -175,7 +296,18 @@ pub enum DatabaseType {
 }
 
 /// Backup type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "backup_type")]
 pub enum BackupType {
     #[sea_orm(string_value = "database")]
@@ -185,7 +317,18 @@ pub enum BackupType {
 }
 
 /// Git provider type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "git_provider_type")]
 pub enum GitProviderType {
     #[sea_orm(string_value = "github")]
@@ -199,7 +342,18 @@ pub enum GitProviderType {
 }
 
 /// Service type enum (for mounts, backups, etc.).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "service_type")]
 pub enum ServiceType {
     #[sea_orm(string_value = "application")]
@@ -221,7 +375,18 @@ pub enum ServiceType {
 }
 
 /// Mount type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "mount_type")]
 pub enum MountType {
     #[sea_orm(string_value = "bind")]
@@ -233,7 +398,18 @@ pub enum MountType {
 }
 
 /// Protocol type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "protocol_type")]
 pub enum ProtocolType {
     #[sea_orm(string_value = "tcp")]
@@ -243,7 +419,18 @@ pub enum ProtocolType {
 }
 
 /// Publish mode type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "publish_mode_type")]
 pub enum PublishModeType {
     #[sea_orm(string_value = "ingress")]
@@ -253,7 +440,18 @@ pub enum PublishModeType {
 }
 
 /// Notification type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "notification_type")]
 pub enum NotificationType {
     #[sea_orm(string_value = "slack")]
@@ -283,7 +481,18 @@ pub enum NotificationType {
 }
 
 /// Patch type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "patch_type")]
 pub enum PatchType {
     #[sea_orm(string_value = "create")]
@@ -295,7 +504,18 @@ pub enum PatchType {
 }
 
 /// Server status enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "server_status")]
 pub enum ServerStatus {
     #[sea_orm(string_value = "active")]
@@ -305,7 +525,18 @@ pub enum ServerStatus {
 }
 
 /// Server type enum (deploy vs build).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "server_type")]
 pub enum ServerTypeEnum {
     #[sea_orm(string_value = "deploy")]
@@ -315,7 +546,18 @@ pub enum ServerTypeEnum {
 }
 
 /// Schedule type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "schedule_type")]
 pub enum ScheduleType {
     #[sea_orm(string_value = "application")]
@@ -329,7 +571,18 @@ pub enum ScheduleType {
 }
 
 /// Shell type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "shell_type")]
 pub enum ShellType {
     #[sea_orm(string_value = "bash")]
@@ -339,7 +592,18 @@ pub enum ShellType {
 }
 
 /// Registry type enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, DeriveActiveEnum, sea_orm::EnumIter)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "registry_type")]
 pub enum RegistryType {
     #[sea_orm(string_value = "selfHosted")]

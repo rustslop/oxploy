@@ -118,7 +118,6 @@ const TOP_N: usize = 20;
 // Parsing
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::cast_possible_truncation)]
 #[allow(clippy::cast_possible_truncation, clippy::similar_names)]
 /// Parse a single Traefik access log line (JSON format).
 ///
@@ -147,82 +146,29 @@ pub fn parse_access_log_line(line: &str) -> Option<AccessLogEntry> {
 
     // Extract fields with fallback defaults
     let client_addr = raw.get("ClientAddr")?.as_str()?.to_string();
-    let client_host = raw
-        .get("ClientHost")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let request_path = raw
-        .get("RequestPath")
-        .and_then(|v| v.as_str())
-        .unwrap_or("/")
-        .to_string();
-    let request_method = raw
-        .get("RequestMethod")
-        .and_then(|v| v.as_str())
-        .unwrap_or("GET")
-        .to_string();
-    let request_host = raw
-        .get("RequestHost")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let status_code = raw
-        .get("DownstreamStatus")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u16;
-    let bytes_sent = raw
-        .get("DownstreamContentSize")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let duration_ns = raw
-        .get("Duration")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let timestamp = raw
-        .get("StartUTC")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let client_host = raw.get("ClientHost").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let request_path = raw.get("RequestPath").and_then(|v| v.as_str()).unwrap_or("/").to_string();
+    let request_method =
+        raw.get("RequestMethod").and_then(|v| v.as_str()).unwrap_or("GET").to_string();
+    let request_host = raw.get("RequestHost").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let status_code = raw.get("DownstreamStatus").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+    let bytes_sent = raw.get("DownstreamContentSize").and_then(|v| v.as_u64()).unwrap_or(0);
+    let duration_ns = raw.get("Duration").and_then(|v| v.as_u64()).unwrap_or(0);
+    let timestamp = raw.get("StartUTC").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
-    let service_name = raw
-        .get("ServiceName")
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let router_name = raw
-        .get("RouterName")
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let entry_point = raw
-        .get("entryPointName")
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let downstream_content_type = raw
-        .get("downstream_Content_Type")
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let request_content_type = raw
-        .get("request_Content_Type")
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let origin_status = raw
-        .get("OriginStatus")
-        .and_then(|v| v.as_u64())
-        .map(|v| v as u16);
-    let origin_duration_ns = raw
-        .get("OriginDuration")
-        .and_then(|v| v.as_u64());
-    let retry_attempts = raw
-        .get("RetryAttempts")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
+    let service_name = raw.get("ServiceName").and_then(|v| v.as_str()).map(String::from);
+    let router_name = raw.get("RouterName").and_then(|v| v.as_str()).map(String::from);
+    let entry_point = raw.get("entryPointName").and_then(|v| v.as_str()).map(String::from);
+    let downstream_content_type =
+        raw.get("downstream_Content_Type").and_then(|v| v.as_str()).map(String::from);
+    let request_content_type =
+        raw.get("request_Content_Type").and_then(|v| v.as_str()).map(String::from);
+    let origin_status = raw.get("OriginStatus").and_then(|v| v.as_u64()).map(|v| v as u16);
+    let origin_duration_ns = raw.get("OriginDuration").and_then(|v| v.as_u64());
+    let retry_attempts = raw.get("RetryAttempts").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
 
     // Extract just the IP from "ip:port" format
-    let client_ip = client_addr
-        .split(':')
-        .next()
-        .unwrap_or(&client_addr)
-        .to_string();
+    let client_ip = client_addr.split(':').next().unwrap_or(&client_addr).to_string();
 
     // Convert nanoseconds to milliseconds
     let duration_ms = duration_ns / 1_000_000;
@@ -252,10 +198,7 @@ pub fn parse_access_log_line(line: &str) -> Option<AccessLogEntry> {
 ///
 /// Filters out blank lines and non-JSON lines automatically.
 pub fn parse_access_logs(content: &str) -> Vec<AccessLogEntry> {
-    content
-        .lines()
-        .filter_map(parse_access_log_line)
-        .collect()
+    content.lines().filter_map(parse_access_log_line).collect()
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -285,11 +228,8 @@ pub fn access_log_summary(entries: &[AccessLogEntry]) -> AccessLogSummary {
 
     let total_bytes_sent: u64 = entries.iter().map(|e| e.bytes_sent).sum();
     let total_duration_ms: u64 = entries.iter().map(|e| e.duration_ms).sum();
-    let avg_duration_ms = if total_requests > 0 {
-        total_duration_ms as f64 / total_requests as f64
-    } else {
-        0.0
-    };
+    let avg_duration_ms =
+        if total_requests > 0 { total_duration_ms as f64 / total_requests as f64 } else { 0.0 };
     let min_duration_ms = entries.iter().map(|e| e.duration_ms).min().unwrap_or(0);
     let max_duration_ms = entries.iter().map(|e| e.duration_ms).max().unwrap_or(0);
 
@@ -299,10 +239,8 @@ pub fn access_log_summary(entries: &[AccessLogEntry]) -> AccessLogSummary {
     let mut count_4xx = 0u64;
     let mut count_5xx = 0u64;
 
-    let mut path_counts: std::collections::HashMap<String, u64> =
-        std::collections::HashMap::new();
-    let mut host_counts: std::collections::HashMap<String, u64> =
-        std::collections::HashMap::new();
+    let mut path_counts: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    let mut host_counts: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
 
     for entry in entries {
         match entry.status_code {
@@ -318,17 +256,13 @@ pub fn access_log_summary(entries: &[AccessLogEntry]) -> AccessLogSummary {
         *host_counts.entry(entry.request_host.clone()).or_insert(0) += 1;
     }
 
-    let mut top_paths: Vec<PathCount> = path_counts
-        .into_iter()
-        .map(|(path, count)| PathCount { path, count })
-        .collect();
+    let mut top_paths: Vec<PathCount> =
+        path_counts.into_iter().map(|(path, count)| PathCount { path, count }).collect();
     top_paths.sort_by(|a, b| b.count.cmp(&a.count));
     top_paths.truncate(TOP_N);
 
-    let mut top_hosts: Vec<HostCount> = host_counts
-        .into_iter()
-        .map(|(host, count)| HostCount { host, count })
-        .collect();
+    let mut top_hosts: Vec<HostCount> =
+        host_counts.into_iter().map(|(host, count)| HostCount { host, count }).collect();
     top_hosts.sort_by(|a, b| b.count.cmp(&a.count));
     top_hosts.truncate(TOP_N);
 
@@ -365,11 +299,7 @@ pub fn access_log_summary(entries: &[AccessLogEntry]) -> AccessLogSummary {
 /// - `"server"` -- 500-599
 #[must_use]
 pub fn filter_by_status(entries: &[AccessLogEntry], status_ranges: &[&str]) -> Vec<AccessLogEntry> {
-    entries
-        .iter()
-        .filter(|e| is_status_in_ranges(e.status_code, status_ranges))
-        .cloned()
-        .collect()
+    entries.iter().filter(|e| is_status_in_ranges(e.status_code, status_ranges)).cloned().collect()
 }
 
 /// Check if a status code falls within any of the given range identifiers.
@@ -401,12 +331,12 @@ pub fn filter_by_date(
     start: Option<&str>,
     end: Option<&str>,
 ) -> Vec<AccessLogEntry> {
-    let start_ms = start.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|dt| {
-        dt.timestamp_millis()
-    });
-    let end_ms = end.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|dt| {
-        dt.timestamp_millis()
-    });
+    let start_ms = start
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp_millis());
+    let end_ms = end
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp_millis());
 
     entries
         .iter()
@@ -415,17 +345,17 @@ pub fn filter_by_date(
                 .ok()
                 .map(|dt| dt.timestamp_millis());
 
-            if let Some(entry_ms) = entry_ms {
-                if let Some(start) = start_ms {
-                    if entry_ms < start {
-                        return false;
-                    }
-                }
-                if let Some(end) = end_ms {
-                    if entry_ms > end {
-                        return false;
-                    }
-                }
+            if let Some(entry_ms) = entry_ms
+                && let Some(start) = start_ms
+                && entry_ms < start
+            {
+                return false;
+            }
+            if let Some(entry_ms) = entry_ms
+                && let Some(end) = end_ms
+                && entry_ms > end
+            {
+                return false;
             }
             true
         })
@@ -498,11 +428,7 @@ pub fn paginate_entries(
 
     let start = page_index * page_size;
     let data = if start < total_count {
-        entries
-            .into_iter()
-            .skip(start)
-            .take(page_size)
-            .collect()
+        entries.into_iter().skip(start).take(page_size).collect()
     } else {
         Vec::new()
     };
@@ -579,11 +505,8 @@ mod tests {
 
     #[test]
     fn test_summary_basic() {
-        let entries = parse_access_logs(&format!(
-            "{}\n{}\n",
-            sample_log_json(),
-            sample_error_log_json()
-        ));
+        let entries =
+            parse_access_logs(&format!("{}\n{}\n", sample_log_json(), sample_error_log_json()));
         let summary = access_log_summary(&entries);
         assert_eq!(summary.total_requests, 2);
         assert_eq!(summary.count_2xx, 1);
@@ -603,11 +526,8 @@ mod tests {
 
     #[test]
     fn test_filter_by_status() {
-        let entries = parse_access_logs(&format!(
-            "{}\n{}\n",
-            sample_log_json(),
-            sample_error_log_json()
-        ));
+        let entries =
+            parse_access_logs(&format!("{}\n{}\n", sample_log_json(), sample_error_log_json()));
         let success = filter_by_status(&entries, &["success"]);
         assert_eq!(success.len(), 1);
         assert_eq!(success[0].status_code, 200);
@@ -632,11 +552,8 @@ mod tests {
 
     #[test]
     fn test_paginate_entries() {
-        let entries = parse_access_logs(&format!(
-            "{}\n{}\n",
-            sample_log_json(),
-            sample_error_log_json()
-        ));
+        let entries =
+            parse_access_logs(&format!("{}\n{}\n", sample_log_json(), sample_error_log_json()));
         let (page, total) = paginate_entries(entries, 0, 1, None, true);
         assert_eq!(total, 2);
         assert_eq!(page.len(), 1);

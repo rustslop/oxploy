@@ -4,8 +4,8 @@
 
 use oxploy_notifications::types::{NotificationChannel, NotificationMessage, Severity};
 use oxploy_notifications::{
-    DiscordSender, GotifySender, NtfySender, NotificationDispatcher, NotificationError,
-    NotificationSender, SlackSender, TelegramSender, WebhookSender,
+    DiscordSender, GotifySender, NotificationDispatcher, NotificationError, NotificationSender,
+    NtfySender, SlackSender, TelegramSender, WebhookSender,
 };
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -163,11 +163,8 @@ async fn test_discord_send_success() {
         .mount(&server)
         .await;
 
-    let sender = DiscordSender::new(
-        reqwest::Client::new(),
-        format!("{}/webhook", server.uri()),
-    )
-    .expect("discord sender creation should succeed");
+    let sender = DiscordSender::new(reqwest::Client::new(), format!("{}/webhook", server.uri()))
+        .expect("discord sender creation should succeed");
 
     sender.send(&sample_message()).await.expect("send should succeed");
 }
@@ -175,16 +172,10 @@ async fn test_discord_send_success() {
 #[tokio::test]
 async fn test_discord_send_error_severity() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(204))
-        .mount(&server)
-        .await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(204)).mount(&server).await;
 
-    let sender = DiscordSender::new(
-        reqwest::Client::new(),
-        format!("{}/webhook", server.uri()),
-    )
-    .expect("discord sender creation should succeed");
+    let sender = DiscordSender::new(reqwest::Client::new(), format!("{}/webhook", server.uri()))
+        .expect("discord sender creation should succeed");
 
     sender.send(&error_message()).await.expect("send should succeed");
 }
@@ -209,14 +200,9 @@ async fn test_ntfy_send_success() {
         .mount(&server)
         .await;
 
-    let sender = NtfySender::new(
-        reqwest::Client::new(),
-        server.uri(),
-        "my-topic",
-        None::<String>,
-        3,
-    )
-    .expect("ntfy sender creation should succeed");
+    let sender =
+        NtfySender::new(reqwest::Client::new(), server.uri(), "my-topic", None::<String>, 3)
+            .expect("ntfy sender creation should succeed");
 
     sender.send(&sample_message()).await.expect("send should succeed");
 }
@@ -230,14 +216,9 @@ async fn test_ntfy_send_with_auth() {
         .mount(&server)
         .await;
 
-    let sender = NtfySender::new(
-        reqwest::Client::new(),
-        server.uri(),
-        "test-topic",
-        Some("my-token"),
-        5,
-    )
-    .expect("ntfy sender creation should succeed");
+    let sender =
+        NtfySender::new(reqwest::Client::new(), server.uri(), "test-topic", Some("my-token"), 5)
+            .expect("ntfy sender creation should succeed");
 
     sender.send(&sample_message()).await.expect("send should succeed");
 }
@@ -270,13 +251,8 @@ async fn test_gotify_send_success() {
         .mount(&server)
         .await;
 
-    let sender = GotifySender::new(
-        reqwest::Client::new(),
-        server.uri(),
-        "test-token",
-        5,
-    )
-    .expect("gotify sender creation should succeed");
+    let sender = GotifySender::new(reqwest::Client::new(), server.uri(), "test-token", 5)
+        .expect("gotify sender creation should succeed");
 
     sender.send(&sample_message()).await.expect("send should succeed");
 }
@@ -310,23 +286,16 @@ async fn test_webhook_send_success() {
     let mut headers = std::collections::BTreeMap::new();
     headers.insert("X-Custom-Header".to_owned(), "custom-value".to_owned());
 
-    let sender = WebhookSender::new(
-        reqwest::Client::new(),
-        format!("{}/notify", server.uri()),
-        headers,
-    )
-    .expect("webhook sender creation should succeed");
+    let sender =
+        WebhookSender::new(reqwest::Client::new(), format!("{}/notify", server.uri()), headers)
+            .expect("webhook sender creation should succeed");
 
     sender.send(&sample_message()).await.expect("send should succeed");
 }
 
 #[test]
 fn test_webhook_rejects_empty_url() {
-    let result = WebhookSender::new(
-        reqwest::Client::new(),
-        "",
-        std::collections::BTreeMap::new(),
-    );
+    let result = WebhookSender::new(reqwest::Client::new(), "", std::collections::BTreeMap::new());
     assert!(result.is_err());
 }
 
@@ -367,9 +336,8 @@ async fn test_dispatcher_unregister() {
 #[tokio::test]
 async fn test_dispatcher_send_to_unknown_fails() {
     let dispatcher = NotificationDispatcher::new();
-    let result = dispatcher
-        .send_to(NotificationChannel::Slack, "nonexistent", &sample_message())
-        .await;
+    let result =
+        dispatcher.send_to(NotificationChannel::Slack, "nonexistent", &sample_message()).await;
     assert!(result.is_err());
 }
 

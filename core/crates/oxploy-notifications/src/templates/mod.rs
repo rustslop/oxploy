@@ -353,10 +353,9 @@ impl EmailRenderer {
         template: EmailTemplate,
         vars: &HashMap<String, String>,
     ) -> Result<String, NotificationError> {
-        let content_tpl = self
-            .env
-            .get_template(template.as_str())
-            .map_err(|e| NotificationError::template("email", format!("template not found: {e}")))?;
+        let content_tpl = self.env.get_template(template.as_str()).map_err(|e| {
+            NotificationError::template("email", format!("template not found: {e}"))
+        })?;
 
         let content = content_tpl
             .render(vars)
@@ -365,20 +364,17 @@ impl EmailRenderer {
         // Wrap in the base layout.
         let mut layout_vars = vars.clone();
         // Derive a title from the template type.
-        let title = layout_vars
-            .get("title")
-            .cloned()
-            .unwrap_or_else(|| match template {
-                EmailTemplate::BuildFailed => "Build failed".into(),
-                EmailTemplate::BuildSuccess => "Build success".into(),
-                EmailTemplate::DatabaseBackup => "Database backup".into(),
-                EmailTemplate::DockerCleanup => "Docker cleanup".into(),
-                EmailTemplate::ServerBackup => "Oxploy backup".into(),
-                EmailTemplate::ServerRestart => "Oxploy restart".into(),
-                EmailTemplate::Invitation => "Invitation".into(),
-                EmailTemplate::VerifyEmail => "Verify email".into(),
-                EmailTemplate::VolumeBackup => "Volume backup".into(),
-            });
+        let title = layout_vars.get("title").cloned().unwrap_or_else(|| match template {
+            EmailTemplate::BuildFailed => "Build failed".into(),
+            EmailTemplate::BuildSuccess => "Build success".into(),
+            EmailTemplate::DatabaseBackup => "Database backup".into(),
+            EmailTemplate::DockerCleanup => "Docker cleanup".into(),
+            EmailTemplate::ServerBackup => "Oxploy backup".into(),
+            EmailTemplate::ServerRestart => "Oxploy restart".into(),
+            EmailTemplate::Invitation => "Invitation".into(),
+            EmailTemplate::VerifyEmail => "Verify email".into(),
+            EmailTemplate::VolumeBackup => "Volume backup".into(),
+        });
         layout_vars.insert("title".into(), title);
         layout_vars.insert("content".into(), content);
 
@@ -406,10 +402,9 @@ impl EmailRenderer {
         template: EmailTemplate,
         vars: &HashMap<String, String>,
     ) -> Result<String, NotificationError> {
-        let tpl = self
-            .env
-            .get_template(template.as_str())
-            .map_err(|e| NotificationError::template("email", format!("template not found: {e}")))?;
+        let tpl = self.env.get_template(template.as_str()).map_err(|e| {
+            NotificationError::template("email", format!("template not found: {e}"))
+        })?;
 
         tpl.render(vars)
             .map_err(|e| NotificationError::template("email", format!("render failed: {e}")))
@@ -428,13 +423,13 @@ impl EmailRenderer {
         let subject_str = template.default_subject();
 
         // Build a simple template from the subject string and render it.
-        let tpl = self
-            .env
-            .template_from_str(subject_str)
-            .map_err(|e| NotificationError::template("email", format!("subject parse failed: {e}")))?;
+        let tpl = self.env.template_from_str(subject_str).map_err(|e| {
+            NotificationError::template("email", format!("subject parse failed: {e}"))
+        })?;
 
-        tpl.render(vars)
-            .map_err(|e| NotificationError::template("email", format!("subject render failed: {e}")))
+        tpl.render(vars).map_err(|e| {
+            NotificationError::template("email", format!("subject render failed: {e}"))
+        })
     }
 }
 

@@ -18,10 +18,10 @@ const BEARER_PREFIX: &str = "bearer.";
 pub fn extract_ws_bearer(sec_ws_protocol: &str) -> Option<&str> {
     for proto in sec_ws_protocol.split(',') {
         let trimmed = proto.trim();
-        if let Some(token) = trimmed.strip_prefix(BEARER_PREFIX) {
-            if !token.is_empty() {
-                return Some(token);
-            }
+        if let Some(token) = trimmed.strip_prefix(BEARER_PREFIX)
+            && !token.is_empty()
+        {
+            return Some(token);
         }
     }
     None

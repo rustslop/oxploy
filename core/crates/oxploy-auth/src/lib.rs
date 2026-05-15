@@ -25,12 +25,14 @@ pub use api_key::{
     ApiKeyInfo, RateLimitState, StoredApiKey, create_api_key, extract_prefix, generate_api_key,
     hash_api_key, verify_api_key,
 };
+pub use banning::UserBan;
+pub use challenge::{
+    AuthStep, ChallengeOutcome, ChallengeResponse, ChallengeState, verify_challenge,
+};
 pub use cookie::{
     SESSION_COOKIE_NAME, create_clear_cookie, create_session_cookie, extract_session_token,
 };
 pub use encryption::{decrypt, encrypt, generate_key, parse_key};
-pub use challenge::{AuthStep, ChallengeOutcome, ChallengeResponse, ChallengeState, verify_challenge};
-pub use banning::UserBan;
 pub use error::AuthError;
 pub use impersonation::{is_impersonated, require_not_impersonated};
 pub use lockout::AccountLockout;
@@ -46,10 +48,11 @@ pub use session::{
     InMemorySessionStore, Session, SessionStore, generate_session_token, hash_session_token,
     validate_session, verify_session_token,
 };
-pub use totp::{generate_otpauth_url, generate_qr_code, generate_secret, verify_totp, verify_totp_at};
-pub use ws_auth::{extract_ws_bearer, extract_ws_session_cookie};
-pub use verification::{
-    VerificationKind, VerificationToken, verify_token,
-    generate_email_verification_token, generate_invitation_token, generate_password_reset_token,
-    build_verification_url, hash_token,
+pub use totp::{
+    generate_otpauth_url, generate_qr_code, generate_secret, verify_totp, verify_totp_at,
 };
+pub use verification::{
+    VerificationKind, VerificationToken, build_verification_url, generate_email_verification_token,
+    generate_invitation_token, generate_password_reset_token, hash_token, verify_token,
+};
+pub use ws_auth::{extract_ws_bearer, extract_ws_session_cookie};

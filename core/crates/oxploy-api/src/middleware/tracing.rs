@@ -14,11 +14,11 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use opentelemetry::trace::{TraceContextExt, Tracer};
 use opentelemetry::KeyValue;
+use opentelemetry::trace::{TraceContextExt, Tracer};
+use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::trace::{BatchConfigBuilder, TracerProvider};
-use opentelemetry_otlp::WithExportConfig;
 use tracing::span;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -99,11 +99,7 @@ pub async fn tracing_middleware(request: Request, next: Next) -> Response {
     let status = response.status();
     tracing::span::Span::current().record("http.status_code", status.as_u16());
     tracing::span::Span::current().record("otel.status_code", {
-        if status.is_client_error() || status.is_server_error() {
-            "ERROR"
-        } else {
-            "OK"
-        }
+        if status.is_client_error() || status.is_server_error() { "ERROR" } else { "OK" }
     });
 
     response
@@ -114,7 +110,11 @@ pub async fn tracing_middleware(request: Request, next: Next) -> Response {
 /// Convenience function to create the tracing middleware layer
 /// for use in the router builder.
 pub fn tracing_layer() -> axum::middleware::FromFnLayer<
-    impl axum::middleware::FromRequest<(), Rejection = std::convert::Infallible> + Clone + Send + Sync + 'static,
+    impl axum::middleware::FromRequest<(), Rejection = std::convert::Infallible>
+    + Clone
+    + Send
+    + Sync
+    + 'static,
     (),
 > {
     axum::middleware::from_fn(tracing_middleware)

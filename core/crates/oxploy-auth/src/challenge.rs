@@ -52,7 +52,9 @@ pub fn verify_challenge(
 ) -> Result<ChallengeOutcome, AuthError> {
     match response {
         ChallengeResponse::TotpCode(code) => {
-            if verify_totp(&state.totp_secret, code).map_err(|e| AuthError::Internal(e.to_string()))? {
+            if verify_totp(&state.totp_secret, code)
+                .map_err(|e| AuthError::Internal(e.to_string()))?
+            {
                 Ok(ChallengeOutcome::Verified)
             } else {
                 Err(AuthError::InvalidCredentials)
@@ -113,10 +115,8 @@ mod tests {
             challenge_id: 1,
         };
 
-        let result = verify_challenge(
-            &state,
-            &ChallengeResponse::RecoveryCode(codes.plaintext[5].clone()),
-        );
+        let result =
+            verify_challenge(&state, &ChallengeResponse::RecoveryCode(codes.plaintext[5].clone()));
         assert!(result.is_ok());
         assert!(matches!(result.unwrap(), ChallengeOutcome::VerifiedWithRecoveryCode(5)));
     }
@@ -131,10 +131,8 @@ mod tests {
             challenge_id: 1,
         };
 
-        let result = verify_challenge(
-            &state,
-            &ChallengeResponse::RecoveryCode("deadbeef01".into()),
-        );
+        let result =
+            verify_challenge(&state, &ChallengeResponse::RecoveryCode("deadbeef01".into()));
         assert!(result.is_err());
     }
 }

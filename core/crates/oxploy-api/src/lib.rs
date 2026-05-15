@@ -138,7 +138,6 @@
     clippy::string_slice,
     clippy::recursive_format_impl,
     clippy::non_octal_unix_permissions,
-    clippy::string_to_string,
     clippy::create_dir,
     clippy::exit,
     clippy::expect_fun_call,
@@ -231,8 +230,7 @@
     clippy::unneeded_field_pattern,
     clippy::verbose_bit_mask,
     clippy::wildcard_enum_match_arm,
-    clippy::write_literal,
-    clippy::unnecessary_wraps
+    clippy::write_literal
 )]
 
 pub mod crypto;

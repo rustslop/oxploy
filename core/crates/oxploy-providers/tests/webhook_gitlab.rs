@@ -2,9 +2,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use oxploy_providers::ProviderError;
 use oxploy_providers::gitlab::GitLabClient;
 use oxploy_providers::webhook::{GitProvider, WebhookEventKind};
-use oxploy_providers::ProviderError;
 
 fn make_headers(event_type: &str, token: Option<&str>) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
@@ -186,7 +186,8 @@ fn test_merge_request_hook_with_merge_request_key() {
     let body = body.as_bytes();
     let headers = make_headers("Merge Request Hook", None);
 
-    let event = GitLabClient::parse_webhook_payload(&headers, body, None).expect("parse MR with merge_request key");
+    let event = GitLabClient::parse_webhook_payload(&headers, body, None)
+        .expect("parse MR with merge_request key");
     assert_eq!(event.kind, WebhookEventKind::PullRequest);
     assert_eq!(event.r#ref.as_deref(), Some("fix-bug"));
 }

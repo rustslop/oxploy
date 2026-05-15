@@ -580,7 +580,8 @@ pub async fn search(
     >(&state.db, params.page as u64, per_page as u64)
     .await?;
 
-    let mut items: Vec<ComposeResponse> = result.data.into_iter().map(ComposeResponse::from).collect();
+    let mut items: Vec<ComposeResponse> =
+        result.data.into_iter().map(ComposeResponse::from).collect();
 
     // Server-side filtering by query string
     if let Some(ref q) = params.q {
@@ -588,7 +589,10 @@ pub async fn search(
         items.retain(|c| {
             c.name.to_lowercase().contains(&q_lower)
                 || c.app_name.to_lowercase().contains(&q_lower)
-                || c.description.as_deref().map(|d| d.to_lowercase().contains(&q_lower)).unwrap_or(false)
+                || c.description
+                    .as_deref()
+                    .map(|d| d.to_lowercase().contains(&q_lower))
+                    .unwrap_or(false)
         });
     }
 
@@ -1082,7 +1086,8 @@ pub async fn deploy_template(
     let mut compose_active: oxploy_infra::db::entities::compose::ActiveModel =
         compose.clone().into();
     compose_active.compose_status = Set(ApplicationStatus::Running);
-    let compose = oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
+    let compose =
+        oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
 
     let job = oxploy_jobs::job::ComposeDeployJob {
         deployment_id: deployment.deployment_id.clone(),
@@ -1113,7 +1118,8 @@ pub async fn deploy_template(
                     &db,
                     &deployment_id,
                     oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                ).await;
+                )
+                .await;
             }
         }
     });
@@ -1184,7 +1190,8 @@ pub async fn import_compose(
     let mut compose_active: oxploy_infra::db::entities::compose::ActiveModel =
         compose.clone().into();
     compose_active.compose_status = Set(ApplicationStatus::Running);
-    let compose = oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
+    let compose =
+        oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
 
     let job = oxploy_jobs::job::ComposeDeployJob {
         deployment_id: deployment.deployment_id.clone(),
@@ -1215,7 +1222,8 @@ pub async fn import_compose(
                     &db,
                     &deployment_id,
                     oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                ).await;
+                )
+                .await;
             }
         }
     });
@@ -1233,7 +1241,9 @@ mod tests {
     use super::*;
 
     fn make_compose_model() -> oxploy_infra::db::entities::compose::Model {
-        use oxploy_infra::db::entities::enums::{ApplicationStatus, ComposeType, SourceTypeCompose};
+        use oxploy_infra::db::entities::enums::{
+            ApplicationStatus, ComposeType, SourceTypeCompose,
+        };
         oxploy_infra::db::entities::compose::Model {
             compose_id: "c_1".to_string(),
             name: "My Compose".to_string(),

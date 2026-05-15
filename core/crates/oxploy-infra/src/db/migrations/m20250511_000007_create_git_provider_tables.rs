@@ -19,10 +19,7 @@ impl MigrationTrait for Migration {
                     .table(GitProvider::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Alias::new("gitProviderId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
+                        ColumnDef::new(Alias::new("gitProviderId")).text().not_null().primary_key(),
                     )
                     .col(ColumnDef::new(GitProvider::Name).text().not_null())
                     .col(
@@ -55,12 +52,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Github::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("githubId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("githubId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Github::GithubAppName).text())
                     .col(ColumnDef::new(Github::GithubAppId).integer())
                     .col(ColumnDef::new(Github::GithubClientId).text())
@@ -68,11 +60,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Github::GithubInstallationId).text())
                     .col(ColumnDef::new(Github::GithubPrivateKey).text())
                     .col(ColumnDef::new(Github::GithubWebhookSecret).text())
-                    .col(
-                        ColumnDef::new(Alias::new("gitProviderId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("gitProviderId")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -83,12 +71,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Gitlab::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("gitlabId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("gitlabId")).text().not_null().primary_key())
                     .col(
                         ColumnDef::new(Gitlab::GitlabUrl)
                             .text()
@@ -103,11 +86,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Gitlab::RefreshToken).text())
                     .col(ColumnDef::new(Gitlab::GroupName).text())
                     .col(ColumnDef::new(Gitlab::ExpiresAt).integer())
-                    .col(
-                        ColumnDef::new(Alias::new("gitProviderId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("gitProviderId")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -118,12 +97,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Gitea::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("giteaId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("giteaId")).text().not_null().primary_key())
                     .col(
                         ColumnDef::new(Gitea::GiteaUrl)
                             .text()
@@ -134,11 +108,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Gitea::RedirectUri).text())
                     .col(ColumnDef::new(Gitea::ClientId).text())
                     .col(ColumnDef::new(Gitea::ClientSecret).text())
-                    .col(
-                        ColumnDef::new(Alias::new("gitProviderId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("gitProviderId")).text().not_null())
                     .col(ColumnDef::new(Gitea::AccessToken).text())
                     .col(ColumnDef::new(Gitea::RefreshToken).text())
                     .col(ColumnDef::new(Gitea::ExpiresAt).integer())
@@ -158,22 +128,13 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Bitbucket::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("bitbucketId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("bitbucketId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Bitbucket::BitbucketUsername).text())
                     .col(ColumnDef::new(Bitbucket::BitbucketEmail).text())
                     .col(ColumnDef::new(Bitbucket::AppPassword).text())
                     .col(ColumnDef::new(Bitbucket::ApiToken).text())
                     .col(ColumnDef::new(Bitbucket::BitbucketWorkspaceName).text())
-                    .col(
-                        ColumnDef::new(Alias::new("gitProviderId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("gitProviderId")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -182,21 +143,11 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table(Bitbucket::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Gitea::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Gitlab::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Github::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(GitProvider::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(Bitbucket::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Gitea::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Gitlab::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Github::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(GitProvider::Table).to_owned()).await?;
         Ok(())
     }
 }

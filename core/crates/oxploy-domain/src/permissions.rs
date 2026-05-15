@@ -38,14 +38,7 @@ impl Action {
     /// All possible actions.
     #[must_use]
     pub const fn all() -> &'static [Self] {
-        &[
-            Self::Create,
-            Self::Read,
-            Self::Update,
-            Self::Delete,
-            Self::Execute,
-            Self::Admin,
-        ]
+        &[Self::Create, Self::Read, Self::Update, Self::Delete, Self::Execute, Self::Admin]
     }
 }
 
@@ -675,10 +668,14 @@ mod tests {
 
     #[test]
     fn test_merge() {
-        let mut a =
-            PermissionSet::from_permissions([Permission::new(Action::Create, ResourceType::Application)]);
-        let b =
-            PermissionSet::from_permissions([Permission::new(Action::Delete, ResourceType::Application)]);
+        let mut a = PermissionSet::from_permissions([Permission::new(
+            Action::Create,
+            ResourceType::Application,
+        )]);
+        let b = PermissionSet::from_permissions([Permission::new(
+            Action::Delete,
+            ResourceType::Application,
+        )]);
         a.merge(&b);
         assert!(a.allows(Action::Create, ResourceType::Application));
         assert!(a.allows(Action::Delete, ResourceType::Application));

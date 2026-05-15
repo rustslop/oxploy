@@ -537,8 +537,8 @@ async fn send_password_reset_email(
     to: &str,
     reset_url: &str,
 ) -> Result<(), String> {
-    use sea_orm::EntityTrait;
     use oxploy_infra::db::entities::email_notification;
+    use sea_orm::EntityTrait;
 
     let email_config = email_notification::Entity::find()
         .one(&state.db)
@@ -577,4 +577,540 @@ async fn send_password_reset_email(
 
     tracing::info!(to = %to, "password reset email sent");
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // =========================================================================
+    // LoginRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_login_request_deserialize_valid() {
+        let json = r#"{"email": "user@example.com", "password": "s3cret"}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert_eq!(req.password, "s3cret");
+    }
+
+    #[test]
+    fn test_login_request_deserialize_minimal() {
+        let json = r#"{"email": "a@b.c", "password": "x"}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "a@b.c");
+        assert_eq!(req.password, "x");
+    }
+
+    #[test]
+    fn test_login_request_deserialize_missing_field() {
+        let json = r#"{"email": "user@example.com"}"#;
+        let result = serde_json::from_str::<LoginRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_empty_json() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<LoginRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_invalid_json() {
+        let json = r#"not json at all"#;
+        let result = serde_json::from_str::<LoginRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_empty_email_fails_validation() {
+        let json = r#"{"email": "", "password": "s3cret"}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_empty_password_fails_validation() {
+        let json = r#"{"email": "user@example.com", "password": ""}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_invalid_email_fails_validation() {
+        let json = r#"{"email": "not-an-email", "password": "s3cret"}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_extra_fields_ignored() {
+        let json = r#"{"email": "user@example.com", "password": "s3cret", "remember": true}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert_eq!(req.password, "s3cret");
+    }
+
+    // =========================================================================
+    // LoginResponse (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn test_login_response_serialize_mfa_not_required() {
+        let resp = LoginResponse { mfa_required: false };
+        let json = serde_json::to_string(&resp).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["mfa_required"], false);
+    }
+
+    #[test]
+    fn test_login_response_serialize_mfa_required() {
+        let resp = LoginResponse { mfa_required: true };
+        let json = serde_json::to_string(&resp).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["mfa_required"], true);
+    }
+
+    #[test]
+    fn test_login_response_serialize_roundtrip() {
+        let resp = LoginResponse { mfa_required: true };
+        let json = serde_json::to_value(&resp).unwrap();
+        // LoginResponse is Serialize-only; verify structure via Value
+        assert_eq!(json["mfa_required"], true);
+    }
+
+    #[test]
+    fn test_login_response_serialize_only_has_mfa_required() {
+        let resp = LoginResponse { mfa_required: false };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 1);
+        assert!(json.get("mfa_required").is_some());
+    }
+
+    // =========================================================================
+    // RegisterRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_register_request_deserialize_valid_all_fields() {
+        let json = r#"{"email": "user@example.com", "password": "longpass123", "first_name": "Ada", "last_name": "Lovelace"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert_eq!(req.password, "longpass123");
+        assert_eq!(req.first_name.as_deref(), Some("Ada"));
+        assert_eq!(req.last_name.as_deref(), Some("Lovelace"));
+    }
+
+    #[test]
+    fn test_register_request_deserialize_optional_names_null() {
+        let json = r#"{"email": "user@example.com", "password": "longpass123", "first_name": null, "last_name": null}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_optional_names_absent() {
+        let json = r#"{"email": "user@example.com", "password": "longpass123"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_minimal_valid() {
+        let json = r#"{"email": "a@b.c", "password": "12345678"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_password_too_short_fails_validation() {
+        let json = r#"{"email": "user@example.com", "password": "short"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_empty_email_fails_validation() {
+        let json = r#"{"email": "", "password": "longpass123"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_invalid_email_fails_validation() {
+        let json = r#"{"email": "bad", "password": "longpass123"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_missing_email() {
+        let json = r#"{"password": "longpass123"}"#;
+        let result = serde_json::from_str::<RegisterRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_missing_password() {
+        let json = r#"{"email": "user@example.com"}"#;
+        let result = serde_json::from_str::<RegisterRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_empty_optional_names_pass_validation() {
+        let json = r#"{"email": "user@example.com", "password": "longpass123", "first_name": "", "last_name": ""}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        // Empty strings are within the max=100 length bound, so validation passes
+        assert!(req.validate().is_ok());
+    }
+
+    // =========================================================================
+    // Enroll2faRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_enroll_2fa_request_deserialize_valid() {
+        let json = r#"{"password": "s3cret"}"#;
+        let req: Enroll2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.password, "s3cret");
+    }
+
+    #[test]
+    fn test_enroll_2fa_request_deserialize_missing_password() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<Enroll2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_enroll_2fa_request_deserialize_empty_password_fails_validation() {
+        let json = r#"{"password": ""}"#;
+        let req: Enroll2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // Enroll2faResponse (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn test_enroll_2fa_response_serialize_full() {
+        let resp = Enroll2faResponse {
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            qr_svg_b64: "PHN2Zz48L3N2Zz4=".to_string(),
+            recovery_codes: vec!["a1b2c3d4".to_string(), "e5f6a7b8".to_string()],
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["secret"], "JBSWY3DPEHPK3PXP");
+        assert_eq!(json["qr_svg_b64"], "PHN2Zz48L3N2Zz4=");
+        assert_eq!(json["recovery_codes"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_enroll_2fa_response_serialize_empty_recovery_codes() {
+        let resp = Enroll2faResponse {
+            secret: "SECRET".to_string(),
+            qr_svg_b64: "BASE64".to_string(),
+            recovery_codes: vec![],
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["recovery_codes"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_enroll_2fa_response_serialize_roundtrip() {
+        let resp = Enroll2faResponse {
+            secret: "ABCD".to_string(),
+            qr_svg_b64: "QVJN".to_string(),
+            recovery_codes: vec!["ff00ff00".to_string()],
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        // Enroll2faResponse is Serialize-only; verify structure via Value
+        assert_eq!(json["secret"], "ABCD");
+        assert_eq!(json["qr_svg_b64"], "QVJN");
+        assert_eq!(json["recovery_codes"].as_array().unwrap().len(), 1);
+    }
+
+    // =========================================================================
+    // Verify2faRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_valid_6_digit() {
+        let json = r#"{"code": "123456"}"#;
+        let req: Verify2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.code, "123456");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_valid_8_digit() {
+        let json = r#"{"code": "12345678"}"#;
+        let req: Verify2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.code, "12345678");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_too_short_fails_validation() {
+        let json = r#"{"code": "12345"}"#;
+        let req: Verify2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_too_long_fails_validation() {
+        let json = r#"{"code": "123456789"}"#;
+        let req: Verify2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_missing_code() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<Verify2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    // =========================================================================
+    // Challenge2faRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_valid() {
+        let json = r#"{"code": "123456", "email": "user@example.com"}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.code, "123456");
+        assert_eq!(req.email, "user@example.com");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_recovery_code() {
+        let json = r#"{"code": "a1b2c3d4", "email": "user@example.com"}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.code, "a1b2c3d4");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_missing_email() {
+        let json = r#"{"code": "123456"}"#;
+        let result = serde_json::from_str::<Challenge2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_missing_code() {
+        let json = r#"{"email": "user@example.com"}"#;
+        let result = serde_json::from_str::<Challenge2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_empty_code_fails_validation() {
+        let json = r#"{"code": "", "email": "user@example.com"}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_invalid_email_fails_validation() {
+        let json = r#"{"code": "123456", "email": "not-an-email"}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_empty_email_fails_validation() {
+        let json = r#"{"code": "123456", "email": ""}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // Disable2faRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_disable_2fa_request_deserialize_valid() {
+        let json = r#"{"password": "s3cret"}"#;
+        let req: Disable2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.password, "s3cret");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_disable_2fa_request_deserialize_missing_password() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<Disable2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_disable_2fa_request_deserialize_empty_password_fails_validation() {
+        let json = r#"{"password": ""}"#;
+        let req: Disable2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // ForgotPasswordRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_forgot_password_request_deserialize_valid() {
+        let json = r#"{"email": "user@example.com"}"#;
+        let req: ForgotPasswordRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_forgot_password_request_deserialize_missing_email() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<ForgotPasswordRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_forgot_password_request_deserialize_empty_email_fails_validation() {
+        let json = r#"{"email": ""}"#;
+        let req: ForgotPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_forgot_password_request_deserialize_invalid_email_fails_validation() {
+        let json = r#"{"email": "no-at-sign"}"#;
+        let req: ForgotPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // ResetPasswordRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_reset_password_request_deserialize_valid() {
+        let json = r#"{"token": "abc123", "password": "newpass1234"}"#;
+        let req: ResetPasswordRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.token, "abc123");
+        assert_eq!(req.password, "newpass1234");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_missing_token() {
+        let json = r#"{"password": "newpass1234"}"#;
+        let result = serde_json::from_str::<ResetPasswordRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_missing_password() {
+        let json = r#"{"token": "abc123"}"#;
+        let result = serde_json::from_str::<ResetPasswordRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_empty_token_fails_validation() {
+        let json = r#"{"token": "", "password": "newpass1234"}"#;
+        let req: ResetPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_short_password_fails_validation() {
+        let json = r#"{"token": "abc123", "password": "short"}"#;
+        let req: ResetPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_boundary_password_length() {
+        // Exactly 8 chars should pass
+        let json = r#"{"token": "abc123", "password": "12345678"}"#;
+        let req: ResetPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_ok());
+    }
+
+    // =========================================================================
+    // BackupCodesRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_backup_codes_request_deserialize_valid() {
+        let json = r#"{"password": "s3cret"}"#;
+        let req: BackupCodesRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.password, "s3cret");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_backup_codes_request_deserialize_missing_password() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<BackupCodesRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_backup_codes_request_deserialize_empty_password_fails_validation() {
+        let json = r#"{"password": ""}"#;
+        let req: BackupCodesRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // Cross-cutting edge cases
+    // =========================================================================
+
+    #[test]
+    fn test_all_request_types_reject_null_body() {
+        assert!(serde_json::from_str::<LoginRequest>("null").is_err());
+        assert!(serde_json::from_str::<RegisterRequest>("null").is_err());
+        assert!(serde_json::from_str::<Enroll2faRequest>("null").is_err());
+        assert!(serde_json::from_str::<Verify2faRequest>("null").is_err());
+        assert!(serde_json::from_str::<Challenge2faRequest>("null").is_err());
+        assert!(serde_json::from_str::<Disable2faRequest>("null").is_err());
+        assert!(serde_json::from_str::<ForgotPasswordRequest>("null").is_err());
+        assert!(serde_json::from_str::<ResetPasswordRequest>("null").is_err());
+        assert!(serde_json::from_str::<BackupCodesRequest>("null").is_err());
+    }
+
+    #[test]
+    fn test_all_request_types_reject_array_body() {
+        assert!(serde_json::from_str::<LoginRequest>("[]").is_err());
+        assert!(serde_json::from_str::<RegisterRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Enroll2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Verify2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Challenge2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Disable2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<ForgotPasswordRequest>("[]").is_err());
+        assert!(serde_json::from_str::<ResetPasswordRequest>("[]").is_err());
+        assert!(serde_json::from_str::<BackupCodesRequest>("[]").is_err());
+    }
+
+    #[test]
+    fn test_response_types_produce_valid_json() {
+        // LoginResponse
+        let login = serde_json::to_value(LoginResponse { mfa_required: true }).unwrap();
+        assert!(login.is_object());
+
+        // Enroll2faResponse
+        let enroll = serde_json::to_value(Enroll2faResponse {
+            secret: "S".into(),
+            qr_svg_b64: "Q".into(),
+            recovery_codes: vec![],
+        })
+        .unwrap();
+        assert!(enroll.is_object());
+    }
 }

@@ -93,7 +93,14 @@ impl AuthContext {
     /// Create a new auth context with the given user, role, and permissions.
     #[must_use]
     pub const fn new(user_id: UserId, member_role: MemberRole, permissions: PermissionSet) -> Self {
-        Self { user_id, organization_id: None, member_role, permissions, is_api_key: false, resource_access: None }
+        Self {
+            user_id,
+            organization_id: None,
+            member_role,
+            permissions,
+            is_api_key: false,
+            resource_access: None,
+        }
     }
 
     /// Create a new auth context with organization context.
@@ -131,7 +138,14 @@ impl AuthContext {
     #[must_use]
     pub fn from_role(user_id: UserId, member_role: MemberRole) -> Self {
         let permissions = member_role.permission_set();
-        Self { user_id, organization_id: None, member_role, permissions, is_api_key: false, resource_access: None }
+        Self {
+            user_id,
+            organization_id: None,
+            member_role,
+            permissions,
+            is_api_key: false,
+            resource_access: None,
+        }
     }
 
     /// Check if the user has a specific permission.
@@ -284,13 +298,13 @@ pub fn require_scoped_permission<T: ScopedResource>(
         return Ok(());
     }
 
-    if let Some(access) = &ctx.resource_access {
-        if !resource.is_within_scope(access) {
-            return Err(AuthError::permission_denied(
-                action.to_string(),
-                format!("{resource_type} (out of scope)"),
-            ));
-        }
+    if let Some(access) = &ctx.resource_access
+        && !resource.is_within_scope(access)
+    {
+        return Err(AuthError::permission_denied(
+            action.to_string(),
+            format!("{resource_type} (out of scope)"),
+        ));
     }
 
     Ok(())
@@ -482,10 +496,8 @@ mod tests {
 
         let app_id = ApplicationId::new();
         let mut ctx = AuthContext::from_role(UserId::new(), MemberRole::Member);
-        ctx.resource_access = Some(ResourceAccess {
-            accessed_services: vec![app_id.clone()],
-            ..Default::default()
-        });
+        ctx.resource_access =
+            Some(ResourceAccess { accessed_services: vec![app_id.clone()], ..Default::default() });
 
         let result = require_scoped_permission(
             &ctx,

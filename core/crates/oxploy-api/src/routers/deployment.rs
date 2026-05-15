@@ -218,8 +218,7 @@ pub async fn kill_process(
         {
             use sea_orm::{ActiveModelTrait, Set};
             let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.into();
-            active.compose_status =
-                Set(oxploy_infra::db::entities::enums::ApplicationStatus::Idle);
+            active.compose_status = Set(oxploy_infra::db::entities::enums::ApplicationStatus::Idle);
             let _ = active.update(&state.db).await;
         }
     }

@@ -78,7 +78,12 @@ mod tests {
 
     #[test]
     fn oauth_provider_serde_roundtrip() {
-        for provider in [OAuthProvider::Github, OAuthProvider::Gitlab, OAuthProvider::Bitbucket, OAuthProvider::Gitea] {
+        for provider in [
+            OAuthProvider::Github,
+            OAuthProvider::Gitlab,
+            OAuthProvider::Bitbucket,
+            OAuthProvider::Gitea,
+        ] {
             let json = serde_json::to_string(&provider).unwrap();
             let back: OAuthProvider = serde_json::from_str(&json).unwrap();
             assert_eq!(back, provider);
@@ -108,7 +113,8 @@ mod tests {
 
     #[test]
     fn oauth_token_response_deserialize() {
-        let json = r#"{"access_token":"at","refresh_token":"rt","token_type":"Bearer","expires_in":3600}"#;
+        let json =
+            r#"{"access_token":"at","refresh_token":"rt","token_type":"Bearer","expires_in":3600}"#;
         let resp: OAuthTokenResponse = serde_json::from_str(json).unwrap();
         assert_eq!(resp.access_token, "at");
         assert_eq!(resp.refresh_token, Some("rt".into()));

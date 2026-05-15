@@ -225,11 +225,7 @@ fn collapse_hyphens(s: &str) -> String {
     // Strip leading hyphen
     let trimmed = result.trim_start_matches('-').to_string();
     // If all chars were hyphens/special, fall back to "app"
-    if trimmed.is_empty() {
-        "app".to_string()
-    } else {
-        trimmed
-    }
+    if trimmed.is_empty() { "app".to_string() } else { trimmed }
 }
 
 // ---------------------------------------------------------------------------
@@ -429,10 +425,7 @@ mod tests {
 
     #[test]
     fn subdomain_truncates_to_8_chars() {
-        assert_eq!(
-            generate_preview_subdomain("very-long-application-name", 10),
-            "pr-10-very-lon"
-        );
+        assert_eq!(generate_preview_subdomain("very-long-application-name", 10), "pr-10-very-lon");
     }
 
     #[test]
@@ -447,34 +440,22 @@ mod tests {
 
     #[test]
     fn subdomain_strips_special_chars() {
-        assert_eq!(
-            generate_preview_subdomain("my@app!name", 7),
-            "pr-7-myappnam"
-        );
+        assert_eq!(generate_preview_subdomain("my@app!name", 7), "pr-7-myappnam");
     }
 
     #[test]
     fn subdomain_collapse_consecutive_hyphens() {
-        assert_eq!(
-            generate_preview_subdomain("my--app", 2),
-            "pr-2-my-app"
-        );
+        assert_eq!(generate_preview_subdomain("my--app", 2), "pr-2-my-app");
     }
 
     #[test]
     fn subdomain_no_leading_hyphen() {
-        assert_eq!(
-            generate_preview_subdomain("---leading", 4),
-            "pr-4-leading"
-        );
+        assert_eq!(generate_preview_subdomain("---leading", 4), "pr-4-leading");
     }
 
     #[test]
     fn subdomain_no_trailing_hyphen_after_truncation() {
-        assert_eq!(
-            generate_preview_subdomain("a-b-c-d-e", 1),
-            "pr-1-a-b-c-d"
-        );
+        assert_eq!(generate_preview_subdomain("a-b-c-d-e", 1), "pr-1-a-b-c-d");
     }
 
     #[test]
@@ -495,10 +476,7 @@ mod tests {
 
     #[test]
     fn subdomain_large_pr_number() {
-        assert_eq!(
-            generate_preview_subdomain("app", 99999),
-            "pr-99999-app"
-        );
+        assert_eq!(generate_preview_subdomain("app", 99999), "pr-99999-app");
     }
 
     #[test]
@@ -508,10 +486,7 @@ mod tests {
 
     #[test]
     fn subdomain_exact_8_chars() {
-        assert_eq!(
-            generate_preview_subdomain("abcdefgh", 1),
-            "pr-1-abcdefgh"
-        );
+        assert_eq!(generate_preview_subdomain("abcdefgh", 1), "pr-1-abcdefgh");
     }
 
     #[test]

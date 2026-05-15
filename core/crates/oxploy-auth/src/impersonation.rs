@@ -20,12 +20,11 @@ pub fn is_impersonated(impersonated_by: &Option<UserId>) -> bool {
 /// # Errors
 ///
 /// Returns [`AuthError::PermissionDenied`] if the session is impersonated.
-pub fn require_not_impersonated(impersonated_by: &Option<UserId>) -> Result<(), crate::error::AuthError> {
+pub fn require_not_impersonated(
+    impersonated_by: &Option<UserId>,
+) -> Result<(), crate::error::AuthError> {
     if impersonated_by.is_some() {
-        return Err(crate::error::AuthError::permission_denied(
-            "elevate",
-            "impersonation_context",
-        ));
+        return Err(crate::error::AuthError::permission_denied("elevate", "impersonation_context"));
     }
     Ok(())
 }

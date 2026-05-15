@@ -46,9 +46,7 @@ pub fn should_deploy(watch_paths: &[String], changed_files: &[String]) -> bool {
     if watch_paths.is_empty() {
         return true;
     }
-    changed_files
-        .iter()
-        .any(|file| watch_paths.iter().any(|pattern| glob_match(pattern, file)))
+    changed_files.iter().any(|file| watch_paths.iter().any(|pattern| glob_match(pattern, file)))
 }
 
 /// Match a single glob pattern against a file path.
@@ -113,10 +111,7 @@ fn dp_match(
     if fi == flen {
         let mut remaining = pi;
         while remaining < plen {
-            if pattern[remaining] == '*'
-                && remaining + 1 < plen
-                && pattern[remaining + 1] == '*'
-            {
+            if pattern[remaining] == '*' && remaining + 1 < plen && pattern[remaining + 1] == '*' {
                 remaining += 2;
                 // Skip optional separator after **
                 if remaining < plen && pattern[remaining] == '/' {
@@ -132,11 +127,7 @@ fn dp_match(
     // Check for ** (double star)
     if pattern[pi] == '*' && pi + 1 < plen && pattern[pi + 1] == '*' {
         // Skip optional separator after **
-        let next_pi = if pi + 2 < plen && pattern[pi + 2] == '/' {
-            pi + 3
-        } else {
-            pi + 2
-        };
+        let next_pi = if pi + 2 < plen && pattern[pi + 2] == '/' { pi + 3 } else { pi + 2 };
 
         // ** can match zero characters (try advancing pattern)
         let (matched, star) = dp_match(pattern, path, next_pi, fi, _cache);
@@ -197,14 +188,8 @@ mod tests {
 
     #[test]
     fn exact_match() {
-        assert!(should_deploy(
-            &["src/main.rs".to_string()],
-            &["src/main.rs".to_string()],
-        ));
-        assert!(!should_deploy(
-            &["src/main.rs".to_string()],
-            &["src/lib.rs".to_string()],
-        ));
+        assert!(should_deploy(&["src/main.rs".to_string()], &["src/main.rs".to_string()],));
+        assert!(!should_deploy(&["src/main.rs".to_string()], &["src/lib.rs".to_string()],));
     }
 
     #[test]
@@ -213,42 +198,25 @@ mod tests {
             &["*.rs".to_string()],
             &["main.rs".to_string(), "lib.rs".to_string()],
         ));
-        assert!(!should_deploy(
-            &["*.rs".to_string()],
-            &["src/main.rs".to_string()],
-        ));
+        assert!(!should_deploy(&["*.rs".to_string()], &["src/main.rs".to_string()],));
     }
 
     #[test]
     fn double_star_matches_subpaths() {
-        assert!(should_deploy(
-            &["src/**".to_string()],
-            &["src/main.rs".to_string()],
-        ));
-        assert!(should_deploy(
-            &["src/**".to_string()],
-            &["src/deeply/nested/file.rs".to_string()],
-        ));
-        assert!(!should_deploy(
-            &["src/**".to_string()],
-            &["docs/README.md".to_string()],
-        ));
+        assert!(should_deploy(&["src/**".to_string()], &["src/main.rs".to_string()],));
+        assert!(
+            should_deploy(&["src/**".to_string()], &["src/deeply/nested/file.rs".to_string()],)
+        );
+        assert!(!should_deploy(&["src/**".to_string()], &["docs/README.md".to_string()],));
     }
 
     #[test]
     fn double_star_with_extension() {
-        assert!(should_deploy(
-            &["**/*.rs".to_string()],
-            &["src/main.rs".to_string()],
-        ));
-        assert!(should_deploy(
-            &["**/*.rs".to_string()],
-            &["src/deeply/nested/mod.rs".to_string()],
-        ));
-        assert!(!should_deploy(
-            &["**/*.rs".to_string()],
-            &["src/config.toml".to_string()],
-        ));
+        assert!(should_deploy(&["**/*.rs".to_string()], &["src/main.rs".to_string()],));
+        assert!(
+            should_deploy(&["**/*.rs".to_string()], &["src/deeply/nested/mod.rs".to_string()],)
+        );
+        assert!(!should_deploy(&["**/*.rs".to_string()], &["src/config.toml".to_string()],));
     }
 
     #[test]
@@ -269,10 +237,7 @@ mod tests {
 
     #[test]
     fn pattern_with_directory_prefix() {
-        assert!(should_deploy(
-            &["config/*.toml".to_string()],
-            &["config/app.toml".to_string()],
-        ));
+        assert!(should_deploy(&["config/*.toml".to_string()], &["config/app.toml".to_string()],));
         assert!(!should_deploy(
             &["config/*.toml".to_string()],
             &["config/sub/app.toml".to_string()],
@@ -281,14 +246,8 @@ mod tests {
 
     #[test]
     fn question_mark_matches_single_char() {
-        assert!(should_deploy(
-            &["file?.txt".to_string()],
-            &["file1.txt".to_string()],
-        ));
-        assert!(!should_deploy(
-            &["file?.txt".to_string()],
-            &["file12.txt".to_string()],
-        ));
+        assert!(should_deploy(&["file?.txt".to_string()], &["file1.txt".to_string()],));
+        assert!(!should_deploy(&["file?.txt".to_string()], &["file12.txt".to_string()],));
     }
 
     #[test]
@@ -301,10 +260,7 @@ mod tests {
 
     #[test]
     fn empty_changed_files() {
-        assert!(!should_deploy(
-            &["src/**".to_string()],
-            &[],
-        ));
+        assert!(!should_deploy(&["src/**".to_string()], &[],));
     }
 
     #[test]

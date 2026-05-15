@@ -40,10 +40,7 @@ pub fn validate_app_name(name: &str) -> Result<(), DomainError> {
     if !name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
         return Err(DomainError::InvalidAppName(name.into()));
     }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
-    {
+    if !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.') {
         return Err(DomainError::InvalidAppName(name.into()));
     }
     Ok(())
@@ -114,9 +111,8 @@ fn validate_cron_field(field: &str, lo: u32, hi: u32, is_dow: bool) -> Result<()
             }
         }
         if step_parts.len() == 2 {
-            let step: u32 = step_parts[1]
-                .parse()
-                .map_err(|_| format!("invalid step \"{}\"", step_parts[1]))?;
+            let step: u32 =
+                step_parts[1].parse().map_err(|_| format!("invalid step \"{}\"", step_parts[1]))?;
             if step == 0 {
                 return Err("step cannot be 0".into());
             }
@@ -129,26 +125,19 @@ fn validate_cron_field(field: &str, lo: u32, hi: u32, is_dow: bool) -> Result<()
 fn parse_cron_value(s: &str, is_dow: bool) -> Result<u32, String> {
     if is_dow {
         let lower = s.to_ascii_lowercase();
-        let dow_map = [
-            ("sun", 0), ("mon", 1), ("tue", 2), ("wed", 3),
-            ("thu", 4), ("fri", 5), ("sat", 6),
-        ];
+        let dow_map =
+            [("sun", 0), ("mon", 1), ("tue", 2), ("wed", 3), ("thu", 4), ("fri", 5), ("sat", 6)];
         for (name, val) in dow_map {
             if lower == name {
                 return Ok(val);
             }
         }
     }
-    s.parse()
-        .map_err(|_| format!("invalid value \"{s}\""))
+    s.parse().map_err(|_| format!("invalid value \"{s}\""))
 }
 
 fn cron_value_in_range(v: u32, lo: u32, hi: u32) -> Result<(), String> {
-    if v < lo || v > hi {
-        Err(format!("value {v} out of range {lo}-{hi}"))
-    } else {
-        Ok(())
-    }
+    if v < lo || v > hi { Err(format!("value {v} out of range {lo}-{hi}")) } else { Ok(()) }
 }
 
 // ---------------------------------------------------------------------------
@@ -184,10 +173,10 @@ pub fn validate_docker_image(image: &str) -> Result<(), DomainError> {
         Some((n, t)) if !t.contains('/') => (n, Some(t)),
         _ => (without_digest, None),
     };
-    if let Some(t) = tag {
-        if t.is_empty() || t.len() > 128 {
-            return Err(DomainError::InvalidDomain(format!("invalid tag in: {image}")));
-        }
+    if let Some(t) = tag
+        && (t.is_empty() || t.len() > 128)
+    {
+        return Err(DomainError::InvalidDomain(format!("invalid tag in: {image}")));
     }
     // Validate name components (registry/path:port/name)
     let components: Vec<&str> = name_part.split('/').collect();

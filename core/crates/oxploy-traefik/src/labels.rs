@@ -52,8 +52,7 @@ pub fn generate_compose_labels(
     labels.insert("traefik.enable".to_owned(), "true".to_owned());
 
     // Common: web router rule + entrypoint
-    labels
-        .insert(format!("traefik.http.routers.{router_web}.rule"), format!("Host(`{domain}`)"));
+    labels.insert(format!("traefik.http.routers.{router_web}.rule"), format!("Host(`{domain}`)"));
     labels.insert(format!("traefik.http.routers.{router_web}.entrypoints"), "web".to_owned());
 
     if https {

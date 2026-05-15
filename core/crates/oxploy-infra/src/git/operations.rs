@@ -1,6 +1,14 @@
 //! Git operations backed by git2 0.20.
 
-#![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::doc_markdown, clippy::result_large_err, clippy::unnecessary_wraps, clippy::uninlined_format_args, clippy::iter_on_single_items)]
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::redundant_closure,
+    clippy::doc_markdown,
+    clippy::result_large_err,
+    clippy::unnecessary_wraps,
+    clippy::uninlined_format_args,
+    clippy::iter_on_single_items
+)]
 
 use std::path::Path;
 
@@ -224,10 +232,8 @@ mod tests {
 
     #[test]
     fn test_clone_result_debug() {
-        let result = CloneResult {
-            path: "/tmp/repo".to_owned(),
-            default_branch: "master".to_owned(),
-        };
+        let result =
+            CloneResult { path: "/tmp/repo".to_owned(), default_branch: "master".to_owned() };
         let debug = format!("{result:?}");
         assert!(debug.contains("/tmp/repo"));
         assert!(debug.contains("master"));
@@ -239,12 +245,8 @@ mod tests {
 
     #[test]
     fn test_git_auth_default_all_none() {
-        let auth = GitAuth {
-            ssh_key_path: None,
-            ssh_key_content: None,
-            username: None,
-            password: None,
-        };
+        let auth =
+            GitAuth { ssh_key_path: None, ssh_key_content: None, username: None, password: None };
         assert!(auth.ssh_key_path.is_none());
         assert!(auth.ssh_key_content.is_none());
         assert!(auth.username.is_none());
@@ -303,7 +305,8 @@ mod tests {
             username: Some("git".to_owned()),
             password: None,
         };
-        let callbacks = make_callbacks(&auth).expect("make_callbacks with key content should succeed");
+        let callbacks =
+            make_callbacks(&auth).expect("make_callbacks with key content should succeed");
         drop(callbacks);
     }
 
@@ -315,21 +318,19 @@ mod tests {
             username: Some("user".to_owned()),
             password: Some("token".to_owned()),
         };
-        let callbacks = make_callbacks(&auth).expect("make_callbacks with HTTPS auth should succeed");
+        let callbacks =
+            make_callbacks(&auth).expect("make_callbacks with HTTPS auth should succeed");
         drop(callbacks);
     }
 
     #[test]
     fn test_make_callbacks_no_auth_defaults_username_to_git() {
-        let auth = GitAuth {
-            ssh_key_path: None,
-            ssh_key_content: None,
-            username: None,
-            password: None,
-        };
+        let auth =
+            GitAuth { ssh_key_path: None, ssh_key_content: None, username: None, password: None };
         // make_callbacks always succeeds (the callback closure just fails at
         // credential resolution time when invoked, not at construction time).
-        let callbacks = make_callbacks(&auth).expect("make_callbacks should construct even with no auth");
+        let callbacks =
+            make_callbacks(&auth).expect("make_callbacks should construct even with no auth");
         drop(callbacks);
     }
 
@@ -359,12 +360,8 @@ mod tests {
         // We can't clone a real repo, but we can verify that clone_repo
         // forwards to clone_repo_with_branch by checking that a non-existent
         // URL produces a git error (not a panic or different error type).
-        let auth = GitAuth {
-            ssh_key_path: None,
-            ssh_key_content: None,
-            username: None,
-            password: None,
-        };
+        let auth =
+            GitAuth { ssh_key_path: None, ssh_key_content: None, username: None, password: None };
         let target = std::env::temp_dir().join("oxploy-test-clone-delegate");
         let _ = std::fs::remove_dir_all(&target);
         let result = clone_repo("file:///nonexistent/repo", &target, &auth);
@@ -375,12 +372,8 @@ mod tests {
 
     #[test]
     fn test_clone_repo_with_branch_nonexistent() {
-        let auth = GitAuth {
-            ssh_key_path: None,
-            ssh_key_content: None,
-            username: None,
-            password: None,
-        };
+        let auth =
+            GitAuth { ssh_key_path: None, ssh_key_content: None, username: None, password: None };
         let target = std::env::temp_dir().join("oxploy-test-clone-branch");
         let _ = std::fs::remove_dir_all(&target);
         let result = clone_repo_with_branch(

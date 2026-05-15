@@ -34,9 +34,7 @@ impl ProxyType {
         match s.trim().to_ascii_lowercase().as_str() {
             "traefik" => Ok(Self::Traefik),
             "caddy" => Ok(Self::Caddy),
-            other => Err(format!(
-                "Unknown proxy type: {other}. Must be 'traefik' or 'caddy'"
-            )),
+            other => Err(format!("Unknown proxy type: {other}. Must be 'traefik' or 'caddy'")),
         }
     }
 }

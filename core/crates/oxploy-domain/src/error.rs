@@ -136,7 +136,10 @@ mod tests {
 
     #[test]
     fn not_found_display() {
-        let err = DomainError::NotFound { resource_type: "application".to_string(), id: "abc".to_string() };
+        let err = DomainError::NotFound {
+            resource_type: "application".to_string(),
+            id: "abc".to_string(),
+        };
         let msg = err.to_string();
         assert!(msg.contains("application"));
         assert!(msg.contains("abc"));
@@ -144,7 +147,10 @@ mod tests {
 
     #[test]
     fn permission_denied_display() {
-        let err = DomainError::PermissionDenied { action: "delete".to_string(), resource_type: "server".to_string() };
+        let err = DomainError::PermissionDenied {
+            action: "delete".to_string(),
+            resource_type: "server".to_string(),
+        };
         let msg = err.to_string();
         assert!(msg.contains("delete"));
         assert!(msg.contains("server"));

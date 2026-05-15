@@ -9,7 +9,7 @@
 use crate::error::AuthError;
 use crate::password::hash_password;
 use crate::verification::{
-    VerificationKind, generate_password_reset_token, build_verification_url, verify_token,
+    VerificationKind, build_verification_url, generate_password_reset_token, verify_token,
 };
 
 /// Output of [`request_reset`].
@@ -87,7 +87,8 @@ mod tests {
     #[test]
     fn confirm_reset_succeeds_with_valid_token() {
         let req = request_reset("https://app.oxploy.com");
-        let result = confirm_reset(&req.token_hash, &req.raw_token, req.expires_at, "newpassword123");
+        let result =
+            confirm_reset(&req.token_hash, &req.raw_token, req.expires_at, "newpassword123");
         assert!(result.is_ok());
         let conf = result.unwrap();
         assert!(conf.new_password_hash.starts_with("$argon2"));
@@ -96,7 +97,8 @@ mod tests {
     #[test]
     fn confirm_reset_rejects_wrong_token() {
         let req = request_reset("https://app.oxploy.com");
-        let result = confirm_reset(&req.token_hash, "wrong-token", req.expires_at, "newpassword123");
+        let result =
+            confirm_reset(&req.token_hash, "wrong-token", req.expires_at, "newpassword123");
         assert!(matches!(result, Err(AuthError::InvalidToken)));
     }
 

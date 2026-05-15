@@ -289,8 +289,7 @@ pub fn parse_compose(yaml: &str) -> Result<ComposeSpecification, crate::DomainEr
 ///
 /// Returns `DomainError::InvalidComposeYaml` if serialization fails.
 pub fn serialize_compose(spec: &ComposeSpecification) -> Result<String, crate::DomainError> {
-    serde_yaml::to_string(spec)
-        .map_err(|e| crate::DomainError::InvalidComposeYaml(e.to_string()))
+    serde_yaml::to_string(spec).map_err(|e| crate::DomainError::InvalidComposeYaml(e.to_string()))
 }
 
 /// Apply a suffix to all properties in the compose specification.

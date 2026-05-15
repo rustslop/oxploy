@@ -18,22 +18,12 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Server::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("serverId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("serverId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Server::Name).text().not_null())
                     .col(ColumnDef::new(Server::Description).text())
                     .col(ColumnDef::new(Server::IpAddress).text().not_null())
                     .col(ColumnDef::new(Server::Port).integer().not_null())
-                    .col(
-                        ColumnDef::new(Server::Username)
-                            .text()
-                            .not_null()
-                            .default("root"),
-                    )
+                    .col(ColumnDef::new(Server::Username).text().not_null().default("root"))
                     .col(ColumnDef::new(Server::AppName).text().not_null())
                     .col(
                         ColumnDef::new(Server::EnableDockerCleanup)
@@ -55,12 +45,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default("deploy"),
                     )
-                    .col(
-                        ColumnDef::new(Server::Command)
-                            .text()
-                            .not_null()
-                            .default(""),
-                    )
+                    .col(ColumnDef::new(Server::Command).text().not_null().default(""))
                     .col(ColumnDef::new(Server::SshKeyId).text())
                     .col(
                         ColumnDef::new(Server::MetricsConfig)
@@ -78,27 +63,14 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Postgres::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("postgresId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("postgresId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Postgres::Name).text().not_null())
-                    .col(
-                        ColumnDef::new(Postgres::AppName)
-                            .text()
-                            .not_null()
-                            .unique_key(),
-                    )
+                    .col(ColumnDef::new(Postgres::AppName).text().not_null().unique_key())
                     .col(ColumnDef::new(Postgres::Description).text())
                     .col(ColumnDef::new(Postgres::Env).text())
                     .col(ColumnDef::new(Postgres::DockerImage).text().not_null())
                     .col(ColumnDef::new(Postgres::Command).text())
-                    .col(
-                        ColumnDef::new(Postgres::Args)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Postgres::Args).array(ColumnType::Text))
                     .col(ColumnDef::new(Postgres::MemoryReservation).text())
                     .col(ColumnDef::new(Postgres::MemoryLimit).text())
                     .col(ColumnDef::new(Postgres::CpuReservation).text())
@@ -109,75 +81,25 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default("idle"),
                     )
-                    .col(
-                        ColumnDef::new(Postgres::HealthCheckSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::RestartPolicySwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::PlacementSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::UpdateConfigSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::RollbackConfigSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::ModeSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::LabelsSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::NetworkSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::StopGracePeriodSwarm)
-                            .big_integer(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::EndpointSpecSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::UlimitsSwarm)
-                            .json(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::Replicas)
-                            .integer()
-                            .not_null()
-                            .default(1),
-                    )
+                    .col(ColumnDef::new(Postgres::HealthCheckSwarm).json())
+                    .col(ColumnDef::new(Postgres::RestartPolicySwarm).json())
+                    .col(ColumnDef::new(Postgres::PlacementSwarm).json())
+                    .col(ColumnDef::new(Postgres::UpdateConfigSwarm).json())
+                    .col(ColumnDef::new(Postgres::RollbackConfigSwarm).json())
+                    .col(ColumnDef::new(Postgres::ModeSwarm).json())
+                    .col(ColumnDef::new(Postgres::LabelsSwarm).json())
+                    .col(ColumnDef::new(Postgres::NetworkSwarm).json())
+                    .col(ColumnDef::new(Postgres::StopGracePeriodSwarm).big_integer())
+                    .col(ColumnDef::new(Postgres::EndpointSpecSwarm).json())
+                    .col(ColumnDef::new(Postgres::UlimitsSwarm).json())
+                    .col(ColumnDef::new(Postgres::Replicas).integer().not_null().default(1))
                     .col(ColumnDef::new(Postgres::CreatedAt).text().not_null())
                     .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
-                    .col(
-                        ColumnDef::new(Postgres::DatabaseName)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::DatabaseUser)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Postgres::DatabasePassword)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Postgres::DatabaseName).text().not_null())
+                    .col(ColumnDef::new(Postgres::DatabaseUser).text().not_null())
+                    .col(ColumnDef::new(Postgres::DatabasePassword).text().not_null())
                     .col(ColumnDef::new(Postgres::ExternalPort).integer())
                     .to_owned(),
             )
@@ -189,27 +111,14 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Mysql::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("mysqlId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("mysqlId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Mysql::Name).text().not_null())
-                    .col(
-                        ColumnDef::new(Mysql::AppName)
-                            .text()
-                            .not_null()
-                            .unique_key(),
-                    )
+                    .col(ColumnDef::new(Mysql::AppName).text().not_null().unique_key())
                     .col(ColumnDef::new(Mysql::Description).text())
                     .col(ColumnDef::new(Mysql::Env).text())
                     .col(ColumnDef::new(Mysql::DockerImage).text().not_null())
                     .col(ColumnDef::new(Mysql::Command).text())
-                    .col(
-                        ColumnDef::new(Mysql::Args)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Mysql::Args).array(ColumnType::Text))
                     .col(ColumnDef::new(Mysql::MemoryReservation).text())
                     .col(ColumnDef::new(Mysql::MemoryLimit).text())
                     .col(ColumnDef::new(Mysql::CpuReservation).text())
@@ -228,43 +137,19 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Mysql::ModeSwarm).json())
                     .col(ColumnDef::new(Mysql::LabelsSwarm).json())
                     .col(ColumnDef::new(Mysql::NetworkSwarm).json())
-                    .col(
-                        ColumnDef::new(Mysql::StopGracePeriodSwarm)
-                            .big_integer(),
-                    )
+                    .col(ColumnDef::new(Mysql::StopGracePeriodSwarm).big_integer())
                     .col(ColumnDef::new(Mysql::EndpointSpecSwarm).json())
                     .col(ColumnDef::new(Mysql::UlimitsSwarm).json())
-                    .col(
-                        ColumnDef::new(Mysql::Replicas)
-                            .integer()
-                            .not_null()
-                            .default(1),
-                    )
+                    .col(ColumnDef::new(Mysql::Replicas).integer().not_null().default(1))
                     .col(ColumnDef::new(Mysql::CreatedAt).text().not_null())
                     .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
-                    .col(
-                        ColumnDef::new(Mysql::DatabaseName)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Mysql::DatabaseUser)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Mysql::DatabasePassword)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Mysql::DatabaseName).text().not_null())
+                    .col(ColumnDef::new(Mysql::DatabaseUser).text().not_null())
+                    .col(ColumnDef::new(Mysql::DatabasePassword).text().not_null())
                     .col(ColumnDef::new(Mysql::ExternalPort).integer())
-                    .col(
-                        ColumnDef::new(Alias::new("rootPassword"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("rootPassword")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -275,27 +160,14 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Mariadb::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("mariadbId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("mariadbId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Mariadb::Name).text().not_null())
-                    .col(
-                        ColumnDef::new(Mariadb::AppName)
-                            .text()
-                            .not_null()
-                            .unique_key(),
-                    )
+                    .col(ColumnDef::new(Mariadb::AppName).text().not_null().unique_key())
                     .col(ColumnDef::new(Mariadb::Description).text())
                     .col(ColumnDef::new(Mariadb::Env).text())
                     .col(ColumnDef::new(Mariadb::DockerImage).text().not_null())
                     .col(ColumnDef::new(Mariadb::Command).text())
-                    .col(
-                        ColumnDef::new(Mariadb::Args)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Mariadb::Args).array(ColumnType::Text))
                     .col(ColumnDef::new(Mariadb::MemoryReservation).text())
                     .col(ColumnDef::new(Mariadb::MemoryLimit).text())
                     .col(ColumnDef::new(Mariadb::CpuReservation).text())
@@ -314,43 +186,19 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Mariadb::ModeSwarm).json())
                     .col(ColumnDef::new(Mariadb::LabelsSwarm).json())
                     .col(ColumnDef::new(Mariadb::NetworkSwarm).json())
-                    .col(
-                        ColumnDef::new(Mariadb::StopGracePeriodSwarm)
-                            .big_integer(),
-                    )
+                    .col(ColumnDef::new(Mariadb::StopGracePeriodSwarm).big_integer())
                     .col(ColumnDef::new(Mariadb::EndpointSpecSwarm).json())
                     .col(ColumnDef::new(Mariadb::UlimitsSwarm).json())
-                    .col(
-                        ColumnDef::new(Mariadb::Replicas)
-                            .integer()
-                            .not_null()
-                            .default(1),
-                    )
+                    .col(ColumnDef::new(Mariadb::Replicas).integer().not_null().default(1))
                     .col(ColumnDef::new(Mariadb::CreatedAt).text().not_null())
                     .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
-                    .col(
-                        ColumnDef::new(Mariadb::DatabaseName)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Mariadb::DatabaseUser)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Mariadb::DatabasePassword)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Mariadb::DatabaseName).text().not_null())
+                    .col(ColumnDef::new(Mariadb::DatabaseUser).text().not_null())
+                    .col(ColumnDef::new(Mariadb::DatabasePassword).text().not_null())
                     .col(ColumnDef::new(Mariadb::ExternalPort).integer())
-                    .col(
-                        ColumnDef::new(Alias::new("rootPassword"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("rootPassword")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -361,27 +209,14 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Mongo::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("mongoId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("mongoId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Mongo::Name).text().not_null())
-                    .col(
-                        ColumnDef::new(Mongo::AppName)
-                            .text()
-                            .not_null()
-                            .unique_key(),
-                    )
+                    .col(ColumnDef::new(Mongo::AppName).text().not_null().unique_key())
                     .col(ColumnDef::new(Mongo::Description).text())
                     .col(ColumnDef::new(Mongo::Env).text())
                     .col(ColumnDef::new(Mongo::DockerImage).text().not_null())
                     .col(ColumnDef::new(Mongo::Command).text())
-                    .col(
-                        ColumnDef::new(Mongo::Args)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Mongo::Args).array(ColumnType::Text))
                     .col(ColumnDef::new(Mongo::MemoryReservation).text())
                     .col(ColumnDef::new(Mongo::MemoryLimit).text())
                     .col(ColumnDef::new(Mongo::CpuReservation).text())
@@ -400,38 +235,18 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Mongo::ModeSwarm).json())
                     .col(ColumnDef::new(Mongo::LabelsSwarm).json())
                     .col(ColumnDef::new(Mongo::NetworkSwarm).json())
-                    .col(
-                        ColumnDef::new(Mongo::StopGracePeriodSwarm)
-                            .big_integer(),
-                    )
+                    .col(ColumnDef::new(Mongo::StopGracePeriodSwarm).big_integer())
                     .col(ColumnDef::new(Mongo::EndpointSpecSwarm).json())
                     .col(ColumnDef::new(Mongo::UlimitsSwarm).json())
-                    .col(
-                        ColumnDef::new(Mongo::Replicas)
-                            .integer()
-                            .not_null()
-                            .default(1),
-                    )
+                    .col(ColumnDef::new(Mongo::Replicas).integer().not_null().default(1))
                     .col(ColumnDef::new(Mongo::CreatedAt).text().not_null())
                     .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
-                    .col(
-                        ColumnDef::new(Mongo::DatabaseUser)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Mongo::DatabasePassword)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Mongo::DatabaseUser).text().not_null())
+                    .col(ColumnDef::new(Mongo::DatabasePassword).text().not_null())
                     .col(ColumnDef::new(Mongo::ExternalPort).integer())
-                    .col(
-                        ColumnDef::new(Mongo::ReplicaSets)
-                            .boolean()
-                            .default(false),
-                    )
+                    .col(ColumnDef::new(Mongo::ReplicaSets).boolean().default(false))
                     .to_owned(),
             )
             .await?;
@@ -442,27 +257,14 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Redis::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("redisId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("redisId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Redis::Name).text().not_null())
-                    .col(
-                        ColumnDef::new(Redis::AppName)
-                            .text()
-                            .not_null()
-                            .unique_key(),
-                    )
+                    .col(ColumnDef::new(Redis::AppName).text().not_null().unique_key())
                     .col(ColumnDef::new(Redis::Description).text())
                     .col(ColumnDef::new(Redis::Env).text())
                     .col(ColumnDef::new(Redis::DockerImage).text().not_null())
                     .col(ColumnDef::new(Redis::Command).text())
-                    .col(
-                        ColumnDef::new(Redis::Args)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Redis::Args).array(ColumnType::Text))
                     .col(ColumnDef::new(Redis::MemoryReservation).text())
                     .col(ColumnDef::new(Redis::MemoryLimit).text())
                     .col(ColumnDef::new(Redis::CpuReservation).text())
@@ -481,27 +283,15 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Redis::ModeSwarm).json())
                     .col(ColumnDef::new(Redis::LabelsSwarm).json())
                     .col(ColumnDef::new(Redis::NetworkSwarm).json())
-                    .col(
-                        ColumnDef::new(Redis::StopGracePeriodSwarm)
-                            .big_integer(),
-                    )
+                    .col(ColumnDef::new(Redis::StopGracePeriodSwarm).big_integer())
                     .col(ColumnDef::new(Redis::EndpointSpecSwarm).json())
                     .col(ColumnDef::new(Redis::UlimitsSwarm).json())
-                    .col(
-                        ColumnDef::new(Redis::Replicas)
-                            .integer()
-                            .not_null()
-                            .default(1),
-                    )
+                    .col(ColumnDef::new(Redis::Replicas).integer().not_null().default(1))
                     .col(ColumnDef::new(Redis::CreatedAt).text().not_null())
                     .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
-                    .col(
-                        ColumnDef::new(Alias::new("password"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("password")).text().not_null())
                     .col(ColumnDef::new(Redis::ExternalPort).integer())
                     .to_owned(),
             )
@@ -513,27 +303,14 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Libsql::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("libsqlId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("libsqlId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Libsql::Name).text().not_null())
-                    .col(
-                        ColumnDef::new(Libsql::AppName)
-                            .text()
-                            .not_null()
-                            .unique_key(),
-                    )
+                    .col(ColumnDef::new(Libsql::AppName).text().not_null().unique_key())
                     .col(ColumnDef::new(Libsql::Description).text())
                     .col(ColumnDef::new(Libsql::Env).text())
                     .col(ColumnDef::new(Libsql::DockerImage).text().not_null())
                     .col(ColumnDef::new(Libsql::Command).text())
-                    .col(
-                        ColumnDef::new(Libsql::Args)
-                            .array(ColumnType::Text),
-                    )
+                    .col(ColumnDef::new(Libsql::Args).array(ColumnType::Text))
                     .col(ColumnDef::new(Libsql::MemoryReservation).text())
                     .col(ColumnDef::new(Libsql::MemoryLimit).text())
                     .col(ColumnDef::new(Libsql::CpuReservation).text())
@@ -552,32 +329,16 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Libsql::ModeSwarm).json())
                     .col(ColumnDef::new(Libsql::LabelsSwarm).json())
                     .col(ColumnDef::new(Libsql::NetworkSwarm).json())
-                    .col(
-                        ColumnDef::new(Libsql::StopGracePeriodSwarm)
-                            .big_integer(),
-                    )
+                    .col(ColumnDef::new(Libsql::StopGracePeriodSwarm).big_integer())
                     .col(ColumnDef::new(Libsql::EndpointSpecSwarm).json())
                     .col(ColumnDef::new(Libsql::UlimitsSwarm).json())
-                    .col(
-                        ColumnDef::new(Libsql::Replicas)
-                            .integer()
-                            .not_null()
-                            .default(1),
-                    )
+                    .col(ColumnDef::new(Libsql::Replicas).integer().not_null().default(1))
                     .col(ColumnDef::new(Libsql::CreatedAt).text().not_null())
                     .col(ColumnDef::new(Alias::new("environmentId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("serverId")).text().not_null())
                     // Service-specific columns
-                    .col(
-                        ColumnDef::new(Libsql::DatabaseUser)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Libsql::DatabasePassword)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Libsql::DatabaseUser).text().not_null())
+                    .col(ColumnDef::new(Libsql::DatabasePassword).text().not_null())
                     .col(
                         ColumnDef::new(Libsql::SqldNode)
                             .custom(Alias::new("sqld_node"))
@@ -602,27 +363,13 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table(Libsql::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Redis::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Mongo::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Mariadb::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Mysql::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Postgres::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Server::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(Libsql::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Redis::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Mongo::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Mariadb::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Mysql::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Postgres::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Server::Table).to_owned()).await?;
         Ok(())
     }
 }

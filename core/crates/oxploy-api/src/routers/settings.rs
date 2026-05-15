@@ -11,7 +11,7 @@ use axum::{
     extract::{Query, State},
 };
 use garde::Validate;
-use sea_orm::Set;
+use sea_orm::{ConnectionTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -527,16 +527,24 @@ pub async fn update_server(
 pub async fn health_check(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Verify database connectivity with a simple query
-    let _result =
-        sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, "SELECT 1".to_owned());
-    // We rely on the connection pool being healthy; if it were broken,
-    // subsequent queries would fail. For a lightweight check we just
-    // confirm the pool exists.
-    let _ = &state.db;
+    let db_ok = match state
+        .db
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT 1".to_owned(),
+        ))
+        .await
+    {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, "health check database query failed");
+            false
+        }
+    };
+
     Ok(Json(serde_json::json!({
-        "status": "ok",
-        "database": "connected"
+        "status": if db_ok { "ok" } else { "degraded" },
+        "database": if db_ok { "connected" } else { "error" }
     })))
 }
 
@@ -660,7 +668,10 @@ pub async fn get_traefik_ports(
     if let Ok(inspect) = state.docker.inspect_container("traefik").await {
         if let Some(hc) = &inspect.host_config {
             if let Some(pb) = &hc.port_bindings {
-                ports = pb.keys().filter_map(|k| k.split('/').next().and_then(|p| p.parse::<u32>().ok())).collect();
+                ports = pb
+                    .keys()
+                    .filter_map(|k| k.split('/').next().and_then(|p| p.parse::<u32>().ok()))
+                    .collect();
                 if ports.is_empty() {
                     ports = vec![80, 443];
                 }
@@ -709,7 +720,8 @@ pub async fn toggle_requests(
     Json(body): Json<ToggleRequestsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let access_log_dir = std::path::Path::new(&state.config.data_dir).join("traefik").join("dynamic");
+    let access_log_dir =
+        std::path::Path::new(&state.config.data_dir).join("traefik").join("dynamic");
 
     if body.enabled {
         let _ = std::fs::create_dir_all(&access_log_dir);
@@ -754,23 +766,15 @@ pub async fn read_stats_logs(
         .join("dynamic")
         .join("access.log");
 
-    let content: String = tokio::fs::read_to_string(&access_log_path)
-        .await
-        .unwrap_or_default();
+    let content: String = tokio::fs::read_to_string(&access_log_path).await.unwrap_or_default();
 
     let entries = oxploy_monitoring::access_log::parse_access_logs(&content);
     let total = entries.len();
     let offset = ((page - 1) * per_page) as usize;
-    let page_entries: Vec<_> = entries
-        .into_iter()
-        .skip(offset)
-        .take(per_page as usize)
-        .collect();
+    let page_entries: Vec<_> = entries.into_iter().skip(offset).take(per_page as usize).collect();
 
-    let logs: Vec<serde_json::Value> = page_entries
-        .iter()
-        .map(|e| serde_json::to_value(e).unwrap_or_default())
-        .collect();
+    let logs: Vec<serde_json::Value> =
+        page_entries.iter().map(|e| serde_json::to_value(e).unwrap_or_default()).collect();
 
     Ok(Json(serde_json::json!({
         "logs": logs,
@@ -811,11 +815,8 @@ pub async fn read_stats(
 
     let total = all_samples.len();
     let offset = ((page - 1) * per_page) as usize;
-    let page_samples: Vec<_> = all_samples
-        .into_iter()
-        .skip(offset)
-        .take(per_page as usize)
-        .collect();
+    let page_samples: Vec<_> =
+        all_samples.into_iter().skip(offset).take(per_page as usize).collect();
 
     Ok(Json(serde_json::json!({
         "stats": page_samples,
@@ -839,10 +840,9 @@ pub async fn update_log_cleanup(
     Json(body): Json<UpdateLogCleanupRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let settings =
-        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-            .await?
-            .ok_or_else(|| ApiError::NotFound("web server settings not found".into()))?;
+    let settings = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+        .await?
+        .ok_or_else(|| ApiError::NotFound("web server settings not found".into()))?;
 
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = settings.into();
     active.log_cleanup_cron = sea_orm::Set(Some(body.cron_expression.clone()));
@@ -862,9 +862,7 @@ pub async fn get_log_cleanup_status(
     let settings =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     let active = settings.as_ref().is_some_and(|s| s.enable_docker_cleanup);
-    let cron = settings
-        .and_then(|s| s.log_cleanup_cron)
-        .unwrap_or_else(|| "0 3 * * *".to_string());
+    let cron = settings.and_then(|s| s.log_cleanup_cron).unwrap_or_else(|| "0 3 * * *".to_string());
     Ok(Json(serde_json::json!({
         "active": active,
         "cron": cron
@@ -999,20 +997,48 @@ pub async fn clean_all(
     let mut results = serde_json::Map::new();
 
     match state.docker.prune_images().await {
-        Ok(r) => { results.insert("images_reclaimed".into(), serde_json::json!(r.space_reclaimed.unwrap_or(0))); }
-        Err(e) => { results.insert("images_error".into(), serde_json::json!(e.to_string())); }
+        Ok(r) => {
+            results.insert(
+                "images_reclaimed".into(),
+                serde_json::json!(r.space_reclaimed.unwrap_or(0)),
+            );
+        }
+        Err(e) => {
+            results.insert("images_error".into(), serde_json::json!(e.to_string()));
+        }
     }
     match state.docker.prune_containers().await {
-        Ok(r) => { results.insert("containers_reclaimed".into(), serde_json::json!(r.space_reclaimed.unwrap_or(0))); }
-        Err(e) => { results.insert("containers_error".into(), serde_json::json!(e.to_string())); }
+        Ok(r) => {
+            results.insert(
+                "containers_reclaimed".into(),
+                serde_json::json!(r.space_reclaimed.unwrap_or(0)),
+            );
+        }
+        Err(e) => {
+            results.insert("containers_error".into(), serde_json::json!(e.to_string()));
+        }
     }
     match state.docker.prune_volumes().await {
-        Ok(r) => { results.insert("volumes_reclaimed".into(), serde_json::json!(r.space_reclaimed.unwrap_or(0))); }
-        Err(e) => { results.insert("volumes_error".into(), serde_json::json!(e.to_string())); }
+        Ok(r) => {
+            results.insert(
+                "volumes_reclaimed".into(),
+                serde_json::json!(r.space_reclaimed.unwrap_or(0)),
+            );
+        }
+        Err(e) => {
+            results.insert("volumes_error".into(), serde_json::json!(e.to_string()));
+        }
     }
     match state.docker.prune_build_cache().await {
-        Ok(r) => { results.insert("build_cache_reclaimed".into(), serde_json::json!(r.space_reclaimed.unwrap_or(0))); }
-        Err(e) => { results.insert("build_cache_error".into(), serde_json::json!(e.to_string())); }
+        Ok(r) => {
+            results.insert(
+                "build_cache_reclaimed".into(),
+                serde_json::json!(r.space_reclaimed.unwrap_or(0)),
+            );
+        }
+        Err(e) => {
+            results.insert("build_cache_error".into(), serde_json::json!(e.to_string()));
+        }
     }
 
     // Clean monitoring data.
@@ -1310,9 +1336,137 @@ mod tests {
     #[test]
     fn test_update_log_cleanup_cron_persistence_serialization() {
         // Verify the cron expression is a valid string
-        let req = UpdateLogCleanupRequest {
-            cron_expression: "0 */6 * * *".to_string(),
-        };
+        let req = UpdateLogCleanupRequest { cron_expression: "0 */6 * * *".to_string() };
         assert_eq!(req.cron_expression, "0 */6 * * *");
+    }
+
+    #[test]
+    fn test_settings_response_serialization() {
+        let resp = SettingsResponse {
+            server_ip: Some("192.168.1.1".to_string()),
+            host: Some("example.com".to_string()),
+            https: true,
+            lets_encrypt_email: Some("admin@example.com".to_string()),
+            enable_docker_cleanup: true,
+            traefik_dashboard: Some(true),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["server_ip"], "192.168.1.1");
+        assert_eq!(json["host"], "example.com");
+        assert_eq!(json["https"], true);
+        assert_eq!(json["lets_encrypt_email"], "admin@example.com");
+        assert_eq!(json["enable_docker_cleanup"], true);
+    }
+
+    #[test]
+    fn test_settings_response_defaults() {
+        let resp = SettingsResponse {
+            server_ip: None,
+            host: None,
+            https: false,
+            lets_encrypt_email: None,
+            enable_docker_cleanup: false,
+            traefik_dashboard: None,
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert!(json["server_ip"].is_null());
+        assert!(json["host"].is_null());
+        assert!(!json["https"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn test_update_settings_request_deserialize() {
+        let json = r#"{"server_ip":"10.0.0.1","host":"https://oxploy.test","https":true}"#;
+        let req: UpdateSettingsRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.server_ip, Some("10.0.0.1".to_string()));
+        assert_eq!(req.host, Some("https://oxploy.test".to_string()));
+        assert_eq!(req.https, Some(true));
+        assert!(req.lets_encrypt_email.is_none());
+    }
+
+    #[test]
+    fn test_toggle_dashboard_request_deserialize() {
+        let json = r#"{"enabled": true}"#;
+        let req: ToggleDashboardRequest = serde_json::from_str(json).unwrap();
+        assert!(req.enabled);
+    }
+
+    #[test]
+    fn test_update_traefik_config_request_deserialize() {
+        let json = r#"{"config": "api:\n  dashboard: true"}"#;
+        let req: UpdateTraefikConfigRequest = serde_json::from_str(json).unwrap();
+        assert!(req.config.contains("dashboard"));
+    }
+
+    #[test]
+    fn test_read_traefik_file_query_deserialize() {
+        let json = r#"{"path": "dynamic/myapp.yml"}"#;
+        let req: ReadTraefikFileQuery = serde_json::from_str(json).unwrap();
+        assert_eq!(req.path, "dynamic/myapp.yml");
+    }
+
+    #[test]
+    fn test_update_traefik_file_request_deserialize() {
+        let json = r#"{"path": "dynamic/app.yml", "content": "http:\n  routers: {}"}"#;
+        let req: UpdateTraefikFileRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.path, "dynamic/app.yml");
+        assert!(req.content.contains("routers"));
+    }
+
+    #[test]
+    fn test_build_types_response_serialization() {
+        let resp = BuildTypesResponse {
+            supported: vec!["Dockerfile".to_string()],
+            unsupported: vec!["HerokuBuildpacks".to_string()],
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["supported"][0], "Dockerfile");
+        assert_eq!(json["unsupported"][0], "HerokuBuildpacks");
+    }
+
+    #[test]
+    fn test_assign_domain_request_deserialize() {
+        let json = r#"{"host":"oxploy.example.com","lets_encrypt_email":"admin@example.com","https":true}"#;
+        let req: AssignDomainRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.host, "oxploy.example.com");
+        assert_eq!(req.lets_encrypt_email, Some("admin@example.com".to_string()));
+        assert_eq!(req.https, Some(true));
+    }
+
+    #[test]
+    fn test_assign_domain_request_minimal() {
+        let json = r#"{"host":"oxploy.test"}"#;
+        let req: AssignDomainRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.host, "oxploy.test");
+        assert!(req.lets_encrypt_email.is_none());
+        assert!(req.https.is_none());
+    }
+
+    #[test]
+    fn test_update_server_ip_request_deserialize() {
+        let json = r#"{"server_ip": "203.0.113.50"}"#;
+        let req: UpdateServerIpRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.server_ip, "203.0.113.50");
+    }
+
+    #[test]
+    fn test_save_ssh_key_request_deserialize() {
+        let json = r#"{"private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----"}"#;
+        let req: SaveSshKeyRequest = serde_json::from_str(json).unwrap();
+        assert!(req.private_key.contains("BEGIN OPENSSH"));
+    }
+
+    #[test]
+    fn test_update_cleanup_request_deserialize() {
+        let json = r#"{"enabled": true}"#;
+        let req: UpdateCleanupRequest = serde_json::from_str(json).unwrap();
+        assert!(req.enabled);
+    }
+
+    #[test]
+    fn test_write_traefik_env_request_empty() {
+        let json = r#"{"env": {}}"#;
+        let req: WriteTraefikEnvRequest = serde_json::from_str(json).unwrap();
+        assert!(req.env.is_empty());
     }
 }

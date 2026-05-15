@@ -52,15 +52,9 @@ pub async fn run_backup(
     // 2. Build the S3 key
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
     let s3_key = if job.prefix.is_empty() {
-        format!(
-            "backups/{}/{}/{}.dump",
-            job.app_name, job.database_type, timestamp
-        )
+        format!("backups/{}/{}/{}.dump", job.app_name, job.database_type, timestamp)
     } else {
-        format!(
-            "{}/{}/{}/{}.dump",
-            job.prefix, job.app_name, job.database_type, timestamp
-        )
+        format!("{}/{}/{}/{}.dump", job.prefix, job.app_name, job.database_type, timestamp)
     };
 
     // 3. Perform the database dump
@@ -74,27 +68,20 @@ pub async fn run_backup(
     );
 
     // 4. Upload to S3
-    s3.put_object(&s3_key, &dump_data)
-        .await
-        .map_err(JobError::S3)?;
+    s3.put_object(&s3_key, &dump_data).await.map_err(JobError::S3)?;
 
     info!(s3_key = %s3_key, "backup uploaded to S3");
 
     // 5. Rotate old backups
-    if let Some(keep) = job.keep_latest_count {
-        if keep > 0 {
-            rotate_backups(s3, &job.app_name, &job.prefix, &job.database_type, keep as usize)
-                .await?;
-        }
+    if let Some(keep) = job.keep_latest_count
+        && keep > 0
+    {
+        rotate_backups(s3, &job.app_name, &job.prefix, &job.database_type, keep as usize).await?;
     }
 
     info!(backup_id = %job.backup_id, "backup completed successfully");
 
-    Ok(BackupResult {
-        backup_id: job.backup_id,
-        s3_key,
-        size_bytes,
-    })
+    Ok(BackupResult { backup_id: job.backup_id, s3_key, size_bytes })
 }
 
 // ---------------------------------------------------------------------------
@@ -113,7 +100,9 @@ pub async fn run_backup(
 async fn dump_database(job: &BackupJob) -> JobResult<Vec<u8>> {
     match job.database_type.as_str() {
         "postgres" => dump_postgres(&job.service_name, &job.database).await,
-        "mariadb" | "mysql" => dump_mysql_compat(&job.service_name, &job.database, &job.database_type).await,
+        "mariadb" | "mysql" => {
+            dump_mysql_compat(&job.service_name, &job.database, &job.database_type).await
+        }
         "mongo" => dump_mongo(&job.service_name, &job.database).await,
         "libsql" => dump_libsql(&job.service_name, &job.database).await,
         _ => Err(JobError::Other(format!(
@@ -265,20 +254,13 @@ async fn rotate_backups(
     keys.sort();
 
     if keys.len() <= keep {
-        info!(
-            total_backups = keys.len(),
-            keep,
-            "no rotation needed"
-        );
+        info!(total_backups = keys.len(), keep, "no rotation needed");
         return Ok(());
     }
 
     // Delete oldest backups (first N - keep entries)
     let to_delete = &keys[..keys.len() - keep];
-    info!(
-        deleting = to_delete.len(),
-        "rotating old backups"
-    );
+    info!(deleting = to_delete.len(), "rotating old backups");
 
     for key in to_delete {
         match s3.delete_object(key).await {
@@ -291,7 +273,11 @@ async fn rotate_backups(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::case_sensitive_file_extension_comparisons)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::case_sensitive_file_extension_comparisons
+)]
 mod tests {
     use super::*;
 
@@ -316,10 +302,7 @@ mod tests {
         let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
         let expected_prefix = format!("backups/{}/{}/", job.app_name, job.database_type);
         // Pattern check: the key should start with "backups/" and end with ".dump"
-        let s3_key = format!(
-            "backups/{}/{}/{}.dump",
-            job.app_name, job.database_type, timestamp
-        );
+        let s3_key = format!("backups/{}/{}/{}.dump", job.app_name, job.database_type, timestamp);
         assert!(s3_key.starts_with(expected_prefix.as_str()));
         assert!(s3_key.ends_with(".dump"), "expected .dump suffix");
     }
@@ -329,10 +312,8 @@ mod tests {
         let mut job = make_backup_job();
         job.prefix = "custom-prefix".to_string();
         let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-        let s3_key = format!(
-            "{}/{}/{}/{}.dump",
-            job.prefix, job.app_name, job.database_type, timestamp
-        );
+        let s3_key =
+            format!("{}/{}/{}/{}.dump", job.prefix, job.app_name, job.database_type, timestamp);
         assert!(s3_key.starts_with("custom-prefix"));
         assert!(s3_key.ends_with(".dump"), "expected .dump suffix");
     }
@@ -360,9 +341,8 @@ mod tests {
     #[test]
     fn rotation_keeps_latest_n() {
         // Simulate rotation logic
-        let keys: Vec<String> = (0..10)
-            .map(|i| format!("backups/app/pg/2025010{i}.dump"))
-            .collect();
+        let keys: Vec<String> =
+            (0..10).map(|i| format!("backups/app/pg/2025010{i}.dump")).collect();
         let keep = 3;
         let to_keep = &keys[keys.len() - keep..];
         let to_delete = &keys[..keys.len() - keep];

@@ -90,19 +90,13 @@ pub async fn find_user_by_email(
     db: &DatabaseConnection,
     email: &str,
 ) -> Result<Option<user::Model>, DbErr> {
-    user::Entity::find()
-        .filter(user::Column::Email.eq(email))
-        .one(db)
-        .await
+    user::Entity::find().filter(user::Column::Email.eq(email)).one(db).await
 }
 
 /// Count total users in the database.
 pub async fn count_users(db: &DatabaseConnection) -> Result<u64, DbErr> {
     use sea_orm::PaginatorTrait;
-    user::Entity::find()
-        .into_json()
-        .count(db)
-        .await
+    user::Entity::find().into_json().count(db).await
 }
 
 /// Update an existing user.
@@ -126,9 +120,7 @@ pub async fn update_user(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the database query fails.
-pub async fn find_all_users(
-    db: &DatabaseConnection,
-) -> Result<Vec<user::Model>, DbErr> {
+pub async fn find_all_users(db: &DatabaseConnection) -> Result<Vec<user::Model>, DbErr> {
     user::Entity::find().all(db).await
 }
 
@@ -137,10 +129,7 @@ pub async fn find_all_users(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
-pub async fn delete_user(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_user(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     user::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -190,10 +179,7 @@ pub async fn find_session_by_token(
     db: &DatabaseConnection,
     token: &str,
 ) -> Result<Option<session::Model>, DbErr> {
-    session::Entity::find()
-        .filter(session::Column::Token.eq(token))
-        .one(db)
-        .await
+    session::Entity::find().filter(session::Column::Token.eq(token)).one(db).await
 }
 
 /// Delete a session by primary key.
@@ -201,10 +187,7 @@ pub async fn find_session_by_token(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
-pub async fn delete_session(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_session(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     session::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -216,7 +199,10 @@ pub async fn delete_session(
 pub async fn revoke_session(db: &DatabaseConnection, id: &str) -> Result<(), DbErr> {
     session::Entity::update_many()
         .col_expr(session::Column::IsRevoked, sea_orm::sea_query::Expr::value(true))
-        .col_expr(session::Column::UpdatedAt, sea_orm::sea_query::Expr::value(Utc::now().naive_utc()))
+        .col_expr(
+            session::Column::UpdatedAt,
+            sea_orm::sea_query::Expr::value(Utc::now().naive_utc()),
+        )
         .filter(session::Column::Id.eq(id))
         .exec(db)
         .await?;
@@ -248,10 +234,7 @@ pub async fn delete_sessions_for_user(
     db: &DatabaseConnection,
     user_id: &str,
 ) -> Result<DeleteResult, DbErr> {
-    session::Entity::delete_many()
-        .filter(session::Column::UserId.eq(user_id))
-        .exec(db)
-        .await
+    session::Entity::delete_many().filter(session::Column::UserId.eq(user_id)).exec(db).await
 }
 
 /// Delete all sessions that have expired.
@@ -259,14 +242,9 @@ pub async fn delete_sessions_for_user(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
-pub async fn cleanup_expired_sessions(
-    db: &DatabaseConnection,
-) -> Result<DeleteResult, DbErr> {
+pub async fn cleanup_expired_sessions(db: &DatabaseConnection) -> Result<DeleteResult, DbErr> {
     let now = Utc::now().naive_utc();
-    session::Entity::delete_many()
-        .filter(session::Column::ExpiresAt.lt(now))
-        .exec(db)
-        .await
+    session::Entity::delete_many().filter(session::Column::ExpiresAt.lt(now)).exec(db).await
 }
 
 // ---------------------------------------------------------------------------
@@ -326,10 +304,7 @@ pub async fn find_api_key_by_prefix(
     db: &DatabaseConnection,
     prefix: &str,
 ) -> Result<Option<api_key::Model>, DbErr> {
-    api_key::Entity::find()
-        .filter(api_key::Column::Prefix.eq(prefix))
-        .one(db)
-        .await
+    api_key::Entity::find().filter(api_key::Column::Prefix.eq(prefix)).one(db).await
 }
 
 /// Delete an API key by primary key.
@@ -337,10 +312,7 @@ pub async fn find_api_key_by_prefix(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
-pub async fn delete_api_key(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_api_key(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     api_key::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -381,10 +353,7 @@ pub async fn find_two_factor_by_user(
     db: &DatabaseConnection,
     user_id: &str,
 ) -> Result<Option<two_factor::Model>, DbErr> {
-    two_factor::Entity::find()
-        .filter(two_factor::Column::UserId.eq(user_id))
-        .one(db)
-        .await
+    two_factor::Entity::find().filter(two_factor::Column::UserId.eq(user_id)).one(db).await
 }
 
 // ---------------------------------------------------------------------------
@@ -466,10 +435,7 @@ pub async fn find_credentials_account_by_user(
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the delete operation fails.
-pub async fn delete_account(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_account(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     account::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -528,9 +494,7 @@ mod tests {
 
     /// Helper: create an in-memory SQLite database with auth schema.
     async fn setup_db() -> DatabaseConnection {
-        sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("failed to connect to test DB")
+        sea_orm::Database::connect("sqlite::memory:").await.expect("failed to connect to test DB")
     }
 
     /// Execute a raw SQL statement against the database.
@@ -714,9 +678,8 @@ mod tests {
         let db = setup_db().await;
         create_auth_tables(&db).await;
 
-        let user = create_user(&db, "bob@example.com".into(), false)
-            .await
-            .expect("failed to create user");
+        let user =
+            create_user(&db, "bob@example.com".into(), false).await.expect("failed to create user");
 
         let found = find_user_by_email(&db, "bob@example.com")
             .await
@@ -732,9 +695,8 @@ mod tests {
         let db = setup_db().await;
         create_auth_tables(&db).await;
 
-        let found = find_user_by_email(&db, "nonexistent@example.com")
-            .await
-            .expect("failed to query");
+        let found =
+            find_user_by_email(&db, "nonexistent@example.com").await.expect("failed to query");
 
         assert!(found.is_none());
     }
@@ -744,12 +706,8 @@ mod tests {
         let db = setup_db().await;
         create_auth_tables(&db).await;
 
-        create_user(&db, "user1@example.com".into(), false)
-            .await
-            .expect("failed to create user 1");
-        create_user(&db, "user2@example.com".into(), true)
-            .await
-            .expect("failed to create user 2");
+        create_user(&db, "user1@example.com".into(), false).await.expect("failed to create user 1");
+        create_user(&db, "user2@example.com".into(), true).await.expect("failed to create user 2");
 
         let users = find_all_users(&db).await.expect("failed to list users");
         assert_eq!(users.len(), 2);
@@ -764,15 +722,11 @@ mod tests {
             .await
             .expect("failed to create user");
 
-        let result = delete_user(&db, &user.id)
-            .await
-            .expect("failed to delete user");
+        let result = delete_user(&db, &user.id).await.expect("failed to delete user");
 
         assert_eq!(result.rows_affected, 1);
 
-        let found = find_user_by_id(&db, &user.id)
-            .await
-            .expect("failed to query");
+        let found = find_user_by_id(&db, &user.id).await.expect("failed to query");
         assert!(found.is_none());
     }
 
@@ -816,9 +770,7 @@ mod tests {
         let db = setup_db().await;
         create_auth_tables(&db).await;
 
-        let found = find_session_by_token(&db, "no-such-token")
-            .await
-            .expect("failed to query");
+        let found = find_session_by_token(&db, "no-such-token").await.expect("failed to query");
         assert!(found.is_none());
     }
 
@@ -840,9 +792,7 @@ mod tests {
         .await
         .expect("failed to create session");
 
-        let result = delete_session(&db, &session.id)
-            .await
-            .expect("failed to delete session");
+        let result = delete_session(&db, &session.id).await.expect("failed to delete session");
 
         assert_eq!(result.rows_affected, 1);
     }
@@ -867,9 +817,7 @@ mod tests {
 
         assert!(!session.is_revoked);
 
-        revoke_session(&db, &session.id)
-            .await
-            .expect("failed to revoke session");
+        revoke_session(&db, &session.id).await.expect("failed to revoke session");
 
         let revoked = find_session_by_token(&db, "revoke-token")
             .await
@@ -899,9 +847,7 @@ mod tests {
 
         let original_active = session.last_active_at;
 
-        touch_session_last_active(&db, &session.id)
-            .await
-            .expect("failed to touch session");
+        touch_session_last_active(&db, &session.id).await.expect("failed to touch session");
 
         let touched = find_session_by_token(&db, "touch-token")
             .await
@@ -967,23 +913,15 @@ mod tests {
         .await
         .expect("failed to create valid session");
 
-        let result = cleanup_expired_sessions(&db)
-            .await
-            .expect("failed to cleanup");
+        let result = cleanup_expired_sessions(&db).await.expect("failed to cleanup");
 
         assert_eq!(result.rows_affected, 1);
 
         // Expired is gone.
-        assert!(find_session_by_token(&db, "expired-token")
-            .await
-            .expect("query failed")
-            .is_none());
+        assert!(find_session_by_token(&db, "expired-token").await.expect("query failed").is_none());
 
         // Valid still exists.
-        assert!(find_session_by_token(&db, "valid-token")
-            .await
-            .expect("query failed")
-            .is_some());
+        assert!(find_session_by_token(&db, "valid-token").await.expect("query failed").is_some());
     }
 
     // ── api key tests ─────────────────────────────────────────────────
@@ -1026,9 +964,7 @@ mod tests {
         let db = setup_db().await;
         create_auth_tables(&db).await;
 
-        let found = find_api_key_by_prefix(&db, "no_such_prefix")
-            .await
-            .expect("failed to query");
+        let found = find_api_key_by_prefix(&db, "no_such_prefix").await.expect("failed to query");
         assert!(found.is_none());
     }
 
@@ -1041,19 +977,11 @@ mod tests {
             .await
             .expect("failed to create user");
 
-        let key = create_api_key(
-            &db,
-            "temp-key".into(),
-            "hash".into(),
-            "tmp_".into(),
-            user.id,
-        )
-        .await
-        .expect("failed to create key");
-
-        let result = delete_api_key(&db, &key.id)
+        let key = create_api_key(&db, "temp-key".into(), "hash".into(), "tmp_".into(), user.id)
             .await
-            .expect("failed to delete api key");
+            .expect("failed to create key");
+
+        let result = delete_api_key(&db, &key.id).await.expect("failed to delete api key");
         assert_eq!(result.rows_affected, 1);
     }
 
@@ -1095,9 +1023,8 @@ mod tests {
         let db = setup_db().await;
         create_auth_tables(&db).await;
 
-        let found = find_two_factor_by_user(&db, "nonexistent-user")
-            .await
-            .expect("failed to query");
+        let found =
+            find_two_factor_by_user(&db, "nonexistent-user").await.expect("failed to query");
         assert!(found.is_none());
     }
 
@@ -1172,19 +1099,11 @@ mod tests {
             .await
             .expect("failed to create user");
 
-        let account = create_account(
-            &db,
-            user.id,
-            "credentials".into(),
-            "acct_del".into(),
-            None,
-        )
-        .await
-        .expect("failed to create account");
-
-        let result = delete_account(&db, &account.id)
+        let account = create_account(&db, user.id, "credentials".into(), "acct_del".into(), None)
             .await
-            .expect("failed to delete account");
+            .expect("failed to create account");
+
+        let result = delete_account(&db, &account.id).await.expect("failed to delete account");
         assert_eq!(result.rows_affected, 1);
     }
 }

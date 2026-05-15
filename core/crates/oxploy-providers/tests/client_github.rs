@@ -61,8 +61,7 @@ async fn test_github_webhook_wrong_secret_rejected() {
     headers.insert("x-github-event", "push".parse().expect("valid"));
     headers.insert("x-hub-signature-256", signature.parse().expect("valid"));
 
-    let result =
-        GitHubClient::parse_webhook_payload(&headers, payload, Some(correct_secret));
+    let result = GitHubClient::parse_webhook_payload(&headers, payload, Some(correct_secret));
     assert!(result.is_err(), "wrong secret should be rejected");
 }
 

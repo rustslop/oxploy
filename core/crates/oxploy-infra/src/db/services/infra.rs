@@ -3,10 +3,17 @@
 //!
 //! Each function wraps a SeaORM active-model operation with tracing spans.
 
-#![allow(clippy::missing_errors_doc, missing_docs, clippy::doc_markdown, clippy::too_many_arguments, clippy::wildcard_imports, unused_imports)]
+#![allow(
+    clippy::missing_errors_doc,
+    missing_docs,
+    clippy::doc_markdown,
+    clippy::too_many_arguments,
+    clippy::wildcard_imports,
+    unused_imports
+)]
 
-use sea_orm::*;
 use sea_orm::PaginatorTrait;
+use sea_orm::*;
 use tracing::instrument;
 
 use crate::db::entities::enums::{
@@ -16,10 +23,10 @@ use crate::db::entities::enums::{
 };
 use crate::db::entities::{
     ai, backup, certificate, custom_notification, destination, discord, domain, email_notification,
-    git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount, mysql, ntfy,
-    notification, patch, port, postgres, preview_deployment, project_tag, pushover, redirect,
-    redis, registry, resend, rollback, schedule, security, slack, ssh_key, tag, teams,
-    telegram, volume_backup, web_server_settings,
+    git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount, mysql, notification,
+    ntfy, patch, port, postgres, preview_deployment, project_tag, pushover, redirect, redis,
+    registry, resend, rollback, schedule, security, slack, ssh_key, tag, teams, telegram,
+    volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -51,11 +58,7 @@ pub async fn paginate<E: EntityTrait>(
         .count(db)
         .await
         .map_err(|e| DbErr::Custom(format!("count failed: {e}")))?;
-    let data = E::find()
-        .offset(page.saturating_sub(1) * per_page)
-        .limit(per_page)
-        .all(db)
-        .await?;
+    let data = E::find().offset(page.saturating_sub(1) * per_page).limit(per_page).all(db).await?;
     Ok(PaginatedResult { data, total })
 }
 
@@ -100,25 +103,17 @@ pub async fn find_registries_by_organization(
     db: &DatabaseConnection,
     org_id: &str,
 ) -> Result<Vec<registry::Model>, DbErr> {
-    registry::Entity::find()
-        .filter(registry::Column::OrganizationId.eq(org_id))
-        .all(db)
-        .await
+    registry::Entity::find().filter(registry::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
 /// List all registries (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_registries(
-    db: &DatabaseConnection,
-) -> Result<Vec<registry::Model>, DbErr> {
+pub async fn find_all_registries(db: &DatabaseConnection) -> Result<Vec<registry::Model>, DbErr> {
     registry::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(registry_id = %id))]
-pub async fn delete_registry(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_registry(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     registry::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -160,10 +155,7 @@ pub async fn find_ssh_keys_by_organization(
     db: &DatabaseConnection,
     org_id: &str,
 ) -> Result<Vec<ssh_key::Model>, DbErr> {
-    ssh_key::Entity::find()
-        .filter(ssh_key::Column::OrganizationId.eq(org_id))
-        .all(db)
-        .await
+    ssh_key::Entity::find().filter(ssh_key::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
 pub async fn find_all_ssh_keys(db: &DatabaseConnection) -> Result<Vec<ssh_key::Model>, DbErr> {
@@ -171,10 +163,7 @@ pub async fn find_all_ssh_keys(db: &DatabaseConnection) -> Result<Vec<ssh_key::M
 }
 
 #[instrument(skip(db), fields(ssh_key_id = %id))]
-pub async fn delete_ssh_key(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_ssh_key(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     ssh_key::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -222,10 +211,7 @@ pub async fn find_destinations_by_organization(
     db: &DatabaseConnection,
     org_id: &str,
 ) -> Result<Vec<destination::Model>, DbErr> {
-    destination::Entity::find()
-        .filter(destination::Column::OrganizationId.eq(org_id))
-        .all(db)
-        .await
+    destination::Entity::find().filter(destination::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
 /// List all destinations (unfiltered).
@@ -237,10 +223,7 @@ pub async fn find_all_destinations(
 }
 
 #[instrument(skip(db), fields(destination_id = %id))]
-pub async fn delete_destination(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_destination(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     destination::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -293,9 +276,7 @@ pub async fn find_backup_by_id(
 
 /// List all backups (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_backups(
-    db: &DatabaseConnection,
-) -> Result<Vec<backup::Model>, DbErr> {
+pub async fn find_all_backups(db: &DatabaseConnection) -> Result<Vec<backup::Model>, DbErr> {
     backup::Entity::find().all(db).await
 }
 
@@ -304,17 +285,11 @@ pub async fn find_backups_by_destination(
     db: &DatabaseConnection,
     dest_id: &str,
 ) -> Result<Vec<backup::Model>, DbErr> {
-    backup::Entity::find()
-        .filter(backup::Column::DestinationId.eq(dest_id))
-        .all(db)
-        .await
+    backup::Entity::find().filter(backup::Column::DestinationId.eq(dest_id)).all(db).await
 }
 
 #[instrument(skip(db), fields(backup_id = %id))]
-pub async fn delete_backup(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_backup(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     backup::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -357,21 +332,17 @@ pub async fn find_certificates_by_organization(
     db: &DatabaseConnection,
     org_id: &str,
 ) -> Result<Vec<certificate::Model>, DbErr> {
-    certificate::Entity::find()
-        .filter(certificate::Column::OrganizationId.eq(org_id))
-        .all(db)
-        .await
+    certificate::Entity::find().filter(certificate::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
-pub async fn find_all_certificates(db: &DatabaseConnection) -> Result<Vec<certificate::Model>, DbErr> {
+pub async fn find_all_certificates(
+    db: &DatabaseConnection,
+) -> Result<Vec<certificate::Model>, DbErr> {
     certificate::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(cert_id = %id))]
-pub async fn delete_certificate(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_certificate(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     certificate::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -422,10 +393,7 @@ pub async fn find_domains_by_application(
     db: &DatabaseConnection,
     app_id: &str,
 ) -> Result<Vec<domain::Model>, DbErr> {
-    domain::Entity::find()
-        .filter(domain::Column::ApplicationId.eq(app_id))
-        .all(db)
-        .await
+    domain::Entity::find().filter(domain::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
 pub async fn find_all_domains(db: &DatabaseConnection) -> Result<Vec<domain::Model>, DbErr> {
@@ -433,10 +401,7 @@ pub async fn find_all_domains(db: &DatabaseConnection) -> Result<Vec<domain::Mod
 }
 
 #[instrument(skip(db), fields(domain_id = %id))]
-pub async fn delete_domain(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_domain(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     domain::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -492,10 +457,7 @@ pub async fn find_all_git_providers(
 }
 
 #[instrument(skip(db), fields(provider_id = %id))]
-pub async fn delete_git_provider(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_git_provider(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     git_provider::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -578,10 +540,7 @@ pub async fn find_notifications_by_organization(
 }
 
 #[instrument(skip(db), fields(notification_id = %id))]
-pub async fn delete_notification(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_notification(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     notification::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -636,17 +595,11 @@ pub async fn find_mounts_by_application(
     db: &DatabaseConnection,
     app_id: &str,
 ) -> Result<Vec<mount::Model>, DbErr> {
-    mount::Entity::find()
-        .filter(mount::Column::ApplicationId.eq(app_id))
-        .all(db)
-        .await
+    mount::Entity::find().filter(mount::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
 #[instrument(skip(db), fields(mount_id = %id))]
-pub async fn delete_mount(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_mount(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     mount::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -687,17 +640,11 @@ pub async fn find_ports_by_application(
     db: &DatabaseConnection,
     app_id: &str,
 ) -> Result<Vec<port::Model>, DbErr> {
-    port::Entity::find()
-        .filter(port::Column::ApplicationId.eq(app_id))
-        .all(db)
-        .await
+    port::Entity::find().filter(port::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
 #[instrument(skip(db), fields(port_id = %id))]
-pub async fn delete_port(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_port(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     port::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -735,17 +682,11 @@ pub async fn find_securities_by_application(
     db: &DatabaseConnection,
     app_id: &str,
 ) -> Result<Vec<security::Model>, DbErr> {
-    security::Entity::find()
-        .filter(security::Column::ApplicationId.eq(app_id))
-        .all(db)
-        .await
+    security::Entity::find().filter(security::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
 #[instrument(skip(db), fields(security_id = %id))]
-pub async fn delete_security(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_security(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     security::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -786,17 +727,11 @@ pub async fn find_redirects_by_application(
     db: &DatabaseConnection,
     app_id: &str,
 ) -> Result<Vec<redirect::Model>, DbErr> {
-    redirect::Entity::find()
-        .filter(redirect::Column::ApplicationId.eq(app_id))
-        .all(db)
-        .await
+    redirect::Entity::find().filter(redirect::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
 #[instrument(skip(db), fields(redirect_id = %id))]
-pub async fn delete_redirect(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_redirect(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     redirect::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -836,25 +771,17 @@ pub async fn find_rollbacks_by_deployment(
     db: &DatabaseConnection,
     deployment_id: &str,
 ) -> Result<Vec<rollback::Model>, DbErr> {
-    rollback::Entity::find()
-        .filter(rollback::Column::DeploymentId.eq(deployment_id))
-        .all(db)
-        .await
+    rollback::Entity::find().filter(rollback::Column::DeploymentId.eq(deployment_id)).all(db).await
 }
 
 /// List all rollbacks (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_rollbacks(
-    db: &DatabaseConnection,
-) -> Result<Vec<rollback::Model>, DbErr> {
+pub async fn find_all_rollbacks(db: &DatabaseConnection) -> Result<Vec<rollback::Model>, DbErr> {
     rollback::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(rollback_id = %id))]
-pub async fn delete_rollback(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_rollback(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     rollback::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1038,17 +965,12 @@ pub async fn find_patches_by_application(
     db: &DatabaseConnection,
     app_id: &str,
 ) -> Result<Vec<patch::Model>, DbErr> {
-    patch::Entity::find()
-        .filter(patch::Column::ApplicationId.eq(app_id))
-        .all(db)
-        .await
+    patch::Entity::find().filter(patch::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
 /// List all patches (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_patches(
-    db: &DatabaseConnection,
-) -> Result<Vec<patch::Model>, DbErr> {
+pub async fn find_all_patches(db: &DatabaseConnection) -> Result<Vec<patch::Model>, DbErr> {
     patch::Entity::find().all(db).await
 }
 
@@ -1062,10 +984,7 @@ pub async fn update_patch(
 }
 
 #[instrument(skip(db), fields(patch_id = %id))]
-pub async fn delete_patch(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_patch(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     patch::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1123,17 +1042,11 @@ pub async fn find_schedules_by_application(
     db: &DatabaseConnection,
     app_id: &str,
 ) -> Result<Vec<schedule::Model>, DbErr> {
-    schedule::Entity::find()
-        .filter(schedule::Column::ApplicationId.eq(app_id))
-        .all(db)
-        .await
+    schedule::Entity::find().filter(schedule::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
 #[instrument(skip(db), fields(schedule_id = %id))]
-pub async fn delete_schedule(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_schedule(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     schedule::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1256,17 +1169,12 @@ pub async fn find_postgres_by_id(
 }
 
 #[instrument(skip(db))]
-pub async fn find_all_postgres(
-    db: &DatabaseConnection,
-) -> Result<Vec<postgres::Model>, DbErr> {
+pub async fn find_all_postgres(db: &DatabaseConnection) -> Result<Vec<postgres::Model>, DbErr> {
     postgres::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(postgres_id = %id))]
-pub async fn delete_postgres(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_postgres(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     postgres::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1378,17 +1286,12 @@ pub async fn find_mysql_by_id(
 }
 
 #[instrument(skip(db))]
-pub async fn find_all_mysql(
-    db: &DatabaseConnection,
-) -> Result<Vec<mysql::Model>, DbErr> {
+pub async fn find_all_mysql(db: &DatabaseConnection) -> Result<Vec<mysql::Model>, DbErr> {
     mysql::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(mysql_id = %id))]
-pub async fn delete_mysql(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_mysql(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     mysql::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1500,17 +1403,12 @@ pub async fn find_mariadb_by_id(
 }
 
 #[instrument(skip(db))]
-pub async fn find_all_mariadb(
-    db: &DatabaseConnection,
-) -> Result<Vec<mariadb::Model>, DbErr> {
+pub async fn find_all_mariadb(db: &DatabaseConnection) -> Result<Vec<mariadb::Model>, DbErr> {
     mariadb::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(mariadb_id = %id))]
-pub async fn delete_mariadb(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_mariadb(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     mariadb::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1619,17 +1517,12 @@ pub async fn find_mongo_by_id(
 }
 
 #[instrument(skip(db))]
-pub async fn find_all_mongo(
-    db: &DatabaseConnection,
-) -> Result<Vec<mongo::Model>, DbErr> {
+pub async fn find_all_mongo(db: &DatabaseConnection) -> Result<Vec<mongo::Model>, DbErr> {
     mongo::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(mongo_id = %id))]
-pub async fn delete_mongo(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_mongo(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     mongo::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1735,17 +1628,12 @@ pub async fn find_redis_by_id(
 }
 
 #[instrument(skip(db))]
-pub async fn find_all_redis(
-    db: &DatabaseConnection,
-) -> Result<Vec<redis::Model>, DbErr> {
+pub async fn find_all_redis(db: &DatabaseConnection) -> Result<Vec<redis::Model>, DbErr> {
     redis::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(redis_id = %id))]
-pub async fn delete_redis(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_redis(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     redis::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1856,17 +1744,12 @@ pub async fn find_libsql_by_id(
 }
 
 #[instrument(skip(db))]
-pub async fn find_all_libsql(
-    db: &DatabaseConnection,
-) -> Result<Vec<libsql::Model>, DbErr> {
+pub async fn find_all_libsql(db: &DatabaseConnection) -> Result<Vec<libsql::Model>, DbErr> {
     libsql::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(libsql_id = %id))]
-pub async fn delete_libsql(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_libsql(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     libsql::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1945,10 +1828,7 @@ pub async fn create_ai(
 
 /// Find an AI provider configuration by its primary key.
 #[instrument(skip(db), fields(ai_id = %id))]
-pub async fn find_ai_by_id(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<Option<ai::Model>, DbErr> {
+pub async fn find_ai_by_id(db: &DatabaseConnection, id: &str) -> Result<Option<ai::Model>, DbErr> {
     ai::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
@@ -1958,17 +1838,12 @@ pub async fn find_ais_by_organization(
     db: &DatabaseConnection,
     org_id: &str,
 ) -> Result<Vec<ai::Model>, DbErr> {
-    ai::Entity::find()
-        .filter(ai::Column::OrganizationId.eq(org_id))
-        .all(db)
-        .await
+    ai::Entity::find().filter(ai::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
 /// List all AI provider configurations (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_ais(
-    db: &DatabaseConnection,
-) -> Result<Vec<ai::Model>, DbErr> {
+pub async fn find_all_ais(db: &DatabaseConnection) -> Result<Vec<ai::Model>, DbErr> {
     ai::Entity::find().all(db).await
 }
 
@@ -2013,10 +1888,7 @@ pub async fn update_ai(
 
 /// Delete an AI provider configuration by its primary key.
 #[instrument(skip(db), fields(ai_id = %id))]
-pub async fn delete_ai(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_ai(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     ai::Entity::delete_by_id(id.to_owned()).exec(db).await
 }
 
@@ -2054,25 +1926,17 @@ pub async fn find_tags_by_organization(
     db: &DatabaseConnection,
     org_id: &str,
 ) -> Result<Vec<tag::Model>, DbErr> {
-    tag::Entity::find()
-        .filter(tag::Column::OrganizationId.eq(org_id))
-        .all(db)
-        .await
+    tag::Entity::find().filter(tag::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
 /// List all tags (unfiltered).
 #[instrument(skip(db))]
-pub async fn find_all_tags(
-    db: &DatabaseConnection,
-) -> Result<Vec<tag::Model>, DbErr> {
+pub async fn find_all_tags(db: &DatabaseConnection) -> Result<Vec<tag::Model>, DbErr> {
     tag::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(tag_id = %id))]
-pub async fn delete_tag(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<DeleteResult, DbErr> {
+pub async fn delete_tag(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     tag::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -2125,10 +1989,7 @@ pub async fn find_projects_by_tag(
     db: &DatabaseConnection,
     tag_id: &str,
 ) -> Result<Vec<project_tag::Model>, DbErr> {
-    project_tag::Entity::find()
-        .filter(project_tag::Column::TagId.eq(tag_id))
-        .all(db)
-        .await
+    project_tag::Entity::find().filter(project_tag::Column::TagId.eq(tag_id)).all(db).await
 }
 
 // ===========================================================================
@@ -2158,7 +2019,9 @@ pub async fn update_slack(
     webhook_url: String,
     channel: Option<String>,
 ) -> Result<slack::Model, DbErr> {
-    let existing = slack::Entity::find_by_id(&id).one(db).await?
+    let existing = slack::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("slack {id} not found")))?;
     let mut active: slack::ActiveModel = existing.into();
     active.webhook_url = Set(webhook_url);
@@ -2192,7 +2055,9 @@ pub async fn update_telegram(
     chat_id: String,
     message_thread_id: Option<String>,
 ) -> Result<telegram::Model, DbErr> {
-    let existing = telegram::Entity::find_by_id(&id).one(db).await?
+    let existing = telegram::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("telegram {id} not found")))?;
     let mut active: telegram::ActiveModel = existing.into();
     active.bot_token = Set(bot_token);
@@ -2224,7 +2089,9 @@ pub async fn update_discord(
     webhook_url: String,
     decoration: Option<bool>,
 ) -> Result<discord::Model, DbErr> {
-    let existing = discord::Entity::find_by_id(&id).one(db).await?
+    let existing = discord::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("discord {id} not found")))?;
     let mut active: discord::ActiveModel = existing.into();
     active.webhook_url = Set(webhook_url);
@@ -2267,7 +2134,9 @@ pub async fn update_email(
     from_address: String,
     to_addresses: serde_json::Value,
 ) -> Result<email_notification::Model, DbErr> {
-    let existing = email_notification::Entity::find_by_id(&id).one(db).await?
+    let existing = email_notification::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("email {id} not found")))?;
     let mut active: email_notification::ActiveModel = existing.into();
     active.smtp_server = Set(smtp_server);
@@ -2305,7 +2174,9 @@ pub async fn update_resend(
     from_address: String,
     to_addresses: serde_json::Value,
 ) -> Result<resend::Model, DbErr> {
-    let existing = resend::Entity::find_by_id(&id).one(db).await?
+    let existing = resend::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("resend {id} not found")))?;
     let mut active: resend::ActiveModel = existing.into();
     active.api_key = Set(api_key);
@@ -2343,7 +2214,9 @@ pub async fn update_gotify(
     priority: i32,
     decoration: Option<bool>,
 ) -> Result<gotify::Model, DbErr> {
-    let existing = gotify::Entity::find_by_id(&id).one(db).await?
+    let existing = gotify::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("gotify {id} not found")))?;
     let mut active: gotify::ActiveModel = existing.into();
     active.server_url = Set(server_url);
@@ -2382,7 +2255,9 @@ pub async fn update_ntfy(
     access_token: Option<String>,
     priority: i32,
 ) -> Result<ntfy::Model, DbErr> {
-    let existing = ntfy::Entity::find_by_id(&id).one(db).await?
+    let existing = ntfy::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("ntfy {id} not found")))?;
     let mut active: ntfy::ActiveModel = existing.into();
     active.server_url = Set(server_url);
@@ -2418,7 +2293,9 @@ pub async fn update_mattermost(
     channel: Option<String>,
     username: Option<String>,
 ) -> Result<mattermost::Model, DbErr> {
-    let existing = mattermost::Entity::find_by_id(&id).one(db).await?
+    let existing = mattermost::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("mattermost {id} not found")))?;
     let mut active: mattermost::ActiveModel = existing.into();
     active.webhook_url = Set(webhook_url);
@@ -2450,7 +2327,9 @@ pub async fn update_custom_notification(
     endpoint: String,
     headers: Option<serde_json::Value>,
 ) -> Result<custom_notification::Model, DbErr> {
-    let existing = custom_notification::Entity::find_by_id(&id).one(db).await?
+    let existing = custom_notification::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("custom {id} not found")))?;
     let mut active: custom_notification::ActiveModel = existing.into();
     active.endpoint = Set(endpoint);
@@ -2465,10 +2344,7 @@ pub async fn create_lark(
     db: &DatabaseConnection,
     webhook_url: String,
 ) -> Result<lark::Model, DbErr> {
-    let model = lark::ActiveModel {
-        lark_id: Set(generate_id()),
-        webhook_url: Set(webhook_url),
-    };
+    let model = lark::ActiveModel { lark_id: Set(generate_id()), webhook_url: Set(webhook_url) };
     model.insert(db).await
 }
 
@@ -2478,7 +2354,9 @@ pub async fn update_lark(
     id: String,
     webhook_url: String,
 ) -> Result<lark::Model, DbErr> {
-    let existing = lark::Entity::find_by_id(&id).one(db).await?
+    let existing = lark::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("lark {id} not found")))?;
     let mut active: lark::ActiveModel = existing.into();
     active.webhook_url = Set(webhook_url);
@@ -2492,10 +2370,7 @@ pub async fn create_teams(
     db: &DatabaseConnection,
     webhook_url: String,
 ) -> Result<teams::Model, DbErr> {
-    let model = teams::ActiveModel {
-        teams_id: Set(generate_id()),
-        webhook_url: Set(webhook_url),
-    };
+    let model = teams::ActiveModel { teams_id: Set(generate_id()), webhook_url: Set(webhook_url) };
     model.insert(db).await
 }
 
@@ -2505,7 +2380,9 @@ pub async fn update_teams(
     id: String,
     webhook_url: String,
 ) -> Result<teams::Model, DbErr> {
-    let existing = teams::Entity::find_by_id(&id).one(db).await?
+    let existing = teams::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("teams {id} not found")))?;
     let mut active: teams::ActiveModel = existing.into();
     active.webhook_url = Set(webhook_url);
@@ -2544,7 +2421,9 @@ pub async fn update_pushover(
     retry: Option<i32>,
     expire: Option<i32>,
 ) -> Result<pushover::Model, DbErr> {
-    let existing = pushover::Entity::find_by_id(&id).one(db).await?
+    let existing = pushover::Entity::find_by_id(&id)
+        .one(db)
+        .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("pushover {id} not found")))?;
     let mut active: pushover::ActiveModel = existing.into();
     active.user_key = Set(user_key);
@@ -2564,8 +2443,10 @@ pub async fn link_notification_channel(
     channel_id: &str,
     notification_type: NotificationType,
 ) -> Result<notification::Model, DbErr> {
-    let existing = notification::Entity::find_by_id(notification_id).one(db).await?
-        .ok_or_else(|| DbErr::RecordNotFound(format!("notification {notification_id} not found")))?;
+    let existing =
+        notification::Entity::find_by_id(notification_id).one(db).await?.ok_or_else(|| {
+            DbErr::RecordNotFound(format!("notification {notification_id} not found"))
+        })?;
     let mut active: notification::ActiveModel = existing.into();
     active.updated_at = Set(now_rfc3339());
     match notification_type {

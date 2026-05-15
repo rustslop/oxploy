@@ -47,10 +47,7 @@ pub async fn run_restore(
     );
 
     // 1. Download backup from S3
-    let data = s3
-        .get_object(&job.s3_key)
-        .await
-        .map_err(JobError::S3)?;
+    let data = s3.get_object(&job.s3_key).await.map_err(JobError::S3)?;
 
     let bytes_restored = data.len() as u64;
     info!(bytes = bytes_restored, "backup downloaded from S3");
@@ -61,22 +58,10 @@ pub async fn run_restore(
     // 3. Dispatch to engine-specific restore
     match &job.database_type {
         DatabaseRestoreType::Postgres => {
-            restore_postgres(
-                &container_id,
-                &job.database,
-                &job.database_user,
-                &data,
-            )
-            .await?;
+            restore_postgres(&container_id, &job.database, &job.database_user, &data).await?;
         }
         DatabaseRestoreType::Mysql => {
-            restore_mysql(
-                &container_id,
-                &job.database,
-                &job.database_password,
-                &data,
-            )
-            .await?;
+            restore_mysql(&container_id, &job.database, &job.database_password, &data).await?;
         }
         DatabaseRestoreType::Mariadb => {
             restore_mariadb(
@@ -105,11 +90,7 @@ pub async fn run_restore(
 
     info!(backup_id = %job.backup_id, "restore completed successfully");
 
-    Ok(RestoreResult {
-        backup_id: job.backup_id,
-        s3_key: job.s3_key,
-        bytes_restored,
-    })
+    Ok(RestoreResult { backup_id: job.backup_id, s3_key: job.s3_key, bytes_restored })
 }
 
 // ---------------------------------------------------------------------------
@@ -138,17 +119,11 @@ async fn find_container_for_service(service_name: &str) -> JobResult<String> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::RestoreFailed(format!(
-            "docker ps failed: {stderr}"
-        )));
+        return Err(JobError::RestoreFailed(format!("docker ps failed: {stderr}")));
     }
 
-    let container_id = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let container_id =
+        String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or("").trim().to_string();
 
     if container_id.is_empty() {
         return Err(JobError::RestoreFailed(format!(
@@ -199,10 +174,9 @@ async fn restore_postgres(
     // Pipe backup data to stdin
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;
-        stdin
-            .write_all(data)
-            .await
-            .map_err(|e| JobError::RestoreFailed(format!("failed to write to pg_restore stdin: {e}")))?;
+        stdin.write_all(data).await.map_err(|e| {
+            JobError::RestoreFailed(format!("failed to write to pg_restore stdin: {e}"))
+        })?;
         drop(stdin);
     }
 
@@ -311,10 +285,9 @@ async fn restore_mariadb(
 
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;
-        stdin
-            .write_all(data)
-            .await
-            .map_err(|e| JobError::RestoreFailed(format!("failed to write to mariadb stdin: {e}")))?;
+        stdin.write_all(data).await.map_err(|e| {
+            JobError::RestoreFailed(format!("failed to write to mariadb stdin: {e}"))
+        })?;
         drop(stdin);
     }
 
@@ -367,10 +340,9 @@ async fn restore_mongo(
 
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;
-        stdin
-            .write_all(data)
-            .await
-            .map_err(|e| JobError::RestoreFailed(format!("failed to write to mongorestore stdin: {e}")))?;
+        stdin.write_all(data).await.map_err(|e| {
+            JobError::RestoreFailed(format!("failed to write to mongorestore stdin: {e}"))
+        })?;
         drop(stdin);
     }
 
@@ -397,20 +369,10 @@ async fn restore_mongo(
     container_id = %container_id,
     database = %database,
 ))]
-async fn restore_libsql(
-    container_id: &str,
-    database: &str,
-    data: &[u8],
-) -> JobResult<()> {
+async fn restore_libsql(container_id: &str, database: &str, data: &[u8]) -> JobResult<()> {
     let db_path = format!("/var/lib/libsql/{database}");
     let mut child = tokio::process::Command::new("docker")
-        .args([
-            "exec",
-            "-i",
-            container_id,
-            "sqlite3",
-            &db_path,
-        ])
+        .args(["exec", "-i", container_id, "sqlite3", &db_path])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -419,10 +381,9 @@ async fn restore_libsql(
 
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;
-        stdin
-            .write_all(data)
-            .await
-            .map_err(|e| JobError::RestoreFailed(format!("failed to write to sqlite3 stdin: {e}")))?;
+        stdin.write_all(data).await.map_err(|e| {
+            JobError::RestoreFailed(format!("failed to write to sqlite3 stdin: {e}"))
+        })?;
         drop(stdin);
     }
 
@@ -456,9 +417,17 @@ mod tests {
         // Verify the pg_restore command includes --clean --if-exists
         // for idempotent restores (matching Dokploy's behavior).
         let cmd_parts = [
-            "docker", "exec", "-i", "abc123",
-            "pg_restore", "-U", "postgres", "-d", "mydb",
-            "--clean", "--if-exists",
+            "docker",
+            "exec",
+            "-i",
+            "abc123",
+            "pg_restore",
+            "-U",
+            "postgres",
+            "-d",
+            "mydb",
+            "--clean",
+            "--if-exists",
         ];
         assert!(cmd_parts.contains(&"--clean"));
         assert!(cmd_parts.contains(&"--if-exists"));
@@ -509,10 +478,7 @@ mod tests {
             let json = serde_json::to_string(t).expect("serialize");
             let deserialized: DatabaseRestoreType =
                 serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(
-                format!("{:?}", t),
-                format!("{:?}", deserialized)
-            );
+            assert_eq!(format!("{:?}", t), format!("{:?}", deserialized));
         }
     }
 }

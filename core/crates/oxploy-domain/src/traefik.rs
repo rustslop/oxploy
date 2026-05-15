@@ -186,11 +186,7 @@ impl TraefikLabels {
         labels
     }
 
-    fn append_middleware(
-        labels: &mut HashMap<String, String>,
-        router: &str,
-        middleware: &str,
-    ) {
+    fn append_middleware(labels: &mut HashMap<String, String>, router: &str, middleware: &str) {
         let key = format!("traefik.http.routers.{router}.middlewares");
         let current = labels.get(&key).cloned().unwrap_or_default();
         if current.is_empty() {

@@ -94,9 +94,7 @@ pub fn validate_compose(spec: &ComposeSpecification) -> Result<(), Vec<Validatio
 
         // Service should have image or build (or extends)
         if svc.image.is_none() && svc.build.is_none() && svc.extends.is_none() {
-            errors.push(ValidationError::MissingImageOrBuild {
-                name: name.clone(),
-            });
+            errors.push(ValidationError::MissingImageOrBuild { name: name.clone() });
         }
 
         // Validate label keys
@@ -122,11 +120,7 @@ pub fn validate_compose(spec: &ComposeSpecification) -> Result<(), Vec<Validatio
         errors.extend(cycle_errors);
     }
 
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 /// Extract label keys from a serde_yaml::Value (map or list of strings).
@@ -226,11 +220,7 @@ fn check_dependency_cycles(
         }
     }
 
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 /// Extract dependency service names from a depends_on field.
@@ -244,19 +234,11 @@ fn extract_depends_on_names(
     match dep {
         serde_yaml::Value::Sequence(seq) => seq
             .iter()
-            .filter_map(|v| {
-                v.as_str()
-                    .filter(|s| service_names.contains(s))
-                    .map(|s| s.to_string())
-            })
+            .filter_map(|v| v.as_str().filter(|s| service_names.contains(s)).map(|s| s.to_string()))
             .collect(),
         serde_yaml::Value::Mapping(map) => map
             .keys()
-            .filter_map(|k| {
-                k.as_str()
-                    .filter(|s| service_names.contains(s))
-                    .map(|s| s.to_string())
-            })
+            .filter_map(|k| k.as_str().filter(|s| service_names.contains(s)).map(|s| s.to_string()))
             .collect(),
         _ => Vec::new(),
     }
@@ -318,9 +300,7 @@ version: "3.8"
         let result = validate_compose(&spec);
         assert!(result.is_err());
         let errors = result.unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|e| matches!(e, ValidationError::NoServices)));
+        assert!(errors.iter().any(|e| matches!(e, ValidationError::NoServices)));
     }
 
     #[test]
@@ -335,10 +315,7 @@ services:
         let result = validate_compose(&spec);
         assert!(result.is_err());
         let errors = result.unwrap_err();
-        assert!(errors.iter().any(|e| matches!(
-            e,
-            ValidationError::MissingImageOrBuild { .. }
-        )));
+        assert!(errors.iter().any(|e| matches!(e, ValidationError::MissingImageOrBuild { .. })));
     }
 
     #[test]
@@ -382,9 +359,7 @@ services:
         let result = validate_compose(&spec);
         assert!(result.is_err());
         let errors = result.unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|e| matches!(e, ValidationError::CircularDependency { .. })));
+        assert!(errors.iter().any(|e| matches!(e, ValidationError::CircularDependency { .. })));
     }
 
     #[test]
@@ -407,10 +382,12 @@ services:
         let spec = parse_compose(yaml).unwrap();
         let result = validate_compose(&spec);
         assert!(result.is_err());
-        assert!(result.unwrap_err().iter().any(|e| matches!(
-            e,
-            ValidationError::CircularDependency { .. }
-        )));
+        assert!(
+            result
+                .unwrap_err()
+                .iter()
+                .any(|e| matches!(e, ValidationError::CircularDependency { .. }))
+        );
     }
 
     #[test]
@@ -446,10 +423,12 @@ services:
         let spec = parse_compose(yaml).unwrap();
         let result = validate_compose(&spec);
         assert!(result.is_err());
-        assert!(result.unwrap_err().iter().any(|e| matches!(
-            e,
-            ValidationError::DuplicateContainerName { .. }
-        )));
+        assert!(
+            result
+                .unwrap_err()
+                .iter()
+                .any(|e| matches!(e, ValidationError::DuplicateContainerName { .. }))
+        );
     }
 
     #[test]
@@ -479,10 +458,9 @@ services:
         let spec = parse_compose(yaml).unwrap();
         let result = validate_compose(&spec);
         assert!(result.is_err());
-        assert!(result.unwrap_err().iter().any(|e| matches!(
-            e,
-            ValidationError::InvalidLabel { .. }
-        )));
+        assert!(
+            result.unwrap_err().iter().any(|e| matches!(e, ValidationError::InvalidLabel { .. }))
+        );
     }
 
     #[test]

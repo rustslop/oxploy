@@ -24,31 +24,33 @@ pub enum TemplateError {
 pub type TemplateResult<T> = Result<T, TemplateError>;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::literal_string_with_formatting_args)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::literal_string_with_formatting_args
+)]
 mod tests {
 
     use std::collections::HashMap;
 
-    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
     use rstest::rstest;
 
-    use super::helpers::{process_value, Schema};
-    use super::processors::{process_template, CompleteTemplate, DomainConfig, MountConfig, TemplateConfig, TemplateEnv, TemplateEnvItem};
+    use super::helpers::{Schema, process_value};
+    use super::processors::{
+        CompleteTemplate, DomainConfig, MountConfig, TemplateConfig, TemplateEnv, TemplateEnvItem,
+        process_template,
+    };
 
     /// Helper to build a test schema.
     fn test_schema() -> Schema {
-        Schema {
-            server_ip: "127.0.0.1".to_owned(),
-            project_name: "test".to_owned(),
-        }
+        Schema { server_ip: "127.0.0.1".to_owned(), project_name: "test".to_owned() }
     }
 
     /// Helper to build a test schema with a different project name.
     fn test_schema_with_project(project: &str) -> Schema {
-        Schema {
-            server_ip: "127.0.0.1".to_owned(),
-            project_name: project.to_owned(),
-        }
+        Schema { server_ip: "127.0.0.1".to_owned(), project_name: project.to_owned() }
     }
 
     // ── templates::tests::config ──────────────────────────────────────────
@@ -109,12 +111,15 @@ mod tests {
             let expiry = 1_893_456_000_i64;
             variables.insert(
                 "anon_payload".to_owned(),
-                format!(r#"{{"role": "tester", "iss": "dockploy", "iat": {iat}, "exp": {expiry}}}"#),
+                format!(
+                    r#"{{"role": "tester", "iss": "dockploy", "iat": {iat}, "exp": {expiry}}}"#
+                ),
             );
 
             let result = process_value("${jwt:jwt_secret:anon_payload}", &variables, &schema);
             // JWT format: header.payload.signature
-            let parts: [&str; 3] = result.split('.').collect::<Vec<_>>().try_into().unwrap_or_default();
+            let parts: [&str; 3] =
+                result.split('.').collect::<Vec<_>>().try_into().unwrap_or_default();
             assert_eq!(parts.len(), 3, "JWT should have 3 parts");
         }
 
@@ -214,8 +219,14 @@ mod tests {
                     domains: vec![],
                     env: {
                         let mut env = HashMap::new();
-                        env.insert("BASE_URL".to_owned(), serde_json::json!("http://${main_domain}"));
-                        env.insert("SECRET_KEY_BASE".to_owned(), serde_json::json!("${secret_base}"));
+                        env.insert(
+                            "BASE_URL".to_owned(),
+                            serde_json::json!("http://${main_domain}"),
+                        );
+                        env.insert(
+                            "SECRET_KEY_BASE".to_owned(),
+                            serde_json::json!("${secret_base}"),
+                        );
                         TemplateEnv::Object(env)
                     },
                     mounts: None,
@@ -229,7 +240,8 @@ mod tests {
             assert!(base_url.contains("http://"));
             assert!(base_url.contains("test"));
 
-            let secret_key = result.envs.iter().find(|e| e.starts_with("SECRET_KEY_BASE=")).unwrap();
+            let secret_key =
+                result.envs.iter().find(|e| e.starts_with("SECRET_KEY_BASE=")).unwrap();
             let base64_value = secret_key.split('=').nth(1).unwrap();
             assert!(regex::Regex::new(r"^[A-Za-z0-9+/]+={0,2}$").unwrap().is_match(base64_value));
             assert!(base64_value.len() >= 86);
@@ -342,7 +354,11 @@ mod tests {
             let result = process_template(&template, &schema);
             assert_eq!(result.mounts.len(), 1);
             assert!(result.mounts[0].file_path.contains("/etc/config"));
-            assert!(regex::Regex::new(r"secret_key=[A-Za-z0-9+/]{32}").unwrap().is_match(&result.mounts[0].content));
+            assert!(
+                regex::Regex::new(r"secret_key=[A-Za-z0-9+/]{32}")
+                    .unwrap()
+                    .is_match(&result.mounts[0].content)
+            );
         }
 
         #[test]
@@ -365,7 +381,11 @@ mod tests {
             let result = process_template(&template, &schema);
             assert_eq!(result.mounts.len(), 1);
             assert!(result.mounts[0].content.contains("test"));
-            assert!(regex::Regex::new(r"secret=[A-Za-z0-9+/]{32}").unwrap().is_match(&result.mounts[0].content));
+            assert!(
+                regex::Regex::new(r"secret=[A-Za-z0-9+/]{32}")
+                    .unwrap()
+                    .is_match(&result.mounts[0].content)
+            );
         }
 
         #[test]
@@ -398,14 +418,21 @@ mod tests {
                     ],
                     env: {
                         let mut env = HashMap::new();
-                        env.insert("BASE_URL".to_owned(), serde_json::json!("http://${main_domain}"));
-                        env.insert("SECRET_KEY_BASE".to_owned(), serde_json::json!("${secret_base}"));
+                        env.insert(
+                            "BASE_URL".to_owned(),
+                            serde_json::json!("http://${main_domain}"),
+                        );
+                        env.insert(
+                            "SECRET_KEY_BASE".to_owned(),
+                            serde_json::json!("${secret_base}"),
+                        );
                         env.insert("TOTP_VAULT_KEY".to_owned(), serde_json::json!("${totp_key}"));
                         TemplateEnv::Object(env)
                     },
                     mounts: Some(vec![MountConfig {
                         file_path: "/config/app.conf".to_owned(),
-                        content: "domain=${main_domain}\nsecret=${secret_base}\ntotp=${totp_key}".to_owned(),
+                        content: "domain=${main_domain}\nsecret=${secret_base}\ntotp=${totp_key}"
+                            .to_owned(),
                     }]),
                 },
             };
@@ -422,7 +449,8 @@ mod tests {
             assert_eq!(result.envs.len(), 3);
             let base_url = result.envs.iter().find(|e| e.starts_with("BASE_URL=")).unwrap();
             assert!(base_url.contains("test"));
-            let secret_key = result.envs.iter().find(|e| e.starts_with("SECRET_KEY_BASE=")).unwrap();
+            let secret_key =
+                result.envs.iter().find(|e| e.starts_with("SECRET_KEY_BASE=")).unwrap();
             let secret_val = secret_key.split('=').nth(1).unwrap();
             assert!(secret_val.len() >= 86);
             let totp_key = result.envs.iter().find(|e| e.starts_with("TOTP_VAULT_KEY=")).unwrap();
@@ -451,7 +479,10 @@ mod tests {
                     env: {
                         let mut env = HashMap::new();
                         env.insert("BASE_URL".to_owned(), serde_json::json!("http://${domain}"));
-                        env.insert("SECRET_KEY_BASE".to_owned(), serde_json::json!("${password:32}"));
+                        env.insert(
+                            "SECRET_KEY_BASE".to_owned(),
+                            serde_json::json!("${password:32}"),
+                        );
                         env.insert("TOTP_VAULT_KEY".to_owned(), serde_json::json!("${base64:128}"));
                         TemplateEnv::Object(env)
                     },
@@ -572,7 +603,8 @@ mod tests {
         #[case(64, 88)]
         #[case(128, 172)]
         fn base64_with_length(#[case] length: usize, #[case] expected_len: usize) {
-            let base64_val = process_value(&format!("${{base64:{length}}}"), &HashMap::new(), &test_schema());
+            let base64_val =
+                process_value(&format!("${{base64:{length}}}"), &HashMap::new(), &test_schema());
             assert!(regex::Regex::new(r"^[A-Za-z0-9+/]+={0,2}$").unwrap().is_match(&base64_val));
             assert_eq!(base64_val.len(), expected_len);
         }
@@ -590,7 +622,8 @@ mod tests {
         #[case(16)]
         #[case(32)]
         fn password_with_length(#[case] length: usize) {
-            let password = process_value(&format!("${{password:{length}}}"), &HashMap::new(), &test_schema());
+            let password =
+                process_value(&format!("${{password:{length}}}"), &HashMap::new(), &test_schema());
             assert!(regex::Regex::new(r"^[a-z0-9]+$").unwrap().is_match(&password));
             assert_eq!(password.len(), length);
         }
@@ -608,7 +641,8 @@ mod tests {
         #[case(16)]
         #[case(32)]
         fn hash_with_length(#[case] length: usize) {
-            let hash = process_value(&format!("${{hash:{length}}}"), &HashMap::new(), &test_schema());
+            let hash =
+                process_value(&format!("${{hash:{length}}}"), &HashMap::new(), &test_schema());
             assert!(regex::Regex::new(r"^[a-z0-9]+$").unwrap().is_match(&hash));
             assert_eq!(hash.len(), length);
         }
@@ -616,7 +650,10 @@ mod tests {
         #[test]
         fn uuid_generates_valid_v4() {
             let uuid = process_value("${uuid}", &HashMap::new(), &test_schema());
-            let re = regex::Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").unwrap();
+            let re = regex::Regex::new(
+                r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            )
+            .unwrap();
             assert!(re.is_match(&uuid), "UUID should match v4 format, got: {uuid}");
         }
 
@@ -638,7 +675,8 @@ mod tests {
 
         #[test]
         fn timestampms_from_date_parameter() {
-            let timestamp = process_value("${timestampms:2025-01-01}", &HashMap::new(), &test_schema());
+            let timestamp =
+                process_value("${timestampms:2025-01-01}", &HashMap::new(), &test_schema());
             assert_eq!(timestamp, "1735689600000");
         }
 
@@ -652,7 +690,8 @@ mod tests {
 
         #[test]
         fn timestamps_from_date_parameter() {
-            let timestamps = process_value("${timestamps:2025-01-01}", &HashMap::new(), &test_schema());
+            let timestamps =
+                process_value("${timestamps:2025-01-01}", &HashMap::new(), &test_schema());
             assert_eq!(timestamps, "1735689600");
         }
 
@@ -674,7 +713,11 @@ mod tests {
         #[test]
         fn email_generates_valid_format() {
             let email = process_value("${email}", &HashMap::new(), &test_schema());
-            assert!(regex::Regex::new(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$").unwrap().is_match(&email));
+            assert!(
+                regex::Regex::new(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
+                    .unwrap()
+                    .is_match(&email)
+            );
         }
 
         #[test]
@@ -713,12 +756,16 @@ mod tests {
 
             let template = "SMTP_ADDRESS=${smtp_address} SMTP_PORT=${smtp_port} SMTP_USERNAME=${smtp_username} SMTP_PASSWORD=${smtp_password}";
             let result = process_value(template, &variables, &test_schema());
-            assert_eq!(result, "SMTP_ADDRESS=smtp.example.com SMTP_PORT=2525 SMTP_USERNAME= SMTP_PASSWORD=");
+            assert_eq!(
+                result,
+                "SMTP_ADDRESS=smtp.example.com SMTP_PORT=2525 SMTP_USERNAME= SMTP_PASSWORD="
+            );
         }
 
         #[test]
         fn jwt_generates_valid_format() {
-            let jwt_re = regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
+            let jwt_re =
+                regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
             let jwt = process_value("${jwt}", &HashMap::new(), &test_schema());
             assert!(jwt_re.is_match(&jwt));
 
@@ -758,7 +805,8 @@ mod tests {
             variables.insert("secret".to_owned(), "mysecret".to_owned());
 
             let jwt = process_value("${jwt:secret}", &variables, &test_schema());
-            let jwt_re = regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
+            let jwt_re =
+                regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
             assert!(jwt_re.is_match(&jwt));
 
             // Verify payload
@@ -780,7 +828,8 @@ mod tests {
             );
 
             let jwt = process_value("${jwt:secret:payload}", &variables, &test_schema());
-            let jwt_re = regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
+            let jwt_re =
+                regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
             assert!(jwt_re.is_match(&jwt));
 
             // Verify payload
@@ -804,7 +853,8 @@ mod tests {
             );
 
             let jwt = process_value("${jwt:secret:payload}", &variables, &test_schema());
-            let jwt_re = regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
+            let jwt_re =
+                regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
             assert!(jwt_re.is_match(&jwt));
 
             let parts: Vec<&str> = jwt.split('.').collect();
@@ -821,11 +871,14 @@ mod tests {
             let expiry = 1_735_693_200_i64;
             variables.insert(
                 "payload".to_owned(),
-                format!("   {{\"role\": \"service_role\", \"iss\": \"supabase\", \"exp\": {expiry}}}   "),
+                format!(
+                    "   {{\"role\": \"service_role\", \"iss\": \"supabase\", \"exp\": {expiry}}}   "
+                ),
             );
 
             let jwt = process_value("${jwt:secret:payload}", &variables, &test_schema());
-            let jwt_re = regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
+            let jwt_re =
+                regex::Regex::new(r"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$").unwrap();
             assert!(jwt_re.is_match(&jwt));
 
             let parts: Vec<&str> = jwt.split('.').collect();

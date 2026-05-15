@@ -66,7 +66,11 @@ impl VerificationToken {
     }
 
     /// Verify that a raw token string matches the stored hash and has not expired.
-    pub fn verify(stored_hash: &str, raw_token: &str, expires_at: OffsetDateTime) -> Result<(), AuthError> {
+    pub fn verify(
+        stored_hash: &str,
+        raw_token: &str,
+        expires_at: OffsetDateTime,
+    ) -> Result<(), AuthError> {
         let computed = hash_token(raw_token);
 
         if !constant_time_eq(computed.as_bytes(), stored_hash.as_bytes()) {

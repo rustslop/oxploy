@@ -2,8 +2,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use oxploy_providers::gitea::GiteaClient;
 use oxploy_providers::ProviderError;
+use oxploy_providers::gitea::GiteaClient;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

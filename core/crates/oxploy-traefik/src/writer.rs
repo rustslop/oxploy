@@ -193,7 +193,10 @@ impl ConfigWriter {
     ///
     /// Maps to: `dokploy loadOrCreateConfig`
     #[instrument(skip(self), fields(app = %app_name))]
-    pub fn load_or_create_config(&self, app_name: &str) -> Result<TraefikDynamicConfig, TraefikError> {
+    pub fn load_or_create_config(
+        &self,
+        app_name: &str,
+    ) -> Result<TraefikDynamicConfig, TraefikError> {
         let path = self.app_config_path(app_name);
 
         if !crate::reader::config_exists(&path) {
@@ -233,10 +236,7 @@ fn app_config_filename(app_name: &str) -> String {
 /// Rejects names that are empty, contain path separators, or contain only
 /// dots/slashes.  Returns a sanitized string safe for use as a filename.
 fn sanitize_app_name(name: &str) -> String {
-    let sanitized: String = name
-        .chars()
-        .filter(|c| !matches!(c, '/' | '\\' | '\0'))
-        .collect();
+    let sanitized: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | '\0')).collect();
 
     if sanitized.trim_matches('.').is_empty() {
         // Fallback for pathological names like ".." or "."
@@ -414,7 +414,9 @@ mod tests {
 
     #[test]
     fn config_writer_write_app_config_with_routers_and_services() {
-        use crate::{TraefikHttpConfig, TraefikLoadBalancer, TraefikRouter, TraefikServer, TraefikService};
+        use crate::{
+            TraefikHttpConfig, TraefikLoadBalancer, TraefikRouter, TraefikServer, TraefikService,
+        };
 
         let dir = tempfile::tempdir().unwrap();
         let writer = ConfigWriter::new(dir.path());
@@ -541,7 +543,9 @@ mod tests {
 
     #[test]
     fn config_writer_load_or_create_config_existing() {
-        use crate::{TraefikHttpConfig, TraefikLoadBalancer, TraefikRouter, TraefikServer, TraefikService};
+        use crate::{
+            TraefikHttpConfig, TraefikLoadBalancer, TraefikRouter, TraefikServer, TraefikService,
+        };
 
         let dir = tempfile::tempdir().unwrap();
         let writer = ConfigWriter::new(dir.path());

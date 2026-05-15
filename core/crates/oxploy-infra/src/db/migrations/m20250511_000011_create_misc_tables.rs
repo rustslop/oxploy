@@ -20,19 +20,10 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Schedule::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("scheduleId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("scheduleId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Schedule::Name).text().not_null())
                     .col(ColumnDef::new(Schedule::Description).text())
-                    .col(
-                        ColumnDef::new(Schedule::CronExpression)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Schedule::CronExpression).text().not_null())
                     .col(ColumnDef::new(Schedule::AppName).text().not_null())
                     .col(ColumnDef::new(Schedule::ServiceName).text())
                     .col(
@@ -53,12 +44,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Alias::new("composeId")).text())
                     .col(ColumnDef::new(Alias::new("serverId")).text())
                     .col(ColumnDef::new(Alias::new("userId")).text())
-                    .col(
-                        ColumnDef::new(Schedule::Enabled)
-                            .boolean()
-                            .not_null()
-                            .default(true),
-                    )
+                    .col(ColumnDef::new(Schedule::Enabled).boolean().not_null().default(true))
                     .col(ColumnDef::new(Schedule::Timezone).text())
                     .col(
                         ColumnDef::new(Schedule::CreatedAt)
@@ -76,12 +62,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Patch::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("patchId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("patchId")).text().not_null().primary_key())
                     .col(
                         ColumnDef::new(Patch::Type)
                             .custom(Alias::new("patch_type"))
@@ -89,12 +70,7 @@ impl MigrationTrait for Migration {
                             .default("update"),
                     )
                     .col(ColumnDef::new(Patch::FilePath).text().not_null())
-                    .col(
-                        ColumnDef::new(Patch::Enabled)
-                            .boolean()
-                            .not_null()
-                            .default(true),
-                    )
+                    .col(ColumnDef::new(Patch::Enabled).boolean().not_null().default(true))
                     .col(ColumnDef::new(Patch::Content).text().not_null())
                     .col(
                         ColumnDef::new(Patch::CreatedAt)
@@ -141,12 +117,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Rollback::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("rollbackId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("rollbackId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Alias::new("deploymentId")).text().not_null())
                     .col(ColumnDef::new(Rollback::Version).integer().auto_increment())
                     .col(ColumnDef::new(Rollback::Image).text())
@@ -156,10 +127,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(
-                        ColumnDef::new(Rollback::FullContext)
-                            .json_binary(),
-                    )
+                    .col(ColumnDef::new(Rollback::FullContext).json_binary())
                     .to_owned(),
             )
             .await?;
@@ -170,30 +138,13 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(AuditLog::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(AuditLog::Id)
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(AuditLog::Id).text().not_null().primary_key())
                     .col(ColumnDef::new(Alias::new("organizationId")).text())
                     .col(ColumnDef::new(Alias::new("userId")).text())
-                    .col(
-                        ColumnDef::new(AuditLog::UserEmail)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(AuditLog::UserRole)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(AuditLog::UserEmail).text().not_null())
+                    .col(ColumnDef::new(AuditLog::UserRole).text().not_null())
                     .col(ColumnDef::new(AuditLog::Action).text().not_null())
-                    .col(
-                        ColumnDef::new(AuditLog::ResourceType)
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(AuditLog::ResourceType).text().not_null())
                     .col(ColumnDef::new(AuditLog::ResourceId).text())
                     .col(ColumnDef::new(AuditLog::ResourceName).text())
                     .col(ColumnDef::new(AuditLog::Metadata).text())
@@ -244,22 +195,12 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Ai::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("aiId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("aiId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Ai::Name).text().not_null())
                     .col(ColumnDef::new(Ai::ApiUrl).text().not_null())
                     .col(ColumnDef::new(Ai::ApiKey).text().not_null())
                     .col(ColumnDef::new(Ai::Model).text().not_null())
-                    .col(
-                        ColumnDef::new(Ai::IsEnabled)
-                            .boolean()
-                            .not_null()
-                            .default(true),
-                    )
+                    .col(ColumnDef::new(Ai::IsEnabled).boolean().not_null().default(true))
                     .col(ColumnDef::new(Alias::new("organizationId")).text().not_null())
                     .col(
                         ColumnDef::new(Ai::CreatedAt)
@@ -277,12 +218,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Tag::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("tagId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("tagId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Tag::Name).text().not_null())
                     .col(ColumnDef::new(Tag::Color).text())
                     .col(
@@ -315,12 +251,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(ProjectTag::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(ProjectTag::Id)
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(ProjectTag::Id).text().not_null().primary_key())
                     .col(ColumnDef::new(Alias::new("projectId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("tagId")).text().not_null())
                     .to_owned(),
@@ -346,12 +277,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(WebServerSettings::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(WebServerSettings::Id)
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(WebServerSettings::Id).text().not_null().primary_key())
                     .col(ColumnDef::new(WebServerSettings::ServerIp).text())
                     .col(
                         ColumnDef::new(WebServerSettings::CertificateType)
@@ -379,14 +305,8 @@ impl MigrationTrait for Migration {
                             .text()
                             .default("0 0 * * *"),
                     )
-                    .col(
-                        ColumnDef::new(WebServerSettings::MetricsConfig)
-                            .json_binary(),
-                    )
-                    .col(
-                        ColumnDef::new(WebServerSettings::WhitelabelingConfig)
-                            .json_binary(),
-                    )
+                    .col(ColumnDef::new(WebServerSettings::MetricsConfig).json_binary())
+                    .col(ColumnDef::new(WebServerSettings::WhitelabelingConfig).json_binary())
                     .col(
                         ColumnDef::new(WebServerSettings::CleanupCacheApplications)
                             .boolean()
@@ -424,9 +344,7 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table(WebServerSettings::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(WebServerSettings::Table).to_owned()).await?;
         manager
             .drop_index(
                 Index::drop()
@@ -435,59 +353,32 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
-        manager
-            .drop_table(Table::drop().table(ProjectTag::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(ProjectTag::Table).to_owned()).await?;
         manager
             .drop_index(
-                Index::drop()
-                    .name("tag_organizationId_name_key")
-                    .table(Tag::Table)
-                    .to_owned(),
+                Index::drop().name("tag_organizationId_name_key").table(Tag::Table).to_owned(),
+            )
+            .await?;
+        manager.drop_table(Table::drop().table(Tag::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Ai::Table).to_owned()).await?;
+        manager
+            .drop_index(
+                Index::drop().name("auditLog_createdAt_idx").table(AuditLog::Table).to_owned(),
             )
             .await?;
         manager
-            .drop_table(Table::drop().table(Tag::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Ai::Table).to_owned())
+            .drop_index(Index::drop().name("auditLog_userId_idx").table(AuditLog::Table).to_owned())
             .await?;
         manager
             .drop_index(
-                Index::drop()
-                    .name("auditLog_createdAt_idx")
-                    .table(AuditLog::Table)
-                    .to_owned(),
+                Index::drop().name("auditLog_organizationId_idx").table(AuditLog::Table).to_owned(),
             )
             .await?;
+        manager.drop_table(Table::drop().table(AuditLog::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Rollback::Table).to_owned()).await?;
         manager
             .drop_index(
-                Index::drop()
-                    .name("auditLog_userId_idx")
-                    .table(AuditLog::Table)
-                    .to_owned(),
-            )
-            .await?;
-        manager
-            .drop_index(
-                Index::drop()
-                    .name("auditLog_organizationId_idx")
-                    .table(AuditLog::Table)
-                    .to_owned(),
-            )
-            .await?;
-        manager
-            .drop_table(Table::drop().table(AuditLog::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Rollback::Table).to_owned())
-            .await?;
-        manager
-            .drop_index(
-                Index::drop()
-                    .name("patch_filePath_composeId_key")
-                    .table(Patch::Table)
-                    .to_owned(),
+                Index::drop().name("patch_filePath_composeId_key").table(Patch::Table).to_owned(),
             )
             .await?;
         manager
@@ -498,12 +389,8 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
-        manager
-            .drop_table(Table::drop().table(Patch::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Schedule::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(Patch::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Schedule::Table).to_owned()).await?;
         Ok(())
     }
 }

@@ -137,7 +137,10 @@ pub async fn list_repositories(
 
     for prov in &bitbucket_providers {
         let bb_config = match oxploy_infra::db::entities::bitbucket::Entity::find()
-            .filter(oxploy_infra::db::entities::bitbucket::Column::GitProviderId.eq(&prov.git_provider_id))
+            .filter(
+                oxploy_infra::db::entities::bitbucket::Column::GitProviderId
+                    .eq(&prov.git_provider_id),
+            )
             .one(&state.db)
             .await
         {
@@ -157,7 +160,10 @@ pub async fn list_repositories(
         let client = oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password);
         let workspace = bb_config.bitbucket_workspace_name.as_deref();
 
-        match client.list_repositories(workspace, Some(params.page as u32), Some(params.per_page as u32)).await {
+        match client
+            .list_repositories(workspace, Some(params.page as u32), Some(params.per_page as u32))
+            .await
+        {
             Ok(repos) => {
                 for r in repos {
                     all_repos.push(serde_json::json!({
@@ -211,24 +217,30 @@ pub async fn list_branches(
     }
 
     let bb_config = oxploy_infra::db::entities::bitbucket::Entity::find()
-        .filter(oxploy_infra::db::entities::bitbucket::Column::GitProviderId.eq(&provider.git_provider_id))
+        .filter(
+            oxploy_infra::db::entities::bitbucket::Column::GitProviderId
+                .eq(&provider.git_provider_id),
+        )
         .one(&state.db)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound("Bitbucket config not found for this provider".into()))?;
 
-    let username = bb_config.bitbucket_username
+    let username = bb_config
+        .bitbucket_username
         .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no username".into()))?;
-    let app_password = bb_config.app_password
+    let app_password = bb_config
+        .app_password
         .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no app password".into()))?;
 
     let client = oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password);
 
     match client.list_branches(&params.repo).await {
         Ok(branches) => {
-            let items: Vec<serde_json::Value> = branches.into_iter().map(|b| {
-                serde_json::json!({"name": b.name, "commit_sha": b.commit_sha})
-            }).collect();
+            let items: Vec<serde_json::Value> = branches
+                .into_iter()
+                .map(|b| serde_json::json!({"name": b.name, "commit_sha": b.commit_sha}))
+                .collect();
             let total = items.len();
             Ok(Json(serde_json::json!({
                 "branches": items,
@@ -297,12 +309,9 @@ pub async fn bitbucket_webhook(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
-    let event = oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(
-        &headers,
-        &body,
-        None,
-    )
-    .map_err(|e| ApiError::BadRequest(format!("Invalid Bitbucket webhook: {e}")))?;
+    let event =
+        oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(&headers, &body, None)
+            .map_err(|e| ApiError::BadRequest(format!("Invalid Bitbucket webhook: {e}")))?;
 
     tracing::info!(
         kind = ?event.kind,

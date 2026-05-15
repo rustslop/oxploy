@@ -47,9 +47,7 @@ pub struct TraefikProxy {
 
 impl Default for TraefikProxy {
     fn default() -> Self {
-        Self {
-            image: "traefik:v3".to_owned(),
-        }
+        Self { image: "traefik:v3".to_owned() }
     }
 }
 
@@ -68,7 +66,8 @@ impl ReverseProxy for TraefikProxy {
     }
 
     fn write_initial_config(&self, base_path: &Path) -> Result<(), ProxyError> {
-        setup::setup_traefik_sync(base_path).map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
+        setup::setup_traefik_sync(base_path)
+            .map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
         Ok(())
     }
 
@@ -94,10 +93,7 @@ impl ReverseProxy for TraefikProxy {
             ],
             network: Some(network_name.to_owned()),
             restart_policy: Some("always".to_owned()),
-            cmd: vec![
-                "--configFile".to_owned(),
-                "/etc/oxploy/traefik/traefik.yml".to_owned(),
-            ],
+            cmd: vec!["--configFile".to_owned(), "/etc/oxploy/traefik/traefik.yml".to_owned()],
         }
     }
 
@@ -113,10 +109,7 @@ impl ReverseProxy for TraefikProxy {
         let service_name = format!("oxploy-{app_name}-service");
 
         let mut routers = HashMap::new();
-        let mut router = TraefikRouter::new(
-            format!("Host(`{domain}`)"),
-            service_name.clone(),
-        );
+        let mut router = TraefikRouter::new(format!("Host(`{domain}`)"), service_name.clone());
         router.entrypoints = vec![entrypoint.to_owned()];
         if config.https {
             router.tls = Some(TraefikTlsConfig::letsencrypt());
@@ -144,9 +137,7 @@ impl ReverseProxy for TraefikProxy {
 
     fn remove_app_config(&self, base_path: &Path, app_name: &str) -> Result<(), ProxyError> {
         let writer = ConfigWriter::new(base_path);
-        writer
-            .remove_app_config(app_name)
-            .map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
+        writer.remove_app_config(app_name).map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
         Ok(())
     }
 }

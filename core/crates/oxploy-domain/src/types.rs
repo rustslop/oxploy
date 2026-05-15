@@ -651,7 +651,9 @@ mod tests {
     use super::*;
 
     /// Roundtrip helper: serialize then deserialize, assert equality.
-    fn roundtrip<T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(val: &T) {
+    fn roundtrip<T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(
+        val: &T,
+    ) {
         let json = serde_json::to_string(val).unwrap();
         let back: T = serde_json::from_str(&json).unwrap();
         assert_eq!(val, &back, "serde roundtrip failed for {json}");
@@ -702,18 +704,12 @@ mod tests {
         roundtrip(&DatabaseType::Postgres);
         roundtrip(&DatabaseType::Mysql);
         roundtrip(&DatabaseType::Mongo);
-        assert_eq!(
-            serde_json::to_string(&DatabaseType::WebServer).unwrap(),
-            "\"web-server\""
-        );
+        assert_eq!(serde_json::to_string(&DatabaseType::WebServer).unwrap(), "\"web-server\"");
     }
 
     #[test]
     fn registry_type_roundtrip() {
-        assert_eq!(
-            serde_json::to_string(&RegistryType::SelfHosted).unwrap(),
-            "\"selfHosted\""
-        );
+        assert_eq!(serde_json::to_string(&RegistryType::SelfHosted).unwrap(), "\"selfHosted\"");
         roundtrip(&RegistryType::Cloud);
     }
 

@@ -246,9 +246,13 @@ pub async fn apply_single_patch(
     match patch.patch_type {
         PatchType::Create | PatchType::Update => {
             if let Some(parent) = target.parent() {
-                tokio::fs::create_dir_all(parent).await.map_err(|e| ApiError::Internal(format!("failed to create dirs: {e}")))?;
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|e| ApiError::Internal(format!("failed to create dirs: {e}")))?;
             }
-            tokio::fs::write(&target, &patch.content).await.map_err(|e| ApiError::Internal(format!("failed to write patch: {e}")))?;
+            tokio::fs::write(&target, &patch.content)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to write patch: {e}")))?;
             info!(
                 patch_id = %patch.patch_id,
                 file_path = %patch.file_path,
@@ -258,7 +262,9 @@ pub async fn apply_single_patch(
         }
         PatchType::Delete => {
             if target.exists() {
-                tokio::fs::remove_file(&target).await.map_err(|e| ApiError::Internal(format!("failed to delete file: {e}")))?;
+                tokio::fs::remove_file(&target)
+                    .await
+                    .map_err(|e| ApiError::Internal(format!("failed to delete file: {e}")))?;
                 info!(
                     patch_id = %patch.patch_id,
                     file_path = %patch.file_path,

@@ -118,26 +118,39 @@ impl GitLabClient {
 
         check_status(PROVIDER, &resp, "projects")?;
 
-        let items: Vec<serde_json::Value> = resp.json().await.map_err(|e| ProviderError::Parse {
-            provider: PROVIDER.to_owned(),
-            reason: e.to_string(),
+        let items: Vec<serde_json::Value> = resp.json().await.map_err(|e| {
+            ProviderError::Parse { provider: PROVIDER.to_owned(), reason: e.to_string() }
         })?;
 
         let repos = items
             .into_iter()
-            .map(|item| {
-                RepoInfo {
-                    path_with_namespace: item.get("path_with_namespace").and_then(|f| f.as_str()).unwrap_or_default().to_owned(),
-                    visibility: item.get("visibility").and_then(|v| v.as_str()).unwrap_or("private").to_owned(),
-                    default_branch: item
-                        .get("default_branch")
-                        .and_then(|b| b.as_str())
-                        .unwrap_or("main")
-                        .to_owned(),
-                    description: item.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned()),
-                    http_url_to_repo: item.get("http_url_to_repo").and_then(|u| u.as_str()).unwrap_or_default().to_owned(),
-                    ssh_url_to_repo: item.get("ssh_url_to_repo").and_then(|u| u.as_str()).unwrap_or_default().to_owned(),
-                }
+            .map(|item| RepoInfo {
+                path_with_namespace: item
+                    .get("path_with_namespace")
+                    .and_then(|f| f.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                visibility: item
+                    .get("visibility")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("private")
+                    .to_owned(),
+                default_branch: item
+                    .get("default_branch")
+                    .and_then(|b| b.as_str())
+                    .unwrap_or("main")
+                    .to_owned(),
+                description: item.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned()),
+                http_url_to_repo: item
+                    .get("http_url_to_repo")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                ssh_url_to_repo: item
+                    .get("ssh_url_to_repo")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
             })
             .collect();
 

@@ -2,8 +2,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use oxploy_providers::gitlab::GitLabClient;
 use oxploy_providers::ProviderError;
+use oxploy_providers::gitlab::GitLabClient;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -266,10 +266,14 @@ async fn test_gitlab_create_webhook_success() {
         .await;
 
     let client = GitLabClient::new(&server.uri(), "test-token");
-    let webhook =
-        client.create_webhook("group/project", "https://example.com/webhook", &["push".to_owned(), "pull_request".to_owned()])
-            .await
-            .expect("create_webhook");
+    let webhook = client
+        .create_webhook(
+            "group/project",
+            "https://example.com/webhook",
+            &["push".to_owned(), "pull_request".to_owned()],
+        )
+        .await
+        .expect("create_webhook");
 
     assert_eq!(webhook.id, 99);
     assert_eq!(webhook.url, "https://example.com/webhook");

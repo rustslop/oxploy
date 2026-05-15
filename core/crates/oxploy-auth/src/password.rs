@@ -84,11 +84,9 @@ mod tests {
     #[test]
     fn test_hash_and_verify_password() {
         let password = "secure_password_123!";
-        let hash = hash_password(password).map_err(|e| e.to_string());
-        assert!(hash.is_ok());
+        let hash = hash_password(password).map_err(|e| e.to_string()).unwrap();
 
-        let result = verify_password(password, hash.as_ref().map_err(|e| e.to_string()).unwrap())
-            .map_err(|e| e.to_string());
+        let result = verify_password(password, &hash).map_err(|e| e.to_string());
         assert!(result.is_ok());
         assert!(result.unwrap());
     }
@@ -106,11 +104,9 @@ mod tests {
     #[test]
     fn test_empty_password() {
         let password = "";
-        let hash = hash_password(password).map_err(|e| e.to_string());
-        assert!(hash.is_ok());
+        let hash = hash_password(password).map_err(|e| e.to_string()).unwrap();
 
-        let result = verify_password("", hash.as_ref().map_err(|e| e.to_string()).unwrap())
-            .map_err(|e| e.to_string());
+        let result = verify_password("", &hash).map_err(|e| e.to_string());
         assert!(result.is_ok());
         assert!(result.unwrap());
     }
@@ -138,11 +134,9 @@ mod tests {
     #[test]
     fn test_unicode_password() {
         let password = "пароль-密码-🔑";
-        let hash = hash_password(password).map_err(|e| e.to_string());
-        assert!(hash.is_ok());
+        let hash = hash_password(password).map_err(|e| e.to_string()).unwrap();
 
-        let result = verify_password(password, hash.as_ref().map_err(|e| e.to_string()).unwrap())
-            .map_err(|e| e.to_string());
+        let result = verify_password(password, &hash).map_err(|e| e.to_string());
         assert!(result.is_ok());
         assert!(result.unwrap());
     }

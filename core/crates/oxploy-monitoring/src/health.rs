@@ -61,12 +61,12 @@ pub async fn check_container_health(docker: &bollard::Docker, container_id: &str
 
 /// Extract a short summary from the most recent health check log entry.
 fn extract_health_log_summary(health: &bollard::models::Health) -> String {
-    if let Some(logs) = &health.log {
-        if let Some(last) = logs.last() {
-            let output = last.output.as_deref().unwrap_or("");
-            let exit_code = last.exit_code.map(|c| c.to_string()).unwrap_or_default();
-            return format!("exit={exit_code} {output}");
-        }
+    if let Some(logs) = &health.log
+        && let Some(last) = logs.last()
+    {
+        let output = last.output.as_deref().unwrap_or("");
+        let exit_code = last.exit_code.map(|c| c.to_string()).unwrap_or_default();
+        return format!("exit={exit_code} {output}");
     }
 
     let streak = health.failing_streak.map(|s| s.to_string()).unwrap_or_default();

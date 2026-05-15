@@ -1,6 +1,12 @@
 //! Oxploy CLI entry point.
 #![deny(unsafe_code)]
-#![allow(clippy::print_stdout, clippy::expect_used, clippy::uninlined_format_args, clippy::field_reassign_with_default, clippy::needless_update)]
+#![allow(
+    clippy::print_stdout,
+    clippy::expect_used,
+    clippy::uninlined_format_args,
+    clippy::field_reassign_with_default,
+    clippy::needless_update
+)]
 
 use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;
@@ -25,7 +31,11 @@ enum Commands {
     /// Run database migrations.
     Migrate {
         /// Database URL.
-        #[arg(long, env = "DATABASE_URL", default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy")]
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
         database_url: String,
     },
     /// Create the initial admin user.
@@ -37,7 +47,11 @@ enum Commands {
         #[arg(long)]
         password: Option<String>,
         /// Database URL.
-        #[arg(long, env = "DATABASE_URL", default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy")]
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
         database_url: String,
     },
     /// Provision Docker Swarm infrastructure and reverse proxy.
@@ -60,7 +74,11 @@ enum Commands {
         #[arg(long)]
         email: String,
         /// Database URL.
-        #[arg(long, env = "DATABASE_URL", default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy")]
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
         database_url: String,
     },
     /// Reset a user's 2FA. Clears TOTP secret and backup codes.
@@ -69,13 +87,21 @@ enum Commands {
         #[arg(long)]
         email: String,
         /// Database URL.
-        #[arg(long, env = "DATABASE_URL", default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy")]
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
         database_url: String,
     },
     /// Wait for the database to become reachable (useful in Docker Compose startup).
     WaitForDb {
         /// Database URL.
-        #[arg(long, env = "DATABASE_URL", default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy")]
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
         database_url: String,
         /// Timeout in seconds.
         #[arg(long, default_value = "60")]
@@ -92,7 +118,11 @@ enum Commands {
         #[arg(long, default_value = "/etc/oxploy")]
         data_dir: String,
         /// Database URL.
-        #[arg(long, env = "DATABASE_URL", default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy")]
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
         database_url: String,
     },
 }
@@ -147,7 +177,8 @@ async fn main() -> anyhow::Result<()> {
                 "credentials".to_owned(),
                 ulid::Ulid::new().to_string(),
                 Some(hash),
-            ).await?;
+            )
+            .await?;
 
             tracing::info!(user_id = %user.id, email, "Admin user created");
             Ok(())
@@ -163,18 +194,12 @@ async fn main() -> anyhow::Result<()> {
         Commands::ResetPassword { email, database_url } => {
             cmd_reset_password(&email, &database_url).await
         }
-        Commands::Reset2Fa { email, database_url } => {
-            cmd_reset_2fa(&email, &database_url).await
+        Commands::Reset2Fa { email, database_url } => cmd_reset_2fa(&email, &database_url).await,
+        Commands::WaitForDb { database_url, timeout_secs, interval_secs } => {
+            cmd_wait_for_db(&database_url, timeout_secs, interval_secs).await
         }
-        Commands::WaitForDb {
-            database_url,
-            timeout_secs,
-            interval_secs,
-        } => cmd_wait_for_db(&database_url, timeout_secs, interval_secs).await,
         Commands::Openapi => cmd_openapi(),
-        Commands::Doctor { data_dir, database_url } => {
-            cmd_doctor(&data_dir, &database_url).await
-        }
+        Commands::Doctor { data_dir, database_url } => cmd_doctor(&data_dir, &database_url).await,
     }
 }
 
@@ -234,13 +259,9 @@ async fn cmd_reset_2fa(email: &str, database_url: &str) -> anyhow::Result<()> {
         .await?
         .ok_or_else(|| anyhow::anyhow!("user with email '{email}' not found"))?;
 
-    let two_factor = auth::find_two_factor_by_user(&db, &user.id)
-        .await?
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "no 2FA record found for user '{email}' (2FA may not be enabled)"
-            )
-        })?;
+    let two_factor = auth::find_two_factor_by_user(&db, &user.id).await?.ok_or_else(|| {
+        anyhow::anyhow!("no 2FA record found for user '{email}' (2FA may not be enabled)")
+    })?;
 
     let mut active: oxploy_infra::db::entities::two_factor::ActiveModel = two_factor.into();
     active.secret = Set(String::new());
@@ -433,11 +454,8 @@ async fn cmd_doctor(data_dir: &str, database_url: &str) -> anyhow::Result<()> {
 async fn check_db(database_url: &str) -> anyhow::Result<()> {
     use sea_orm::{ConnectionTrait, Database, Statement};
     let db = Database::connect(database_url).await?;
-    db.execute(Statement::from_string(
-        sea_orm::DatabaseBackend::Postgres,
-        "SELECT 1".to_owned(),
-    ))
-    .await?;
+    db.execute(Statement::from_string(sea_orm::DatabaseBackend::Postgres, "SELECT 1".to_owned()))
+        .await?;
     Ok(())
 }
 
@@ -470,9 +488,7 @@ fn check_docker_socket() -> anyhow::Result<()> {
     let socket_path = "/var/run/docker.sock";
     let mac_socket = "/Users/hmziq/.docker/run/docker.sock";
 
-    if !std::path::Path::new(socket_path).exists()
-        && !std::path::Path::new(mac_socket).exists()
-    {
+    if !std::path::Path::new(socket_path).exists() && !std::path::Path::new(mac_socket).exists() {
         anyhow::bail!("Docker socket not found at {socket_path} or {mac_socket}");
     }
     Ok(())
@@ -516,7 +532,8 @@ fn check_traefik_dir(traefik_dir: &std::path::Path) -> anyhow::Result<()> {
 /// Generate a random alphanumeric password of the given length.
 fn generate_random_password(length: usize) -> String {
     use rand::Rng;
-    const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*";
+    const CHARSET: &[u8] =
+        b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*";
     let mut rng = rand::rng();
     (0..length)
         .map(|_| {

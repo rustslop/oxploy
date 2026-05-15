@@ -8,7 +8,7 @@
     clippy::unwrap_used,
     clippy::panic,
     clippy::items_after_statements,
-    unused_variables,
+    unused_variables
 )]
 
 use chrono::{TimeDelta, Utc};
@@ -25,9 +25,7 @@ async fn create_test_user(
     email: &str,
     is_admin: bool,
 ) -> oxploy_infra::db::entities::user::Model {
-    create_user(db, email.to_string(), is_admin)
-        .await
-        .expect("failed to create test user")
+    create_user(db, email.to_string(), is_admin).await.expect("failed to create test user")
 }
 
 // ---------------------------------------------------------------------------
@@ -69,10 +67,7 @@ async fn test_create_user_unique_email_constraint() {
     create_test_user(&db, "dup@example.com", false).await;
 
     let result = create_user(&db, "dup@example.com".to_string(), false).await;
-    assert!(
-        result.is_err(),
-        "expected unique constraint violation for duplicate email"
-    );
+    assert!(result.is_err(), "expected unique constraint violation for duplicate email");
 }
 
 #[tokio::test]
@@ -81,10 +76,8 @@ async fn test_find_user_by_id() {
 
     let created = create_test_user(&db, "find-by-id@example.com", false).await;
 
-    let found = find_user_by_id(&db, &created.id)
-        .await
-        .expect("query failed")
-        .expect("user not found");
+    let found =
+        find_user_by_id(&db, &created.id).await.expect("query failed").expect("user not found");
 
     assert_eq!(found.id, created.id);
     assert_eq!(found.email, created.email);
@@ -118,9 +111,7 @@ async fn test_find_user_by_email() {
 async fn test_find_user_by_email_not_found() {
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
-    let found = find_user_by_email(&db, "nope@example.com")
-        .await
-        .expect("query failed");
+    let found = find_user_by_email(&db, "nope@example.com").await.expect("query failed");
 
     assert!(found.is_none());
 }
@@ -160,9 +151,7 @@ async fn test_update_user() {
     active.email = Set("jane.doe@example.com".to_string());
     active.role = Set("admin".to_string());
 
-    let updated = update_user(&db, &user_id, active)
-        .await
-        .expect("update failed");
+    let updated = update_user(&db, &user_id, active).await.expect("update failed");
 
     assert_eq!(updated.first_name, "Jane");
     assert_eq!(updated.last_name, "Doe");
@@ -232,19 +221,14 @@ async fn test_create_session_unique_token_constraint() {
         .expect("first session creation failed");
 
     let result = create_session(&db, user.id, "same_token".to_string(), expires_at).await;
-    assert!(
-        result.is_err(),
-        "expected unique constraint violation for duplicate token"
-    );
+    assert!(result.is_err(), "expected unique constraint violation for duplicate token");
 }
 
 #[tokio::test]
 async fn test_find_session_by_token_not_found() {
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
-    let found = find_session_by_token(&db, "nonexistent_token")
-        .await
-        .expect("query failed");
+    let found = find_session_by_token(&db, "nonexistent_token").await.expect("query failed");
 
     assert!(found.is_none());
 }
@@ -263,9 +247,7 @@ async fn test_delete_session() {
     let result = delete_session(&db, &session.id).await.expect("delete session failed");
     assert_eq!(result.rows_affected, 1);
 
-    let found = find_session_by_token(&db, "del_tok")
-        .await
-        .expect("query failed");
+    let found = find_session_by_token(&db, "del_tok").await.expect("query failed");
     assert!(found.is_none());
 }
 
@@ -283,13 +265,8 @@ async fn test_delete_session_cascade_with_user() {
     // Deleting the user should cascade-delete the session.
     delete_user(&db, &user.id).await.expect("delete user failed");
 
-    let found = find_session_by_token(&db, "cascade_tok")
-        .await
-        .expect("query failed");
-    assert!(
-        found.is_none(),
-        "session should be cascade-deleted when user is deleted"
-    );
+    let found = find_session_by_token(&db, "cascade_tok").await.expect("query failed");
+    assert!(found.is_none(), "session should be cascade-deleted when user is deleted");
 }
 
 // ---------------------------------------------------------------------------
@@ -334,9 +311,7 @@ async fn test_create_api_key_and_find_by_prefix() {
 async fn test_find_api_key_by_prefix_not_found() {
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
-    let found = find_api_key_by_prefix(&db, "no_such_prefix")
-        .await
-        .expect("query failed");
+    let found = find_api_key_by_prefix(&db, "no_such_prefix").await.expect("query failed");
 
     assert!(found.is_none());
 }
@@ -357,9 +332,7 @@ async fn test_delete_api_key() {
     .await
     .expect("create api key failed");
 
-    let result = delete_api_key(&db, &key.id)
-        .await
-        .expect("delete api key failed");
+    let result = delete_api_key(&db, &key.id).await.expect("delete api key failed");
     assert_eq!(result.rows_affected, 1);
 }
 
@@ -381,13 +354,8 @@ async fn test_delete_api_key_cascade_with_user() {
 
     delete_user(&db, &user.id).await.expect("delete user failed");
 
-    let found = find_api_key_by_prefix(&db, "usr_")
-        .await
-        .expect("query failed");
-    assert!(
-        found.is_none(),
-        "api key should be cascade-deleted when user is deleted"
-    );
+    let found = find_api_key_by_prefix(&db, "usr_").await.expect("query failed");
+    assert!(found.is_none(), "api key should be cascade-deleted when user is deleted");
 }
 
 // ---------------------------------------------------------------------------
@@ -414,10 +382,8 @@ async fn test_create_two_factor_and_find_by_user() {
     assert_eq!(record.backup_codes, "code1,code2,code3");
     assert_eq!(record.user_id, user.id);
 
-    let found = find_two_factor_by_user(&db, &user.id)
-        .await
-        .expect("query failed")
-        .expect("2fa not found");
+    let found =
+        find_two_factor_by_user(&db, &user.id).await.expect("query failed").expect("2fa not found");
 
     assert_eq!(found.id, record.id);
     assert_eq!(found.secret, "JBSWY3DPEHPK3PXP");
@@ -427,9 +393,7 @@ async fn test_create_two_factor_and_find_by_user() {
 async fn test_find_two_factor_by_user_not_found() {
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
-    let found = find_two_factor_by_user(&db, "nonexistent-user")
-        .await
-        .expect("query failed");
+    let found = find_two_factor_by_user(&db, "nonexistent-user").await.expect("query failed");
 
     assert!(found.is_none());
 }
@@ -440,24 +404,14 @@ async fn test_two_factor_cascade_with_user() {
 
     let user = create_test_user(&db, "2fa-cascade@example.com", false).await;
 
-    create_two_factor(
-        &db,
-        user.id.clone(),
-        "SECRET".to_string(),
-        "codes".to_string(),
-    )
-    .await
-    .expect("create 2fa failed");
+    create_two_factor(&db, user.id.clone(), "SECRET".to_string(), "codes".to_string())
+        .await
+        .expect("create 2fa failed");
 
     delete_user(&db, &user.id).await.expect("delete user failed");
 
-    let found = find_two_factor_by_user(&db, &user.id)
-        .await
-        .expect("query failed");
-    assert!(
-        found.is_none(),
-        "2fa record should be cascade-deleted when user is deleted"
-    );
+    let found = find_two_factor_by_user(&db, &user.id).await.expect("query failed");
+    assert!(found.is_none(), "2fa record should be cascade-deleted when user is deleted");
 }
 
 // ---------------------------------------------------------------------------
@@ -484,10 +438,7 @@ async fn test_create_account_with_password() {
     assert_eq!(account.provider_id, "credentials");
     assert_eq!(account.account_id, "acct_123");
     assert_eq!(account.user_id, user.id);
-    assert_eq!(
-        account.password.as_deref(),
-        Some("$argon2id$v=19$m=...")
-    );
+    assert_eq!(account.password.as_deref(), Some("$argon2id$v=19$m=..."));
     assert!(!account.is2fa_enabled);
 }
 
@@ -497,15 +448,10 @@ async fn test_create_account_without_password() {
 
     let user = create_test_user(&db, "oauth@example.com", false).await;
 
-    let account = create_account(
-        &db,
-        user.id.clone(),
-        "github".to_string(),
-        "gh_456".to_string(),
-        None,
-    )
-    .await
-    .expect("failed to create oauth account");
+    let account =
+        create_account(&db, user.id.clone(), "github".to_string(), "gh_456".to_string(), None)
+            .await
+            .expect("failed to create oauth account");
 
     assert_eq!(account.provider_id, "github");
     assert!(account.password.is_none());
@@ -576,25 +522,14 @@ async fn test_find_credentials_account_ignores_oauth_accounts() {
     let user = create_test_user(&db, "mixed@example.com", false).await;
 
     // Create a GitHub account (not credentials).
-    create_account(
-        &db,
-        user.id.clone(),
-        "github".to_string(),
-        "gh_789".to_string(),
-        None,
-    )
-    .await
-    .expect("create github account failed");
+    create_account(&db, user.id.clone(), "github".to_string(), "gh_789".to_string(), None)
+        .await
+        .expect("create github account failed");
 
     // find_credentials_account_by_user should NOT find the GitHub account.
-    let found = find_credentials_account_by_user(&db, &user.id)
-        .await
-        .expect("query failed");
+    let found = find_credentials_account_by_user(&db, &user.id).await.expect("query failed");
 
-    assert!(
-        found.is_none(),
-        "should not return oauth account when looking for credentials"
-    );
+    assert!(found.is_none(), "should not return oauth account when looking for credentials");
 }
 
 #[tokio::test]
@@ -603,9 +538,7 @@ async fn test_find_credentials_account_not_found() {
 
     let user = create_test_user(&db, "no-creds@example.com", false).await;
 
-    let found = find_credentials_account_by_user(&db, &user.id)
-        .await
-        .expect("query failed");
+    let found = find_credentials_account_by_user(&db, &user.id).await.expect("query failed");
 
     assert!(found.is_none());
 }
@@ -616,24 +549,15 @@ async fn test_delete_account() {
 
     let user = create_test_user(&db, "del-acct@example.com", false).await;
 
-    let account = create_account(
-        &db,
-        user.id,
-        "credentials".to_string(),
-        "acct_del".to_string(),
-        None,
-    )
-    .await
-    .expect("create account failed");
+    let account =
+        create_account(&db, user.id, "credentials".to_string(), "acct_del".to_string(), None)
+            .await
+            .expect("create account failed");
 
-    let result = delete_account(&db, &account.id)
-        .await
-        .expect("delete account failed");
+    let result = delete_account(&db, &account.id).await.expect("delete account failed");
     assert_eq!(result.rows_affected, 1);
 
-    let found = find_account_by_id(&db, &account.id)
-        .await
-        .expect("query failed");
+    let found = find_account_by_id(&db, &account.id).await.expect("query failed");
     assert!(found.is_none());
 }
 
@@ -655,13 +579,8 @@ async fn test_account_cascade_with_user() {
 
     delete_user(&db, &user.id).await.expect("delete user failed");
 
-    let found = find_account_by_id(&db, &account.id)
-        .await
-        .expect("query failed");
-    assert!(
-        found.is_none(),
-        "account should be cascade-deleted when user is deleted"
-    );
+    let found = find_account_by_id(&db, &account.id).await.expect("query failed");
+    assert!(found.is_none(), "account should be cascade-deleted when user is deleted");
 }
 
 // ---------------------------------------------------------------------------
@@ -746,15 +665,10 @@ async fn test_multiple_accounts_per_user() {
     .await
     .expect("create credentials failed");
 
-    let github = create_account(
-        &db,
-        user.id.clone(),
-        "github".to_string(),
-        "gh_id".to_string(),
-        None,
-    )
-    .await
-    .expect("create github account failed");
+    let github =
+        create_account(&db, user.id.clone(), "github".to_string(), "gh_id".to_string(), None)
+            .await
+            .expect("create github account failed");
 
     // Both should be findable by ID.
     assert!(find_account_by_id(&db, &creds.id).await.expect("q").is_some());

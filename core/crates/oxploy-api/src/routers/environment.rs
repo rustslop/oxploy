@@ -119,3 +119,48 @@ pub async fn duplicate_environment(
 
     Ok(Json(EnvironmentResponse::from(new_env)))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_environment_response_serialization() {
+        let resp = EnvironmentResponse {
+            id: "env_01".to_string(),
+            name: "production".to_string(),
+            description: Some("Prod env".to_string()),
+            project_id: "proj_01".to_string(),
+            is_default: true,
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["id"], "env_01");
+        assert_eq!(json["name"], "production");
+        assert_eq!(json["is_default"], true);
+    }
+
+    #[test]
+    fn test_create_environment_request_deserialize() {
+        let json = r#"{"name":"staging","project_id":"proj_01"}"#;
+        let req: CreateEnvironmentRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "staging");
+        assert_eq!(req.project_id, "proj_01");
+    }
+
+    #[test]
+    fn test_duplicate_environment_request_deserialize() {
+        let json = r#"{"name":"staging-copy","description":"Cloned staging"}"#;
+        let req: DuplicateEnvironmentRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "staging-copy");
+        assert_eq!(req.description, Some("Cloned staging".to_string()));
+    }
+
+    #[test]
+    fn test_duplicate_environment_request_no_desc() {
+        let json = r#"{"name":"staging-copy"}"#;
+        let req: DuplicateEnvironmentRequest = serde_json::from_str(json).unwrap();
+        assert!(req.description.is_none());
+    }
+}

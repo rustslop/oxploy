@@ -15,7 +15,10 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
-use crate::{TraefikDynamicConfig, TraefikError, TraefikHttpConfig, TraefikMiddleware, TraefikRouter, TraefikService};
+use crate::{
+    TraefikDynamicConfig, TraefikError, TraefikHttpConfig, TraefikMiddleware, TraefikRouter,
+    TraefikService,
+};
 use oxploy_domain::traefik::{TraefikLoadBalancer, TraefikServer};
 
 // ---------------------------------------------------------------------------
@@ -162,10 +165,7 @@ pub fn encode_basic_auth_users(credentials: &[(impl AsRef<str>, impl AsRef<str>)
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
 pub fn build_rate_limit_middleware(config: &RateLimitConfig) -> TraefikMiddleware {
-    TraefikMiddleware::RateLimit {
-        average: config.average as u32,
-        burst: config.burst as u32,
-    }
+    TraefikMiddleware::RateLimit { average: config.average as u32, burst: config.burst as u32 }
 }
 
 /// Generate an IP whitelist (IP allow-list) [`TraefikMiddleware`].
@@ -173,9 +173,7 @@ pub fn build_rate_limit_middleware(config: &RateLimitConfig) -> TraefikMiddlewar
 /// Maps to: `dokploy buildIpAllowListMiddleware`
 #[must_use]
 pub fn build_ip_whitelist_middleware(config: &IpWhitelistConfig) -> TraefikMiddleware {
-    TraefikMiddleware::IpAllowList {
-        source_range: config.source_ranges.clone(),
-    }
+    TraefikMiddleware::IpAllowList { source_range: config.source_ranges.clone() }
 }
 
 /// Generate a custom-headers [`TraefikMiddleware`].
@@ -195,25 +193,24 @@ pub fn build_headers_middleware(config: &HeadersConfig) -> TraefikMiddleware {
 /// Generate a strip-prefix [`TraefikMiddleware`].
 #[must_use]
 pub fn build_strip_prefix_middleware(config: &StripPrefixConfig) -> TraefikMiddleware {
-    TraefikMiddleware::StripPrefix {
-        prefixes: config.prefixes.clone(),
-    }
+    TraefikMiddleware::StripPrefix { prefixes: config.prefixes.clone() }
 }
 
 /// Generate a redirect-scheme (HTTP->HTTPS) [`TraefikMiddleware`].
 #[must_use]
 pub fn build_redirect_scheme_middleware(permanent: bool) -> TraefikMiddleware {
-    TraefikMiddleware::Redirect {
-        scheme: Some("https".to_owned()),
-        permanent,
-    }
+    TraefikMiddleware::Redirect { scheme: Some("https".to_owned()), permanent }
 }
 
 /// Generate a redirect-regex [`TraefikMiddleware`].
 ///
 /// Maps to: `dokploy buildRedirectRegexMiddleware`
 #[must_use]
-pub fn build_redirect_regex_middleware(regex: &str, replacement: &str, permanent: bool) -> TraefikMiddleware {
+pub fn build_redirect_regex_middleware(
+    regex: &str,
+    replacement: &str,
+    permanent: bool,
+) -> TraefikMiddleware {
     // The redirectRegex middleware requires custom YAML structure.
     // We use the `Custom` variant to emit the exact Traefik config shape.
     TraefikMiddleware::Custom {
@@ -335,11 +332,7 @@ pub fn generate_app_advanced_middlewares(
         middlewares.insert(mw_name, build_strip_prefix_middleware(config));
     }
 
-    TraefikDynamicConfig::new(TraefikHttpConfig::new(
-        HashMap::new(),
-        HashMap::new(),
-        middlewares,
-    ))
+    TraefikDynamicConfig::new(TraefikHttpConfig::new(HashMap::new(), HashMap::new(), middlewares))
 }
 
 /// Generate a Traefik dynamic config for an HTTP-to-HTTPS redirect router.
@@ -350,30 +343,26 @@ pub fn generate_app_advanced_middlewares(
 ///
 /// Maps to: `dokploy buildHttpToHttpsRedirect`
 #[must_use]
-pub fn generate_https_redirect_config(app_name: &str, domain: &str, permanent: bool) -> TraefikDynamicConfig {
+pub fn generate_https_redirect_config(
+    app_name: &str,
+    domain: &str,
+    permanent: bool,
+) -> TraefikDynamicConfig {
     let router_name = format!("{app_name}-redirect-to-https");
     let middleware_name = format!("{app_name}-https-redirect");
 
     let mut routers = HashMap::new();
     let mut middlewares = HashMap::new();
 
-    routers.insert(
-        router_name.clone(),
-        {
-            let mut r = TraefikRouter::new(
-                format!("Host(`{domain}`)"),
-                format!("noop-{app_name}-redirect"),
-            );
-            r.entrypoints = vec!["web".to_owned()];
-            r.middlewares = vec![middleware_name.clone()];
-            r
-        },
-    );
+    routers.insert(router_name.clone(), {
+        let mut r =
+            TraefikRouter::new(format!("Host(`{domain}`)"), format!("noop-{app_name}-redirect"));
+        r.entrypoints = vec!["web".to_owned()];
+        r.middlewares = vec![middleware_name.clone()];
+        r
+    });
 
-    middlewares.insert(
-        middleware_name,
-        build_redirect_scheme_middleware(permanent),
-    );
+    middlewares.insert(middleware_name, build_redirect_scheme_middleware(permanent));
 
     // Noop service — Traefik needs a service target even for redirects.
     let mut services = HashMap::new();
@@ -497,11 +486,7 @@ mod tests {
 
     #[test]
     fn build_rate_limit_middleware_serializes() {
-        let config = RateLimitConfig {
-            average: 100,
-            burst: 50,
-            period_seconds: None,
-        };
+        let config = RateLimitConfig { average: 100, burst: 50, period_seconds: None };
         let mw = build_rate_limit_middleware(&config);
         let yaml = serde_yaml::to_string(&mw).unwrap();
         assert!(yaml.contains("rate_limit"));
@@ -526,9 +511,7 @@ mod tests {
         let mut headers = HashMap::new();
         headers.insert("X-Frame-Options".to_owned(), "DENY".to_owned());
         headers.insert("X-Content-Type-Options".to_owned(), "nosniff".to_owned());
-        let config = HeadersConfig {
-            custom_response_headers: headers,
-        };
+        let config = HeadersConfig { custom_response_headers: headers };
         let mw = build_headers_middleware(&config);
         let yaml = serde_yaml::to_string(&mw).unwrap();
         assert!(yaml.contains("headers"));
@@ -537,9 +520,7 @@ mod tests {
 
     #[test]
     fn build_strip_prefix_middleware_serializes() {
-        let config = StripPrefixConfig {
-            prefixes: vec!["/api".to_owned(), "/v2".to_owned()],
-        };
+        let config = StripPrefixConfig { prefixes: vec!["/api".to_owned(), "/v2".to_owned()] };
         let mw = build_strip_prefix_middleware(&config);
         let yaml = serde_yaml::to_string(&mw).unwrap();
         assert!(yaml.contains("strip_prefix"));
@@ -556,11 +537,8 @@ mod tests {
 
     #[test]
     fn build_redirect_regex_middleware_serializes() {
-        let mw = build_redirect_regex_middleware(
-            r"^https?://old\.com/(.*)",
-            "https://new.com/$1",
-            true,
-        );
+        let mw =
+            build_redirect_regex_middleware(r"^https?://old\.com/(.*)", "https://new.com/$1", true);
         let yaml = serde_yaml::to_string(&mw).unwrap();
         assert!(yaml.contains("redirectRegex") || yaml.contains("redirect_regex"));
         assert!(yaml.contains("old")); // regex contains escaped dot: old\.com
@@ -577,10 +555,8 @@ mod tests {
 
     #[test]
     fn generate_app_middlewares_with_security() {
-        let security = vec![SecurityConfig {
-            username: "admin".to_owned(),
-            password: "secret".to_owned(),
-        }];
+        let security =
+            vec![SecurityConfig { username: "admin".to_owned(), password: "secret".to_owned() }];
         let config = generate_app_middlewares("myapp", &security, &[]);
         let yaml = serde_yaml::to_string(&config).unwrap();
         assert!(yaml.contains("auth-myapp"));
@@ -602,10 +578,8 @@ mod tests {
 
     #[test]
     fn generate_app_middlewares_with_security_and_redirects() {
-        let security = vec![SecurityConfig {
-            username: "admin".to_owned(),
-            password: "pass".to_owned(),
-        }];
+        let security =
+            vec![SecurityConfig { username: "admin".to_owned(), password: "pass".to_owned() }];
         let redirects = vec![RedirectConfig {
             regex: "^https?://old.com/(.*)".to_owned(),
             replacement: "https://new.com/$1".to_owned(),
@@ -620,22 +594,12 @@ mod tests {
 
     #[test]
     fn generate_app_advanced_middlewares_all() {
-        let rate_limit = RateLimitConfig {
-            average: 100,
-            burst: 50,
-            period_seconds: Some(60),
-        };
-        let ip_whitelist = IpWhitelistConfig {
-            source_ranges: vec!["10.0.0.0/8".to_owned()],
-        };
+        let rate_limit = RateLimitConfig { average: 100, burst: 50, period_seconds: Some(60) };
+        let ip_whitelist = IpWhitelistConfig { source_ranges: vec!["10.0.0.0/8".to_owned()] };
         let mut headers = HashMap::new();
         headers.insert("X-Custom".to_owned(), "value".to_owned());
-        let headers_config = HeadersConfig {
-            custom_response_headers: headers,
-        };
-        let strip_prefix = StripPrefixConfig {
-            prefixes: vec!["/api".to_owned()],
-        };
+        let headers_config = HeadersConfig { custom_response_headers: headers };
+        let strip_prefix = StripPrefixConfig { prefixes: vec!["/api".to_owned()] };
 
         let config = generate_app_advanced_middlewares(
             "myapp",
@@ -679,14 +643,12 @@ mod tests {
 
     #[test]
     fn middleware_refs_for_app_ordering() {
-        let redirects = vec![
-            RedirectConfig {
-                regex: ".*".to_owned(),
-                replacement: "https://new.com".to_owned(),
-                permanent: true,
-                unique_config_key: Some(1),
-            },
-        ];
+        let redirects = vec![RedirectConfig {
+            regex: ".*".to_owned(),
+            replacement: "https://new.com".to_owned(),
+            permanent: true,
+            unique_config_key: Some(1),
+        }];
         let refs = middleware_refs_for_app("myapp", true, &redirects, true, true, true, true);
 
         // Order: redirect, ip_whitelist, rate_limit, basic_auth, headers, strip_prefix
@@ -708,10 +670,7 @@ mod tests {
     fn config_to_yaml_roundtrip() {
         let config = generate_app_middlewares(
             "test",
-            &[SecurityConfig {
-                username: "user".to_owned(),
-                password: "pass".to_owned(),
-            }],
+            &[SecurityConfig { username: "user".to_owned(), password: "pass".to_owned() }],
             &[],
         );
         let yaml = config_to_yaml(&config).unwrap();

@@ -2,8 +2,8 @@
 
 #![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
 
-use sea_orm::entity::prelude::*;
 use super::enums::{ServerStatus, ServerTypeEnum};
+use sea_orm::entity::prelude::*;
 
 /// Remote server model.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::helpers::{generate_random_domain, process_value, Schema};
+use crate::helpers::{Schema, generate_random_domain, process_value};
 
 /// A single domain configuration from a template.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,26 +132,26 @@ fn resolve_first_pass_variable(value: &str, schema: &Schema) -> String {
     if value == "${domain}" {
         return generate_random_domain(schema);
     }
-    if let Some(rest) = value.strip_prefix("${base64:") {
-        if let Some(len_str) = rest.strip_suffix('}') {
-            let length = len_str.parse::<usize>().unwrap_or(32);
-            return crate::helpers::generate_base64(length);
-        }
+    if let Some(rest) = value.strip_prefix("${base64:")
+        && let Some(len_str) = rest.strip_suffix('}')
+    {
+        let length = len_str.parse::<usize>().unwrap_or(32);
+        return crate::helpers::generate_base64(length);
     }
-    if let Some(rest) = value.strip_prefix("${password:") {
-        if let Some(len_str) = rest.strip_suffix('}') {
-            let length = len_str.parse::<usize>().unwrap_or(16);
-            return crate::helpers::generate_password(length);
-        }
+    if let Some(rest) = value.strip_prefix("${password:")
+        && let Some(len_str) = rest.strip_suffix('}')
+    {
+        let length = len_str.parse::<usize>().unwrap_or(16);
+        return crate::helpers::generate_password(length);
     }
     if value == "${hash}" {
         return crate::helpers::generate_hash(8);
     }
-    if let Some(rest) = value.strip_prefix("${hash:") {
-        if let Some(len_str) = rest.strip_suffix('}') {
-            let length = len_str.parse::<usize>().unwrap_or(8);
-            return crate::helpers::generate_hash(length);
-        }
+    if let Some(rest) = value.strip_prefix("${hash:")
+        && let Some(len_str) = rest.strip_suffix('}')
+    {
+        let length = len_str.parse::<usize>().unwrap_or(8);
+        return crate::helpers::generate_hash(length);
     }
     value.to_owned()
 }
@@ -211,9 +211,7 @@ fn process_env_vars(
                 TemplateEnvItem::Object(obj) => {
                     if let Some((key, value)) = obj.iter().next() {
                         let processed = match value {
-                            serde_json::Value::String(s) => {
-                                process_value(s, variables, schema)
-                            }
+                            serde_json::Value::String(s) => process_value(s, variables, schema),
                             other => other.to_string(),
                         };
                         format!("{key}={processed}")
@@ -265,10 +263,7 @@ mod tests {
     use crate::helpers::Schema;
 
     fn test_schema() -> Schema {
-        Schema {
-            server_ip: "10.0.0.1".to_string(),
-            project_name: "test-project".to_string(),
-        }
+        Schema { server_ip: "10.0.0.1".to_string(), project_name: "test-project".to_string() }
     }
 
     #[test]
@@ -500,10 +495,7 @@ mod tests {
 
     #[test]
     fn mount_config_serialization_roundtrip() {
-        let mc = MountConfig {
-            file_path: "/etc/config".to_string(),
-            content: "hello".to_string(),
-        };
+        let mc = MountConfig { file_path: "/etc/config".to_string(), content: "hello".to_string() };
         let json = serde_json::to_string(&mc).unwrap();
         let parsed: MountConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.file_path, "/etc/config");

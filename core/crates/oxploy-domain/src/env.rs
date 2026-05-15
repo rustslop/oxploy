@@ -179,9 +179,8 @@ fn apply_replacements(
     let mut result = input.to_owned();
     // Apply in reverse order so earlier offsets stay valid
     for (start, end, _, name) in replacements.iter().rev() {
-        let value = lookup(name).ok_or_else(|| DomainError::EnvResolution {
-            name: name.clone(),
-        })?;
+        let value =
+            lookup(name).ok_or_else(|| DomainError::EnvResolution { name: name.clone() })?;
         result.replace_range(*start..*end, &value.replace("$$", "\x00"));
     }
     Ok(result)
@@ -211,8 +210,10 @@ impl<'a> EnvResolver<'a> {
     #[must_use]
     #[allow(clippy::expect_used)]
     pub fn new(vars: &'a HashMap<String, String>) -> Self {
-        let scoped = Regex::new(r"\$\{\{([a-z]+)\.([A-Za-z_][A-Za-z0-9_]*)\}\}|\$\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
-            .expect("scoped env regex is a valid constant");
+        let scoped = Regex::new(
+            r"\$\{\{([a-z]+)\.([A-Za-z_][A-Za-z0-9_]*)\}\}|\$\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}",
+        )
+        .expect("scoped env regex is a valid constant");
         let legacy = Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
             .expect("legacy env regex is a valid constant");
 
@@ -230,8 +231,10 @@ impl<'a> EnvResolver<'a> {
     #[must_use]
     #[allow(clippy::similar_names, clippy::expect_used)]
     pub fn with_scopes(scopes: EnvScopes) -> Self {
-        let scoped = Regex::new(r"\$\{\{([a-z]+)\.([A-Za-z_][A-Za-z0-9_]*)\}\}|\$\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
-            .expect("scoped env regex is a valid constant");
+        let scoped = Regex::new(
+            r"\$\{\{([a-z]+)\.([A-Za-z_][A-Za-z0-9_]*)\}\}|\$\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}",
+        )
+        .expect("scoped env regex is a valid constant");
         let legacy = Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
             .expect("legacy env regex is a valid constant");
 
@@ -287,16 +290,9 @@ impl<'a> EnvResolver<'a> {
                     let var = name.as_str();
                     let lookup_key = format!("fallback:{var}");
                     if global_seen.contains(&lookup_key) {
-                        return Err(DomainError::CircularEnvReference {
-                            name: var.to_owned(),
-                        });
+                        return Err(DomainError::CircularEnvReference { name: var.to_owned() });
                     }
-                    replacements.push((
-                        full.0,
-                        full.1,
-                        lookup_key,
-                        var.to_owned(),
-                    ));
+                    replacements.push((full.0, full.1, lookup_key, var.to_owned()));
                 }
             }
 
@@ -305,9 +301,8 @@ impl<'a> EnvResolver<'a> {
                 for (_, _, key, _) in &replacements {
                     global_seen.insert(key.clone());
                 }
-                result = apply_replacements(&result, &replacements, |name| {
-                    self.resolve_name(name)
-                })?;
+                result =
+                    apply_replacements(&result, &replacements, |name| self.resolve_name(name))?;
                 continue;
             }
 
@@ -329,12 +324,7 @@ impl<'a> EnvResolver<'a> {
                 if global_seen.contains(&lookup_key) {
                     return Err(DomainError::CircularEnvReference { name: var_name });
                 }
-                legacy_replacements.push((
-                    full.0,
-                    full.1,
-                    lookup_key,
-                    var_name,
-                ));
+                legacy_replacements.push((full.0, full.1, lookup_key, var_name));
             }
 
             if legacy_replacements.is_empty() {
@@ -344,9 +334,8 @@ impl<'a> EnvResolver<'a> {
             for (_, _, key, _) in &legacy_replacements {
                 global_seen.insert(key.clone());
             }
-            result = apply_replacements(&result, &legacy_replacements, |name| {
-                self.resolve_name(name)
-            })?;
+            result =
+                apply_replacements(&result, &legacy_replacements, |name| self.resolve_name(name))?;
         }
 
         Ok(result.replace('\x00', "$"))
@@ -477,10 +466,7 @@ mod tests {
             HashMap::new(),
         );
         let resolver = EnvResolver::with_scopes(scopes);
-        assert_eq!(
-            resolver.resolve("${{project.DB_URL}}").unwrap(),
-            "postgres://proj"
-        );
+        assert_eq!(resolver.resolve("${{project.DB_URL}}").unwrap(), "postgres://proj");
     }
 
     #[test]
@@ -491,10 +477,7 @@ mod tests {
             HashMap::new(),
         );
         let resolver = EnvResolver::with_scopes(scopes);
-        assert_eq!(
-            resolver.resolve("${{environment.REDIS_HOST}}").unwrap(),
-            "redis://env"
-        );
+        assert_eq!(resolver.resolve("${{environment.REDIS_HOST}}").unwrap(), "redis://env");
     }
 
     #[test]
@@ -529,10 +512,7 @@ mod tests {
             HashMap::from([("PORT".into(), "5000".into())]),
         );
         let resolver = EnvResolver::with_scopes(scopes);
-        assert_eq!(
-            resolver.resolve("${{project.PORT}}").unwrap(),
-            "3000"
-        );
+        assert_eq!(resolver.resolve("${{project.PORT}}").unwrap(), "3000");
     }
 
     #[test]
@@ -557,9 +537,7 @@ mod tests {
             HashMap::from([("PORT".into(), "5432".into())]),
         );
         let resolver = EnvResolver::with_scopes(scopes);
-        let result = resolver
-            .resolve("${{project.DB}}://${{environment.HOST}}:${{PORT}}")
-            .unwrap();
+        let result = resolver.resolve("${{project.DB}}://${{environment.HOST}}:${{PORT}}").unwrap();
         assert_eq!(result, "postgres://db.local:5432");
     }
 
@@ -580,10 +558,7 @@ mod tests {
     #[test]
     fn test_cycle_detection() {
         let scopes = EnvScopes::from_maps(
-            HashMap::from([
-                ("A".into(), "${{B}}".into()),
-                ("B".into(), "${{A}}".into()),
-            ]),
+            HashMap::from([("A".into(), "${{B}}".into()), ("B".into(), "${{A}}".into())]),
             HashMap::new(),
             HashMap::new(),
         );
@@ -599,10 +574,8 @@ mod tests {
         let mut env = HashMap::new();
         env.insert("HOST".to_owned(), "localhost".to_owned());
         let env_resolver = EnvResolver::new(&env);
-        let input = HashMap::from([
-            ("URL".into(), "$HOST:3000".into()),
-            ("NAME".into(), "static".into()),
-        ]);
+        let input =
+            HashMap::from([("URL".into(), "$HOST:3000".into()), ("NAME".into(), "static".into())]);
         let resolved = env_resolver.resolve_map(&input).unwrap();
         assert_eq!(resolved.get("URL").unwrap(), "localhost:3000");
         assert_eq!(resolved.get("NAME").unwrap(), "static");
@@ -637,10 +610,7 @@ mod tests {
 
     #[test]
     fn test_env_pair() {
-        let pair = EnvPair {
-            name: "DATABASE_URL".into(),
-            value: "postgres://localhost".into(),
-        };
+        let pair = EnvPair { name: "DATABASE_URL".into(), value: "postgres://localhost".into() };
         assert_eq!(pair.name, "DATABASE_URL");
         assert_eq!(pair.value, "postgres://localhost");
     }

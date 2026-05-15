@@ -20,34 +20,16 @@ impl MigrationTrait for Migration {
                     .table(Certificate::Table)
                     .if_not_exists()
                     .col(
-                        ColumnDef::new(Alias::new("certificateId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
+                        ColumnDef::new(Alias::new("certificateId")).text().not_null().primary_key(),
                     )
                     .col(ColumnDef::new(Certificate::Name).text().not_null())
+                    .col(ColumnDef::new(Certificate::CertificateData).text().not_null())
+                    .col(ColumnDef::new(Certificate::PrivateKey).text().not_null())
                     .col(
-                        ColumnDef::new(Certificate::CertificateData)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Certificate::PrivateKey)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Certificate::CertificatePath)
-                            .text()
-                            .not_null()
-                            .unique_key(),
+                        ColumnDef::new(Certificate::CertificatePath).text().not_null().unique_key(),
                     )
                     .col(ColumnDef::new(Certificate::AutoRenew).boolean())
-                    .col(
-                        ColumnDef::new(Alias::new("organizationId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("organizationId")).text().not_null())
                     .col(ColumnDef::new(Alias::new("serverId")).text())
                     .to_owned(),
             )
@@ -59,38 +41,21 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Port::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("portId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(Port::PublishedPort)
-                            .integer()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("portId")).text().not_null().primary_key())
+                    .col(ColumnDef::new(Port::PublishedPort).integer().not_null())
                     .col(
                         ColumnDef::new(Port::PublishMode)
                             .custom(Alias::new("publish_mode_type"))
                             .not_null()
                             .default("host"),
                     )
-                    .col(
-                        ColumnDef::new(Port::TargetPort)
-                            .integer()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Port::TargetPort).integer().not_null())
                     .col(
                         ColumnDef::new(Port::Protocol)
                             .custom(Alias::new("protocol_type"))
                             .not_null(),
                     )
-                    .col(
-                        ColumnDef::new(Alias::new("applicationId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("applicationId")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -101,24 +66,10 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Redirect::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("redirectId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("redirectId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Redirect::Regex).text().not_null())
-                    .col(
-                        ColumnDef::new(Redirect::Replacement)
-                            .text()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(Redirect::Permanent)
-                            .boolean()
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(ColumnDef::new(Redirect::Replacement).text().not_null())
+                    .col(ColumnDef::new(Redirect::Permanent).boolean().not_null().default(false))
                     .col(ColumnDef::new(Redirect::UniqueConfigKey).integer().auto_increment())
                     .col(
                         ColumnDef::new(Redirect::CreatedAt)
@@ -126,11 +77,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(
-                        ColumnDef::new(Alias::new("applicationId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("applicationId")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -141,12 +88,7 @@ impl MigrationTrait for Migration {
                 Table::create()
                     .table(Security::Table)
                     .if_not_exists()
-                    .col(
-                        ColumnDef::new(Alias::new("securityId"))
-                            .text()
-                            .not_null()
-                            .primary_key(),
-                    )
+                    .col(ColumnDef::new(Alias::new("securityId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Security::Username).text().not_null())
                     .col(ColumnDef::new(Security::Password).text().not_null())
                     .col(
@@ -155,11 +97,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(
-                        ColumnDef::new(Alias::new("applicationId"))
-                            .text()
-                            .not_null(),
-                    )
+                    .col(ColumnDef::new(Alias::new("applicationId")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -189,18 +127,10 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
-        manager
-            .drop_table(Table::drop().table(Security::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Redirect::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Port::Table).to_owned())
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Certificate::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(Security::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Redirect::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Port::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(Certificate::Table).to_owned()).await?;
         Ok(())
     }
 }

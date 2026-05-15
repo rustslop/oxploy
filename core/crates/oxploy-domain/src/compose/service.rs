@@ -5,8 +5,8 @@
 
 #![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
 
-use crate::compose::randomize::add_suffix;
 use crate::compose::ComposeSpecification;
+use crate::compose::randomize::add_suffix;
 use std::collections::HashMap;
 
 /// Add suffix to all service names in the specification.
@@ -18,10 +18,8 @@ pub fn apply_suffix_to_all_services(spec: &mut ComposeSpecification, suffix: &st
     };
 
     // Build old-name -> new-name mapping
-    let rename_map: HashMap<String, String> = services
-        .keys()
-        .map(|k| (k.clone(), add_suffix(k, suffix)))
-        .collect();
+    let rename_map: HashMap<String, String> =
+        services.keys().map(|k| (k.clone(), add_suffix(k, suffix))).collect();
 
     // Rename service keys and update internal references
     let mut new_services = HashMap::new();
@@ -45,12 +43,7 @@ pub fn apply_suffix_to_all_services(spec: &mut ComposeSpecification, suffix: &st
             svc.links = Some(
                 links
                     .iter()
-                    .map(|l| {
-                        rename_map
-                            .get(l)
-                            .cloned()
-                            .unwrap_or_else(|| add_suffix(l, suffix))
-                    })
+                    .map(|l| rename_map.get(l).cloned().unwrap_or_else(|| add_suffix(l, suffix)))
                     .collect(),
             );
         }
@@ -64,12 +57,7 @@ pub fn apply_suffix_to_all_services(spec: &mut ComposeSpecification, suffix: &st
         if let Some(vf) = &svc.volumes_from {
             svc.volumes_from = Some(
                 vf.iter()
-                    .map(|v| {
-                        rename_map
-                            .get(v)
-                            .cloned()
-                            .unwrap_or_else(|| add_suffix(v, suffix))
-                    })
+                    .map(|v| rename_map.get(v).cloned().unwrap_or_else(|| add_suffix(v, suffix)))
                     .collect(),
             );
         }
@@ -88,18 +76,16 @@ fn update_depends_on(
     suffix: &str,
 ) -> serde_yaml::Value {
     match deps {
-        serde_yaml::Value::Sequence(arr) => {
-            serde_yaml::Value::Sequence(
-                arr.iter()
-                    .map(|v| match v {
-                        serde_yaml::Value::String(s) => {
-                            serde_yaml::Value::String(rename_service(s, rename_map, suffix))
-                        }
-                        other => other.clone(),
-                    })
-                    .collect(),
-            )
-        }
+        serde_yaml::Value::Sequence(arr) => serde_yaml::Value::Sequence(
+            arr.iter()
+                .map(|v| match v {
+                    serde_yaml::Value::String(s) => {
+                        serde_yaml::Value::String(rename_service(s, rename_map, suffix))
+                    }
+                    other => other.clone(),
+                })
+                .collect(),
+        ),
         serde_yaml::Value::Mapping(map) => {
             let mut new_map = serde_yaml::Mapping::new();
             for (k, v) in map {
@@ -151,10 +137,7 @@ fn update_extends(
 
 /// Rename a single service name using the rename map, falling back to suffixing.
 fn rename_service(name: &str, rename_map: &HashMap<String, String>, suffix: &str) -> String {
-    rename_map
-        .get(name)
-        .cloned()
-        .unwrap_or_else(|| add_suffix(name, suffix))
+    rename_map.get(name).cloned().unwrap_or_else(|| add_suffix(name, suffix))
 }
 
 #[cfg(test)]
@@ -232,12 +215,7 @@ services:
 "#;
         let mut spec = parse_compose(yaml).unwrap();
         apply_suffix_to_all_services(&mut spec, "abcd1234");
-        let web = spec
-            .services
-            .as_ref()
-            .unwrap()
-            .get("web-abcd1234")
-            .unwrap();
+        let web = spec.services.as_ref().unwrap().get("web-abcd1234").unwrap();
         let deps = web.depends_on.as_ref().unwrap();
         if let serde_yaml::Value::Mapping(map) = deps {
             assert!(map.contains_key(&serde_yaml::Value::String("db-abcd1234".into())));
@@ -268,16 +246,8 @@ services:
 "#;
         let mut spec = parse_compose(yaml).unwrap();
         apply_suffix_to_all_services(&mut spec, "x1y2z3w4");
-        let web = spec
-            .services
-            .as_ref()
-            .unwrap()
-            .get("web-x1y2z3w4")
-            .unwrap();
-        assert_eq!(
-            web.extends,
-            Some(serde_yaml::Value::String("base-x1y2z3w4".into()))
-        );
+        let web = spec.services.as_ref().unwrap().get("web-x1y2z3w4").unwrap();
+        assert_eq!(web.extends, Some(serde_yaml::Value::String("base-x1y2z3w4".into())));
     }
 
     #[test]
@@ -294,12 +264,7 @@ services:
 "#;
         let mut spec = parse_compose(yaml).unwrap();
         apply_suffix_to_all_services(&mut spec, "x1y2z3w4");
-        let web = spec
-            .services
-            .as_ref()
-            .unwrap()
-            .get("web-x1y2z3w4")
-            .unwrap();
+        let web = spec.services.as_ref().unwrap().get("web-x1y2z3w4").unwrap();
         if let serde_yaml::Value::Mapping(map) = web.extends.as_ref().unwrap() {
             assert_eq!(
                 map.get(&serde_yaml::Value::String("service".into())),

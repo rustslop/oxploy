@@ -393,17 +393,13 @@ pub async fn change_password(
     let container = &existing.app_name;
     let escaped = body.new_password.replace(' ', "\\ ");
     let config_cmd = format!("CONFIG SET requirepass \"{escaped}\"");
-    let result = state
-        .docker
-        .exec_in_container(container, "sh", &format!("redis-cli {config_cmd}"))
-        .await;
+    let result =
+        state.docker.exec_in_container(container, "sh", &format!("redis-cli {config_cmd}")).await;
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {
             // Also persist the config so it survives restart
-            let _ = state
-                .docker
-                .exec_in_container(container, "sh", "redis-cli CONFIG REWRITE")
-                .await;
+            let _ =
+                state.docker.exec_in_container(container, "sh", "redis-cli CONFIG REWRITE").await;
             tracing::info!(container, "redis password changed in running container");
         }
         Ok(exec_result) => {

@@ -1,15 +1,13 @@
 //! HTTP test helpers for Axum routers.
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use axum::Router;
 use tower::ServiceExt;
 
 /// Extract body text from an Axum response.
 pub async fn body_text(body: Body) -> String {
-    let bytes = axum::body::to_bytes(body, 1_000_000)
-        .await
-        .expect("failed to read body");
+    let bytes = axum::body::to_bytes(body, 1_000_000).await.expect("failed to read body");
     String::from_utf8(bytes.to_vec()).expect("body is not valid UTF-8")
 }
 
@@ -23,16 +21,8 @@ pub async fn get(app: Router, uri: &str) -> (StatusCode, String) {
 }
 
 /// Send a GET request with a cookie header.
-pub async fn get_with_cookie(
-    app: Router,
-    uri: &str,
-    cookie: &str,
-) -> (StatusCode, String) {
-    let req = Request::builder()
-        .uri(uri)
-        .header("cookie", cookie)
-        .body(Body::empty())
-        .unwrap();
+pub async fn get_with_cookie(app: Router, uri: &str, cookie: &str) -> (StatusCode, String) {
+    let req = Request::builder().uri(uri).header("cookie", cookie).body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.expect("request failed");
     let status = resp.status();
     let body = body_text(resp.into_body()).await;
@@ -89,11 +79,7 @@ pub async fn patch(app: Router, uri: &str, json: &str) -> (StatusCode, String) {
 
 /// Send a DELETE request.
 pub async fn delete(app: Router, uri: &str) -> (StatusCode, String) {
-    let req = Request::builder()
-        .method("DELETE")
-        .uri(uri)
-        .body(Body::empty())
-        .unwrap();
+    let req = Request::builder().method("DELETE").uri(uri).body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.expect("request failed");
     let status = resp.status();
     let body = body_text(resp.into_body()).await;

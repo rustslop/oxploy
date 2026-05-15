@@ -4,7 +4,7 @@
 
 #![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
 
-use crate::compose::{ComposeSpecification, NetworkDefinition, DOKPLOY_NETWORK};
+use crate::compose::{ComposeSpecification, DOKPLOY_NETWORK, NetworkDefinition};
 
 /// Add the dokploy-network to all services and root networks.
 /// Used when injecting the shared proxy network for Traefik routing.
@@ -61,9 +61,9 @@ fn add_network_to_service(svc: &mut crate::compose::ServiceDefinition, network_n
     match svc.networks {
         None => {
             // No networks yet: create array with just this network
-            svc.networks = Some(serde_yaml::Value::Sequence(vec![
-                serde_yaml::Value::String(network_name.to_string()),
-            ]));
+            svc.networks = Some(serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(
+                network_name.to_string(),
+            )]));
         }
         Some(ref mut nets) => {
             match nets {

@@ -237,10 +237,7 @@ pub async fn create_checkout(
     tracing::info!(plan_id = %body.plan_id, interval = ?body.interval, "checkout session requested");
 
     Ok(Json(CheckoutSessionResponse {
-        url: format!(
-            "https://checkout.stripe.com/c/pay/cs_stub_{}",
-            ulid::Ulid::new()
-        ),
+        url: format!("https://checkout.stripe.com/c/pay/cs_stub_{}", ulid::Ulid::new()),
     }))
 }
 

@@ -29,24 +29,30 @@ use tracing::instrument;
 #[derive(Debug, Serialize)]
 pub struct BackupResponse {
     pub id: String,
+    pub app_name: String,
     pub service_type: String,
-    pub service_id: String,
+    pub destination_id: String,
     pub schedule: String,
     pub enabled: bool,
-    pub created_at: String,
-    pub updated_at: String,
+    pub database: String,
+    pub prefix: String,
+    pub keep_latest_count: Option<i32>,
+    pub database_type: String,
 }
 
 impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
     fn from(m: oxploy_infra::db::entities::backup::Model) -> Self {
         Self {
             id: m.backup_id,
+            app_name: m.app_name,
             service_type: serde_json::to_string(&m.backup_type).unwrap_or_default(),
-            service_id: m.destination_id,
-            schedule: m.schedule.clone(),
+            destination_id: m.destination_id,
+            schedule: m.schedule,
             enabled: m.enabled.unwrap_or(false),
-            created_at: m.schedule.clone(),
-            updated_at: m.schedule,
+            database: m.database,
+            prefix: m.prefix,
+            keep_latest_count: m.keep_latest_count,
+            database_type: serde_json::to_string(&m.database_type).unwrap_or_default(),
         }
     }
 }

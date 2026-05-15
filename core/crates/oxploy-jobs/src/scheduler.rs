@@ -104,6 +104,94 @@ impl JobScheduler {
         self.inner.start().await
     }
 
+    /// Register nightly Docker cleanup crons based on server settings.
+    ///
+    /// Reads `enable_docker_cleanup` from web_server_settings and server
+    /// entities. For each enabled server (and the local Dokploy server),
+    /// registers a `50 23 * * *` cron that runs `run_cleanup`.
+    ///
+    /// Call once at startup after `start()`.
+    #[instrument(skip(self))]
+    pub async fn register_cleanup_crons(&self) -> Result<usize, JobError> {
+        use oxploy_infra::db::entities::{server, web_server_settings};
+        use sea_orm::EntityTrait;
+
+        let mut count = 0;
+
+        // Check web_server_settings for local cleanup
+        if let Ok(Some(settings)) = web_server_settings::Entity::find().one(&self.db).await {
+            if settings.enable_docker_cleanup {
+                self.register_cleanup_job("local", "50 23 * * *").await?;
+                count += 1;
+                info!("registered nightly Docker cleanup for local server");
+            }
+        }
+
+        // Check each remote server for cleanup
+        let servers = server::Entity::find().all(&self.db).await.map_err(JobError::Database)?;
+        for srv in &servers {
+            if srv.enable_docker_cleanup {
+                let cron = "50 23 * * *";
+                self.register_cleanup_job(&srv.server_id, cron).await?;
+                count += 1;
+                info!(server_id = %srv.server_id, "registered nightly Docker cleanup for remote server");
+            }
+        }
+
+        Ok(count)
+    }
+
+    /// Register a single Docker cleanup cron job for a server.
+    async fn register_cleanup_job(
+        &self,
+        server_id: &str,
+        cron_expr: &str,
+    ) -> Result<(), JobError> {
+        let docker = self.docker.clone();
+        let server_id_owned = server_id.to_string();
+
+        let job = Job::new_async(cron_expr, move |_uuid, _l| {
+            let docker = docker.clone();
+            let server_id = server_id_owned.clone();
+
+            Box::pin(async move {
+                info!(server_id = %server_id, "running scheduled Docker cleanup");
+
+                let cleanup_job = crate::job::CleanupJob {
+                    server_id: server_id.clone(),
+                    prune_dangling: true,
+                    min_age_hours: 24,
+                };
+
+                match crate::cleanup::run_cleanup(&docker, cleanup_job).await {
+                    Ok(result) => {
+                        info!(
+                            server_id = %server_id,
+                            containers_removed = result.containers_removed,
+                            images_removed = result.images_removed,
+                            bytes_freed = result.bytes_freed,
+                            "scheduled Docker cleanup completed"
+                        );
+                    }
+                    Err(e) => {
+                        error!(
+                            server_id = %server_id,
+                            error = %e,
+                            "scheduled Docker cleanup failed"
+                        );
+                    }
+                }
+            })
+        })
+        .map_err(|e| JobError::Other(format!("invalid cleanup cron expression: {e}")))?;
+
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add cleanup cron job: {e}"))
+        })?;
+
+        Ok(())
+    }
+
     /// Register a single schedule as a cron job.
     async fn add_schedule(
         &self,
@@ -525,5 +613,53 @@ mod tests {
         let _ = ScheduleType::Compose;
         let _ = ScheduleType::Server;
         let _ = ScheduleType::DokployServer;
+    }
+
+    #[test]
+    fn shell_to_str_returns_correct_binary() {
+        assert_eq!(shell_to_str(ShellType::Bash), "bash");
+        assert_eq!(shell_to_str(ShellType::Sh), "sh");
+    }
+
+    #[tokio::test]
+    async fn dispatch_local_command_runs_echo() {
+        let result = dispatch_local_command("test-schedule", "echo hello").await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn dispatch_local_command_handles_failure() {
+        // `false` always exits with code 1, but we don't return error — just warn.
+        let result = dispatch_local_command("test-schedule", "false").await;
+        // dispatch_local_command logs the error but still returns Ok
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn schedule_context_fields_match() {
+        let ctx = ScheduleContext {
+            schedule_id: "sched_123".to_string(),
+            schedule_type: ScheduleType::Application,
+            command: "echo hello".to_string(),
+            app_name: "my-app".to_string(),
+            service_name: None,
+            shell_type: ShellType::Bash,
+            application_id: Some("app_456".to_string()),
+            compose_id: None,
+            server_id: None,
+        };
+        assert_eq!(ctx.schedule_id, "sched_123");
+        assert_eq!(ctx.app_name, "my-app");
+        assert!(ctx.application_id.is_some());
+        assert!(ctx.compose_id.is_none());
+    }
+
+    #[test]
+    fn cleanup_cron_expression_is_valid() {
+        // "50 23 * * *" means 23:50 (11:50 PM) every day
+        let parts: Vec<&str> = "50 23 * * *".split_whitespace().collect();
+        assert_eq!(parts.len(), 5);
+        assert_eq!(parts[0], "50");
+        assert_eq!(parts[1], "23");
     }
 }

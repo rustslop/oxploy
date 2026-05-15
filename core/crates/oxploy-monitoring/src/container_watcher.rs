@@ -125,12 +125,14 @@ impl ContainerWatcher {
 
     /// Get current state for a container.
     #[must_use]
+    #[instrument(skip(self))]
     pub async fn get_state(&self, container_id: &str) -> Option<String> {
         let states = self.states.read().await;
         states.get(container_id).cloned()
     }
 
     /// Get a snapshot of all container states.
+    #[instrument(skip(self))]
     pub async fn get_all_states(&self) -> HashMap<String, String> {
         let states = self.states.read().await;
         states.clone()

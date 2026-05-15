@@ -159,6 +159,7 @@ pub async fn find_ssh_keys_by_organization(
     ssh_key::Entity::find().filter(ssh_key::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
+#[instrument(skip(db))]
 pub async fn find_all_ssh_keys(db: &DatabaseConnection) -> Result<Vec<ssh_key::Model>, DbErr> {
     ssh_key::Entity::find().all(db).await
 }
@@ -336,6 +337,7 @@ pub async fn find_certificates_by_organization(
     certificate::Entity::find().filter(certificate::Column::OrganizationId.eq(org_id)).all(db).await
 }
 
+#[instrument(skip(db))]
 pub async fn find_all_certificates(
     db: &DatabaseConnection,
 ) -> Result<Vec<certificate::Model>, DbErr> {
@@ -397,6 +399,7 @@ pub async fn find_domains_by_application(
     domain::Entity::find().filter(domain::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
+#[instrument(skip(db))]
 pub async fn find_all_domains(db: &DatabaseConnection) -> Result<Vec<domain::Model>, DbErr> {
     domain::Entity::find().all(db).await
 }

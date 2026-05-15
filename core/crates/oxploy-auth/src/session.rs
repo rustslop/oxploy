@@ -9,6 +9,8 @@
 
 #![allow(clippy::redundant_clone)]
 
+use tracing::instrument;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
@@ -267,6 +269,7 @@ pub trait SessionStore {
 /// - [`AuthError::SessionNotFound`] if no session matches the token.
 /// - [`AuthError::SessionExpired`] if the session has expired or refresh window elapsed.
 /// - [`AuthError::InvalidToken`] if the session has been revoked.
+#[instrument(skip(store, token))]
 #[allow(clippy::future_not_send)]
 pub async fn validate_session(
     store: &impl SessionStore,

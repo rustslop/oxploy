@@ -202,3 +202,122 @@ async fn verify_infrastructure(docker: &oxploy_infra::docker::DockerClient) {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    // ---- mask_db_url --------------------------------------------------------
+
+    #[test]
+    fn mask_db_url_standard_postgres() {
+        let url = "postgres://oxploy:secret@localhost:5432/oxploy";
+        let masked = mask_db_url(url);
+        assert_eq!(masked, "postgres://oxploy:****@localhost:5432/oxploy");
+    }
+
+    #[test]
+    fn mask_db_url_no_password() {
+        let url = "postgres://oxploy@localhost:5432/oxploy";
+        assert_eq!(mask_db_url(url), url);
+    }
+
+    #[test]
+    fn mask_db_url_no_at_sign() {
+        let url = "postgres://localhost:5432/oxploy";
+        assert_eq!(mask_db_url(url), url);
+    }
+
+    #[test]
+    fn mask_db_url_empty() {
+        assert_eq!(mask_db_url(""), "");
+    }
+
+    #[test]
+    fn mask_db_url_no_scheme() {
+        let url = "localhost:5432/oxploy";
+        assert_eq!(mask_db_url(url), url);
+    }
+
+    #[test]
+    fn mask_db_url_with_query_params() {
+        let url = "postgres://user:pass@host:5432/db?sslmode=require";
+        let masked = mask_db_url(url);
+        assert_eq!(masked, "postgres://user:****@host:5432/db?sslmode=require");
+    }
+
+    // ---- resolve_admin_dir --------------------------------------------------
+
+    #[test]
+    fn resolve_admin_dir_explicit_path() {
+        let result = resolve_admin_dir(Some("/custom/admin/path"));
+        assert_eq!(result, std::path::PathBuf::from("/custom/admin/path"));
+    }
+
+    #[test]
+    fn resolve_admin_dir_none_falls_back() {
+        // When no explicit path and no index.html exists at any search location,
+        // the function should fall back to the dev path derived from the current exe.
+        let result = resolve_admin_dir(None);
+        // The result should be a valid PathBuf (not empty). We can't predict
+        // the exact path because it depends on the test runner's exe location,
+        // but we can verify it ends with admin/dist.
+        assert!(result.to_string_lossy().contains("admin"));
+        assert!(result.to_string_lossy().contains("dist"));
+    }
+
+    // ---- ServeArgs clap parsing via Cli wrapper ----------------------------
+
+    /// Helper: parse `oxploy serve <args..>` and return the `ServeArgs`.
+    fn parse_serve(args: &[&str]) -> Result<ServeArgs, clap::Error> {
+        use clap::Parser;
+        let mut full = vec!["oxploy", "serve"];
+        full.extend_from_slice(args);
+        match crate::Cli::try_parse_from(full)? {
+            crate::Cli {
+                command: crate::Commands::Serve(a),
+            } => Ok(a),
+            _ => unreachable!("parsed serve but got a different command"),
+        }
+    }
+
+    #[test]
+    fn serve_args_defaults_via_cli() {
+        let args = parse_serve(&[]).expect("should parse with defaults");
+        assert_eq!(args.bind, "0.0.0.0:3000");
+        assert_eq!(args.database_url, "postgres://oxploy:oxploy@localhost:5432/oxploy");
+        assert_eq!(args.secret, "change-me-in-production");
+        assert_eq!(args.data_dir, "/var/lib/oxploy");
+        assert_eq!(args.admin_url, "http://localhost:3000");
+        assert!(args.admin_dir.is_none());
+        assert!(!args.no_setup);
+    }
+
+    #[test]
+    fn serve_args_all_flags_via_cli() {
+        let args = parse_serve(&[
+            "--bind", "1.2.3.4:9000",
+            "--database-url", "postgres://a:b@c:5432/d",
+            "--secret", "my-secret",
+            "--data-dir", "/data",
+            "--admin-dir", "/admin",
+            "--admin-url", "https://oxploy.example.com",
+            "--no-setup",
+        ])
+        .expect("should parse");
+        assert_eq!(args.bind, "1.2.3.4:9000");
+        assert_eq!(args.database_url, "postgres://a:b@c:5432/d");
+        assert_eq!(args.secret, "my-secret");
+        assert_eq!(args.data_dir, "/data");
+        assert_eq!(args.admin_dir.as_deref(), Some("/admin"));
+        assert_eq!(args.admin_url, "https://oxploy.example.com");
+        assert!(args.no_setup);
+    }
+
+    #[test]
+    fn serve_args_unknown_flag_fails_via_cli() {
+        let result = parse_serve(&["--bogus"]);
+        assert!(result.is_err());
+    }
+}

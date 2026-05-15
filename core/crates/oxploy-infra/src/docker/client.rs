@@ -75,10 +75,10 @@ impl DockerClient {
         // 1. Create a local TCP listener on an ephemeral port
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
-            .map_err(|e| InfraError::Ssh(format!("failed to bind local tunnel port: {e}")))?;
+            .map_err(|e| InfraError::ssh_msg(format!("failed to bind local tunnel port: {e}")))?;
         let local_port = listener
             .local_addr()
-            .map_err(|e| InfraError::Ssh(format!("failed to get local port: {e}")))?
+            .map_err(|e| InfraError::ssh_msg(format!("failed to get local port: {e}")))?
             .port();
 
         let remote_host = remote_docker_host.to_owned();

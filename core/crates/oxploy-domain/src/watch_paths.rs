@@ -44,6 +44,7 @@ use tracing::instrument;
 ///     &["docs/README.md".to_string()],
 /// ));
 /// ```
+#[must_use]
 #[instrument(skip_all)]
 pub fn should_deploy(watch_paths: &[String], changed_files: &[String]) -> bool {
     if watch_paths.is_empty() {

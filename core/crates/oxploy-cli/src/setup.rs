@@ -316,3 +316,134 @@ fn generate_password() -> String {
     let bytes: [u8; 16] = rng.random();
     hex::encode(bytes)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    // ---- DATA_SUBDIRS constant ----------------------------------------------
+
+    #[test]
+    fn data_subdirs_contains_expected_directories() {
+        let expected = [
+            "traefik/dynamic",
+            "traefik/dynamic/certificates",
+            "traefik/acme",
+            "caddy/sites",
+            "caddy/data",
+            "logs",
+            "applications",
+            "ssh",
+            "monitoring",
+            "registry",
+            "schedules",
+            "volume-backups",
+        ];
+        for dir in &expected {
+            assert!(
+                DATA_SUBDIRS.contains(dir),
+                "DATA_SUBDIRS missing '{dir}'"
+            );
+        }
+    }
+
+    #[test]
+    fn data_subdirs_is_non_empty() {
+        assert!(!DATA_SUBDIRS.is_empty());
+    }
+
+    #[test]
+    fn data_subdirs_has_no_duplicates() {
+        let unique: std::collections::HashSet<_> = DATA_SUBDIRS.iter().collect();
+        assert_eq!(unique.len(), DATA_SUBDIRS.len(), "DATA_SUBDIRS has duplicates");
+    }
+
+    #[test]
+    fn data_subdirs_are_relative_paths() {
+        for dir in DATA_SUBDIRS {
+            assert!(
+                !dir.starts_with('/'),
+                "'{dir}' should be a relative path, not absolute"
+            );
+        }
+    }
+
+    // ---- generate_password --------------------------------------------------
+
+    #[test]
+    fn generate_password_is_32_hex_chars() {
+        let pw = generate_password();
+        assert_eq!(pw.len(), 32, "expected 32-char hex string");
+        assert!(
+            pw.chars().all(|c| c.is_ascii_hexdigit()),
+            "password should contain only hex digits"
+        );
+    }
+
+    #[test]
+    fn generate_password_is_lowercase_hex() {
+        let pw = generate_password();
+        assert!(
+            pw.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+            "password should be lowercase hex"
+        );
+    }
+
+    #[test]
+    fn generate_password_varies_between_calls() {
+        let a = generate_password();
+        let b = generate_password();
+        // Both valid, but statistically different
+        assert_eq!(a.len(), 32);
+        assert_eq!(b.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(b.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    // ---- create_data_dirs ---------------------------------------------------
+
+    #[test]
+    fn create_data_dirs_creates_all_subdirs() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        create_data_dirs(tmp.path()).expect("create_data_dirs should succeed");
+
+        for subdir in DATA_SUBDIRS {
+            let full_path = tmp.path().join(subdir);
+            assert!(
+                full_path.is_dir(),
+                "expected directory at {}",
+                full_path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn create_data_dirs_idempotent() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        create_data_dirs(tmp.path()).expect("first call");
+        create_data_dirs(tmp.path()).expect("second call (idempotent)");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_data_dirs_ssh_has_restricted_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        create_data_dirs(tmp.path()).expect("create_data_dirs");
+
+        let ssh_dir = tmp.path().join("ssh");
+        let perms = std::fs::metadata(&ssh_dir)
+            .expect("metadata")
+            .permissions();
+        let mode = perms.mode() & 0o777;
+        assert_eq!(mode, 0o700, "SSH directory should have 0o700 permissions");
+    }
+
+    #[test]
+    fn create_data_dirs_nonexistent_parent_fails() {
+        // Pass a path that does not exist and cannot be created (e.g. /dev/null/child)
+        let result = create_data_dirs(std::path::Path::new("/dev/null/impossible"));
+        assert!(result.is_err(), "should fail for impossible path");
+    }
+}

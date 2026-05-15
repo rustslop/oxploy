@@ -30,6 +30,7 @@ impl BuildType {
     /// Returns the Dockerfile-like build command prefix for this build type.
     ///
     /// Used to construct the build command in deployment pipelines.
+    #[must_use]
     pub fn build_command_prefix(self) -> &'static str {
         match self {
             Self::Dockerfile => "docker build",
@@ -41,26 +42,31 @@ impl BuildType {
     }
 
     /// Whether this build type requires a Dockerfile.
+    #[must_use]
     pub fn requires_dockerfile(self) -> bool {
         matches!(self, Self::Dockerfile)
     }
 
     /// Whether this build type uses buildpacks (Heroku or Paketo).
+    #[must_use]
     pub fn is_buildpack(self) -> bool {
         matches!(self, Self::HerokuBuildpacks | Self::PaketoBuildpacks)
     }
 
     /// Whether this build type is a static site (no build step needed).
+    #[must_use]
     pub fn is_static(self) -> bool {
         matches!(self, Self::Static)
     }
 
     /// Whether this build type needs a `build_path` context directory.
+    #[must_use]
     pub fn needs_build_path(self) -> bool {
         !matches!(self, Self::Static)
     }
 
     /// Default build type for new applications.
+    #[must_use]
     pub fn default_for_new() -> Self {
         Self::Nixpacks
     }

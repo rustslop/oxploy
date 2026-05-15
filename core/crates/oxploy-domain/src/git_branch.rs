@@ -21,6 +21,7 @@ static VALID_BRANCH_RE: LazyLock<Regex> =
 ///
 /// This prevents command injection via branch names passed to git
 /// operations.
+#[must_use]
 #[instrument(skip_all)]
 pub fn is_valid_branch_name(name: &str) -> bool {
     !name.is_empty() && VALID_BRANCH_RE.is_match(name)

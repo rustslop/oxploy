@@ -50,6 +50,7 @@ impl PreviewDeploymentConfig {
     /// Create a new preview deployment configuration.
     ///
     /// The subdomain is auto-generated from the app name and PR number.
+    #[must_use]
     pub fn new(
         base_application_id: String,
         environment_id: String,
@@ -71,6 +72,7 @@ impl PreviewDeploymentConfig {
     }
 
     /// Create a preview deployment configuration with an explicit auto-destroy setting.
+    #[must_use]
     pub fn with_auto_destroy(
         base_application_id: String,
         environment_id: String,
@@ -121,16 +123,19 @@ pub enum PreviewLifecycle {
 
 impl PreviewLifecycle {
     /// Returns `true` if this lifecycle state is terminal (no further transitions).
+    #[must_use]
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Destroyed)
     }
 
     /// Returns `true` if the preview is currently active (deploying or running).
+    #[must_use]
     pub fn is_active(self) -> bool {
         matches!(self, Self::Created | Self::Deploying | Self::Running)
     }
 
     /// Returns the string label for display purposes.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Created => "created",
@@ -175,6 +180,7 @@ impl std::fmt::Display for PreviewLifecycle {
 ///     "pr-1-short"
 /// );
 /// ```
+#[must_use]
 #[instrument(skip_all)]
 pub fn generate_preview_subdomain(app_name: &str, pr_number: u64) -> String {
     // Sanitize the app name: lowercase, replace underscores with hyphens,
@@ -253,6 +259,7 @@ fn collapse_hyphens(s: &str) -> String {
 /// assert!(!should_destroy_preview("feature/new", &closed));
 /// assert!(!should_destroy_preview("feature/new", &[]));
 /// ```
+#[must_use]
 #[instrument(skip_all)]
 pub fn should_destroy_preview(branch: &str, closed_branches: &[&str]) -> bool {
     closed_branches.contains(&branch)

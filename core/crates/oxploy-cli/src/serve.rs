@@ -83,6 +83,13 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("failed to start scheduler: {e}"))?;
 
+    // Register nightly Docker cleanup crons from server settings
+    match scheduler.register_cleanup_crons().await {
+        Ok(0) => tracing::info!("no Docker cleanup crons registered"),
+        Ok(n) => tracing::info!(n, "Docker cleanup crons registered"),
+        Err(e) => tracing::warn!(error = %e, "failed to register cleanup crons — continuing"),
+    }
+
     // Share the scheduler with the API layer for live schedule management
     let scheduler_arc = std::sync::Arc::new(scheduler);
     state.scheduler = Some(scheduler_arc.clone());

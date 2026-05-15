@@ -1070,3 +1070,32 @@ pub struct ExecResult {
     /// Process exit code (-1 if unknown).
     pub exit_code: i64,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_result_default_values() {
+        let result = ExecResult {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 0,
+        };
+        assert!(result.stdout.is_empty());
+        assert!(result.stderr.is_empty());
+        assert_eq!(result.exit_code, 0);
+    }
+
+    #[test]
+    fn exec_result_with_output() {
+        let result = ExecResult {
+            stdout: "hello\n".to_string(),
+            stderr: "warning\n".to_string(),
+            exit_code: 1,
+        };
+        assert_eq!(result.stdout, "hello\n");
+        assert_eq!(result.stderr, "warning\n");
+        assert_eq!(result.exit_code, 1);
+    }
+}

@@ -1,0 +1,286 @@
+//! Caddy reverse proxy implementation for Oxploy.
+//!
+//! Implements the [`ReverseProxy`] trait from `oxploy-proxy` using Caddy as
+//! the reverse proxy. Routing is file-based via Caddyfile snippets rather
+//! than Docker labels.
+
+#![deny(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod error;
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use oxploy_proxy::{
+    ProxyAppConfig, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType, ReverseProxy,
+};
+use tracing::{debug, info};
+
+/// Caddy reverse proxy implementation.
+#[derive(Debug, Clone)]
+pub struct CaddyProxy {
+    /// Caddy container image.
+    pub image: String,
+}
+
+impl Default for CaddyProxy {
+    fn default() -> Self {
+        Self { image: "caddy:2-alpine".to_owned() }
+    }
+}
+
+impl ReverseProxy for CaddyProxy {
+    fn proxy_type(&self) -> ProxyType {
+        ProxyType::Caddy
+    }
+
+    fn container_name(&self) -> &'static str {
+        "oxploy-caddy"
+    }
+
+    fn generate_labels(&self, _input: &ProxyLabelInput) -> HashMap<String, String> {
+        // Caddy uses file-based routing (Caddyfile snippets), not Docker labels.
+        HashMap::from([
+            ("com.oxploy.proxy".to_owned(), "caddy".to_owned()),
+            ("com.oxploy.managed".to_owned(), "true".to_owned()),
+        ])
+    }
+
+    fn write_initial_config(&self, base_path: &Path) -> Result<(), ProxyError> {
+        let caddy_dir = base_path.join("caddy");
+        let sites_dir = caddy_dir.join("sites");
+        let data_dir = caddy_dir.join("data");
+
+        std::fs::create_dir_all(&sites_dir).map_err(ProxyError::Io)?;
+        std::fs::create_dir_all(&data_dir).map_err(ProxyError::Io)?;
+
+        let main_caddyfile = caddy_dir.join("Caddyfile");
+        if main_caddyfile.exists() {
+            debug!("Caddyfile already exists");
+        } else {
+            let content = "{\n    admin off\n}\n\nimport sites/*.caddy\n";
+            atomic_write(&main_caddyfile, content.as_bytes())?;
+            info!("wrote main Caddyfile");
+        }
+
+        Ok(())
+    }
+
+    fn container_spec(&self, base_path: &Path, network_name: &str) -> ProxyContainerSpec {
+        let caddy_dir = base_path.join("caddy").to_string_lossy().to_string();
+        let data_dir = base_path.join("caddy/data").to_string_lossy().to_string();
+
+        ProxyContainerSpec {
+            name: self.container_name().to_owned(),
+            image: self.image.clone(),
+            env: HashMap::new(),
+            labels: HashMap::from([
+                ("com.oxploy.managed".to_owned(), "true".to_owned()),
+                ("com.oxploy.proxy".to_owned(), "caddy".to_owned()),
+            ]),
+            binds: vec![format!("{caddy_dir}:/etc/caddy:rw"), format!("{data_dir}:/data:rw")],
+            port_bindings: vec![
+                (80, 80, "tcp".to_owned()),
+                (443, 443, "tcp".to_owned()),
+                (443, 443, "udp".to_owned()),
+            ],
+            network: Some(network_name.to_owned()),
+            restart_policy: Some("always".to_owned()),
+            cmd: vec![],
+        }
+    }
+
+    fn write_app_config(
+        &self,
+        base_path: &Path,
+        app_name: &str,
+        config: &ProxyAppConfig,
+    ) -> Result<(), ProxyError> {
+        let sites_dir = base_path.join("caddy/sites");
+        std::fs::create_dir_all(&sites_dir).map_err(ProxyError::Io)?;
+
+        let domains = if config.domains.is_empty() {
+            return Err(ProxyError::InvalidConfig("At least one domain is required".to_owned()));
+        } else {
+            config.domains.join(", ")
+        };
+
+        let mut content = format!("{domains} {{\n");
+        content.push_str(&format!("    reverse_proxy {app_name}:{}\n", config.port));
+
+        if config.https {
+            // Caddy auto-HTTPS by default — no extra config needed.
+        } else {
+            content.push_str("    tls internal\n");
+        }
+
+        content.push_str("}\n");
+
+        let path = sites_dir.join(format!("{app_name}.caddy"));
+        atomic_write(&path, content.as_bytes())?;
+        info!(app = app_name, "wrote Caddy site config");
+
+        Ok(())
+    }
+
+    fn remove_app_config(&self, base_path: &Path, app_name: &str) -> Result<(), ProxyError> {
+        let path = base_path.join("caddy/sites").join(format!("{app_name}.caddy"));
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                debug!(app = app_name, "removed Caddy site config");
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(ProxyError::Io(e)),
+        }
+    }
+}
+
+/// Atomic write — temp file + rename, same pattern as traefik crate.
+fn atomic_write(path: &Path, content: &[u8]) -> Result<(), ProxyError> {
+    use std::io::Write;
+
+    let parent = path.parent().ok_or_else(|| {
+        ProxyError::InvalidConfig(format!("no parent directory for {}", path.display()))
+    })?;
+
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".oxploy-caddy-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .map_err(ProxyError::Io)?;
+
+    tmp.write_all(content).map_err(ProxyError::Io)?;
+    tmp.flush().map_err(ProxyError::Io)?;
+
+    let tmp_path = tmp.into_temp_path();
+    tmp_path.persist(path).map_err(|e| ProxyError::Io(e.error))?;
+
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caddy_proxy_type() {
+        let proxy = CaddyProxy::default();
+        assert_eq!(proxy.proxy_type(), ProxyType::Caddy);
+        assert_eq!(proxy.container_name(), "oxploy-caddy");
+    }
+
+    #[test]
+    fn caddy_labels_are_minimal() {
+        let proxy = CaddyProxy::default();
+        let input = ProxyLabelInput {
+            app_name: "test".to_owned(),
+            domain: "test.com".to_owned(),
+            port: 3000,
+            https: true,
+        };
+        let labels = proxy.generate_labels(&input);
+        assert_eq!(labels.get("com.oxploy.proxy").unwrap(), "caddy");
+    }
+
+    #[test]
+    fn write_initial_config_creates_dirs_and_caddyfile() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = CaddyProxy::default();
+        proxy.write_initial_config(dir.path()).unwrap();
+
+        assert!(dir.path().join("caddy/Caddyfile").exists());
+        assert!(dir.path().join("caddy/sites").is_dir());
+        assert!(dir.path().join("caddy/data").is_dir());
+        assert!(dir.path().join("caddy/Caddyfile").exists());
+
+        let content = std::fs::read_to_string(dir.path().join("caddy/Caddyfile")).unwrap();
+        assert!(content.contains("import sites/*.caddy"));
+    }
+
+    #[test]
+    fn write_initial_config_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = CaddyProxy::default();
+        proxy.write_initial_config(dir.path()).unwrap();
+        proxy.write_initial_config(dir.path()).unwrap();
+
+        // Content should be unchanged
+        let content = std::fs::read_to_string(dir.path().join("caddy/Caddyfile")).unwrap();
+        assert!(content.contains("import sites/*.caddy"));
+    }
+
+    #[test]
+    fn write_app_config_creates_site_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = CaddyProxy::default();
+        proxy.write_initial_config(dir.path()).unwrap();
+
+        let config =
+            ProxyAppConfig { domains: vec!["app.example.com".to_owned()], port: 3000, https: true };
+        proxy.write_app_config(dir.path(), "myapp", &config).unwrap();
+
+        let path = dir.path().join("caddy/sites/myapp.caddy");
+        assert!(path.exists());
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("app.example.com"));
+        assert!(content.contains("reverse_proxy myapp:3000"));
+        // HTTPS = no "tls internal" line
+        assert!(!content.contains("tls internal"));
+    }
+
+    #[test]
+    fn write_app_config_http_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = CaddyProxy::default();
+        proxy.write_initial_config(dir.path()).unwrap();
+
+        let config =
+            ProxyAppConfig { domains: vec!["dev.local".to_owned()], port: 8080, https: false };
+        proxy.write_app_config(dir.path(), "devapp", &config).unwrap();
+
+        let content = std::fs::read_to_string(dir.path().join("caddy/sites/devapp.caddy")).unwrap();
+        assert!(content.contains("tls internal"));
+    }
+
+    #[test]
+    fn remove_app_config_deletes_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = CaddyProxy::default();
+        proxy.write_initial_config(dir.path()).unwrap();
+
+        let config =
+            ProxyAppConfig { domains: vec!["rm.local".to_owned()], port: 3000, https: false };
+        proxy.write_app_config(dir.path(), "rmme", &config).unwrap();
+        assert!(dir.path().join("caddy/sites/rmme.caddy").exists());
+
+        proxy.remove_app_config(dir.path(), "rmme").unwrap();
+        assert!(!dir.path().join("caddy/sites/rmme.caddy").exists());
+    }
+
+    #[test]
+    fn remove_nonexistent_app_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = CaddyProxy::default();
+        proxy.remove_app_config(dir.path(), "ghost").unwrap();
+    }
+
+    #[test]
+    fn container_spec_has_correct_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = CaddyProxy::default();
+        let spec = proxy.container_spec(dir.path(), "oxploy-network");
+
+        assert_eq!(spec.image, "caddy:2-alpine");
+        assert_eq!(spec.name, "oxploy-caddy");
+        assert_eq!(spec.port_bindings.len(), 3);
+        assert!(spec.binds.iter().any(|b| b.contains("/etc/caddy")));
+        assert!(
+            !spec.binds.iter().any(|b| b.contains("docker.sock")),
+            "Caddy should not mount docker.sock"
+        );
+    }
+}

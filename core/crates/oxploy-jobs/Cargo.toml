@@ -1,0 +1,36 @@
+[package]
+name = "oxploy-jobs"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oxploy-domain = { path = "../oxploy-domain" }
+oxploy-infra = { path = "../oxploy-infra" }
+oxploy-providers = { path = "../oxploy-providers" }
+oxploy-traefik = { path = "../oxploy-traefik" }
+oxploy-notifications = { path = "../oxploy-notifications" }
+oxploy-templates = { path = "../oxploy-templates" }
+apalis = { workspace = true }
+tokio = { workspace = true, features = ["process", "fs"] }
+tokio-cron-scheduler = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+bytes = { workspace = true }
+time = { workspace = true }
+bollard = { workspace = true }
+sea-orm = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+rand = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+insta = { workspace = true }
+
+[lints]
+workspace = true

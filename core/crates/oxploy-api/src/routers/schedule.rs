@@ -1,0 +1,568 @@
+//! Schedule management endpoints.
+
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::expect_used, clippy::unwrap_used)]
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
+use serde::{Deserialize, Serialize};
+use tracing::instrument;
+
+/// Response for schedule resources.
+#[derive(Debug, Serialize)]
+pub struct ScheduleResponse {
+    pub id: String,
+    pub name: String,
+    pub cron_expression: String,
+    pub command: Option<String>,
+    pub shell_type: String,
+    pub schedule_type: String,
+    pub service_id: String,
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
+    fn from(m: oxploy_infra::db::entities::schedule::Model) -> Self {
+        let service_id = m
+            .application_id
+            .as_ref()
+            .or(m.compose_id.as_ref())
+            .or(m.server_id.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        Self {
+            id: m.schedule_id,
+            name: m.name,
+            cron_expression: m.cron_expression,
+            command: if m.command.is_empty() { None } else { Some(m.command) },
+            shell_type: serde_json::to_string(&m.shell_type).unwrap_or_default(),
+            schedule_type: serde_json::to_string(&m.schedule_type).unwrap_or_default(),
+            service_id,
+            enabled: m.enabled,
+            created_at: m.created_at.clone(),
+            updated_at: m.updated_at,
+        }
+    }
+}
+
+/// List all schedules.
+#[instrument(skip_all)]
+pub async fn list_schedules(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<ScheduleResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Schedule)?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::schedule::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<ScheduleResponse> =
+        result.data.into_iter().map(ScheduleResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+}
+
+/// Request body for creating a schedule.
+#[derive(Debug, Deserialize, Validate)]
+pub struct CreateScheduleRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: String,
+    #[garde(length(min = 1, max = 255))]
+    pub cron_expression: String,
+    #[garde(length(max = 1000))]
+    pub command: Option<String>,
+    #[garde(skip)]
+    pub shell_type: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub schedule_type: String,
+    #[garde(skip)]
+    pub service_id: String,
+    #[garde(skip)]
+    pub enabled: Option<bool>,
+}
+
+/// Create a new schedule.
+#[instrument(skip_all)]
+pub async fn create_schedule(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateScheduleRequest>,
+) -> Result<Json<ScheduleResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Schedule)?;
+    body.validate()?;
+    use oxploy_infra::db::entities::enums::{ScheduleType, ShellType};
+
+    let shell_type = match body.shell_type.as_deref() {
+        Some("sh") => ShellType::Sh,
+        _ => ShellType::Bash,
+    };
+    let schedule_type = match body.schedule_type.as_str() {
+        "compose" => ScheduleType::Compose,
+        "server" => ScheduleType::Server,
+        "dokploy-server" => ScheduleType::DokployServer,
+        _ => ScheduleType::Application,
+    };
+
+    let schedule = oxploy_infra::db::services::core::create_schedule(
+        &state.db,
+        body.name,
+        body.cron_expression,
+        body.command.unwrap_or_default(),
+        shell_type,
+        schedule_type,
+        body.service_id,
+    )
+    .await?;
+
+    // Apply enabled override if provided.
+    let final_schedule = if let Some(enabled) = body.enabled {
+        let mut active: oxploy_infra::db::entities::schedule::ActiveModel = schedule.clone().into();
+        active.enabled = Set(enabled);
+        oxploy_infra::db::services::core::update_schedule(&state.db, active).await?
+    } else {
+        schedule
+    };
+
+    // Notify the live scheduler
+    notify_scheduler_upsert(&state, &final_schedule).await;
+
+    Ok(Json(ScheduleResponse::from(final_schedule)))
+}
+
+/// Get a schedule by ID.
+#[instrument(skip_all)]
+pub async fn get_schedule(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ScheduleResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Schedule)?;
+    let schedule = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
+    Ok(Json(ScheduleResponse::from(schedule)))
+}
+
+/// Request body for updating a schedule.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateScheduleRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub cron_expression: Option<String>,
+    #[garde(length(max = 1000))]
+    pub command: Option<String>,
+    #[garde(skip)]
+    pub enabled: Option<bool>,
+}
+
+/// Update a schedule by ID.
+#[instrument(skip_all)]
+pub async fn update_schedule(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateScheduleRequest>,
+) -> Result<Json<ScheduleResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Schedule)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::schedule::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    if let Some(cron_expression) = body.cron_expression {
+        active.cron_expression = Set(cron_expression);
+    }
+    if let Some(command) = body.command {
+        active.command = Set(command);
+    }
+    if let Some(enabled) = body.enabled {
+        active.enabled = Set(enabled);
+    }
+
+    let updated = oxploy_infra::db::services::core::update_schedule(&state.db, active).await?;
+
+    // Notify the live scheduler
+    notify_scheduler_upsert(&state, &updated).await;
+
+    Ok(Json(ScheduleResponse::from(updated)))
+}
+
+/// Delete a schedule by ID.
+#[instrument(skip_all)]
+pub async fn delete_schedule(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Schedule)?;
+    oxploy_infra::db::services::core::delete_schedule(&state.db, &id).await?;
+
+    // Notify the live scheduler to remove the job
+    notify_scheduler_remove(&state, &id).await;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Notify the live scheduler that a schedule was created or updated.
+async fn notify_scheduler_upsert(
+    state: &AppState,
+    schedule: &oxploy_infra::db::entities::schedule::Model,
+) {
+    if let Some(ref scheduler) = state.scheduler {
+        if let Err(e) = scheduler.upsert_schedule(schedule).await {
+            tracing::warn!(
+                schedule_id = %schedule.schedule_id,
+                error = %e,
+                "failed to notify scheduler of schedule upsert"
+            );
+        }
+    }
+}
+
+/// Notify the live scheduler that a schedule was deleted.
+async fn notify_scheduler_remove(state: &AppState, schedule_id: &str) {
+    if let Some(ref scheduler) = state.scheduler {
+        if let Err(e) = scheduler.remove_schedule(schedule_id).await {
+            tracing::warn!(
+                schedule_id,
+                error = %e,
+                "failed to notify scheduler of schedule removal"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // --- ScheduleResponse (Serialize) ---
+
+    #[test]
+    fn schedule_response_serialize_all_fields() {
+        let resp = ScheduleResponse {
+            id: "sch_01ABC".into(),
+            name: "nightly-backup".into(),
+            cron_expression: "0 2 * * *".into(),
+            command: Some("backup.sh".into()),
+            shell_type: "\"bash\"".into(),
+            schedule_type: "\"application\"".into(),
+            service_id: "app_123".into(),
+            enabled: true,
+            created_at: "2025-06-15T10:30:00Z".into(),
+            updated_at: "2025-06-15T12:00:00Z".into(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize should succeed");
+        assert_eq!(val["id"], "sch_01ABC");
+        assert_eq!(val["name"], "nightly-backup");
+        assert_eq!(val["cron_expression"], "0 2 * * *");
+        assert_eq!(val["command"], "backup.sh");
+        assert_eq!(val["enabled"], true);
+        assert_eq!(val["created_at"], "2025-06-15T10:30:00Z");
+        assert_eq!(val["updated_at"], "2025-06-15T12:00:00Z");
+    }
+
+    #[test]
+    fn schedule_response_serialize_command_none() {
+        let resp = ScheduleResponse {
+            id: "sch_02".into(),
+            name: "restart".into(),
+            cron_expression: "@daily".into(),
+            command: None,
+            shell_type: "\"sh\"".into(),
+            schedule_type: "\"compose\"".into(),
+            service_id: "cmp_456".into(),
+            enabled: false,
+            created_at: "2025-01-01T00:00:00Z".into(),
+            updated_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize should succeed");
+        assert_eq!(val["command"], serde_json::Value::Null);
+        assert_eq!(val["enabled"], false);
+    }
+
+    // --- CreateScheduleRequest (Deserialize + Validate) ---
+
+    #[test]
+    fn create_schedule_request_deserialize_full() {
+        let json = r#"{
+            "name": "hourly",
+            "cron_expression": "0 * * * *",
+            "command": "echo hi",
+            "shell_type": "sh",
+            "schedule_type": "compose",
+            "service_id": "cmp_abc",
+            "enabled": true
+        }"#;
+        let req: CreateScheduleRequest =
+            serde_json::from_str(json).expect("deserialize should succeed");
+        assert_eq!(req.name, "hourly");
+        assert_eq!(req.cron_expression, "0 * * * *");
+        assert_eq!(req.command, Some("echo hi".into()));
+        assert_eq!(req.shell_type, Some("sh".into()));
+        assert_eq!(req.schedule_type, "compose");
+        assert_eq!(req.service_id, "cmp_abc");
+        assert_eq!(req.enabled, Some(true));
+    }
+
+    #[test]
+    fn create_schedule_request_deserialize_minimal() {
+        let json = r#"{
+            "name": "m",
+            "cron_expression": "@daily",
+            "schedule_type": "application",
+            "service_id": "app_1"
+        }"#;
+        let req: CreateScheduleRequest =
+            serde_json::from_str(json).expect("deserialize should succeed");
+        assert_eq!(req.command, None);
+        assert_eq!(req.shell_type, None);
+        assert_eq!(req.enabled, None);
+    }
+
+    #[test]
+    fn create_schedule_request_validate_passes() {
+        let req = CreateScheduleRequest {
+            name: "valid".into(),
+            cron_expression: "0 * * * *".into(),
+            command: Some("ls".into()),
+            shell_type: None,
+            schedule_type: "application".into(),
+            service_id: "app_1".into(),
+            enabled: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_schedule_request_validate_name_empty() {
+        let req = CreateScheduleRequest {
+            name: "".into(),
+            cron_expression: "0 * * * *".into(),
+            command: None,
+            shell_type: None,
+            schedule_type: "application".into(),
+            service_id: "app_1".into(),
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_schedule_request_validate_name_too_long() {
+        let req = CreateScheduleRequest {
+            name: "a".repeat(256),
+            cron_expression: "0 * * * *".into(),
+            command: None,
+            shell_type: None,
+            schedule_type: "application".into(),
+            service_id: "app_1".into(),
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_schedule_request_validate_cron_empty() {
+        let req = CreateScheduleRequest {
+            name: "ok".into(),
+            cron_expression: "".into(),
+            command: None,
+            shell_type: None,
+            schedule_type: "application".into(),
+            service_id: "app_1".into(),
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_schedule_request_validate_cron_too_long() {
+        let req = CreateScheduleRequest {
+            name: "ok".into(),
+            cron_expression: "x".repeat(256),
+            command: None,
+            shell_type: None,
+            schedule_type: "application".into(),
+            service_id: "app_1".into(),
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_schedule_request_validate_command_too_long() {
+        let req = CreateScheduleRequest {
+            name: "ok".into(),
+            cron_expression: "0 * * * *".into(),
+            command: Some("c".repeat(1001)),
+            shell_type: None,
+            schedule_type: "application".into(),
+            service_id: "app_1".into(),
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_schedule_request_validate_schedule_type_empty() {
+        let req = CreateScheduleRequest {
+            name: "ok".into(),
+            cron_expression: "0 * * * *".into(),
+            command: None,
+            shell_type: None,
+            schedule_type: "".into(),
+            service_id: "app_1".into(),
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_schedule_request_validate_skipped_fields() {
+        // shell_type, service_id, enabled are all #[garde(skip)]
+        let req = CreateScheduleRequest {
+            name: "ok".into(),
+            cron_expression: "0 * * * *".into(),
+            command: None,
+            shell_type: Some("".into()),
+            schedule_type: "application".into(),
+            service_id: "".into(),
+            enabled: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    // --- UpdateScheduleRequest (Deserialize + Validate) ---
+
+    #[test]
+    fn update_schedule_request_deserialize_full() {
+        let json = r#"{
+            "name": "renamed",
+            "cron_expression": "*/5 * * * *",
+            "command": "new-cmd",
+            "enabled": false
+        }"#;
+        let req: UpdateScheduleRequest =
+            serde_json::from_str(json).expect("deserialize should succeed");
+        assert_eq!(req.name, Some("renamed".into()));
+        assert_eq!(req.cron_expression, Some("*/5 * * * *".into()));
+        assert_eq!(req.command, Some("new-cmd".into()));
+        assert_eq!(req.enabled, Some(false));
+    }
+
+    #[test]
+    fn update_schedule_request_deserialize_empty_object() {
+        let json = r#"{}"#;
+        let req: UpdateScheduleRequest =
+            serde_json::from_str(json).expect("deserialize should succeed");
+        assert_eq!(req.name, None);
+        assert_eq!(req.cron_expression, None);
+        assert_eq!(req.command, None);
+        assert_eq!(req.enabled, None);
+    }
+
+    #[test]
+    fn update_schedule_request_validate_passes_all_fields() {
+        let req = UpdateScheduleRequest {
+            name: Some("valid".into()),
+            cron_expression: Some("0 * * * *".into()),
+            command: Some("ls".into()),
+            enabled: Some(true),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn update_schedule_request_validate_empty_object() {
+        let req = UpdateScheduleRequest {
+            name: None,
+            cron_expression: None,
+            command: None,
+            enabled: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn update_schedule_request_validate_name_empty() {
+        let req = UpdateScheduleRequest {
+            name: Some("".into()),
+            cron_expression: None,
+            command: None,
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn update_schedule_request_validate_name_too_long() {
+        let req = UpdateScheduleRequest {
+            name: Some("a".repeat(256)),
+            cron_expression: None,
+            command: None,
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn update_schedule_request_validate_cron_empty() {
+        let req = UpdateScheduleRequest {
+            name: None,
+            cron_expression: Some("".into()),
+            command: None,
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn update_schedule_request_validate_cron_too_long() {
+        let req = UpdateScheduleRequest {
+            name: None,
+            cron_expression: Some("x".repeat(256)),
+            command: None,
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn update_schedule_request_validate_command_too_long() {
+        let req = UpdateScheduleRequest {
+            name: None,
+            cron_expression: None,
+            command: Some("c".repeat(1001)),
+            enabled: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn update_schedule_request_validate_enabled_skipped() {
+        // enabled has #[garde(skip)] so it's always valid
+        let req = UpdateScheduleRequest {
+            name: Some("ok".into()),
+            cron_expression: Some("0 * * * *".into()),
+            command: None,
+            enabled: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+}

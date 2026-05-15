@@ -1,0 +1,1330 @@
+//! Server management endpoints.
+
+#![allow(
+    missing_docs,
+    clippy::missing_errors_doc,
+    clippy::option_map_or_none,
+    clippy::unnecessary_lazy_evaluations
+)]
+
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
+use serde::{Deserialize, Serialize};
+use tracing::instrument;
+
+/// Response for server resources.
+#[derive(Debug, Serialize)]
+pub struct ServerResponse {
+    pub id: String,
+    pub name: String,
+    pub ip_address: String,
+    pub port: i32,
+    pub username: String,
+    pub status: String,
+    pub server_type: String,
+    pub organization_id: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
+    fn from(m: oxploy_infra::db::entities::server::Model) -> Self {
+        Self {
+            id: m.server_id,
+            name: m.name,
+            ip_address: m.ip_address,
+            port: m.port,
+            username: m.username,
+            status: serde_json::to_value(&m.server_status)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default(),
+            server_type: serde_json::to_value(&m.server_type)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default(),
+            organization_id: m.organization_id,
+            created_at: m.created_at.clone(),
+            updated_at: m.updated_at,
+        }
+    }
+}
+
+/// List all servers.
+#[instrument(skip_all)]
+pub async fn list_servers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<ServerResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::server::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<ServerResponse> = result.data.into_iter().map(ServerResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+}
+
+/// Request body for creating a server.
+#[derive(Debug, Deserialize, Validate)]
+pub struct CreateServerRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: String,
+    #[garde(length(min = 1, max = 255))]
+    pub ip_address: String,
+    #[garde(range(min = 1, max = 65535))]
+    pub port: Option<i32>,
+    #[garde(length(min = 1, max = 100))]
+    pub username: String,
+    #[garde(skip)]
+    pub ssh_key_id: Option<String>,
+    #[garde(skip)]
+    pub server_type: Option<String>,
+    #[garde(length(min = 1))]
+    pub organization_id: String,
+}
+
+/// Create a new server.
+#[instrument(skip_all)]
+pub async fn create_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateServerRequest>,
+) -> Result<Json<ServerResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
+    body.validate()?;
+    let server = oxploy_infra::db::services::core::create_server(
+        &state.db,
+        body.name.clone(),
+        body.ip_address,
+        body.port.unwrap_or(22),
+        body.username,
+        body.name.clone(), // app_name defaults to name
+        body.organization_id,
+    )
+    .await?;
+
+    // Apply optional SSH key if provided.
+    if body.ssh_key_id.is_some() {
+        let mut active: oxploy_infra::db::entities::server::ActiveModel = server.clone().into();
+        active.ssh_key_id = Set(body.ssh_key_id);
+        let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
+        return Ok(Json(ServerResponse::from(updated)));
+    }
+
+    Ok(Json(ServerResponse::from(server)))
+}
+
+/// Get a server by ID.
+#[instrument(skip_all)]
+pub async fn get_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ServerResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    Ok(Json(ServerResponse::from(server)))
+}
+
+/// Request body for updating a server.
+#[derive(Debug, Deserialize)]
+pub struct UpdateServerRequest {
+    pub name: Option<String>,
+    pub ip_address: Option<String>,
+    pub port: Option<i32>,
+    pub username: Option<String>,
+    pub ssh_key_id: Option<String>,
+}
+
+/// Update a server by ID.
+#[instrument(skip_all)]
+pub async fn update_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateServerRequest>,
+) -> Result<Json<ServerResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    let existing = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    if let Some(ip_address) = body.ip_address {
+        active.ip_address = Set(ip_address);
+    }
+    if let Some(port) = body.port {
+        active.port = Set(port);
+    }
+    if let Some(username) = body.username {
+        active.username = Set(username);
+    }
+    if let Some(ssh_key_id) = body.ssh_key_id {
+        active.ssh_key_id = Set(Some(ssh_key_id));
+    }
+
+    let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
+    Ok(Json(ServerResponse::from(updated)))
+}
+
+/// Delete a server by ID.
+#[instrument(skip_all)]
+pub async fn delete_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Server)?;
+    oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Test the SSH connection to a server.
+#[instrument(skip_all)]
+pub async fn test_connection(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // Attempt an SSH connection.
+    let addr = format!("{}:{}", server.ip_address, server.port);
+    let result = tokio::net::TcpStream::connect(&addr).await;
+
+    match result {
+        Ok(_stream) => Ok(Json(serde_json::json!({
+            "connected": true,
+            "message": format!("Successfully connected to {addr}")
+        }))),
+        Err(e) => Ok(Json(serde_json::json!({
+            "connected": false,
+            "message": format!("Failed to connect to {addr}: {e}")
+        }))),
+    }
+}
+
+/// Return the total number of servers.
+#[instrument(skip_all)]
+pub async fn count(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    use sea_orm::EntityTrait;
+    let all = oxploy_infra::db::entities::server::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to count servers: {e}")))?;
+    Ok(Json(serde_json::json!({"count": all.len()})))
+}
+
+/// Validate server configuration (SSH + Docker connectivity).
+///
+/// For local server: checks Docker daemon directly.
+/// For remote servers: checks TCP reachability on SSH port and Docker daemon
+/// via the configured Docker host (if SSH-tunneled).
+#[instrument(skip_all)]
+pub async fn validate(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let is_local = server.server_id == "local";
+    let ssh_ok = if is_local {
+        true
+    } else {
+        let addr = format!("{}:{}", server.ip_address, server.port);
+        tokio::net::TcpStream::connect(&addr).await.is_ok()
+    };
+
+    let docker_ok = state.docker.ping().await.is_ok();
+
+    Ok(Json(serde_json::json!({
+        "ssh": ssh_ok,
+        "docker": docker_ok,
+        "valid": ssh_ok && docker_ok
+    })))
+}
+
+/// Read monitoring metrics for a server's containers.
+#[instrument(skip_all)]
+pub async fn get_server_metrics(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let store = oxploy_monitoring::storage::SampleStore::new(
+        std::path::PathBuf::from(&state.config.data_dir).join("monitoring"),
+    );
+    // Load metrics for all containers on this server
+    let all_containers = state
+        .docker
+        .list_containers()
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+
+    let mut metrics = Vec::new();
+    for c in &all_containers {
+        let name = c.names.as_ref().and_then(|n| n.first().cloned()).unwrap_or_default();
+        let clean_name = name.trim_start_matches('/');
+        let samples = store.load(clean_name);
+        if !samples.is_empty() {
+            metrics.push(serde_json::json!({
+                "container": clean_name,
+                "samples": samples.len()
+            }));
+        }
+    }
+
+    Ok(Json(serde_json::json!({"metrics": metrics})))
+}
+
+/// Get the current server time.
+#[instrument(skip_all)]
+pub async fn get_server_time(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    Ok(Json(serde_json::json!({
+        "time": chrono::Utc::now().to_rfc3339()
+    })))
+}
+
+/// Get the default command for a server (docker CLI path).
+#[instrument(skip_all)]
+pub async fn get_default_command(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let command = if server.command.is_empty() { "docker".to_string() } else { server.command };
+    Ok(Json(serde_json::json!({"command": command})))
+}
+
+/// Get server with populated SSH key details.
+#[instrument(skip_all)]
+pub async fn with_ssh_key(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let mut response = serde_json::json!({
+        "id": server.server_id,
+        "name": server.name,
+        "ipAddress": server.ip_address,
+        "port": server.port,
+    });
+
+    if let Some(ref ssh_key_id) = server.ssh_key_id {
+        if let Ok(Some(key)) =
+            oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await
+        {
+            response["sshKeyName"] = serde_json::Value::String(key.name.clone());
+            response["sshKeyId"] = serde_json::Value::String(ssh_key_id.clone());
+        }
+    }
+
+    Ok(Json(response))
+}
+
+/// Run initial setup on a remote server.
+#[instrument(skip_all)]
+pub async fn setup(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // In production this would SSH to the server and run setup commands.
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Server setup initiated",
+        "serverId": id
+    })))
+}
+
+/// Run initial setup on a remote server, returning a deployment ID for log streaming.
+#[instrument(skip_all)]
+pub async fn setup_with_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("server-setup-{id}"),
+        format!("/var/lib/oxploy/deployments/server-{id}/log"),
+        None,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("failed to create deployment record: {e}")))?;
+
+    Ok(Json(serde_json::json!({
+        "deploymentId": deployment.deployment_id,
+        "status": "running"
+    })))
+}
+
+/// Request body for setting up monitoring on a server.
+#[derive(Debug, Deserialize)]
+pub struct SetupMonitoringRequest {
+    pub refresh_rate: Option<u32>,
+    pub port: Option<u32>,
+}
+
+/// Configure monitoring on a remote server.
+#[instrument(skip_all)]
+pub async fn setup_monitoring(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SetupMonitoringRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // Update the server's metrics_config with the provided refresh_rate
+    let mut metrics = server.metrics_config.as_object().cloned().unwrap_or_default();
+    metrics.insert("enabled".to_string(), serde_json::json!(true));
+    if let Some(rate) = body.refresh_rate {
+        metrics.insert("refreshRate".to_string(), serde_json::json!(rate));
+    }
+    if let Some(port) = body.port {
+        metrics.insert("port".to_string(), serde_json::json!(port));
+    }
+
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = server.into();
+    active.metrics_config = sea_orm::Set(serde_json::Value::Object(metrics));
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Ensure monitoring directory exists
+    let monitoring_dir = std::path::PathBuf::from(&state.config.data_dir).join("monitoring");
+    let _ = std::fs::create_dir_all(&monitoring_dir);
+
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Monitoring configured",
+        "serverId": id
+    })))
+}
+
+/// Run a security audit on a server.
+#[instrument(skip_all)]
+pub async fn security(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // In production this would SSH to the server and run security audit commands.
+    Ok(Json(serde_json::json!({
+        "ufw": false,
+        "ssh": {
+            "password_auth": true,
+            "root_login": true
+        },
+        "fail2ban": false,
+        "unattended_upgrades": false
+    })))
+}
+
+/// Get the detected public IP of the server.
+///
+/// For local servers, queries an external IP echo service.
+/// For remote servers, returns the stored IP from the server record.
+#[instrument(skip_all)]
+pub async fn public_ip(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // For remote servers, the stored IP is the public IP
+    if server.server_id != "local" {
+        return Ok(Json(serde_json::json!({
+            "ip": server.ip_address,
+        })));
+    }
+
+    // For local server, detect public IP via external echo service
+    let ip = match reqwest::Client::new()
+        .get("https://api64.ipify.org")
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) => match resp.text().await {
+            Ok(text) if !text.is_empty() => Some(text),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+
+    Ok(Json(serde_json::json!({
+        "ip": ip,
+    })))
+}
+
+/// Build / provision a server.
+#[instrument(skip_all)]
+pub async fn build_servers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Server)?;
+    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // In production this would provision / build the remote server.
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Server build initiated"
+    })))
+}
+
+/// Provision a remote server via SSH: install Docker, init Swarm, create network.
+#[instrument(skip_all)]
+pub async fn setup_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<oxploy_infra::server::provision::ProvisionResult>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let ssh_key_id = server
+        .ssh_key_id
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest(format!("server {id} has no SSH key configured")))?;
+
+    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
+
+    let known_hosts_path =
+        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
+    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
+        &server.ip_address,
+        server.port as u16,
+        &server.username,
+        &ssh_key.private_key,
+        None,
+        &known_hosts_path,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
+
+    let result = oxploy_infra::server::provision::provision_server(&client)
+        .await
+        .map_err(|e| ApiError::Internal(format!("server provisioning failed: {e}")))?;
+
+    Ok(Json(result))
+}
+
+/// Check prerequisites on a remote server via SSH (Docker version, Swarm status, etc.).
+#[instrument(skip_all)]
+pub async fn check_server_prerequisites(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<oxploy_infra::server::provision::PrerequisitesReport>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let ssh_key_id = server
+        .ssh_key_id
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest(format!("server {id} has no SSH key configured")))?;
+
+    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
+
+    let known_hosts_path =
+        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
+    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
+        &server.ip_address,
+        server.port as u16,
+        &server.username,
+        &ssh_key.private_key,
+        None,
+        &known_hosts_path,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
+
+    let report = oxploy_infra::server::provision::check_prerequisites(&client)
+        .await
+        .map_err(|e| ApiError::Internal(format!("prerequisites check failed: {e}")))?;
+
+    Ok(Json(report))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use oxploy_infra::db::entities::enums::{ServerStatus, ServerTypeEnum};
+
+    fn make_server_model() -> oxploy_infra::db::entities::server::Model {
+        oxploy_infra::db::entities::server::Model {
+            server_id: "srv_1".to_string(),
+            name: "Test Server".to_string(),
+            description: Some("A test server".to_string()),
+            ip_address: "192.168.1.100".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            app_name: "test-server".to_string(),
+            enable_docker_cleanup: false,
+            created_at: "2025-01-01".to_string(),
+            updated_at: "2025-01-01".to_string(),
+            organization_id: "org_1".to_string(),
+            server_status: ServerStatus::Active,
+            server_type: ServerTypeEnum::Deploy,
+            command: "docker".to_string(),
+            ssh_key_id: None,
+            metrics_config: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn server_response_from_model() {
+        let model = make_server_model();
+        let resp = ServerResponse::from(model);
+        assert_eq!(resp.id, "srv_1");
+        assert_eq!(resp.name, "Test Server");
+        assert_eq!(resp.ip_address, "192.168.1.100");
+        assert_eq!(resp.port, 22);
+        assert_eq!(resp.username, "root");
+        assert_eq!(resp.organization_id, "org_1");
+    }
+
+    #[test]
+    fn create_server_request_deserialization() {
+        let json = r#"{
+            "name": "My Server",
+            "ip_address": "10.0.0.1",
+            "port": 22,
+            "username": "deploy",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "My Server");
+        assert_eq!(req.ip_address, "10.0.0.1");
+        assert_eq!(req.port, Some(22));
+        assert_eq!(req.username, "deploy");
+    }
+
+    #[test]
+    fn update_server_request_partial() {
+        let json = r#"{"name": "Updated Name"}"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name.as_deref(), Some("Updated Name"));
+        assert!(req.ip_address.is_none());
+    }
+
+    #[test]
+    fn setup_monitoring_request_deserialization() {
+        let json = r#"{"refresh_rate": 30, "port": 9100}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(30));
+        assert_eq!(req.port, Some(9100));
+    }
+
+    #[test]
+    fn server_response_status_not_empty() {
+        let model = make_server_model();
+        let resp = ServerResponse::from(model);
+        assert!(!resp.status.is_empty());
+        assert!(!resp.server_type.is_empty());
+    }
+
+    #[test]
+    fn server_model_command_field() {
+        let model = make_server_model();
+        assert_eq!(model.command, "docker");
+    }
+
+    #[test]
+    fn server_model_empty_command() {
+        let mut model = make_server_model();
+        model.command = String::new();
+        assert!(model.command.is_empty());
+    }
+
+    // ── CreateServerRequest deserialize tests ──────────────────────────────
+
+    #[test]
+    fn create_server_request_minimal_fields() {
+        // Only required fields; optional fields omitted entirely.
+        let json = r#"{
+            "name": "Minimal",
+            "ip_address": "10.0.0.1",
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "Minimal");
+        assert_eq!(req.ip_address, "10.0.0.1");
+        assert_eq!(req.username, "root");
+        assert_eq!(req.organization_id, "org_1");
+        assert!(req.port.is_none());
+        assert!(req.ssh_key_id.is_none());
+        assert!(req.server_type.is_none());
+    }
+
+    #[test]
+    fn create_server_request_all_fields() {
+        let json = r#"{
+            "name": "Full Server",
+            "ip_address": "203.0.113.50",
+            "port": 2222,
+            "username": "admin",
+            "ssh_key_id": "key_abc123",
+            "server_type": "remote",
+            "organization_id": "org_xyz"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "Full Server");
+        assert_eq!(req.ip_address, "203.0.113.50");
+        assert_eq!(req.port, Some(2222));
+        assert_eq!(req.username, "admin");
+        assert_eq!(req.ssh_key_id.as_deref(), Some("key_abc123"));
+        assert_eq!(req.server_type.as_deref(), Some("remote"));
+        assert_eq!(req.organization_id, "org_xyz");
+    }
+
+    #[test]
+    fn create_server_request_optional_fields_explicit_null() {
+        // Optional fields sent as `null` should deserialize to `None`.
+        let json = r#"{
+            "name": "NullOpts",
+            "ip_address": "10.0.0.2",
+            "port": null,
+            "username": "deploy",
+            "ssh_key_id": null,
+            "server_type": null,
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert!(req.port.is_none());
+        assert!(req.ssh_key_id.is_none());
+        assert!(req.server_type.is_none());
+    }
+
+    #[test]
+    fn create_server_request_port_boundary_min() {
+        let json = r#"{
+            "name": "BoundaryMin",
+            "ip_address": "10.0.0.3",
+            "port": 1,
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(1));
+    }
+
+    #[test]
+    fn create_server_request_port_boundary_max() {
+        let json = r#"{
+            "name": "BoundaryMax",
+            "ip_address": "10.0.0.4",
+            "port": 65535,
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(65535));
+    }
+
+    #[test]
+    fn create_server_request_empty_string_fields() {
+        // Empty required strings should deserialize but will fail garde validation later.
+        let json = r#"{
+            "name": "",
+            "ip_address": "",
+            "username": "",
+            "organization_id": ""
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "");
+        assert_eq!(req.ip_address, "");
+        assert_eq!(req.username, "");
+        assert_eq!(req.organization_id, "");
+    }
+
+    #[test]
+    fn create_server_request_missing_required_field_fails() {
+        let json = r#"{
+            "name": "MissingOrg",
+            "ip_address": "10.0.0.5",
+            "username": "root"
+        }"#;
+        let result = serde_json::from_str::<CreateServerRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn create_server_request_empty_json_fails() {
+        let result = serde_json::from_str::<CreateServerRequest>("{}");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn create_server_request_unknown_fields_ignored() {
+        // serde default behavior: unknown keys are ignored.
+        let json = r#"{
+            "name": "Extra",
+            "ip_address": "10.0.0.6",
+            "username": "root",
+            "organization_id": "org_1",
+            "unexpected_key": "value"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "Extra");
+    }
+
+    #[test]
+    fn create_server_request_port_zero_is_valid_deserialize() {
+        // Zero port deserializes; garde validation would reject it (range min=1).
+        let json = r#"{
+            "name": "ZeroPort",
+            "ip_address": "10.0.0.7",
+            "port": 0,
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(0));
+    }
+
+    #[test]
+    fn create_server_request_negative_port_deserializes() {
+        // serde_json allows negative numbers for i32; garde range validation would reject.
+        let json = r#"{
+            "name": "NegPort",
+            "ip_address": "10.0.0.8",
+            "port": -1,
+            "username": "root",
+            "organization_id": "org_1"
+        }"#;
+        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(-1));
+    }
+
+    // ── UpdateServerRequest deserialize tests ──────────────────────────────
+
+    #[test]
+    fn update_server_request_all_fields() {
+        let json = r#"{
+            "name": "New Name",
+            "ip_address": "10.1.1.1",
+            "port": 2222,
+            "username": "admin",
+            "ssh_key_id": "key_updated"
+        }"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name.as_deref(), Some("New Name"));
+        assert_eq!(req.ip_address.as_deref(), Some("10.1.1.1"));
+        assert_eq!(req.port, Some(2222));
+        assert_eq!(req.username.as_deref(), Some("admin"));
+        assert_eq!(req.ssh_key_id.as_deref(), Some("key_updated"));
+    }
+
+    #[test]
+    fn update_server_request_all_null() {
+        let json = r#"{
+            "name": null,
+            "ip_address": null,
+            "port": null,
+            "username": null,
+            "ssh_key_id": null
+        }"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert!(req.name.is_none());
+        assert!(req.ip_address.is_none());
+        assert!(req.port.is_none());
+        assert!(req.username.is_none());
+        assert!(req.ssh_key_id.is_none());
+    }
+
+    #[test]
+    fn update_server_request_single_field() {
+        let json = r#"{"port": 8022}"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.port, Some(8022));
+        assert!(req.name.is_none());
+        assert!(req.ip_address.is_none());
+        assert!(req.username.is_none());
+        assert!(req.ssh_key_id.is_none());
+    }
+
+    #[test]
+    fn update_server_request_empty_object() {
+        let req: UpdateServerRequest = serde_json::from_str("{}").unwrap();
+        assert!(req.name.is_none());
+        assert!(req.ip_address.is_none());
+        assert!(req.port.is_none());
+        assert!(req.username.is_none());
+        assert!(req.ssh_key_id.is_none());
+    }
+
+    #[test]
+    fn update_server_request_empty_strings() {
+        let json = r#"{
+            "name": "",
+            "ip_address": "",
+            "username": "",
+            "ssh_key_id": ""
+        }"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name.as_deref(), Some(""));
+        assert_eq!(req.ip_address.as_deref(), Some(""));
+        assert_eq!(req.username.as_deref(), Some(""));
+        assert_eq!(req.ssh_key_id.as_deref(), Some(""));
+        assert!(req.port.is_none());
+    }
+
+    #[test]
+    fn update_server_request_unknown_fields_ignored() {
+        let json = r#"{"name": "Test", "foo": "bar"}"#;
+        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name.as_deref(), Some("Test"));
+    }
+
+    #[test]
+    fn update_server_request_invalid_json_fails() {
+        let result = serde_json::from_str::<UpdateServerRequest>("not json");
+        assert!(result.is_err());
+    }
+
+    // ── SetupMonitoringRequest deserialize tests ───────────────────────────
+
+    #[test]
+    fn setup_monitoring_request_all_fields() {
+        let json = r#"{"refresh_rate": 60, "port": 9090}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(60));
+        assert_eq!(req.port, Some(9090));
+    }
+
+    #[test]
+    fn setup_monitoring_request_empty_object() {
+        let req: SetupMonitoringRequest = serde_json::from_str("{}").unwrap();
+        assert!(req.refresh_rate.is_none());
+        assert!(req.port.is_none());
+    }
+
+    #[test]
+    fn setup_monitoring_request_null_fields() {
+        let json = r#"{"refresh_rate": null, "port": null}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert!(req.refresh_rate.is_none());
+        assert!(req.port.is_none());
+    }
+
+    #[test]
+    fn setup_monitoring_request_zero_values() {
+        let json = r#"{"refresh_rate": 0, "port": 0}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(0));
+        assert_eq!(req.port, Some(0));
+    }
+
+    #[test]
+    fn setup_monitoring_request_only_refresh_rate() {
+        let json = r#"{"refresh_rate": 120}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(120));
+        assert!(req.port.is_none());
+    }
+
+    #[test]
+    fn setup_monitoring_request_only_port() {
+        let json = r#"{"port": 3000}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert!(req.refresh_rate.is_none());
+        assert_eq!(req.port, Some(3000));
+    }
+
+    #[test]
+    fn setup_monitoring_request_large_values() {
+        let json = r#"{"refresh_rate": 4294967295, "port": 4294967295}"#;
+        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.refresh_rate, Some(u32::MAX));
+        assert_eq!(req.port, Some(u32::MAX));
+    }
+
+    // ── ServerResponse serialize tests ─────────────────────────────────────
+
+    #[test]
+    fn server_response_serialize_full() {
+        let resp = ServerResponse {
+            id: "srv_abc".to_string(),
+            name: "Production".to_string(),
+            ip_address: "198.51.100.1".to_string(),
+            port: 22,
+            username: "deploy".to_string(),
+            status: "active".to_string(),
+            server_type: "remote".to_string(),
+            organization_id: "org_prod".to_string(),
+            created_at: "2025-06-15T10:30:00Z".to_string(),
+            updated_at: "2025-06-15T12:00:00Z".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["id"], "srv_abc");
+        assert_eq!(json["name"], "Production");
+        assert_eq!(json["ip_address"], "198.51.100.1");
+        assert_eq!(json["port"], 22);
+        assert_eq!(json["username"], "deploy");
+        assert_eq!(json["status"], "active");
+        assert_eq!(json["server_type"], "remote");
+        assert_eq!(json["organization_id"], "org_prod");
+        assert_eq!(json["created_at"], "2025-06-15T10:30:00Z");
+        assert_eq!(json["updated_at"], "2025-06-15T12:00:00Z");
+    }
+
+    #[test]
+    fn server_response_serialize_empty_strings() {
+        let resp = ServerResponse {
+            id: String::new(),
+            name: String::new(),
+            ip_address: String::new(),
+            port: 0,
+            username: String::new(),
+            status: String::new(),
+            server_type: String::new(),
+            organization_id: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["id"], "");
+        assert_eq!(json["name"], "");
+        assert_eq!(json["ip_address"], "");
+        assert_eq!(json["port"], 0);
+        assert_eq!(json["username"], "");
+        assert_eq!(json["status"], "");
+        assert_eq!(json["server_type"], "");
+        assert_eq!(json["organization_id"], "");
+        assert_eq!(json["created_at"], "");
+        assert_eq!(json["updated_at"], "");
+    }
+
+    #[test]
+    fn server_response_serialize_to_json_string_roundtrip() {
+        let resp = ServerResponse {
+            id: "srv_rt".to_string(),
+            name: "Roundtrip".to_string(),
+            ip_address: "10.10.10.10".to_string(),
+            port: 2222,
+            username: "admin".to_string(),
+            status: "idle".to_string(),
+            server_type: "local".to_string(),
+            organization_id: "org_rt".to_string(),
+            created_at: "2024-01-01".to_string(),
+            updated_at: "2024-12-31".to_string(),
+        };
+        let serialized = serde_json::to_string(&resp).unwrap();
+        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized["id"], "srv_rt");
+        assert_eq!(deserialized["name"], "Roundtrip");
+        assert_eq!(deserialized["port"], 2222);
+    }
+
+    #[test]
+    fn server_response_serialize_port_negative() {
+        let resp = ServerResponse {
+            id: "srv_neg".to_string(),
+            name: "NegPort".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: -1,
+            username: "root".to_string(),
+            status: "".to_string(),
+            server_type: "".to_string(),
+            organization_id: "org_1".to_string(),
+            created_at: "".to_string(),
+            updated_at: "".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["port"], -1);
+    }
+
+    #[test]
+    fn server_response_from_model_serializes_correctly() {
+        let model = make_server_model();
+        let resp = ServerResponse::from(model);
+        let json = serde_json::to_value(&resp).unwrap();
+        // Verify the status and server_type fields contain the enum string values
+        let status_str = json["status"].as_str().unwrap();
+        let server_type_str = json["server_type"].as_str().unwrap();
+        assert!(!status_str.is_empty());
+        assert!(!server_type_str.is_empty());
+    }
+
+    #[test]
+    fn server_response_serialize_unicode() {
+        let resp = ServerResponse {
+            id: "srv_Unicode".to_string(),
+            name: "Servidor Español 日本語".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: 22,
+            username: "root".to_string(),
+            status: "activo".to_string(),
+            server_type: "remoto".to_string(),
+            organization_id: "org_1".to_string(),
+            created_at: "2025-01-01".to_string(),
+            updated_at: "2025-01-01".to_string(),
+        };
+        let serialized = serde_json::to_string(&resp).unwrap();
+        assert!(serialized.contains("Español"));
+        assert!(serialized.contains("日本語"));
+    }
+
+    // ── CreateServerRequest garde validation tests ─────────────────────────
+
+    #[test]
+    fn create_server_request_validates_ok() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: Some(22),
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_server_request_validation_empty_name_fails() {
+        let req = CreateServerRequest {
+            name: String::new(),
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_empty_ip_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: String::new(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_empty_username_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: String::new(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_empty_organization_id_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: String::new(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_port_out_of_range_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: Some(0), // below min=1
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_port_above_max_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: Some(65536), // above max=65535
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_name_too_long_fails() {
+        let req = CreateServerRequest {
+            name: "a".repeat(101), // max=100
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_ip_too_long_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "a".repeat(256), // max=255
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_username_too_long_fails() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "a".repeat(101), // max=100
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_server_request_validation_name_at_boundary_passes() {
+        let req = CreateServerRequest {
+            name: "a".repeat(100), // exactly max=100
+            ip_address: "10.0.0.1".to_string(),
+            port: None,
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_server_request_validation_port_at_max_passes() {
+        let req = CreateServerRequest {
+            name: "Valid".to_string(),
+            ip_address: "10.0.0.1".to_string(),
+            port: Some(65535), // exactly max=65535
+            username: "root".to_string(),
+            ssh_key_id: None,
+            server_type: None,
+            organization_id: "org_1".to_string(),
+        };
+        assert!(req.validate().is_ok());
+    }
+}

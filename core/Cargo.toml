@@ -1,6 +1,226 @@
-[package]
-name = "oxploy"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+resolver = "3"
+members = [
+    "crates/oxploy-cli",
+    "crates/oxploy-api",
+    "crates/oxploy-auth",
+    "crates/oxploy-caddy",
+    "crates/oxploy-domain",
+    "crates/oxploy-infra",
+    "crates/oxploy-jobs",
+    "crates/oxploy-monitoring",
+    "crates/oxploy-notifications",
+    "crates/oxploy-providers",
+    "crates/oxploy-proxy",
+    "crates/oxploy-templates",
+    "crates/oxploy-traefik",
+    "crates/oxploy-test-support",
+]
 
-[dependencies]
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hmziqrs/oxploy"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+missing_docs = "allow"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "warn"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+# Relax pedantic lints that add noise for generated/entity code
+missing_fields_in_debug = "allow"
+must_use_candidate = "allow"
+enum_variant_names = "allow"
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Allow in test cfg (applies via #[cfg(test)] modules)
+struct_excessive_bools = "allow"
+fn_params_excessive_bools = "allow"
+# Allow derived traits without implementing full set
+derive_partial_eq_without_eq = "allow"
+# Result size
+result_large_err = "allow"
+# Auto-fixable style lints (low signal)
+redundant_closure = "allow"
+redundant_closure_for_method_calls = "allow"
+needless_raw_string_hashes = "allow"
+needless_borrows_for_generic_args = "allow"
+map_unwrap_or = "allow"
+redundant_clone = "allow"
+# Notification/template code quality
+missing_const_for_fn = "allow"
+format_push_string = "allow"
+ref_option = "allow"
+unreadable_literal = "allow"
+return_self_not_must_use = "allow"
+iter_without_into_iter = "allow"
+too_many_lines = "allow"
+cognitive_complexity = "allow"
+useless_conversion = "allow"
+explicit_iter_loop = "allow"
+range_plus_one = "allow"
+
+[workspace.dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+futures = "0.3"
+futures-util = "0.3"
+
+# Web framework
+axum = { version = "0.8.9", features = ["ws", "macros"] }
+tower = { version = "0.5.3", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "limit", "fs", "compression-gzip"] }
+hyper = { version = "1", features = ["full"] }
+http = "1"
+
+# ORM & Database
+sea-orm = { version = "1", features = ["runtime-tokio-rustls", "sqlx-postgres", "macros", "with-time", "with-uuid"] }
+sea-orm-migration = { version = "1", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
+
+# Docker client
+bollard = { version = "0.20", default-features = false, features = ["ssl", "pipe"] }
+
+# Git client
+git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2", "https", "ssh"] }
+
+# SSH client
+russh = "0.60"
+russh-sftp = "2"
+
+# Job queue
+apalis = "0.7"
+apalis-postgres = "0.7"
+
+# Auth & crypto
+argon2 = "0.5"
+totp-rs = { version = "5", default-features = false, features = ["gen_secret", "otpauth"] }
+aes-gcm = "0.10"
+rand = "0.9"
+ring = "0.17"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+
+# Validation
+garde = { version = "0.22", features = ["full"] }
+
+# Errors
+thiserror = "2"
+anyhow = "1"
+
+# Logging & metrics
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+prometheus = "0.13"
+
+# ID generation
+ulid = { version = "1", features = ["serde"] }
+
+# Time
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# HTTP client
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+# Email
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder"] }
+minijinja = "2"
+
+# Object storage
+aws-sdk-s3 = "1"
+aws-config = "1"
+
+# OAuth / Git providers
+octocrab = "0.50"
+
+# OpenAPI
+utoipa = { version = "5", features = ["axum_extras"] }
+utoipa-swagger-ui = { version = "9", features = ["axum"] }
+
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+
+# Config
+figment = { version = "0.10", features = ["env", "toml"] }
+
+# Cron
+tokio-cron-scheduler = "0.15"
+
+# System info
+sysinfo = "0.33"
+
+# Bytes
+bytes = "1"
+
+# PTY
+portable-pty = "0.9"
+
+# Rate limiting
+tower_governor = "0.8"
+
+# Templates
+toml = "0.8"
+
+# YAML atomic writer
+tempfile = "3"
+
+# QR code
+qrcode = "0.14"
+
+# JWT
+jsonwebtoken = "9"
+
+# Fake data
+fake = "3"
+
+# Hex encoding
+hex = "0.4"
+
+# Base64
+base64 = "0.22"
+
+# Cookie
+cookie = { version = "0.18", features = ["secure", "private"] }
+
+# URL
+url = "2"
+
+# Regex
+regex = "1"
+
+# UUID
+uuid = { version = "1", features = ["v4"] }
+
+# Crypto helpers (HMAC-SHA256 for JWT signing)
+hmac = "0.12"
+sha2 = "0.10"
+
+# Glob
+globset = "0.4"
+
+# Dev / Test
+rstest = "0.24"
+insta = { version = "1", features = ["yaml"] }
+wiremock = "0.6"
+testcontainers = "0.27"
+testcontainers-modules = { version = "0.15", features = ["postgres"] }
+proptest = "1"
+async-trait = "0.1"

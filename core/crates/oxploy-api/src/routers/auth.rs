@@ -1,0 +1,1308 @@
+//! Authentication endpoints: login, logout, 2FA enrollment/verification, password reset.
+
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::format_collect)]
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::http::header::SET_COOKIE;
+use base64::Engine;
+use garde::Validate;
+use sea_orm::Set;
+use serde::Deserialize;
+
+use oxploy_auth::{
+    confirm_reset, create_clear_cookie, create_session_cookie, generate_qr_code, generate_secret,
+    generate_session_token, hash_password, hash_session_token, request_reset, verify_password,
+    verify_totp,
+};
+use oxploy_infra::db::entities::{account, user};
+use oxploy_infra::db::services::auth as auth_service;
+
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::state::AppState;
+use tracing::instrument;
+
+/// Login request body.
+#[derive(Debug, Deserialize, Validate)]
+pub struct LoginRequest {
+    /// User email.
+    #[garde(email, length(min = 1, max = 255))]
+    pub email: String,
+    /// User password.
+    #[garde(length(min = 1))]
+    pub password: String,
+}
+
+/// Login response body.
+#[derive(Debug, serde::Serialize)]
+pub struct LoginResponse {
+    /// Whether 2FA is required.
+    pub mfa_required: bool,
+}
+
+/// Login handler.
+#[instrument(skip_all)]
+pub async fn login(
+    State(state): State<AppState>,
+    Json(body): Json<LoginRequest>,
+) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_email(&state.db, &body.email)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
+    let valid =
+        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
+
+    if !valid {
+        return Err(ApiError::Unauthorized);
+    }
+
+    // Check if 2FA is enabled
+    if user_model.two_factor_enabled == Some(true) {
+        let tf = auth_service::find_two_factor_by_user(&state.db, &user_model.id).await?;
+        if tf.is_some() {
+            return Ok((HeaderMap::new(), Json(LoginResponse { mfa_required: true })));
+        }
+    }
+
+    create_session_and_cookie(&state, user_model.id).await
+}
+
+/// Registration request body.
+#[derive(Debug, Deserialize, Validate)]
+pub struct RegisterRequest {
+    /// User email.
+    #[garde(email, length(min = 1, max = 255))]
+    pub email: String,
+    /// User password.
+    #[garde(length(min = 8, max = 128))]
+    pub password: String,
+    /// First name.
+    #[garde(length(max = 100))]
+    pub first_name: Option<String>,
+    /// Last name.
+    #[garde(length(max = 100))]
+    pub last_name: Option<String>,
+}
+
+/// Register a new user and create a session.
+#[instrument(skip_all)]
+pub async fn register(
+    State(state): State<AppState>,
+    Json(body): Json<RegisterRequest>,
+) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    body.validate()?;
+    // Check if user already exists
+    if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
+        return Err(ApiError::Conflict("Email already registered".into()));
+    }
+
+    // First registered user is automatically admin.
+    let user_count = auth_service::count_users(&state.db).await?;
+    let is_admin = user_count == 0;
+
+    // Create the user
+    let user = auth_service::create_user(&state.db, body.email.clone(), is_admin).await?;
+
+    // Create credentials account with hashed password
+    let password_hash =
+        hash_password(&body.password).map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    auth_service::create_account(
+        &state.db,
+        user.id.clone(),
+        "credentials".to_string(),
+        body.email,
+        Some(password_hash),
+    )
+    .await?;
+
+    create_session_and_cookie(&state, user.id).await
+}
+
+/// Logout handler.
+#[instrument(skip_all)]
+pub async fn logout(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
+    let secure =
+        !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000";
+    let clear_cookie = create_clear_cookie(secure);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        SET_COOKIE,
+        clear_cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
+    );
+    Ok((headers, Json(serde_json::json!({"ok": true}))))
+}
+
+/// 2FA enrollment request.
+#[derive(Debug, Deserialize, Validate)]
+pub struct Enroll2faRequest {
+    /// User password for verification.
+    #[garde(length(min = 1))]
+    pub password: String,
+}
+
+/// 2FA enrollment response.
+#[derive(Debug, serde::Serialize)]
+pub struct Enroll2faResponse {
+    /// Base32 TOTP secret.
+    pub secret: String,
+    /// QR code SVG as base64.
+    pub qr_svg_b64: String,
+    /// Recovery codes.
+    pub recovery_codes: Vec<String>,
+}
+
+/// Start 2FA enrollment.
+#[instrument(skip_all)]
+pub async fn enroll_2fa(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<Enroll2faRequest>,
+) -> Result<Json<Enroll2faResponse>, ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id())
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
+    let valid =
+        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
+    if !valid {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let secret = generate_secret().map_err(|e| ApiError::Internal(e.to_string()))?;
+    let qr_bytes = generate_qr_code(&secret, "Oxploy", &user_model.email)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let qr_svg_b64 = base64::engine::general_purpose::STANDARD.encode(&qr_bytes);
+
+    let recovery_codes: Vec<String> = (0..10).map(|_| generate_recovery_code()).collect();
+
+    let hashed_codes: Vec<String> =
+        recovery_codes.iter().map(|c| hash_password(c).unwrap_or_default()).collect();
+    let backup_codes_json = serde_json::to_string(&hashed_codes).unwrap_or_default();
+
+    auth_service::create_two_factor(&state.db, user_model.id, secret.clone(), backup_codes_json)
+        .await?;
+
+    Ok(Json(Enroll2faResponse { secret, qr_svg_b64, recovery_codes }))
+}
+
+/// Verify 2FA code and enable TOTP.
+#[derive(Debug, Deserialize, Validate)]
+pub struct Verify2faRequest {
+    /// TOTP code.
+    #[garde(length(min = 6, max = 8))]
+    pub code: String,
+}
+
+/// Verify and enable 2FA.
+#[instrument(skip_all)]
+pub async fn verify_2fa(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<Verify2faRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    let tf = auth_service::find_two_factor_by_user(&state.db, &auth.user_id())
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let valid =
+        verify_totp(&tf.secret, &body.code).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if !valid {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let update = user::ActiveModel {
+        id: Set(auth.user_id().clone()),
+        two_factor_enabled: Set(Some(true)),
+        ..Default::default()
+    };
+    auth_service::update_user(&state.db, &auth.user_id(), update).await?;
+
+    Ok(Json(serde_json::json!({"enabled": true})))
+}
+
+/// 2FA challenge (during login).
+#[derive(Debug, Deserialize, Validate)]
+pub struct Challenge2faRequest {
+    /// TOTP code or recovery code.
+    #[garde(length(min = 1))]
+    pub code: String,
+    /// User email (identifies which user to verify).
+    #[garde(email)]
+    pub email: String,
+}
+
+/// Respond to 2FA challenge.
+#[instrument(skip_all)]
+pub async fn challenge_2fa(
+    State(state): State<AppState>,
+    Json(body): Json<Challenge2faRequest>,
+) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_email(&state.db, &body.email)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    if user_model.two_factor_enabled != Some(true) {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let tf = auth_service::find_two_factor_by_user(&state.db, &user_model.id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    // Try TOTP code
+    if verify_totp(&tf.secret, &body.code).unwrap_or(false) {
+        return create_session_and_cookie(&state, user_model.id).await;
+    }
+
+    // Try recovery code
+    let hashed_codes: Vec<String> = serde_json::from_str(&tf.backup_codes).unwrap_or_default();
+    for hash in &hashed_codes {
+        if verify_password(&body.code, hash).unwrap_or(false) {
+            return create_session_and_cookie(&state, user_model.id).await;
+        }
+    }
+
+    Err(ApiError::Unauthorized)
+}
+
+/// Disable 2FA request.
+#[derive(Debug, Deserialize, Validate)]
+pub struct Disable2faRequest {
+    /// User password for verification.
+    #[garde(length(min = 1))]
+    pub password: String,
+}
+
+/// Disable 2FA for current user.
+#[instrument(skip_all)]
+pub async fn disable_2fa(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<Disable2faRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id())
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
+    let valid =
+        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
+    if !valid {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let update = user::ActiveModel {
+        id: Set(auth.user_id().clone()),
+        two_factor_enabled: Set(Some(false)),
+        ..Default::default()
+    };
+    auth_service::update_user(&state.db, &auth.user_id(), update).await?;
+
+    Ok(Json(serde_json::json!({"disabled": true})))
+}
+
+/// Create a session and return it as a cookie header.
+async fn create_session_and_cookie(
+    state: &AppState,
+    user_id: String,
+) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    let token = generate_session_token().map_err(|e| ApiError::Internal(e.to_string()))?;
+    let expires_at =
+        chrono::Utc::now().naive_utc() + chrono::TimeDelta::try_days(3).unwrap_or_default();
+
+    // Hash the token before storing — only the hash goes to the DB.
+    let token_hash = hash_session_token(&token);
+    auth_service::create_session(&state.db, user_id, token_hash, expires_at).await?;
+
+    // In local dev (HTTP) cookies cannot have Secure flag, so disable it.
+    // In production behind a reverse proxy (HTTPS), enable Secure.
+    let secure = std::env::var("OXPLOY_COOKIE_SECURE")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or_else(|_| {
+            // Default: secure if NOT binding to localhost
+            !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000"
+        });
+    let cookie = create_session_cookie(&token, secure);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        SET_COOKIE,
+        cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
+    );
+
+    Ok((headers, Json(LoginResponse { mfa_required: false })))
+}
+
+/// Generate a random 8-character recovery code.
+fn generate_recovery_code() -> String {
+    let bytes: [u8; 4] = rand::random();
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Password reset
+// ---------------------------------------------------------------------------
+
+/// Request password reset (forgot password).
+#[derive(Debug, Deserialize, Validate)]
+pub struct ForgotPasswordRequest {
+    #[garde(email, length(min = 1, max = 255))]
+    pub email: String,
+}
+
+/// Handle forgot-password request.
+///
+/// Generates a reset token, stores the hash on the account record, and
+/// sends the reset URL via email. The token is **never** returned in the
+/// HTTP response to prevent leakage through logs, browser history, or
+/// refer(r)er headers.
+#[instrument(skip_all)]
+pub async fn forgot_password(
+    State(state): State<AppState>,
+    Json(body): Json<ForgotPasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_email(&state.db, &body.email).await?;
+
+    if let Some(user) = user_model {
+        let reset = request_reset(state.config.admin_url());
+
+        // Store token hash and expiry on the credentials account
+        if let Some(acct) =
+            auth_service::find_credentials_account_by_user(&state.db, &user.id).await?
+        {
+            let update = account::ActiveModel {
+                id: Set(acct.id),
+                reset_password_token: Set(Some(reset.token_hash)),
+                reset_password_expires_at: Set(Some(reset.expires_at.to_string())),
+                ..Default::default()
+            };
+            auth_service::update_credentials_account(&state.db, update).await?;
+        }
+
+        // Attempt to send the reset URL via email if SMTP is configured.
+        if let Err(e) = send_password_reset_email(&state, &body.email, &reset.reset_url).await {
+            tracing::warn!(error = %e, "failed to send password reset email — user will not receive the link via email");
+        }
+    }
+
+    // Always return the same generic response to prevent user enumeration.
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "If the email exists, a reset link has been sent.",
+    })))
+}
+
+/// Reset password with token.
+#[derive(Debug, Deserialize, Validate)]
+pub struct ResetPasswordRequest {
+    #[garde(length(min = 1))]
+    pub token: String,
+    #[garde(length(min = 8, max = 128))]
+    pub password: String,
+}
+
+/// Handle password reset submission.
+///
+/// Verifies the reset token and updates the user's password.
+#[instrument(skip_all)]
+pub async fn reset_password(
+    State(state): State<AppState>,
+    Json(body): Json<ResetPasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    // Find all accounts that have a reset token and try to match
+    let accounts = auth_service::find_accounts_with_reset_token(&state.db).await?;
+
+    let mut found: Option<(
+        oxploy_infra::db::entities::account::Model,
+        oxploy_auth::ResetConfirmation,
+    )> = None;
+    for acct in accounts {
+        let stored_hash = acct.reset_password_token.as_deref().unwrap_or("");
+        let expires_str = acct.reset_password_expires_at.as_deref().unwrap_or("");
+        if stored_hash.is_empty() || expires_str.is_empty() {
+            continue;
+        }
+        let Ok(expires_at) = parse_expiry(expires_str) else { continue };
+        if let Ok(confirmation) =
+            confirm_reset(stored_hash, &body.token, expires_at, &body.password)
+        {
+            found = Some((acct, confirmation));
+            break;
+        }
+    }
+
+    let (acct, confirmation) =
+        found.ok_or_else(|| ApiError::BadRequest("Invalid or expired reset token".into()))?;
+
+    // Update password on the account
+    let update = account::ActiveModel {
+        id: Set(acct.id.clone()),
+        password: Set(Some(confirmation.new_password_hash)),
+        reset_password_token: Set(None),
+        reset_password_expires_at: Set(None),
+        ..Default::default()
+    };
+    auth_service::update_credentials_account(&state.db, update).await?;
+
+    tracing::info!(user_id = %acct.user_id, "password reset completed");
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Request email verification.
+#[derive(Debug, Deserialize, Validate)]
+pub struct SendVerificationRequest {
+    #[garde(email, length(min = 1, max = 255))]
+    pub email: String,
+}
+
+/// Send an email verification link.
+///
+/// Generates a verification token, stores the hash on the account record, and
+/// sends the verification URL via email. Always returns the same generic
+/// response to prevent user enumeration.
+#[instrument(skip_all)]
+pub async fn send_verification(
+    State(state): State<AppState>,
+    Json(body): Json<SendVerificationRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_email(&state.db, &body.email).await?;
+
+    if let Some(user) = user_model {
+        let token = oxploy_auth::verification::generate_email_verification_token();
+        let verify_url = oxploy_auth::verification::build_verification_url(
+            state.config.admin_url(),
+            oxploy_auth::verification::VerificationKind::EmailVerification,
+            &token.raw,
+        );
+
+        if let Some(acct) =
+            auth_service::find_credentials_account_by_user(&state.db, &user.id).await?
+        {
+            let update = account::ActiveModel {
+                id: Set(acct.id),
+                confirmation_token: Set(Some(token.hash)),
+                confirmation_expires_at: Set(Some(token.expires_at.to_string())),
+                ..Default::default()
+            };
+            auth_service::update_credentials_account(&state.db, update).await?;
+        }
+
+        if let Err(e) =
+            send_verification_email_helper(&state, &body.email, &verify_url).await
+        {
+            tracing::warn!(error = %e, "failed to send verification email");
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "If the email exists, a verification link has been sent.",
+    })))
+}
+
+/// Verify email address with token.
+#[derive(Debug, Deserialize, Validate)]
+pub struct VerifyEmailRequest {
+    #[garde(length(min = 1))]
+    pub token: String,
+}
+
+/// Confirm email verification.
+#[instrument(skip_all)]
+pub async fn verify_email(
+    State(state): State<AppState>,
+    Json(body): Json<VerifyEmailRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+
+    let accounts = auth_service::find_accounts_with_confirmation_token(&state.db).await?;
+
+    let mut found_user_id: Option<String> = None;
+    for acct in accounts {
+        let stored_hash = acct.confirmation_token.as_deref().unwrap_or("");
+        let expires_str = acct.confirmation_expires_at.as_deref().unwrap_or("");
+        if stored_hash.is_empty() || expires_str.is_empty() {
+            continue;
+        }
+        let Ok(expires_at) = parse_expiry(expires_str) else { continue };
+        if oxploy_auth::verification::verify_token(stored_hash, &body.token, expires_at).is_ok() {
+            let update = account::ActiveModel {
+                id: Set(acct.id),
+                confirmation_token: Set(None),
+                confirmation_expires_at: Set(None),
+                ..Default::default()
+            };
+            auth_service::update_credentials_account(&state.db, update).await?;
+            found_user_id = Some(acct.user_id);
+            break;
+        }
+    }
+
+    let user_id =
+        found_user_id.ok_or_else(|| ApiError::BadRequest("Invalid or expired verification token".into()))?;
+
+    let uid = user_id.clone();
+    let update = user::ActiveModel {
+        id: Set(user_id),
+        email_verified: Set(true),
+        ..Default::default()
+    };
+    auth_service::update_user(&state.db, &uid, update).await?;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Generate backup codes for 2FA.
+#[derive(Debug, Deserialize, Validate)]
+pub struct BackupCodesRequest {
+    #[garde(length(min = 1))]
+    pub password: String,
+}
+
+/// Regenerate backup codes.
+#[instrument(skip_all)]
+pub async fn generate_backup_codes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<BackupCodesRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_id(&state.db, &auth.user_id())
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
+    let valid =
+        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
+    if !valid {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let tf = auth_service::find_two_factor_by_user(&state.db, &auth.user_id())
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("2FA not enrolled".into()))?;
+
+    let recovery_codes: Vec<String> = (0..10).map(|_| generate_recovery_code()).collect();
+    let hashed_codes: Vec<String> =
+        recovery_codes.iter().map(|c| hash_password(c).unwrap_or_default()).collect();
+    let backup_codes_json = serde_json::to_string(&hashed_codes).unwrap_or_default();
+
+    auth_service::update_two_factor_backup_codes(&state.db, &tf.id, backup_codes_json).await?;
+
+    Ok(Json(serde_json::json!({
+        "backup_codes": recovery_codes,
+    })))
+}
+
+/// Parse an ISO 8601 expiry string.
+fn parse_expiry(s: &str) -> Result<time::OffsetDateTime, ApiError> {
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+        .map_err(|_| ApiError::BadRequest("invalid expiry".into()))
+}
+
+/// Send a password reset email using the first configured SMTP channel.
+///
+/// Looks up email notification configs from the DB and uses the first one
+/// to send a password reset link to the requesting user.
+async fn send_password_reset_email(
+    state: &AppState,
+    to: &str,
+    reset_url: &str,
+) -> Result<(), String> {
+    use oxploy_infra::db::entities::email_notification;
+    use sea_orm::EntityTrait;
+
+    let email_config = email_notification::Entity::find()
+        .one(&state.db)
+        .await
+        .map_err(|e| format!("db lookup: {e}"))?;
+
+    let Some(config) = email_config else {
+        tracing::info!("no email notification channel configured — skipping password reset email");
+        return Ok(());
+    };
+
+    let email_sender = oxploy_notifications::channels::EmailSender::new(
+        oxploy_notifications::channels::EmailConfig {
+            smtp_server: config.smtp_server,
+            smtp_port: config.smtp_port as u16,
+            username: config.username,
+            password: config.password,
+            from_address: config.from_address,
+            to_addresses: vec![to.to_owned()],
+        },
+    )
+    .map_err(|e| format!("email sender: {e}"))?;
+
+    let message = oxploy_notifications::types::NotificationMessage {
+        title: "Password Reset Request".into(),
+        body: format!(
+            "You requested a password reset. Click the link below to set a new password:\n\n{reset_url}\n\nIf you did not request this, ignore this email."
+        ),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: Some(reset_url.to_owned()),
+        fields: std::collections::BTreeMap::new(),
+    };
+
+    use oxploy_notifications::channels::NotificationSender;
+    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
+
+    tracing::info!(to = %to, "password reset email sent");
+    Ok(())
+}
+
+/// Send an email verification link using the first configured SMTP channel.
+async fn send_verification_email_helper(
+    state: &AppState,
+    to: &str,
+    verify_url: &str,
+) -> Result<(), String> {
+    use oxploy_infra::db::entities::email_notification;
+    use sea_orm::EntityTrait;
+
+    let email_config = email_notification::Entity::find()
+        .one(&state.db)
+        .await
+        .map_err(|e| format!("db lookup: {e}"))?;
+
+    let Some(config) = email_config else {
+        tracing::info!("no email notification channel configured — skipping verification email");
+        return Ok(());
+    };
+
+    let email_sender = oxploy_notifications::channels::EmailSender::new(
+        oxploy_notifications::channels::EmailConfig {
+            smtp_server: config.smtp_server,
+            smtp_port: config.smtp_port as u16,
+            username: config.username,
+            password: config.password,
+            from_address: config.from_address,
+            to_addresses: vec![to.to_owned()],
+        },
+    )
+    .map_err(|e| format!("email sender: {e}"))?;
+
+    let message = oxploy_notifications::types::NotificationMessage {
+        title: "Verify Your Email".into(),
+        body: format!(
+            "Please verify your email address by clicking the link below:\n\n{verify_url}\n\nIf you did not create an account, ignore this email."
+        ),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: Some(verify_url.to_owned()),
+        fields: std::collections::BTreeMap::new(),
+    };
+
+    use oxploy_notifications::channels::NotificationSender;
+    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
+
+    tracing::info!(to = %to, "verification email sent");
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // =========================================================================
+    // LoginRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_login_request_deserialize_valid() {
+        let json = r#"{"email": "user@example.com", "password": "s3cret"}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert_eq!(req.password, "s3cret");
+    }
+
+    #[test]
+    fn test_login_request_deserialize_minimal() {
+        let json = r#"{"email": "a@b.c", "password": "x"}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "a@b.c");
+        assert_eq!(req.password, "x");
+    }
+
+    #[test]
+    fn test_login_request_deserialize_missing_field() {
+        let json = r#"{"email": "user@example.com"}"#;
+        let result = serde_json::from_str::<LoginRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_empty_json() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<LoginRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_invalid_json() {
+        let json = r#"not json at all"#;
+        let result = serde_json::from_str::<LoginRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_empty_email_fails_validation() {
+        let json = r#"{"email": "", "password": "s3cret"}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_empty_password_fails_validation() {
+        let json = r#"{"email": "user@example.com", "password": ""}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_invalid_email_fails_validation() {
+        let json = r#"{"email": "not-an-email", "password": "s3cret"}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_login_request_deserialize_extra_fields_ignored() {
+        let json = r#"{"email": "user@example.com", "password": "s3cret", "remember": true}"#;
+        let req: LoginRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert_eq!(req.password, "s3cret");
+    }
+
+    // =========================================================================
+    // LoginResponse (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn test_login_response_serialize_mfa_not_required() {
+        let resp = LoginResponse { mfa_required: false };
+        let json = serde_json::to_string(&resp).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["mfa_required"], false);
+    }
+
+    #[test]
+    fn test_login_response_serialize_mfa_required() {
+        let resp = LoginResponse { mfa_required: true };
+        let json = serde_json::to_string(&resp).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["mfa_required"], true);
+    }
+
+    #[test]
+    fn test_login_response_serialize_roundtrip() {
+        let resp = LoginResponse { mfa_required: true };
+        let json = serde_json::to_value(&resp).unwrap();
+        // LoginResponse is Serialize-only; verify structure via Value
+        assert_eq!(json["mfa_required"], true);
+    }
+
+    #[test]
+    fn test_login_response_serialize_only_has_mfa_required() {
+        let resp = LoginResponse { mfa_required: false };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 1);
+        assert!(json.get("mfa_required").is_some());
+    }
+
+    // =========================================================================
+    // RegisterRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_register_request_deserialize_valid_all_fields() {
+        let json = r#"{"email": "user@example.com", "password": "longpass123", "first_name": "Ada", "last_name": "Lovelace"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert_eq!(req.password, "longpass123");
+        assert_eq!(req.first_name.as_deref(), Some("Ada"));
+        assert_eq!(req.last_name.as_deref(), Some("Lovelace"));
+    }
+
+    #[test]
+    fn test_register_request_deserialize_optional_names_null() {
+        let json = r#"{"email": "user@example.com", "password": "longpass123", "first_name": null, "last_name": null}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_optional_names_absent() {
+        let json = r#"{"email": "user@example.com", "password": "longpass123"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_minimal_valid() {
+        let json = r#"{"email": "a@b.c", "password": "12345678"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_password_too_short_fails_validation() {
+        let json = r#"{"email": "user@example.com", "password": "short"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_empty_email_fails_validation() {
+        let json = r#"{"email": "", "password": "longpass123"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_invalid_email_fails_validation() {
+        let json = r#"{"email": "bad", "password": "longpass123"}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_missing_email() {
+        let json = r#"{"password": "longpass123"}"#;
+        let result = serde_json::from_str::<RegisterRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_missing_password() {
+        let json = r#"{"email": "user@example.com"}"#;
+        let result = serde_json::from_str::<RegisterRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_register_request_deserialize_empty_optional_names_pass_validation() {
+        let json = r#"{"email": "user@example.com", "password": "longpass123", "first_name": "", "last_name": ""}"#;
+        let req: RegisterRequest = serde_json::from_str(json).unwrap();
+        // Empty strings are within the max=100 length bound, so validation passes
+        assert!(req.validate().is_ok());
+    }
+
+    // =========================================================================
+    // Enroll2faRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_enroll_2fa_request_deserialize_valid() {
+        let json = r#"{"password": "s3cret"}"#;
+        let req: Enroll2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.password, "s3cret");
+    }
+
+    #[test]
+    fn test_enroll_2fa_request_deserialize_missing_password() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<Enroll2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_enroll_2fa_request_deserialize_empty_password_fails_validation() {
+        let json = r#"{"password": ""}"#;
+        let req: Enroll2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // Enroll2faResponse (Serialize)
+    // =========================================================================
+
+    #[test]
+    fn test_enroll_2fa_response_serialize_full() {
+        let resp = Enroll2faResponse {
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            qr_svg_b64: "PHN2Zz48L3N2Zz4=".to_string(),
+            recovery_codes: vec!["a1b2c3d4".to_string(), "e5f6a7b8".to_string()],
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["secret"], "JBSWY3DPEHPK3PXP");
+        assert_eq!(json["qr_svg_b64"], "PHN2Zz48L3N2Zz4=");
+        assert_eq!(json["recovery_codes"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_enroll_2fa_response_serialize_empty_recovery_codes() {
+        let resp = Enroll2faResponse {
+            secret: "SECRET".to_string(),
+            qr_svg_b64: "BASE64".to_string(),
+            recovery_codes: vec![],
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["recovery_codes"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_enroll_2fa_response_serialize_roundtrip() {
+        let resp = Enroll2faResponse {
+            secret: "ABCD".to_string(),
+            qr_svg_b64: "QVJN".to_string(),
+            recovery_codes: vec!["ff00ff00".to_string()],
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        // Enroll2faResponse is Serialize-only; verify structure via Value
+        assert_eq!(json["secret"], "ABCD");
+        assert_eq!(json["qr_svg_b64"], "QVJN");
+        assert_eq!(json["recovery_codes"].as_array().unwrap().len(), 1);
+    }
+
+    // =========================================================================
+    // Verify2faRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_valid_6_digit() {
+        let json = r#"{"code": "123456"}"#;
+        let req: Verify2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.code, "123456");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_valid_8_digit() {
+        let json = r#"{"code": "12345678"}"#;
+        let req: Verify2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.code, "12345678");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_too_short_fails_validation() {
+        let json = r#"{"code": "12345"}"#;
+        let req: Verify2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_too_long_fails_validation() {
+        let json = r#"{"code": "123456789"}"#;
+        let req: Verify2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_verify_2fa_request_deserialize_missing_code() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<Verify2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    // =========================================================================
+    // Challenge2faRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_valid() {
+        let json = r#"{"code": "123456", "email": "user@example.com"}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.code, "123456");
+        assert_eq!(req.email, "user@example.com");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_recovery_code() {
+        let json = r#"{"code": "a1b2c3d4", "email": "user@example.com"}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.code, "a1b2c3d4");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_missing_email() {
+        let json = r#"{"code": "123456"}"#;
+        let result = serde_json::from_str::<Challenge2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_missing_code() {
+        let json = r#"{"email": "user@example.com"}"#;
+        let result = serde_json::from_str::<Challenge2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_empty_code_fails_validation() {
+        let json = r#"{"code": "", "email": "user@example.com"}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_invalid_email_fails_validation() {
+        let json = r#"{"code": "123456", "email": "not-an-email"}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_challenge_2fa_request_deserialize_empty_email_fails_validation() {
+        let json = r#"{"code": "123456", "email": ""}"#;
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // Disable2faRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_disable_2fa_request_deserialize_valid() {
+        let json = r#"{"password": "s3cret"}"#;
+        let req: Disable2faRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.password, "s3cret");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_disable_2fa_request_deserialize_missing_password() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<Disable2faRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_disable_2fa_request_deserialize_empty_password_fails_validation() {
+        let json = r#"{"password": ""}"#;
+        let req: Disable2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // ForgotPasswordRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_forgot_password_request_deserialize_valid() {
+        let json = r#"{"email": "user@example.com"}"#;
+        let req: ForgotPasswordRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_forgot_password_request_deserialize_missing_email() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<ForgotPasswordRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_forgot_password_request_deserialize_empty_email_fails_validation() {
+        let json = r#"{"email": ""}"#;
+        let req: ForgotPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_forgot_password_request_deserialize_invalid_email_fails_validation() {
+        let json = r#"{"email": "no-at-sign"}"#;
+        let req: ForgotPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // ResetPasswordRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_reset_password_request_deserialize_valid() {
+        let json = r#"{"token": "abc123", "password": "newpass1234"}"#;
+        let req: ResetPasswordRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.token, "abc123");
+        assert_eq!(req.password, "newpass1234");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_missing_token() {
+        let json = r#"{"password": "newpass1234"}"#;
+        let result = serde_json::from_str::<ResetPasswordRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_missing_password() {
+        let json = r#"{"token": "abc123"}"#;
+        let result = serde_json::from_str::<ResetPasswordRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_empty_token_fails_validation() {
+        let json = r#"{"token": "", "password": "newpass1234"}"#;
+        let req: ResetPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_short_password_fails_validation() {
+        let json = r#"{"token": "abc123", "password": "short"}"#;
+        let req: ResetPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_reset_password_request_deserialize_boundary_password_length() {
+        // Exactly 8 chars should pass
+        let json = r#"{"token": "abc123", "password": "12345678"}"#;
+        let req: ResetPasswordRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_ok());
+    }
+
+    // =========================================================================
+    // BackupCodesRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn test_backup_codes_request_deserialize_valid() {
+        let json = r#"{"password": "s3cret"}"#;
+        let req: BackupCodesRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.password, "s3cret");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_backup_codes_request_deserialize_missing_password() {
+        let json = r#"{}"#;
+        let result = serde_json::from_str::<BackupCodesRequest>(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_backup_codes_request_deserialize_empty_password_fails_validation() {
+        let json = r#"{"password": ""}"#;
+        let req: BackupCodesRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    // =========================================================================
+    // Cross-cutting edge cases
+    // =========================================================================
+
+    #[test]
+    fn test_all_request_types_reject_null_body() {
+        assert!(serde_json::from_str::<LoginRequest>("null").is_err());
+        assert!(serde_json::from_str::<RegisterRequest>("null").is_err());
+        assert!(serde_json::from_str::<Enroll2faRequest>("null").is_err());
+        assert!(serde_json::from_str::<Verify2faRequest>("null").is_err());
+        assert!(serde_json::from_str::<Challenge2faRequest>("null").is_err());
+        assert!(serde_json::from_str::<Disable2faRequest>("null").is_err());
+        assert!(serde_json::from_str::<ForgotPasswordRequest>("null").is_err());
+        assert!(serde_json::from_str::<ResetPasswordRequest>("null").is_err());
+        assert!(serde_json::from_str::<BackupCodesRequest>("null").is_err());
+    }
+
+    #[test]
+    fn test_all_request_types_reject_array_body() {
+        assert!(serde_json::from_str::<LoginRequest>("[]").is_err());
+        assert!(serde_json::from_str::<RegisterRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Enroll2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Verify2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Challenge2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Disable2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<ForgotPasswordRequest>("[]").is_err());
+        assert!(serde_json::from_str::<ResetPasswordRequest>("[]").is_err());
+        assert!(serde_json::from_str::<BackupCodesRequest>("[]").is_err());
+        assert!(serde_json::from_str::<SendVerificationRequest>("[]").is_err());
+        assert!(serde_json::from_str::<VerifyEmailRequest>("[]").is_err());
+    }
+
+    #[test]
+    fn test_send_verification_request_deserialize_valid() {
+        let json = r#"{"email":"user@example.com"}"#;
+        let req: SendVerificationRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_send_verification_request_deserialize_empty_fails_validation() {
+        let json = r#"{"email":""}"#;
+        let req: SendVerificationRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_send_verification_request_deserialize_invalid_email_fails() {
+        let json = r#"{"email":"not-an-email"}"#;
+        let req: SendVerificationRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_verify_email_request_deserialize_valid() {
+        let json = r#"{"token":"abc123def456"}"#;
+        let req: VerifyEmailRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.token, "abc123def456");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_verify_email_request_deserialize_empty_token_fails() {
+        let json = r#"{"token":""}"#;
+        let req: VerifyEmailRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_response_types_produce_valid_json() {
+        // LoginResponse
+        let login = serde_json::to_value(LoginResponse { mfa_required: true }).unwrap();
+        assert!(login.is_object());
+
+        // Enroll2faResponse
+        let enroll = serde_json::to_value(Enroll2faResponse {
+            secret: "S".into(),
+            qr_svg_b64: "Q".into(),
+            recovery_codes: vec![],
+        })
+        .unwrap();
+        assert!(enroll.is_object());
+    }
+}

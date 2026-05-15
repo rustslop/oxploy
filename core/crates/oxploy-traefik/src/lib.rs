@@ -1,0 +1,144 @@
+//! Traefik configuration I/O operations for Oxploy.
+//!
+//! This crate provides atomic file-level operations for reading, writing, and
+//! managing Traefik dynamic configuration files, as well as helpers for
+//! generating Docker / Compose labels and performing initial Traefik setup.
+
+#![deny(unsafe_code)]
+#![allow(clippy::doc_markdown)]
+#![warn(missing_docs)]
+
+pub mod error;
+pub mod labels;
+pub mod middleware;
+pub mod reader;
+pub mod setup;
+pub mod writer;
+
+// Re-export core domain types for convenience
+pub use oxploy_domain::traefik::{
+    TraefikDynamicConfig, TraefikHealthCheck, TraefikHttpConfig, TraefikLoadBalancer,
+    TraefikMiddleware, TraefikRouter, TraefikServer, TraefikService, TraefikTlsConfig,
+};
+pub use oxploy_domain::types::CertificateType;
+
+// Re-export error type
+pub use error::TraefikError;
+
+// Re-export high-level writer types
+pub use writer::{ConfigWriter, DEFAULT_TRAEFIK_DIR, DYNAMIC_DIR_NAME};
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use oxploy_proxy::{
+    ProxyAppConfig, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType, ReverseProxy,
+};
+
+/// Traefik reverse proxy implementation.
+///
+/// Wraps the existing `setup`, `ConfigWriter`, and `labels` modules behind
+/// the [`ReverseProxy`] trait.
+#[derive(Debug, Clone)]
+pub struct TraefikProxy {
+    /// Traefik container image (e.g., "traefik:v3").
+    pub image: String,
+}
+
+impl Default for TraefikProxy {
+    fn default() -> Self {
+        Self { image: "traefik:v3".to_owned() }
+    }
+}
+
+impl ReverseProxy for TraefikProxy {
+    fn proxy_type(&self) -> ProxyType {
+        ProxyType::Traefik
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn container_name(&self) -> &str {
+        "oxploy-traefik"
+    }
+
+    fn generate_labels(&self, input: &ProxyLabelInput) -> HashMap<String, String> {
+        labels::generate_compose_labels(&input.app_name, &input.domain, input.port, input.https)
+    }
+
+    fn write_initial_config(&self, base_path: &Path) -> Result<(), ProxyError> {
+        setup::setup_traefik_sync(base_path)
+            .map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
+        Ok(())
+    }
+
+    fn container_spec(&self, base_path: &Path, network_name: &str) -> ProxyContainerSpec {
+        let traefik_dir_str = base_path.to_string_lossy().to_string();
+
+        ProxyContainerSpec {
+            name: self.container_name().to_owned(),
+            image: self.image.clone(),
+            env: HashMap::new(),
+            labels: HashMap::from([
+                ("com.oxploy.managed".to_owned(), "true".to_owned()),
+                ("com.oxploy.proxy".to_owned(), "traefik".to_owned()),
+            ]),
+            binds: vec![
+                format!("{traefik_dir_str}:/etc/oxploy/traefik:rw"),
+                "/var/run/docker.sock:/var/run/docker.sock:ro".to_owned(),
+            ],
+            port_bindings: vec![
+                (80, 80, "tcp".to_owned()),
+                (443, 443, "tcp".to_owned()),
+                (443, 443, "udp".to_owned()),
+                (8080, 8080, "tcp".to_owned()),
+            ],
+            network: Some(network_name.to_owned()),
+            restart_policy: Some("always".to_owned()),
+            cmd: vec!["--configFile".to_owned(), "/etc/oxploy/traefik/traefik.yml".to_owned()],
+        }
+    }
+
+    fn write_app_config(
+        &self,
+        base_path: &Path,
+        app_name: &str,
+        config: &ProxyAppConfig,
+    ) -> Result<(), ProxyError> {
+        let domain = config.domains.first().map_or("_", String::as_str);
+        let entrypoint = if config.https { "websecure" } else { "web" };
+        let router_name = format!("oxploy-{app_name}-{entrypoint}");
+        let service_name = format!("oxploy-{app_name}-service");
+
+        let mut routers = HashMap::new();
+        let mut router = TraefikRouter::new(format!("Host(`{domain}`)"), service_name.clone());
+        router.entrypoints = vec![entrypoint.to_owned()];
+        if config.https {
+            router.tls = Some(TraefikTlsConfig::letsencrypt());
+        }
+        routers.insert(router_name, router);
+
+        let mut services = HashMap::new();
+        services.insert(
+            service_name,
+            TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(format!(
+                "http://{app_name}:{}",
+                config.port
+            ))])),
+        );
+
+        let dynamic_config =
+            TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, HashMap::new()));
+
+        let writer = ConfigWriter::new(base_path);
+        writer
+            .write_app_config(app_name, &dynamic_config)
+            .map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
+        Ok(())
+    }
+
+    fn remove_app_config(&self, base_path: &Path, app_name: &str) -> Result<(), ProxyError> {
+        let writer = ConfigWriter::new(base_path);
+        writer.remove_app_config(app_name).map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
+        Ok(())
+    }
+}

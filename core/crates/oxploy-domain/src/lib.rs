@@ -1,0 +1,85 @@
+//! Maps to: dokploy/packages/server/src/utils/docker/types.ts + compose utilities
+//!
+//! Core domain types, IDs, environment handling, Traefik configuration,
+//! Docker Compose parsing/randomization, and permission definitions.
+//!
+//! # Modules
+//!
+//! - [`types`] - All status/type enumerations (`ApplicationStatus`, etc.)
+//! - [`build_type`] - Build type enum with dispatch logic
+//! - [`id`] - ULID-based strongly-typed ID newtypes
+
+#![deny(unsafe_code)]
+//!
+//! Core domain types, IDs, environment handling, Traefik configuration,
+//! Docker Compose parsing/randomization, and permission definitions.
+//!
+//! # Modules
+//!
+//! - [`types`] - All status/type enumerations (`ApplicationStatus`, etc.)
+//! - [`build_type`] - Build type enum with dispatch logic
+//! - [`id`] - ULID-based strongly-typed ID newtypes
+//! - [`env`] - Environment variable types and resolver
+//! - [`error`] - Domain error types
+//! - [`path`] - Safe filesystem path types
+//! - [`permissions`] - RBAC permission types
+//! - [`traefik`] - Traefik reverse-proxy configuration types
+//! - [`compose`] - Docker Compose parsing, suffix randomization, and validation
+//! - [`swarm`] - Docker Swarm service specification types
+//! - [`constants`] - Global platform constants
+//! - [`git_branch`] - Git branch name validation
+//! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
+
+#![warn(missing_docs)]
+#![allow(clippy::doc_markdown)]
+
+pub mod build_type;
+pub mod cdn;
+pub mod compose;
+pub mod constants;
+pub mod entity;
+pub mod env;
+pub mod error;
+pub mod git_branch;
+pub mod id;
+pub mod path;
+pub mod permission_resolver;
+pub mod permissions;
+pub mod preview;
+pub mod swarm;
+pub mod traefik;
+pub mod types;
+pub mod validate;
+pub mod watch_paths;
+
+// Re-export the most commonly used types at crate root
+pub use build_type::BuildType;
+pub use cdn::{CdnProvider, detect_cdn};
+pub use compose::{ComposeSpecification, parse_compose, serialize_compose};
+pub use constants::CLEANUP_CRON;
+pub use entity::{
+    Application, AuditLog, Backup, Certificate, ComposeProject, DatabaseService, Deployment,
+    Destination, Domain, Environment, GitProvider, Mount, Notification, Organization,
+    OrganizationMember, Patch, Port, PreviewDeployment, Project, Redirect, RedisService, Registry,
+    Rollback, Schedule, Security, Server, SshKey, SsoProvider, Tag, User, UserSession,
+    VolumeBackup, WebServerSettings,
+};
+pub use env::{EnvPair, EnvResolver, EnvScopes, EnvValue};
+pub use error::DomainError;
+pub use git_branch::{is_valid_branch_name, validate_branch_name};
+pub use id::*;
+pub use path::OxployPath;
+pub use permission_resolver::{
+    CustomPermission, CustomPermissionMode, PermissionResolver, ResolvedPermissionMap,
+    resolve_permissions, resolve_permissions_with_mode,
+};
+pub use permissions::{Action, Permission, PermissionSet, ResourceAccess, ResourceType};
+pub use preview::{
+    PreviewDeploymentConfig, PreviewLifecycle, generate_preview_subdomain, should_destroy_preview,
+};
+pub use types::*;
+pub use validate::{
+    validate_app_name, validate_cron, validate_docker_image, validate_email, validate_hostname,
+    validate_port,
+};
+pub use watch_paths::should_deploy;

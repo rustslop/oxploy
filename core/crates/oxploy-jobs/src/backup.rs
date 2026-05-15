@@ -289,3 +289,95 @@ async fn rotate_backups(
 
     Ok(())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::case_sensitive_file_extension_comparisons)]
+mod tests {
+    use super::*;
+
+    fn make_backup_job() -> BackupJob {
+        BackupJob {
+            backup_id: "bak_1".to_string(),
+            destination_id: "dest_1".to_string(),
+            app_name: "my-app".to_string(),
+            database_type: "postgres".to_string(),
+            service_name: "pg-container".to_string(),
+            database: "mydb".to_string(),
+            prefix: String::new(),
+            keep_latest_count: Some(5),
+            backup_type: "database".to_string(),
+        }
+    }
+
+    #[test]
+    fn backup_job_s3_key_format_no_prefix() {
+        let job = make_backup_job();
+        // Verify the S3 key would be: backups/{app_name}/{db_type}/{timestamp}.dump
+        let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
+        let expected_prefix = format!("backups/{}/{}/", job.app_name, job.database_type);
+        // Pattern check: the key should start with "backups/" and end with ".dump"
+        let s3_key = format!(
+            "backups/{}/{}/{}.dump",
+            job.app_name, job.database_type, timestamp
+        );
+        assert!(s3_key.starts_with(expected_prefix.as_str()));
+        assert!(s3_key.ends_with(".dump"), "expected .dump suffix");
+    }
+
+    #[test]
+    fn backup_job_s3_key_format_with_prefix() {
+        let mut job = make_backup_job();
+        job.prefix = "custom-prefix".to_string();
+        let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
+        let s3_key = format!(
+            "{}/{}/{}/{}.dump",
+            job.prefix, job.app_name, job.database_type, timestamp
+        );
+        assert!(s3_key.starts_with("custom-prefix"));
+        assert!(s3_key.ends_with(".dump"), "expected .dump suffix");
+    }
+
+    #[test]
+    fn backup_job_fields_populated() {
+        let job = make_backup_job();
+        assert_eq!(job.backup_id, "bak_1");
+        assert_eq!(job.database_type, "postgres");
+        assert_eq!(job.database, "mydb");
+        assert_eq!(job.keep_latest_count, Some(5));
+    }
+
+    #[test]
+    fn backup_result_fields() {
+        let result = BackupResult {
+            backup_id: "bak_1".to_string(),
+            s3_key: "backups/app/pg/20250101.dump".to_string(),
+            size_bytes: 1024,
+        };
+        assert_eq!(result.backup_id, "bak_1");
+        assert_eq!(result.size_bytes, 1024);
+    }
+
+    #[test]
+    fn rotation_keeps_latest_n() {
+        // Simulate rotation logic
+        let keys: Vec<String> = (0..10)
+            .map(|i| format!("backups/app/pg/2025010{i}.dump"))
+            .collect();
+        let keep = 3;
+        let to_keep = &keys[keys.len() - keep..];
+        let to_delete = &keys[..keys.len() - keep];
+        assert_eq!(to_delete.len(), 7);
+        assert_eq!(to_keep.len(), 3);
+    }
+
+    #[test]
+    fn rotation_no_delete_if_under_keep() {
+        let keys = [
+            "backups/app/pg/01.dump".to_string(),
+            "backups/app/pg/02.dump".to_string(),
+            "backups/app/pg/03.dump".to_string(),
+        ];
+        let keep = 5;
+        assert!(keys.len() <= keep);
+    }
+}

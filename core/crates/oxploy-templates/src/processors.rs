@@ -257,3 +257,271 @@ pub fn process_template(template: &CompleteTemplate, schema: &Schema) -> Process
         mounts: process_mounts(template, &variables, schema),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::helpers::Schema;
+
+    fn test_schema() -> Schema {
+        Schema {
+            server_ip: "10.0.0.1".to_string(),
+            project_name: "test-project".to_string(),
+        }
+    }
+
+    #[test]
+    fn process_template_with_empty_config() {
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables: HashMap::new(),
+            config: TemplateConfig::default(),
+        };
+        let result = process_template(&template, &test_schema());
+        assert!(result.domains.is_empty());
+        assert!(result.envs.is_empty());
+        assert!(result.mounts.is_empty());
+    }
+
+    #[test]
+    fn process_template_with_domains() {
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables: HashMap::new(),
+            config: TemplateConfig {
+                isolated: None,
+                domains: vec![DomainConfig {
+                    service_name: "web".to_string(),
+                    port: 3000,
+                    path: None,
+                    host: None,
+                }],
+                env: TemplateEnv::default(),
+                mounts: None,
+            },
+        };
+        let result = process_template(&template, &test_schema());
+        assert_eq!(result.domains.len(), 1);
+        assert_eq!(result.domains[0].service_name, "web");
+        assert_eq!(result.domains[0].port, 3000);
+        assert!(result.domains[0].host.is_some());
+        assert!(result.domains[0].host.as_ref().unwrap().ends_with(".sslip.io"));
+    }
+
+    #[test]
+    fn process_template_with_explicit_host() {
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables: HashMap::new(),
+            config: TemplateConfig {
+                isolated: None,
+                domains: vec![DomainConfig {
+                    service_name: "api".to_string(),
+                    port: 8080,
+                    path: Some("/api".to_string()),
+                    host: Some("myapp.example.com".to_string()),
+                }],
+                env: TemplateEnv::default(),
+                mounts: None,
+            },
+        };
+        let result = process_template(&template, &test_schema());
+        assert_eq!(result.domains[0].host.as_deref(), Some("myapp.example.com"));
+        assert_eq!(result.domains[0].path.as_deref(), Some("/api"));
+    }
+
+    #[test]
+    fn process_template_with_env_object() {
+        let mut env_map = HashMap::new();
+        env_map.insert("DATABASE_URL".to_string(), serde_json::json!("postgres://db"));
+        env_map.insert("PORT".to_string(), serde_json::json!("3000"));
+
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables: HashMap::new(),
+            config: TemplateConfig {
+                isolated: None,
+                domains: vec![],
+                env: TemplateEnv::Object(env_map),
+                mounts: None,
+            },
+        };
+        let result = process_template(&template, &test_schema());
+        assert_eq!(result.envs.len(), 2);
+        assert!(result.envs.iter().any(|e| e.starts_with("DATABASE_URL=")));
+        assert!(result.envs.iter().any(|e| e.starts_with("PORT=")));
+    }
+
+    #[test]
+    fn process_template_with_env_array_strings() {
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables: HashMap::new(),
+            config: TemplateConfig {
+                isolated: None,
+                domains: vec![],
+                env: TemplateEnv::Array(vec![
+                    TemplateEnvItem::String("KEY=value".to_string()),
+                    TemplateEnvItem::String("OTHER=thing".to_string()),
+                ]),
+                mounts: None,
+            },
+        };
+        let result = process_template(&template, &test_schema());
+        assert_eq!(result.envs.len(), 2);
+        assert!(result.envs.contains(&"KEY=value".to_string()));
+        assert!(result.envs.contains(&"OTHER=thing".to_string()));
+    }
+
+    #[test]
+    fn process_template_with_env_array_objects() {
+        let mut obj = HashMap::new();
+        obj.insert("APP_KEY".to_string(), serde_json::json!("secret123"));
+
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables: HashMap::new(),
+            config: TemplateConfig {
+                isolated: None,
+                domains: vec![],
+                env: TemplateEnv::Array(vec![TemplateEnvItem::Object(obj)]),
+                mounts: None,
+            },
+        };
+        let result = process_template(&template, &test_schema());
+        assert_eq!(result.envs.len(), 1);
+        assert_eq!(result.envs[0], "APP_KEY=secret123");
+    }
+
+    #[test]
+    fn process_template_with_mounts() {
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables: HashMap::new(),
+            config: TemplateConfig {
+                isolated: None,
+                domains: vec![],
+                env: TemplateEnv::default(),
+                mounts: Some(vec![MountConfig {
+                    file_path: "/etc/app/config.yml".to_string(),
+                    content: "key: ${hash}".to_string(),
+                }]),
+            },
+        };
+        let result = process_template(&template, &test_schema());
+        assert_eq!(result.mounts.len(), 1);
+        assert_eq!(result.mounts[0].file_path, "/etc/app/config.yml");
+        assert!(result.mounts[0].content.starts_with("key: "));
+    }
+
+    #[test]
+    fn process_template_with_variable_references() {
+        let mut variables = HashMap::new();
+        variables.insert("APP_NAME".to_string(), "myapp".to_string());
+        variables.insert("DB_PASS".to_string(), "${password:16}".to_string());
+
+        let mut env_map = HashMap::new();
+        env_map.insert("APP".to_string(), serde_json::json!("${APP_NAME}"));
+
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables,
+            config: TemplateConfig {
+                isolated: None,
+                domains: vec![],
+                env: TemplateEnv::Object(env_map),
+                mounts: None,
+            },
+        };
+        let result = process_template(&template, &test_schema());
+        assert!(result.envs[0].contains("myapp"));
+    }
+
+    #[test]
+    fn process_template_empty_domains_skipped() {
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables: HashMap::new(),
+            config: TemplateConfig {
+                isolated: None,
+                domains: vec![DomainConfig {
+                    service_name: String::new(),
+                    port: 0,
+                    path: None,
+                    host: None,
+                }],
+                env: TemplateEnv::default(),
+                mounts: None,
+            },
+        };
+        let result = process_template(&template, &test_schema());
+        assert!(result.domains.is_empty());
+    }
+
+    #[test]
+    fn process_template_empty_mounts_skipped() {
+        let template = CompleteTemplate {
+            metadata: serde_json::json!({}),
+            variables: HashMap::new(),
+            config: TemplateConfig {
+                isolated: None,
+                domains: vec![],
+                env: TemplateEnv::default(),
+                mounts: Some(vec![]),
+            },
+        };
+        let result = process_template(&template, &test_schema());
+        assert!(result.mounts.is_empty());
+    }
+
+    #[test]
+    fn template_env_default_is_empty_object() {
+        let env = TemplateEnv::default();
+        match env {
+            TemplateEnv::Object(map) => assert!(map.is_empty()),
+            TemplateEnv::Array(_) => unreachable!("default should be Object"),
+        }
+    }
+
+    #[test]
+    fn domain_config_serialization_roundtrip() {
+        let dc = DomainConfig {
+            service_name: "web".to_string(),
+            port: 8080,
+            path: Some("/api".to_string()),
+            host: Some("example.com".to_string()),
+        };
+        let json = serde_json::to_string(&dc).unwrap();
+        let parsed: DomainConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.service_name, "web");
+        assert_eq!(parsed.port, 8080);
+    }
+
+    #[test]
+    fn mount_config_serialization_roundtrip() {
+        let mc = MountConfig {
+            file_path: "/etc/config".to_string(),
+            content: "hello".to_string(),
+        };
+        let json = serde_json::to_string(&mc).unwrap();
+        let parsed: MountConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.file_path, "/etc/config");
+        assert_eq!(parsed.content, "hello");
+    }
+
+    #[test]
+    fn complete_template_deserialization() {
+        let json = r#"{
+            "metadata": {"name": "test"},
+            "variables": {"PORT": "3000"},
+            "config": {
+                "domains": [],
+                "env": {"KEY": "val"},
+                "mounts": []
+            }
+        }"#;
+        let template: CompleteTemplate = serde_json::from_str(json).unwrap();
+        assert_eq!(template.variables.get("PORT").unwrap(), "3000");
+    }
+}

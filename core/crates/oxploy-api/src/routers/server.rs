@@ -311,13 +311,12 @@ pub async fn get_server_time(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    // For local server, return local time. Remote server time would need SSH exec.
     Ok(Json(serde_json::json!({
         "time": chrono::Utc::now().to_rfc3339()
     })))
 }
 
-/// Get the default command for a server.
+/// Get the default command for a server (docker CLI path).
 #[instrument(skip_all)]
 pub async fn get_default_command(
     auth: AuthUser,
@@ -325,11 +324,16 @@ pub async fn get_default_command(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
-    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    Ok(Json(serde_json::json!({"command": "docker"})))
+    let command = if server.command.is_empty() {
+        "docker".to_string()
+    } else {
+        server.command
+    };
+    Ok(Json(serde_json::json!({"command": command})))
 }
 
 /// Get server with populated SSH key details.
@@ -463,18 +467,45 @@ pub async fn security(
     })))
 }
 
-/// Get the detected public IP of the local server.
+/// Get the detected public IP of the server.
+///
+/// For local servers, queries an external IP echo service.
+/// For remote servers, returns the stored IP from the server record.
 #[instrument(skip_all)]
 pub async fn public_ip(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
 
-    // In production this would detect the public IP via an external service.
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // For remote servers, the stored IP is the public IP
+    if server.server_id != "local" {
+        return Ok(Json(serde_json::json!({
+            "ip": server.ip_address,
+        })));
+    }
+
+    // For local server, detect public IP via external echo service
+    let ip = match reqwest::Client::new()
+        .get("https://api64.ipify.org")
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) => match resp.text().await {
+            Ok(text) if !text.is_empty() => Some(text),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+
     Ok(Json(serde_json::json!({
-        "ip": null,
-        "message": "Public IP detection not yet implemented"
+        "ip": ip,
     })))
 }
 

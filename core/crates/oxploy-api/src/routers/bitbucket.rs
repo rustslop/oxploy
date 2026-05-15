@@ -6,6 +6,7 @@
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -179,23 +180,39 @@ pub async fn list_branches(
         return Err(ApiError::BadRequest("Provider is not a Bitbucket provider".to_owned()));
     }
 
-    // TODO: Once provider sub-tables store username and app_password,
-    //       instantiate `BitbucketClient::new(username, app_password)` and call
-    //       `client.list_branches(&params.repo)`. For now return a stub.
+    let bb_config = oxploy_infra::db::entities::bitbucket::Entity::find()
+        .filter(oxploy_infra::db::entities::bitbucket::Column::GitProviderId.eq(&provider.git_provider_id))
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or_else(|| ApiError::NotFound("Bitbucket config not found for this provider".into()))?;
 
-    tracing::info!(
-        provider_id = %provider_id,
-        repo = %params.repo,
-        "Bitbucket branch listing requested — provider client integration pending"
-    );
+    let username = bb_config.bitbucket_username
+        .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no username".into()))?;
+    let app_password = bb_config.app_password
+        .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no app password".into()))?;
 
-    Ok(Json(serde_json::json!({
-        "branches": [],
-        "total": 0,
-        "provider_id": provider_id,
-        "repo": params.repo,
-        "message": "Bitbucket branch listing — provider client integration pending"
-    })))
+    let client = oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password);
+
+    match client.list_branches(&params.repo).await {
+        Ok(branches) => {
+            let items: Vec<serde_json::Value> = branches.into_iter().map(|b| {
+                serde_json::json!({"name": b.name, "commit_sha": b.commit_sha})
+            }).collect();
+            let total = items.len();
+            Ok(Json(serde_json::json!({
+                "branches": items,
+                "total": total,
+                "provider_id": provider_id,
+                "repo": params.repo,
+            })))
+        }
+        Err(e) => Ok(Json(serde_json::json!({
+            "branches": [],
+            "total": 0,
+            "error": e.to_string()
+        }))),
+    }
 }
 
 /// Exchange an OAuth authorization code for a Bitbucket access token.

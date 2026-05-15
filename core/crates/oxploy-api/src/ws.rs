@@ -328,7 +328,7 @@ pub async fn container_logs_ws(
 /// Stream Docker container logs to the connected client.
 async fn stream_container_logs(mut socket: WebSocket, state: AppState, container_id: String) {
     let docker = &state.docker;
-    let log_stream = docker.container_logs(&container_id, 500);
+    let log_stream = docker.container_logs(&container_id, 500, None);
     let mut stream = std::pin::pin!(log_stream);
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
 

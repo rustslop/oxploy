@@ -1312,12 +1312,14 @@ fn default_tail() -> u64 {
 }
 
 /// Read container logs for an application.
+///
+/// Supports `tail` (number of lines), `since` (UNIX timestamp), and `search` (substring filter).
 #[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(_params): Query<ReadLogsParams>,
+    Query(params): Query<ReadLogsParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
@@ -1340,10 +1342,20 @@ pub async fn read_logs(
     }
 
     let container_id = matching[0].id.clone().unwrap_or_default();
-    let log_stream = state.docker.container_logs(&container_id, _params.tail);
+
+    // Parse `since` as UNIX timestamp (accepts integer seconds or RFC3339)
+    let since = params.since.as_deref().and_then(|s| {
+        s.parse::<i64>().ok().or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map(|dt| dt.timestamp())
+                .ok()
+        })
+    });
+
+    let log_stream = state.docker.container_logs(&container_id, params.tail, since);
 
     use futures::StreamExt;
-    let logs: Vec<String> = log_stream
+    let mut logs: Vec<String> = log_stream
         .filter_map(|item| async move {
             match item {
                 Ok(log_output) => Some(log_output.to_string()),
@@ -1353,6 +1365,14 @@ pub async fn read_logs(
         .take(1000)
         .collect()
         .await;
+
+    // Apply search filter if provided
+    if let Some(ref search) = params.search {
+        if !search.is_empty() {
+            let search_lower = search.to_lowercase();
+            logs.retain(|line| line.to_lowercase().contains(&search_lower));
+        }
+    }
 
     let log_text = logs.join("");
     Ok(Json(serde_json::json!({

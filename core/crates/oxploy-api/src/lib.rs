@@ -184,12 +184,3 @@ fn not_found() -> axum::response::Response {
     *resp.status_mut() = StatusCode::NOT_FOUND;
     resp
 }
-
-fn internal_error() -> axum::response::Response {
-    use axum::body::Body;
-    use http::StatusCode;
-
-    let mut resp = axum::response::Response::new(Body::from("Internal Server Error"));
-    *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-    resp
-}

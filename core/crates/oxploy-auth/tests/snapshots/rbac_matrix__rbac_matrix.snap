@@ -39,6 +39,12 @@ admin:
   "compose:execute": true
   "compose:read": true
   "compose:update": true
+  "custom_role:admin": true
+  "custom_role:create": true
+  "custom_role:delete": true
+  "custom_role:execute": true
+  "custom_role:read": true
+  "custom_role:update": true
   "database:admin": true
   "database:create": true
   "database:delete": true
@@ -220,6 +226,12 @@ member:
   "compose:execute": true
   "compose:read": true
   "compose:update": true
+  "custom_role:admin": false
+  "custom_role:create": false
+  "custom_role:delete": false
+  "custom_role:execute": false
+  "custom_role:read": true
+  "custom_role:update": false
   "database:admin": false
   "database:create": false
   "database:delete": false
@@ -401,6 +413,12 @@ owner:
   "compose:execute": true
   "compose:read": true
   "compose:update": true
+  "custom_role:admin": true
+  "custom_role:create": true
+  "custom_role:delete": true
+  "custom_role:execute": true
+  "custom_role:read": true
+  "custom_role:update": true
   "database:admin": true
   "database:create": true
   "database:delete": true

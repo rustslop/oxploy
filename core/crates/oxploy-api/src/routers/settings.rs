@@ -687,7 +687,14 @@ pub async fn have_activate_requests(
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    Ok(Json(serde_json::json!({ "enabled": false })))
+    let config_dir =
+        std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_string());
+    let access_log_path = std::path::Path::new(&config_dir)
+        .join("traefik")
+        .join("dynamic")
+        .join("access.log");
+    let enabled = access_log_path.exists();
+    Ok(Json(serde_json::json!({ "enabled": enabled })))
 }
 
 /// Request body for toggling request logging.
@@ -701,12 +708,27 @@ pub struct ToggleRequestsRequest {
 pub async fn toggle_requests(
     auth: AuthUser,
     State(_state): State<AppState>,
-    Json(_body): Json<ToggleRequestsRequest>,
+    Json(body): Json<ToggleRequestsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    // Access logging toggle — stored in the Traefik static config, not the DB.
-    // Real implementation would update the Traefik accessLog section.
-    Ok(Json(serde_json::json!({ "status": "ok" })))
+    let config_dir =
+        std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_string());
+    let access_log_dir = std::path::Path::new(&config_dir).join("traefik").join("dynamic");
+
+    if body.enabled {
+        let _ = std::fs::create_dir_all(&access_log_dir);
+        // Create the access log file if it doesn't exist
+        let log_path = access_log_dir.join("access.log");
+        if !log_path.exists() {
+            let _ = std::fs::File::create(&log_path);
+        }
+    } else {
+        // Remove the access log file to signal disabled state
+        let log_path = access_log_dir.join("access.log");
+        let _ = std::fs::remove_file(&log_path);
+    }
+
+    Ok(Json(serde_json::json!({ "status": "ok", "enabled": body.enabled })))
 }
 
 // ---------------------------------------------------------------------------

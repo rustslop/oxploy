@@ -16,10 +16,6 @@ use crate::error::AuthError;
 /// Default length of the random portion of the API key (in bytes).
 const API_KEY_BYTES: usize = 32;
 
-/// Length of the SHA-256 hash output in hex.
-#[allow(dead_code)]
-const HASH_HEX_LENGTH: usize = 64;
-
 /// Information about an API key returned to the caller after creation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeyInfo {
@@ -254,6 +250,9 @@ impl RateLimitState {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// Length of the SHA-256 hash output in hex.
+    const HASH_HEX_LENGTH: usize = 64;
 
     #[test]
     fn test_generate_api_key() {

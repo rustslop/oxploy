@@ -4,6 +4,19 @@
 
 use std::path::PathBuf;
 
+/// Lightweight string error that implements `Error + Send + Sync`.
+/// Used to carry ad-hoc SSH/SFTP error messages without losing the error trait.
+#[derive(Debug)]
+struct StringError(String);
+
+impl std::fmt::Display for StringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StringError {}
+
 /// Errors produced by infrastructure operations.
 #[derive(Debug, thiserror::Error)]
 pub enum InfraError {
@@ -13,11 +26,11 @@ pub enum InfraError {
 
     /// SSH-related error.
     #[error("SSH error: {0}")]
-    Ssh(String),
+    Ssh(Box<dyn std::error::Error + Send + Sync>),
 
     /// SFTP-related error.
     #[error("SFTP error: {0}")]
-    Sftp(String),
+    Sftp(Box<dyn std::error::Error + Send + Sync>),
 
     /// Git-related error.
     #[error("Git error: {0}")]
@@ -40,14 +53,27 @@ pub enum InfraError {
     OperationFailed(String),
 }
 
+impl InfraError {
+    /// Create an SSH error from an ad-hoc string message.
+    pub(crate) fn ssh_msg(msg: impl Into<String>) -> Self {
+        Self::Ssh(Box::new(StringError(msg.into())))
+    }
+
+    /// Create an SFTP error from an ad-hoc string message.
+    #[allow(dead_code)]
+    pub(crate) fn sftp_msg(msg: impl Into<String>) -> Self {
+        Self::Sftp(Box::new(StringError(msg.into())))
+    }
+}
+
 impl From<russh_sftp::client::error::Error> for InfraError {
     fn from(e: russh_sftp::client::error::Error) -> Self {
-        Self::Sftp(e.to_string())
+        Self::Sftp(Box::new(e))
     }
 }
 
 impl From<russh::Error> for InfraError {
     fn from(e: russh::Error) -> Self {
-        Self::Ssh(e.to_string())
+        Self::Ssh(Box::new(e))
     }
 }

@@ -16,9 +16,8 @@ use argon2::{
 
 use crate::error::AuthError;
 
-/// Length of the generated salt in bytes.
-#[allow(dead_code)]
-const SALT_LENGTH: usize = 16;
+/// Length of the random salt embedded in the PHC hash (documented for reference).
+const _SALT_LENGTH: usize = 16;
 
 /// Argon2id parameters following OWASP recommendations.
 ///

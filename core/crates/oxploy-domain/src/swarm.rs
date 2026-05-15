@@ -64,6 +64,7 @@ pub struct UpdateConfig {
 
 impl UpdateConfig {
     /// Zero-downtime update config per CLAUDE.md spec.
+    #[must_use]
     pub fn zero_downtime() -> Self {
         Self {
             parallelism: 1,

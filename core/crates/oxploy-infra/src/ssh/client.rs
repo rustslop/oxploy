@@ -54,7 +54,7 @@ impl client::Handler for ClientHandler {
 
         if self.known_hosts_path.exists() {
             let contents = std::fs::read_to_string(&self.known_hosts_path)
-                .map_err(|e| InfraError::Ssh(format!("Failed to read known_hosts: {e}")))?;
+                .map_err(|e| InfraError::ssh_msg(format!("Failed to read known_hosts: {e}")))?;
             for line in contents.lines() {
                 let line = line.trim();
                 if line.is_empty() || line.starts_with('#') {
@@ -79,16 +79,16 @@ impl client::Handler for ClientHandler {
         // First connection: trust and store.
         if let Some(parent) = self.known_hosts_path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| InfraError::Ssh(format!("Failed to create known_hosts dir: {e}")))?;
+                .map_err(|e| InfraError::ssh_msg(format!("Failed to create known_hosts dir: {e}")))?;
         }
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.known_hosts_path)
-            .map_err(|e| InfraError::Ssh(format!("Failed to open known_hosts: {e}")))?;
+            .map_err(|e| InfraError::ssh_msg(format!("Failed to open known_hosts: {e}")))?;
         use std::io::Write;
         writeln!(file, "{entry}")
-            .map_err(|e| InfraError::Ssh(format!("Failed to write known_hosts: {e}")))?;
+            .map_err(|e| InfraError::ssh_msg(format!("Failed to write known_hosts: {e}")))?;
 
         tracing::info!(
             host = %self.host,
@@ -154,15 +154,15 @@ impl SshClient {
         let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
         let mut handle = client::connect(config, (host, port), handler)
             .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         let auth_result = handle
             .authenticate_password(username, password)
             .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         if !auth_result.success() {
-            return Err(InfraError::Ssh("Authentication failed".to_string()));
+            return Err(InfraError::ssh_msg("Authentication failed"));
         }
 
         let config = SshConfig {
@@ -179,9 +179,9 @@ impl SshClient {
     #[instrument(skip(self))]
     pub async fn execute_command(&self, command: &str) -> Result<CommandOutput, InfraError> {
         let mut channel =
-            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(e.to_string()))?;
+            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
-        channel.exec(true, command).await.map_err(|e| InfraError::Ssh(e.to_string()))?;
+        channel.exec(true, command).await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -217,18 +217,18 @@ impl SshClient {
     #[instrument(skip(self, data))]
     pub async fn upload_file(&self, remote_path: &str, data: &[u8]) -> Result<(), InfraError> {
         let channel =
-            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(e.to_string()))?;
+            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         channel
             .request_subsystem(true, "sftp")
             .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         let sftp = SftpSession::new(channel.into_stream())
             .await
-            .map_err(|e| InfraError::Sftp(e.to_string()))?;
+            .map_err(|e| InfraError::Sftp(Box::new(e)))?;
 
-        sftp.write(remote_path, data).await.map_err(|e| InfraError::Sftp(e.to_string()))?;
+        sftp.write(remote_path, data).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
 
         Ok(())
     }
@@ -237,18 +237,18 @@ impl SshClient {
     #[instrument(skip(self))]
     pub async fn download_file(&self, remote_path: &str) -> Result<Vec<u8>, InfraError> {
         let channel =
-            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(e.to_string()))?;
+            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         channel
             .request_subsystem(true, "sftp")
             .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         let sftp = SftpSession::new(channel.into_stream())
             .await
-            .map_err(|e| InfraError::Sftp(e.to_string()))?;
+            .map_err(|e| InfraError::Sftp(Box::new(e)))?;
 
-        let data = sftp.read(remote_path).await.map_err(|e| InfraError::Sftp(e.to_string()))?;
+        let data = sftp.read(remote_path).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
 
         Ok(data)
     }
@@ -264,7 +264,7 @@ impl SshClient {
         known_hosts_path: &Path,
     ) -> Result<Self, InfraError> {
         let key_pair = load_secret_key(key_path, passphrase)
-            .map_err(|e| InfraError::Ssh(format!("Failed to load key: {e}")))?;
+            .map_err(|e| InfraError::ssh_msg(format!("Failed to load key: {e}")))?;
 
         Self::connect_with_key_pair(host, port, username, Arc::new(key_pair), known_hosts_path)
             .await
@@ -281,7 +281,7 @@ impl SshClient {
         known_hosts_path: &Path,
     ) -> Result<Self, InfraError> {
         let key_pair = decode_secret_key(key_content, passphrase)
-            .map_err(|e| InfraError::Ssh(format!("Failed to decode key: {e}")))?;
+            .map_err(|e| InfraError::ssh_msg(format!("Failed to decode key: {e}")))?;
 
         Self::connect_with_key_pair(host, port, username, Arc::new(key_pair), known_hosts_path)
             .await
@@ -299,20 +299,20 @@ impl SshClient {
         let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
         let mut handle = client::connect(config, (host, port), handler)
             .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         let hash_alg =
-            handle.best_supported_rsa_hash().await.map_err(|e| InfraError::Ssh(e.to_string()))?;
+            handle.best_supported_rsa_hash().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         let auth_key = PrivateKeyWithHashAlg::new(key_pair, hash_alg.flatten());
 
         let auth_result = handle
             .authenticate_publickey(username, auth_key)
             .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         if !auth_result.success() {
-            return Err(InfraError::Ssh("Public key authentication failed".to_string()));
+            return Err(InfraError::ssh_msg("Public key authentication failed"));
         }
 
         let ssh_config = SshConfig {
@@ -345,14 +345,14 @@ impl SshClient {
     #[instrument(skip(self))]
     pub async fn open_pty_shell(&self, cols: u16, rows: u16) -> Result<PtySession, InfraError> {
         let channel =
-            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(e.to_string()))?;
+            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         channel
             .request_pty(false, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
             .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))?;
+            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
-        channel.request_shell(true).await.map_err(|e| InfraError::Ssh(e.to_string()))?;
+        channel.request_shell(true).await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         Ok(PtySession { channel })
     }
@@ -368,7 +368,7 @@ impl PtySession {
     /// Write data to the PTY stdin.
     #[instrument(skip_all)]
     pub async fn write_stdin(&mut self, data: &[u8]) -> Result<(), InfraError> {
-        self.channel.data(data).await.map_err(|e| InfraError::Ssh(e.to_string()))
+        self.channel.data(data).await.map_err(|e| InfraError::Ssh(Box::new(e)))
     }
 
     /// Resize the PTY window.
@@ -377,7 +377,7 @@ impl PtySession {
         self.channel
             .window_change(cols.into(), rows.into(), 0, 0)
             .await
-            .map_err(|e| InfraError::Ssh(e.to_string()))
+            .map_err(|e| InfraError::Ssh(Box::new(e)))
     }
 
     /// Wait for the next output event from the PTY.

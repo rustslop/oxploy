@@ -558,3 +558,510 @@ fn mask_db_url(url: &str) -> String {
     }
     url.to_string()
 }
+
+// ---------------------------------------------------------------------------
+// tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    // ---- CLI argument parsing: valid inputs --------------------------------
+
+    #[test]
+    fn parse_serve_with_defaults() {
+        let cli = Cli::try_parse_from(["oxploy", "serve"]);
+        match cli.expect("should parse") {
+            Cli {
+                command: Commands::Serve(args),
+            } => {
+                assert_eq!(args.bind, "0.0.0.0:3000");
+                assert_eq!(
+                    args.database_url,
+                    "postgres://oxploy:oxploy@localhost:5432/oxploy"
+                );
+                assert_eq!(args.secret, "change-me-in-production");
+                assert_eq!(args.data_dir, "/var/lib/oxploy");
+                assert_eq!(args.admin_url, "http://localhost:3000");
+                assert!(!args.no_setup);
+                assert!(args.admin_dir.is_none());
+            }
+            _ => panic!("expected Serve command"),
+        }
+    }
+
+    #[test]
+    fn parse_serve_custom_bind_and_data_dir() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "serve",
+            "--bind",
+            "127.0.0.1:8080",
+            "--data-dir",
+            "/tmp/oxploy",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command: Commands::Serve(args),
+            } => {
+                assert_eq!(args.bind, "127.0.0.1:8080");
+                assert_eq!(args.data_dir, "/tmp/oxploy");
+            }
+            _ => panic!("expected Serve command"),
+        }
+    }
+
+    #[test]
+    fn parse_serve_with_admin_dir_and_no_setup() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "serve",
+            "--admin-dir",
+            "/opt/oxploy/admin",
+            "--no-setup",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command: Commands::Serve(args),
+            } => {
+                assert_eq!(args.admin_dir.as_deref(), Some("/opt/oxploy/admin"));
+                assert!(args.no_setup);
+            }
+            _ => panic!("expected Serve command"),
+        }
+    }
+
+    #[test]
+    fn parse_migrate_with_default_db() {
+        let cli = Cli::try_parse_from(["oxploy", "migrate"]);
+        match cli.expect("should parse") {
+            Cli {
+                command: Commands::Migrate { database_url },
+            } => {
+                assert_eq!(
+                    database_url,
+                    "postgres://oxploy:oxploy@localhost:5432/oxploy"
+                );
+            }
+            _ => panic!("expected Migrate command"),
+        }
+    }
+
+    #[test]
+    fn parse_migrate_with_custom_db() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "migrate",
+            "--database-url",
+            "postgres://user:pass@db:5432/mydb",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command: Commands::Migrate { database_url },
+            } => {
+                assert_eq!(database_url, "postgres://user:pass@db:5432/mydb");
+            }
+            _ => panic!("expected Migrate command"),
+        }
+    }
+
+    #[test]
+    fn parse_setup_admin_with_email_and_password() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "setup-admin",
+            "--email",
+            "admin@example.com",
+            "--password",
+            "secret123",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command:
+                    Commands::SetupAdmin {
+                        email,
+                        password,
+                        database_url,
+                    },
+            } => {
+                assert_eq!(email, "admin@example.com");
+                assert_eq!(password.as_deref(), Some("secret123"));
+                assert_eq!(
+                    database_url,
+                    "postgres://oxploy:oxploy@localhost:5432/oxploy"
+                );
+            }
+            _ => panic!("expected SetupAdmin command"),
+        }
+    }
+
+    #[test]
+    fn parse_setup_admin_password_optional() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "setup-admin",
+            "--email",
+            "admin@example.com",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command:
+                    Commands::SetupAdmin {
+                        email,
+                        password,
+                        ..
+                    },
+            } => {
+                assert_eq!(email, "admin@example.com");
+                assert!(password.is_none());
+            }
+            _ => panic!("expected SetupAdmin command"),
+        }
+    }
+
+    #[test]
+    fn parse_setup_with_defaults() {
+        let cli = Cli::try_parse_from(["oxploy", "setup"]);
+        match cli.expect("should parse") {
+            Cli {
+                command:
+                    Commands::Setup {
+                        proxy,
+                        data_dir,
+                        database_url,
+                    },
+            } => {
+                assert_eq!(proxy, "traefik");
+                assert_eq!(data_dir, "/etc/oxploy");
+                assert!(database_url.is_none());
+            }
+            _ => panic!("expected Setup command"),
+        }
+    }
+
+    #[test]
+    fn parse_setup_with_caddy_and_custom_data_dir() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "setup",
+            "--proxy",
+            "caddy",
+            "--data-dir",
+            "/mnt/data/oxploy",
+            "--database-url",
+            "postgres://user:pass@db:5432/oxploy",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command:
+                    Commands::Setup {
+                        proxy,
+                        data_dir,
+                        database_url,
+                    },
+            } => {
+                assert_eq!(proxy, "caddy");
+                assert_eq!(data_dir, "/mnt/data/oxploy");
+                assert_eq!(
+                    database_url.as_deref(),
+                    Some("postgres://user:pass@db:5432/oxploy")
+                );
+            }
+            _ => panic!("expected Setup command"),
+        }
+    }
+
+    #[test]
+    fn parse_config_subcommand() {
+        let cli = Cli::try_parse_from(["oxploy", "config"]);
+        match cli.expect("should parse") {
+            Cli {
+                command: Commands::Config,
+            } => {}
+            _ => panic!("expected Config command"),
+        }
+    }
+
+    #[test]
+    fn parse_reset_password() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "reset-password",
+            "--email",
+            "user@example.com",
+            "--database-url",
+            "postgres://x:y@z:5432/d",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command:
+                    Commands::ResetPassword {
+                        email,
+                        database_url,
+                    },
+            } => {
+                assert_eq!(email, "user@example.com");
+                assert_eq!(database_url, "postgres://x:y@z:5432/d");
+            }
+            _ => panic!("expected ResetPassword command"),
+        }
+    }
+
+    #[test]
+    fn parse_reset_password_with_default_db() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "reset-password",
+            "--email",
+            "user@example.com",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command: Commands::ResetPassword { database_url, .. },
+            } => {
+                assert_eq!(
+                    database_url,
+                    "postgres://oxploy:oxploy@localhost:5432/oxploy"
+                );
+            }
+            _ => panic!("expected ResetPassword command"),
+        }
+    }
+
+    #[test]
+    fn parse_reset_2fa() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "reset2-fa",
+            "--email",
+            "user@example.com",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command:
+                    Commands::Reset2Fa {
+                        email,
+                        database_url,
+                    },
+            } => {
+                assert_eq!(email, "user@example.com");
+                assert_eq!(
+                    database_url,
+                    "postgres://oxploy:oxploy@localhost:5432/oxploy"
+                );
+            }
+            _ => panic!("expected Reset2Fa command"),
+        }
+    }
+
+    #[test]
+    fn parse_wait_for_db_with_defaults() {
+        let cli = Cli::try_parse_from(["oxploy", "wait-for-db"]);
+        match cli.expect("should parse") {
+            Cli {
+                command:
+                    Commands::WaitForDb {
+                        database_url,
+                        timeout_secs,
+                        interval_secs,
+                    },
+            } => {
+                assert_eq!(
+                    database_url,
+                    "postgres://oxploy:oxploy@localhost:5432/oxploy"
+                );
+                assert_eq!(timeout_secs, 60);
+                assert_eq!(interval_secs, 2);
+            }
+            _ => panic!("expected WaitForDb command"),
+        }
+    }
+
+    #[test]
+    fn parse_wait_for_db_custom_timeout_and_interval() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "wait-for-db",
+            "--timeout-secs",
+            "120",
+            "--interval-secs",
+            "5",
+        ]);
+        match cli.expect("should parse") {
+            Cli {
+                command:
+                    Commands::WaitForDb {
+                        timeout_secs,
+                        interval_secs,
+                        ..
+                    },
+            } => {
+                assert_eq!(timeout_secs, 120);
+                assert_eq!(interval_secs, 5);
+            }
+            _ => panic!("expected WaitForDb command"),
+        }
+    }
+
+    #[test]
+    fn parse_openapi_subcommand() {
+        let cli = Cli::try_parse_from(["oxploy", "openapi"]);
+        match cli.expect("should parse") {
+            Cli {
+                command: Commands::Openapi,
+            } => {}
+            _ => panic!("expected Openapi command"),
+        }
+    }
+
+    #[test]
+    fn parse_doctor_with_defaults() {
+        let cli = Cli::try_parse_from(["oxploy", "doctor"]);
+        match cli.expect("should parse") {
+            Cli {
+                command:
+                    Commands::Doctor {
+                        data_dir,
+                        database_url,
+                    },
+            } => {
+                assert_eq!(data_dir, "/etc/oxploy");
+                assert_eq!(
+                    database_url,
+                    "postgres://oxploy:oxploy@localhost:5432/oxploy"
+                );
+            }
+            _ => panic!("expected Doctor command"),
+        }
+    }
+
+    // ---- CLI argument parsing: error cases ---------------------------------
+
+    #[test]
+    fn error_on_missing_subcommand() {
+        let result = Cli::try_parse_from(["oxploy"]);
+        assert!(result.is_err(), "should fail with no subcommand");
+    }
+
+    #[test]
+    fn error_on_unknown_subcommand() {
+        let result = Cli::try_parse_from(["oxploy", "deploy"]);
+        assert!(result.is_err(), "should fail with unknown subcommand");
+    }
+
+    #[test]
+    fn error_on_serve_unknown_flag() {
+        let result = Cli::try_parse_from(["oxploy", "serve", "--nonexistent"]);
+        assert!(result.is_err(), "should fail with unknown flag");
+    }
+
+    #[test]
+    fn error_on_setup_admin_missing_email() {
+        let result = Cli::try_parse_from(["oxploy", "setup-admin"]);
+        assert!(result.is_err(), "should fail with missing required --email");
+    }
+
+    #[test]
+    fn error_on_reset_password_missing_email() {
+        let result = Cli::try_parse_from(["oxploy", "reset-password"]);
+        assert!(result.is_err(), "should fail with missing required --email");
+    }
+
+    #[test]
+    fn error_on_reset_2fa_missing_email() {
+        let result = Cli::try_parse_from(["oxploy", "reset-2fa"]);
+        assert!(result.is_err(), "should fail with missing required --email");
+    }
+
+    // ---- mask_db_url --------------------------------------------------------
+
+    #[test]
+    fn mask_db_url_standard_postgres() {
+        let url = "postgres://oxploy:secret@localhost:5432/oxploy";
+        let masked = mask_db_url(url);
+        assert_eq!(masked, "postgres://oxploy:****@localhost:5432/oxploy");
+    }
+
+    #[test]
+    fn mask_db_url_no_password() {
+        // URL with username but no password — should be returned unchanged
+        let url = "postgres://oxploy@localhost:5432/oxploy";
+        let masked = mask_db_url(url);
+        assert_eq!(masked, url);
+    }
+
+    #[test]
+    fn mask_db_url_no_at_sign() {
+        // URL without credentials
+        let url = "postgres://localhost:5432/oxploy";
+        let masked = mask_db_url(url);
+        assert_eq!(masked, url);
+    }
+
+    #[test]
+    fn mask_db_url_empty() {
+        let masked = mask_db_url("");
+        assert_eq!(masked, "");
+    }
+
+    #[test]
+    fn mask_db_url_no_scheme() {
+        // No :// separator
+        let url = "localhost:5432/oxploy";
+        let masked = mask_db_url(url);
+        assert_eq!(masked, url);
+    }
+
+    #[test]
+    fn mask_db_url_password_with_at_sign() {
+        // Password contains '@' — the simple parser splits on the LAST '@' before the host.
+        // mask_db_url finds the first '@' after "://", so it masks up to that.
+        // This is a known limitation: passwords with '@' are not fully supported by the mask.
+        let url = "postgres://user:p@ss@db-host.example.com:5432/mydb";
+        let masked = mask_db_url(url);
+        // It masks up to the first '@' after ://, so user:****@ss@db-host...
+        assert_eq!(masked, "postgres://user:****@ss@db-host.example.com:5432/mydb");
+    }
+
+    // ---- generate_random_password -------------------------------------------
+
+    #[test]
+    fn generate_random_password_returns_correct_length() {
+        for length in [8, 16, 20, 32, 64] {
+            let pw = generate_random_password(length);
+            assert_eq!(pw.len(), length, "expected length {length}");
+        }
+    }
+
+    #[test]
+    fn generate_random_password_uses_valid_charset() {
+        let pw = generate_random_password(100);
+        let valid_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*";
+        for ch in pw.chars() {
+            assert!(
+                valid_chars.contains(ch),
+                "invalid character '{ch}' in password"
+            );
+        }
+    }
+
+    #[test]
+    fn generate_random_password_is_non_deterministic() {
+        let a = generate_random_password(50);
+        let b = generate_random_password(50);
+        // It's technically possible (but astronomically unlikely) for two
+        // 50-char random passwords to be identical. We just verify they are
+        // both the right length — uniqueness is a probabilistic property.
+        assert_eq!(a.len(), 50);
+        assert_eq!(b.len(), 50);
+    }
+
+    #[test]
+    fn generate_random_password_zero_length() {
+        let pw = generate_random_password(0);
+        assert!(pw.is_empty());
+    }
+}

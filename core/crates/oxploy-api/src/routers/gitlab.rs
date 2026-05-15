@@ -114,7 +114,7 @@ pub struct GitlabTokenResponse {
 #[instrument(skip_all)]
 pub async fn list_repositories(
     auth: AuthUser,
-    Query(_params): Query<ListGitlabReposParams>,
+    Query(params): Query<ListGitlabReposParams>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
@@ -136,23 +136,49 @@ pub async fn list_repositories(
         })));
     }
 
-    // TODO: Once provider sub-tables store access_token and base_url,
-    //       iterate providers and call `GitLabClient::new(base_url, token)`
-    //       to fetch actual projects via `/api/v4/projects?membership=true`.
-    //       For now, return a structured stub acknowledging the configured providers.
+    let mut all_repos = Vec::new();
 
-    let provider_names: Vec<String> = gitlab_providers.iter().map(|p| p.name.clone()).collect();
+    for prov in &gitlab_providers {
+        let gitlab_config = match oxploy_infra::db::entities::gitlab::Entity::find()
+            .filter(oxploy_infra::db::entities::gitlab::Column::GitProviderId.eq(&prov.git_provider_id))
+            .one(&state.db)
+            .await
+        {
+            Ok(Some(c)) => c,
+            _ => continue,
+        };
 
-    tracing::info!(
-        providers = ?provider_names,
-        "GitLab repository listing requested — provider client integration pending"
-    );
+        let token = match &gitlab_config.access_token {
+            Some(t) => t.clone(),
+            None => continue,
+        };
 
+        let client = oxploy_providers::gitlab::GitLabClient::new(&gitlab_config.gitlab_url, &token);
+        let search = params.search.as_deref();
+
+        match client.list_repositories(Some(params.page as u32), Some(params.per_page as u32), search).await {
+            Ok(repos) => {
+                for r in repos {
+                    all_repos.push(serde_json::json!({
+                        "path_with_namespace": r.path_with_namespace,
+                        "visibility": r.visibility,
+                        "default_branch": r.default_branch,
+                        "description": r.description,
+                        "http_url_to_repo": r.http_url_to_repo,
+                        "ssh_url_to_repo": r.ssh_url_to_repo,
+                    }));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(provider = %prov.name, error = %e, "GitLab repo listing failed");
+            }
+        }
+    }
+
+    let total = all_repos.len();
     Ok(Json(serde_json::json!({
-        "repositories": [],
-        "total": 0,
-        "configured_providers": provider_names,
-        "message": "GitLab repository listing — provider client integration pending"
+        "repositories": all_repos,
+        "total": total,
     })))
 }
 

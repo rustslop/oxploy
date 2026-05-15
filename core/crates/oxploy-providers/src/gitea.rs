@@ -123,6 +123,56 @@ impl GiteaClient {
         })
     }
 
+    /// List repositories accessible to the authenticated user.
+    pub async fn list_repositories(
+        &self,
+        page: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<Vec<RepoInfo>, ProviderError> {
+        let mut url = format!("{}/api/v1/user/repos", self.base_url);
+        if let Some(p) = page {
+            url.push_str(&format!("?page={p}"));
+        }
+        if let Some(l) = limit {
+            url.push_str(&format!("&limit={l}"));
+        }
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", format!("token {}", self.token))
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        check_status(PROVIDER, &resp)?;
+
+        let items: Vec<serde_json::Value> = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let repos = items
+            .into_iter()
+            .map(|item| {
+                RepoInfo {
+                    full_name: item.get("full_name").and_then(|f| f.as_str()).unwrap_or_default().to_owned(),
+                    private: item.get("private").and_then(|p| p.as_bool()).unwrap_or(false),
+                    default_branch: item
+                        .get("default_branch")
+                        .and_then(|b| b.as_str())
+                        .unwrap_or("main")
+                        .to_owned(),
+                    description: item.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned()),
+                    clone_url: item.get("clone_url").and_then(|u| u.as_str()).unwrap_or_default().to_owned(),
+                    ssh_url: item.get("ssh_url").and_then(|u| u.as_str()).unwrap_or_default().to_owned(),
+                }
+            })
+            .collect();
+
+        Ok(repos)
+    }
+
     /// List branches of a repository.
     pub async fn list_branches(
         &self,

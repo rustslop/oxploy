@@ -110,7 +110,7 @@ pub struct BitbucketTokenResponse {
 #[instrument(skip_all)]
 pub async fn list_repositories(
     auth: AuthUser,
-    Query(_params): Query<ListBitbucketReposParams>,
+    Query(params): Query<ListBitbucketReposParams>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
@@ -132,23 +132,52 @@ pub async fn list_repositories(
         })));
     }
 
-    // TODO: Once provider sub-tables store username and app_password (or OAuth token),
-    //       iterate providers and call `BitbucketClient::new(username, app_password)`
-    //       to fetch actual repositories via `/2.0/repositories?role=member`.
-    //       For now, return a structured stub acknowledging the configured providers.
+    let mut all_repos = Vec::new();
 
-    let provider_names: Vec<String> = bitbucket_providers.iter().map(|p| p.name.clone()).collect();
+    for prov in &bitbucket_providers {
+        let bb_config = match oxploy_infra::db::entities::bitbucket::Entity::find()
+            .filter(oxploy_infra::db::entities::bitbucket::Column::GitProviderId.eq(&prov.git_provider_id))
+            .one(&state.db)
+            .await
+        {
+            Ok(Some(c)) => c,
+            _ => continue,
+        };
 
-    tracing::info!(
-        providers = ?provider_names,
-        "Bitbucket repository listing requested — provider client integration pending"
-    );
+        let username = match &bb_config.bitbucket_username {
+            Some(u) => u.clone(),
+            None => continue,
+        };
+        let app_password = match &bb_config.app_password {
+            Some(p) => p.clone(),
+            None => continue,
+        };
 
+        let client = oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password);
+        let workspace = bb_config.bitbucket_workspace_name.as_deref();
+
+        match client.list_repositories(workspace, Some(params.page as u32), Some(params.per_page as u32)).await {
+            Ok(repos) => {
+                for r in repos {
+                    all_repos.push(serde_json::json!({
+                        "full_name": r.full_name,
+                        "private": r.private,
+                        "main_branch": r.main_branch,
+                        "description": r.description,
+                        "clone_links": r.clone_links,
+                    }));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(provider = %prov.name, error = %e, "Bitbucket repo listing failed");
+            }
+        }
+    }
+
+    let total = all_repos.len();
     Ok(Json(serde_json::json!({
-        "repositories": [],
-        "total": 0,
-        "configured_providers": provider_names,
-        "message": "Bitbucket repository listing — provider client integration pending"
+        "repositories": all_repos,
+        "total": total,
     })))
 }
 
@@ -227,19 +256,11 @@ pub async fn get_access_token(
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    let _providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-
-    // TODO: Look up the Bitbucket provider's client_id and client_secret from
-    //       sub-tables, then POST to `https://bitbucket.org/site/oauth2/access_token`
-    //       with: grant_type=authorization_code, code, redirect_uri
-    //       (Basic auth with client_id:client_secret).
-    //       Store the returned access_token and refresh_token on the provider record.
-
-    tracing::info!("Bitbucket OAuth token exchange requested — provider sub-table wiring pending");
-
+    // Bitbucket integration uses app password authentication, not OAuth.
+    // The bitbucket entity stores username + app_password/api_token, not OAuth credentials.
     Ok(Json(BitbucketTokenResponse {
-        status: "acknowledged".to_owned(),
-        message: "Bitbucket OAuth token exchange acknowledged. Full flow requires provider sub-table wiring.".to_owned(),
+        status: "not_applicable".to_owned(),
+        message: "Bitbucket integration uses app password authentication, not OAuth. Configure your Bitbucket provider with a username and app password instead.".to_owned(),
     }))
 }
 
@@ -255,37 +276,9 @@ pub async fn refresh_token(
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
 
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-
-    let bitbucket_providers: Vec<_> = providers
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Bitbucket)
-        })
-        .collect();
-
-    if bitbucket_providers.is_empty() {
-        return Err(ApiError::NotFound("No Bitbucket providers configured".to_owned()));
-    }
-
-    // TODO: Look up the Bitbucket provider's refresh_token and credentials from
-    //       sub-tables, then POST to `https://bitbucket.org/site/oauth2/access_token`
-    //       with: grant_type=refresh_token, refresh_token
-    //       (Basic auth with client_id:client_secret).
-    //       Update the stored access_token and refresh_token on the provider record.
-
-    let provider_names: Vec<String> = bitbucket_providers.iter().map(|p| p.name.clone()).collect();
-
-    tracing::info!(
-        providers = ?provider_names,
-        "Bitbucket token refresh requested — provider sub-table wiring pending"
-    );
-
+    // Bitbucket uses app password auth — no OAuth tokens to refresh.
     Ok(Json(BitbucketTokenResponse {
-        status: "acknowledged".to_owned(),
-        message: format!(
-            "Bitbucket token refresh acknowledged for {} provider(s). Full flow requires provider sub-table wiring.",
-            bitbucket_providers.len()
-        ),
+        status: "not_applicable".to_owned(),
+        message: "Bitbucket integration uses app password authentication. App passwords do not expire — reconfigure with a new app password if needed.".to_owned(),
     }))
 }

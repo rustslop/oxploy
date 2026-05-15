@@ -112,7 +112,7 @@ pub struct GiteaTokenResponse {
 #[instrument(skip_all)]
 pub async fn list_repositories(
     auth: AuthUser,
-    Query(_params): Query<ListGiteaReposParams>,
+    Query(params): Query<ListGiteaReposParams>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
@@ -134,23 +134,48 @@ pub async fn list_repositories(
         })));
     }
 
-    // TODO: Once provider sub-tables store base_url and token,
-    //       iterate providers and call `GiteaClient::new(base_url, token)`
-    //       to fetch actual repos via `/api/v1/user/repos`.
-    //       For now, return a structured stub acknowledging the configured providers.
+    let mut all_repos = Vec::new();
 
-    let provider_names: Vec<String> = gitea_providers.iter().map(|p| p.name.clone()).collect();
+    for prov in &gitea_providers {
+        let gitea_config = match oxploy_infra::db::entities::gitea::Entity::find()
+            .filter(oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&prov.git_provider_id))
+            .one(&state.db)
+            .await
+        {
+            Ok(Some(c)) => c,
+            _ => continue,
+        };
 
-    tracing::info!(
-        providers = ?provider_names,
-        "Gitea repository listing requested — provider client integration pending"
-    );
+        let token = match &gitea_config.access_token {
+            Some(t) => t.clone(),
+            None => continue,
+        };
 
+        let client = oxploy_providers::gitea::GiteaClient::new(&gitea_config.gitea_url, &token);
+
+        match client.list_repositories(Some(params.page as u32), Some(params.per_page as u32)).await {
+            Ok(repos) => {
+                for r in repos {
+                    all_repos.push(serde_json::json!({
+                        "full_name": r.full_name,
+                        "private": r.private,
+                        "default_branch": r.default_branch,
+                        "description": r.description,
+                        "clone_url": r.clone_url,
+                        "ssh_url": r.ssh_url,
+                    }));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(provider = %prov.name, error = %e, "Gitea repo listing failed");
+            }
+        }
+    }
+
+    let total = all_repos.len();
     Ok(Json(serde_json::json!({
-        "repositories": [],
-        "total": 0,
-        "configured_providers": provider_names,
-        "message": "Gitea repository listing — provider client integration pending"
+        "repositories": all_repos,
+        "total": total,
     })))
 }
 
@@ -224,26 +249,85 @@ pub async fn list_branches(
 pub async fn get_access_token(
     auth: AuthUser,
     State(state): State<AppState>,
-    Json(_body): Json<GiteaTokenExchangeRequest>,
+    Json(body): Json<GiteaTokenExchangeRequest>,
 ) -> Result<Json<GiteaTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    let _providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let gitea_providers: Vec<_> = providers
+        .into_iter()
+        .filter(|p| matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea))
+        .collect();
 
-    // TODO: Look up the Gitea provider's client_id, client_secret, and base_url from
-    //       sub-tables, then POST to `{base_url}/login/oauth/access_token` with:
-    //         grant_type=authorization_code, code, redirect_uri,
-    //         client_id, client_secret
-    //       Store the returned access_token and refresh_token on the provider record.
+    if gitea_providers.is_empty() {
+        return Err(ApiError::NotFound("No Gitea providers configured".to_owned()));
+    }
 
-    tracing::info!("Gitea OAuth token exchange requested — provider sub-table wiring pending");
+    for prov in &gitea_providers {
+        if let Some(config) = oxploy_infra::db::entities::gitea::Entity::find()
+            .filter(oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&prov.git_provider_id))
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+        {
+            let client_id = match &config.client_id {
+                Some(id) => id.clone(),
+                None => continue,
+            };
+            let client_secret = match &config.client_secret {
+                Some(s) => s.clone(),
+                None => continue,
+            };
 
-    Ok(Json(GiteaTokenResponse {
-        status: "acknowledged".to_owned(),
-        message:
-            "Gitea OAuth token exchange acknowledged. Full flow requires provider sub-table wiring."
-                .to_owned(),
-    }))
+            let token_url = format!("{}/login/oauth/access_token", config.gitea_url.trim_end_matches('/'));
+            let http = reqwest::Client::new();
+            let resp = http.post(&token_url)
+                .header("Accept", "application/json")
+                .form(&[
+                    ("grant_type", "authorization_code"),
+                    ("code", &body.code),
+                    ("redirect_uri", &body.redirect_uri),
+                    ("client_id", &client_id),
+                    ("client_secret", &client_secret),
+                ])
+                .send().await;
+
+            match resp {
+                Ok(r) if r.status().is_success() => {
+                    if let Ok(data) = r.json::<serde_json::Value>().await {
+                        let mut active: oxploy_infra::db::entities::gitea::ActiveModel = config.into();
+                        if let Some(access) = data.get("access_token").and_then(|v| v.as_str()) {
+                            active.access_token = sea_orm::Set(Some(access.to_string()));
+                        }
+                        if let Some(refresh) = data.get("refresh_token").and_then(|v| v.as_str()) {
+                            active.refresh_token = sea_orm::Set(Some(refresh.to_string()));
+                        }
+                        if let Some(expires) = data.get("expires_in").and_then(|v| v.as_i64()) {
+                            active.expires_at = sea_orm::Set(Some(expires as i32));
+                        }
+                        use sea_orm::ActiveModelTrait;
+                        active.update(&state.db).await.map_err(|e| {
+                            ApiError::Internal(format!("Failed to save Gitea tokens: {e}"))
+                        })?;
+                        return Ok(Json(GiteaTokenResponse {
+                            status: "ok".to_owned(),
+                            message: "Gitea access token obtained and stored".to_owned(),
+                        }));
+                    }
+                }
+                Ok(r) => {
+                    let status = r.status();
+                    let body_text = r.text().await.unwrap_or_default();
+                    tracing::warn!(%status, %body_text, "Gitea token exchange failed");
+                }
+                Err(e) => {
+                    tracing::warn!(%e, "Gitea token exchange request failed");
+                }
+            }
+        }
+    }
+
+    Err(ApiError::Internal("Could not complete Gitea token exchange — no provider with OAuth credentials found".to_owned()))
 }
 
 /// Refresh an expired Gitea access token.
@@ -254,40 +338,79 @@ pub async fn get_access_token(
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
-    Json(_body): Json<GiteaTokenRefreshRequest>,
+    Json(body): Json<GiteaTokenRefreshRequest>,
 ) -> Result<Json<GiteaTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
 
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-
     let gitea_providers: Vec<_> = providers
         .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea)
-        })
+        .filter(|p| matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea))
         .collect();
 
     if gitea_providers.is_empty() {
         return Err(ApiError::NotFound("No Gitea providers configured".to_owned()));
     }
 
-    // TODO: Look up the Gitea provider's refresh_token, credentials, and base_url from
-    //       sub-tables, then POST to `{base_url}/login/oauth/access_token` with:
-    //         grant_type=refresh_token, refresh_token, client_id, client_secret
-    //       Update the stored access_token and refresh_token on the provider record.
+    for prov in &gitea_providers {
+        if let Some(config) = oxploy_infra::db::entities::gitea::Entity::find()
+            .filter(oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&prov.git_provider_id))
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+        {
+            let client_id = match &config.client_id {
+                Some(id) => id.clone(),
+                None => continue,
+            };
+            let client_secret = match &config.client_secret {
+                Some(s) => s.clone(),
+                None => continue,
+            };
 
-    let provider_names: Vec<String> = gitea_providers.iter().map(|p| p.name.clone()).collect();
+            let token_url = format!("{}/login/oauth/access_token", config.gitea_url.trim_end_matches('/'));
+            let http = reqwest::Client::new();
+            let resp = http.post(&token_url)
+                .header("Accept", "application/json")
+                .form(&[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", &body.refresh_token),
+                    ("client_id", &client_id),
+                    ("client_secret", &client_secret),
+                ])
+                .send().await;
 
-    tracing::info!(
-        providers = ?provider_names,
-        "Gitea token refresh requested — provider sub-table wiring pending"
-    );
+            match resp {
+                Ok(r) if r.status().is_success() => {
+                    if let Ok(data) = r.json::<serde_json::Value>().await {
+                        let mut active: oxploy_infra::db::entities::gitea::ActiveModel = config.into();
+                        if let Some(access) = data.get("access_token").and_then(|v| v.as_str()) {
+                            active.access_token = sea_orm::Set(Some(access.to_string()));
+                        }
+                        if let Some(refresh) = data.get("refresh_token").and_then(|v| v.as_str()) {
+                            active.refresh_token = sea_orm::Set(Some(refresh.to_string()));
+                        }
+                        use sea_orm::ActiveModelTrait;
+                        active.update(&state.db).await.map_err(|e| {
+                            ApiError::Internal(format!("Failed to save Gitea tokens: {e}"))
+                        })?;
+                        return Ok(Json(GiteaTokenResponse {
+                            status: "ok".to_owned(),
+                            message: "Gitea access token refreshed".to_owned(),
+                        }));
+                    }
+                }
+                Ok(r) => {
+                    let status = r.status();
+                    let body_text = r.text().await.unwrap_or_default();
+                    tracing::warn!(%status, %body_text, "Gitea token refresh failed");
+                }
+                Err(e) => {
+                    tracing::warn!(%e, "Gitea token refresh request failed");
+                }
+            }
+        }
+    }
 
-    Ok(Json(GiteaTokenResponse {
-        status: "acknowledged".to_owned(),
-        message: format!(
-            "Gitea token refresh acknowledged for {} provider(s). Full flow requires provider sub-table wiring.",
-            gitea_providers.len()
-        ),
-    }))
+    Err(ApiError::Internal("Could not refresh Gitea token — no provider with OAuth credentials found".to_owned()))
 }

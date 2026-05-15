@@ -7,7 +7,9 @@ use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::{
     Json,
+    body::Bytes,
     extract::{Path, Query, State},
+    http::HeaderMap,
 };
 use oxploy_domain::permissions::{Action, ResourceType};
 use tracing::instrument;
@@ -236,16 +238,43 @@ pub async fn get_config(
     Ok(Json(serde_json::to_value(&inspect).unwrap_or_default()))
 }
 
-/// Upload a file to a container (stub — requires bollard archive API).
+/// Upload a file to a container via tar archive.
+///
+/// Accepts a tar archive as the raw request body. The `path` query parameter
+/// specifies the destination directory inside the container. The archive is
+/// extracted in-place.
+///
+/// `PUT /api/v1/docker/{id}/upload?path=/destination/dir`
 #[instrument(skip_all)]
 pub async fn upload_file_to_container(
     auth: AuthUser,
-    State(_state): State<AppState>,
-    Path(_id): Path<String>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<UploadParams>,
+    _headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+
+    let dest_path = params.path.unwrap_or_else(|| "/tmp".to_string());
+
+    state
+        .docker
+        .upload_to_container(&id, &dest_path, body.to_vec())
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to upload to container: {e}")))?;
+
     Ok(Json(serde_json::json!({
-        "ok": false,
-        "message": "File upload requires bollard put_archive API — not yet implemented"
+        "ok": true,
+        "container_id": id,
+        "path": dest_path,
+        "size": body.len(),
     })))
+}
+
+/// Query parameters for file upload.
+#[derive(Debug, serde::Deserialize)]
+pub struct UploadParams {
+    /// Destination path inside the container.
+    pub path: Option<String>,
 }

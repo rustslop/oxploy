@@ -402,6 +402,27 @@ impl DockerClient {
             .map_err(InfraError::Docker)
     }
 
+    /// Upload a tar archive into a container at the specified path.
+    ///
+    /// The archive is extracted inside the container. The `dest_path` is the
+    /// directory inside the container where files will be extracted.
+    #[instrument(skip(self, tar_data))]
+    pub async fn upload_to_container(
+        &self,
+        container_id: &str,
+        dest_path: &str,
+        tar_data: Vec<u8>,
+    ) -> Result<(), InfraError> {
+        use bollard::query_parameters::UploadToContainerOptionsBuilder;
+        let options = UploadToContainerOptionsBuilder::default()
+            .path(dest_path)
+            .build();
+        self.docker
+            .upload_to_container(container_id, Some(options), body_full(tar_data.into()))
+            .await
+            .map_err(InfraError::Docker)
+    }
+
     /// Find a running container matching a Docker label filter.
     ///
     /// Returns the first matching container's ID, or `None` if no match.

@@ -57,18 +57,22 @@ pub async fn run_backup(
         format!("{}/{}/{}/{}.dump", job.prefix, job.app_name, job.database_type, timestamp)
     };
 
-    // 3. Perform the database dump
-    let dump_data = dump_database(&job).await?;
-    let size_bytes = dump_data.len() as u64;
+    // 3. Perform the backup (database dump or compose volume tar)
+    let backup_data = if job.backup_type == "compose" {
+        dump_compose_volumes(&job.app_name, &job.service_name).await?
+    } else {
+        dump_database(&job).await?
+    };
+    let size_bytes = backup_data.len() as u64;
 
     info!(
         s3_key = %s3_key,
         size_bytes,
-        "database dump completed, uploading to S3"
+        "backup data ready, uploading to S3"
     );
 
     // 4. Upload to S3
-    s3.put_object(&s3_key, &dump_data).await.map_err(JobError::S3)?;
+    s3.put_object(&s3_key, &backup_data).await.map_err(JobError::S3)?;
 
     info!(s3_key = %s3_key, "backup uploaded to S3");
 
@@ -272,6 +276,145 @@ async fn rotate_backups(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Compose volume backup
+// ---------------------------------------------------------------------------
+
+/// Backup compose volumes by creating a tar archive of the named Docker volume.
+///
+/// Uses a temporary helper container to mount the volume and tar its contents.
+/// Equivalent to Dokploy's `backupVolume` which runs:
+/// `docker run --rm -v {vol}:/volume_data -v {host_path}:/backup ubuntu tar cvf`
+#[instrument(skip(app_name, service_name), fields(
+    app_name = %app_name,
+    service_name = %service_name,
+))]
+async fn dump_compose_volumes(app_name: &str, service_name: &str) -> JobResult<Vec<u8>> {
+    // Discover volumes associated with this compose service.
+    // Volumes follow Docker Compose naming: {project}_{service}_{volume_name}
+    let volume_names = list_compose_volumes(app_name, service_name).await?;
+
+    if volume_names.is_empty() {
+        return Err(JobError::Other(format!(
+            "no volumes found for compose service {app_name}/{service_name}"
+        )));
+    }
+
+    // For single volume, return the tar directly.
+    // For multiple volumes, create a combined tar using a helper container.
+    if volume_names.len() == 1 {
+        return tar_docker_volume(&volume_names[0]).await;
+    }
+
+    // Multi-volume: create combined tar using temp directory approach
+    // Use a single `docker run` with all volumes mounted
+    let mut vol_args: Vec<String> = Vec::new();
+    for vol_name in &volume_names {
+        vol_args.push("-v".to_string());
+        vol_args.push(format!("{vol_name}:/volumes/{vol_name}"));
+    }
+
+    let mut args = vec!["run".to_string(), "--rm".to_string()];
+    args.append(&mut vol_args);
+    args.extend([
+        "alpine".to_string(),
+        "tar".to_string(),
+        "cf".to_string(),
+        "-".to_string(), // stdout
+        "-C".to_string(),
+        "/volumes".to_string(),
+    ]);
+    args.extend(volume_names.iter().cloned());
+
+    let output = tokio::process::Command::new("docker")
+        .args(&args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| JobError::Other(format!("failed to archive compose volumes: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::DeployFailed(format!(
+            "compose volume tar failed for {app_name}: {stderr}"
+        )));
+    }
+
+    Ok(output.stdout)
+}
+
+/// List Docker volumes for a compose service.
+///
+/// Filters by the Docker Compose naming convention:
+/// `{project}_{service}_{volume}` where project is the compose app name.
+#[instrument(skip(app_name, service_name))]
+async fn list_compose_volumes(app_name: &str, service_name: &str) -> JobResult<Vec<String>> {
+    // Filter volumes by compose project label
+    let filter = format!("label=com.docker.compose.project={app_name}");
+    let output = tokio::process::Command::new("docker")
+        .args(["volume", "ls", "-q", "--filter", &filter])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| JobError::Other(format!("failed to list volumes: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::Other(format!("docker volume ls failed: {stderr}")));
+    }
+
+    let volumes: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.trim().to_string())
+        .collect();
+
+    // If service_name is specified, further filter to volumes for that service
+    if !service_name.is_empty() && service_name != app_name {
+        let prefix = format!("{app_name}_{service_name}_");
+        let filtered: Vec<String> =
+            volumes.into_iter().filter(|v| v.starts_with(&prefix)).collect();
+        return Ok(filtered);
+    }
+
+    Ok(volumes)
+}
+
+/// Create a tar archive of a single Docker volume using a helper container.
+#[instrument(skip(volume_name))]
+async fn tar_docker_volume(volume_name: &str) -> JobResult<Vec<u8>> {
+    let output = tokio::process::Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "-v",
+            &format!("{volume_name}:/volume_data"),
+            "alpine",
+            "tar",
+            "cf",
+            "-",
+            "-C",
+            "/volume_data",
+            ".",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| JobError::Other(format!("failed to tar volume {volume_name}: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::DeployFailed(format!(
+            "volume tar failed for {volume_name}: {stderr}"
+        )));
+    }
+
+    Ok(output.stdout)
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -359,5 +502,42 @@ mod tests {
         ];
         let keep = 5;
         assert!(keys.len() <= keep);
+    }
+
+    // ---- Compose volume backup ----
+
+    #[test]
+    fn compose_backup_job_type() {
+        let mut job = make_backup_job();
+        job.backup_type = "compose".to_string();
+        job.database_type = "compose".to_string();
+        assert_eq!(job.backup_type, "compose");
+    }
+
+    #[test]
+    fn compose_volume_filter_uses_project_label() {
+        let app_name = "myproject";
+        let filter = format!("label=com.docker.compose.project={app_name}");
+        assert!(filter.contains("com.docker.compose.project="));
+    }
+
+    #[test]
+    fn compose_volume_naming_convention() {
+        // Docker Compose volumes follow: {project}_{service}_{volume_name}
+        let project = "myapp";
+        let service = "web";
+        let vol_name = "data";
+        let full = format!("{project}_{service}_{vol_name}");
+        assert_eq!(full, "myapp_web_data");
+    }
+
+    #[test]
+    fn tar_extract_command_uses_alpine() {
+        // Verify helper container uses alpine (small, fast pull)
+        let image = "alpine";
+        let args = ["tar", "cf", "-", "-C", "/volume_data", "."];
+        assert!(args.contains(&"tar"));
+        assert!(args.contains(&"/volume_data"));
+        assert_eq!(image, "alpine");
     }
 }

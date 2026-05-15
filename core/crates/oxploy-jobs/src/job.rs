@@ -198,6 +198,48 @@ pub struct RestoreJob {
 }
 
 // ---------------------------------------------------------------------------
+// Volume restore job (compose-scoped)
+// ---------------------------------------------------------------------------
+
+/// Job payload for restoring a Docker volume from an S3 backup.
+///
+/// Downloads a tar archive from S3 and extracts it into the target Docker
+/// volume using a helper container. This is the compose-scoped equivalent
+/// of [`RestoreJob`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VolumeRestoreJob {
+    /// Backup record ID.
+    pub backup_id: String,
+    /// S3 destination ID.
+    pub destination_id: String,
+    /// Compose app name (used for volume discovery).
+    pub app_name: String,
+    /// S3 prefix where the backup file lives.
+    pub prefix: String,
+    /// Exact S3 key of the backup file.
+    pub s3_key: String,
+    /// Target volume name to restore into.
+    pub volume_name: String,
+    /// Server ID (reserved for remote execution).
+    pub server_id: Option<String>,
+    /// Log file path for streaming restore logs.
+    pub log_path: Option<String>,
+}
+
+/// Result of a volume restore operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VolumeRestoreResult {
+    /// Backup record ID.
+    pub backup_id: String,
+    /// S3 key that was restored.
+    pub s3_key: String,
+    /// Bytes restored.
+    pub bytes_restored: u64,
+    /// Volume name that was restored.
+    pub volume_name: String,
+}
+
+// ---------------------------------------------------------------------------
 // Cleanup job
 // ---------------------------------------------------------------------------
 

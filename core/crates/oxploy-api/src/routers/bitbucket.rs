@@ -103,10 +103,9 @@ pub struct BitbucketTokenResponse {
 
 /// List Bitbucket repositories accessible to the configured provider.
 ///
-/// Filters git providers by `GitProviderType::Bitbucket`, then attempts to
-/// call the Bitbucket API via [`oxploy_providers::BitbucketClient`]. If the
-/// provider does not have credentials stored yet (sub-tables not wired),
-/// returns a structured stub response.
+/// Filters git providers by `GitProviderType::Bitbucket`, queries the
+/// `bitbucket` sub-table for credentials, then calls the Bitbucket API via
+/// [`oxploy_providers::BitbucketClient::list_repositories`].
 #[instrument(skip_all)]
 pub async fn list_repositories(
     auth: AuthUser,
@@ -251,7 +250,7 @@ pub async fn list_branches(
 #[instrument(skip_all)]
 pub async fn get_access_token(
     auth: AuthUser,
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     Json(_body): Json<BitbucketTokenExchangeRequest>,
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
@@ -271,7 +270,7 @@ pub async fn get_access_token(
 #[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     Json(_body): Json<BitbucketTokenRefreshRequest>,
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;

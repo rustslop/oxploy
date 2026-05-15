@@ -105,10 +105,9 @@ pub struct GiteaTokenResponse {
 
 /// List Gitea repositories accessible to the configured provider.
 ///
-/// Filters git providers by `GitProviderType::Gitea`, then attempts to
-/// call the Gitea API via [`oxploy_providers::GiteaClient`]. If the
-/// provider does not have a token stored yet (sub-tables not wired),
-/// returns a structured stub response.
+/// Filters git providers by `GitProviderType::Gitea`, queries the `gitea`
+/// sub-table for credentials, then calls the Gitea API via
+/// [`oxploy_providers::GiteaClient::list_repositories`].
 #[instrument(skip_all)]
 pub async fn list_repositories(
     auth: AuthUser,

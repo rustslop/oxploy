@@ -648,7 +648,7 @@ pub async fn is_cloud(State(_state): State<AppState>) -> Result<Json<serde_json:
 #[instrument(skip_all)]
 pub async fn have_activate_requests(
     auth: AuthUser,
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     Ok(Json(serde_json::json!({ "enabled": false })))
@@ -664,8 +664,8 @@ pub struct ToggleRequestsRequest {
 #[instrument(skip_all)]
 pub async fn toggle_requests(
     auth: AuthUser,
-    State(state): State<AppState>,
-    Json(body): Json<ToggleRequestsRequest>,
+    State(_state): State<AppState>,
+    Json(_body): Json<ToggleRequestsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     // Access logging toggle — stored in the Traefik static config, not the DB.
@@ -688,13 +688,13 @@ pub struct StatsPaginationQuery {
 #[instrument(skip_all)]
 pub async fn read_stats_logs(
     auth: AuthUser,
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     Query(query): Query<StatsPaginationQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let page = query.page.unwrap_or(1);
     let per_page = query.per_page.unwrap_or(50);
-    let offset = (page - 1) * per_page;
+    let _offset = (page - 1) * per_page;
 
     let logs: Vec<serde_json::Value> = Vec::new();
 
@@ -710,7 +710,7 @@ pub async fn read_stats_logs(
 #[instrument(skip_all)]
 pub async fn read_stats(
     auth: AuthUser,
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     Query(_query): Query<StatsPaginationQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;

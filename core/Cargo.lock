@@ -4320,6 +4320,7 @@ dependencies = [
  "time",
  "tokio",
  "totp-rs",
+ "tracing",
 ]
 
 [[package]]
@@ -4357,6 +4358,7 @@ dependencies = [
  "sea-orm-migration",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4377,6 +4379,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thiserror 2.0.18",
+ "tracing",
  "ulid",
 ]
 
@@ -4508,6 +4511,7 @@ name = "oxploy-proxy"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.18",
 ]
 

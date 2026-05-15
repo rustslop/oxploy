@@ -5,7 +5,7 @@ dev:
     #!/usr/bin/env bash
     set -m
     (cd website && bun run dev) &
-    (cd core && cargo run -p oxploy-cli -- serve) &
+    (cd core && cargo run -p oxploy-cli -- serve --no-setup) &
     cd admin && bun run dev
 
 # Run specific components

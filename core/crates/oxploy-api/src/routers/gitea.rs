@@ -6,6 +6,7 @@
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -177,23 +178,42 @@ pub async fn list_branches(
         return Err(ApiError::BadRequest("Provider is not a Gitea provider".to_owned()));
     }
 
-    // TODO: Once provider sub-tables store base_url and token,
-    //       instantiate `GiteaClient::new(base_url, token)` and call
-    //       `client.list_branches(owner, repo)`. For now return a stub.
+    let gitea_config = oxploy_infra::db::entities::gitea::Entity::find()
+        .filter(oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&provider.git_provider_id))
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or_else(|| ApiError::NotFound("Gitea config not found for this provider".into()))?;
 
-    tracing::info!(
-        provider_id = %provider_id,
-        repo = %params.repo,
-        "Gitea branch listing requested — provider client integration pending"
-    );
+    let token = gitea_config.access_token
+        .ok_or_else(|| ApiError::BadRequest("Gitea provider has no access token".into()))?;
 
-    Ok(Json(serde_json::json!({
-        "branches": [],
-        "total": 0,
-        "provider_id": provider_id,
-        "repo": params.repo,
-        "message": "Gitea branch listing — provider client integration pending"
-    })))
+    let client = oxploy_providers::gitea::GiteaClient::new(&gitea_config.gitea_url, &token);
+
+    // params.repo is expected as "owner/repo"
+    let (owner, repo) = params.repo
+        .split_once('/')
+        .unwrap_or((&params.repo, &params.repo));
+
+    match client.list_branches(owner, repo).await {
+        Ok(branches) => {
+            let items: Vec<serde_json::Value> = branches.into_iter().map(|b| {
+                serde_json::json!({"name": b.name, "commit_sha": b.commit_sha})
+            }).collect();
+            let total = items.len();
+            Ok(Json(serde_json::json!({
+                "branches": items,
+                "total": total,
+                "provider_id": provider_id,
+                "repo": params.repo,
+            })))
+        }
+        Err(e) => Ok(Json(serde_json::json!({
+            "branches": [],
+            "total": 0,
+            "error": e.to_string()
+        }))),
+    }
 }
 
 /// Exchange an OAuth authorization code for a Gitea access token.

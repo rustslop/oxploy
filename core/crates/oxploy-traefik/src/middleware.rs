@@ -91,10 +91,7 @@ fn basic_auth_middleware_name(app_name: &str) -> String {
 /// Build a redirect middleware name for an app + key.
 #[must_use]
 fn redirect_middleware_name(app_name: &str, key: Option<i32>) -> String {
-    match key {
-        Some(k) => format!("redirect-{app_name}-{k}"),
-        None => format!("redirect-{app_name}"),
-    }
+    key.map_or_else(|| format!("redirect-{app_name}"), |k| format!("redirect-{app_name}-{k}"))
 }
 
 /// Build a rate-limit middleware name for an app.
@@ -163,6 +160,7 @@ pub fn encode_basic_auth_users(credentials: &[(impl AsRef<str>, impl AsRef<str>)
 ///
 /// Maps to: `dokploy buildRateLimitMiddleware`
 #[must_use]
+#[allow(clippy::cast_possible_truncation)]
 pub fn build_rate_limit_middleware(config: &RateLimitConfig) -> TraefikMiddleware {
     TraefikMiddleware::RateLimit {
         average: config.average as u32,

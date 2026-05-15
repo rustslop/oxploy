@@ -128,7 +128,7 @@ pub async fn create_ssh_key(
     auth.require_permission(Action::Create, ResourceType::SshKey)?;
     body.validate()?;
     let org_id = body.organization_id.unwrap_or_else(|| "default".to_string());
-    let enc_private_key = crypto::encrypt_value(state.encryption_key.as_deref(), &String::new())
+    let enc_private_key = crypto::encrypt_value(state.encryption_key.as_deref(), "")
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let key = oxploy_infra::db::services::infra::create_ssh_key(
         &state.db,

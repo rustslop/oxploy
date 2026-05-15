@@ -90,8 +90,11 @@ pub async fn provision_server(client: &SshClient) -> Result<ProvisionResult, Inf
 /// Result of a server provisioning operation.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ProvisionResult {
+    /// Whether Docker was installed.
     pub docker_installed: bool,
+    /// Whether Swarm was initialized.
     pub swarm_initialized: bool,
+    /// Whether the network was created.
     pub network_created: bool,
 }
 
@@ -122,8 +125,12 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
 /// Report on server prerequisites.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PrerequisitesReport {
+    /// Docker version string.
     pub docker_version: String,
+    /// Whether Swarm is active.
     pub swarm_active: bool,
+    /// Available disk space.
     pub disk_available: String,
+    /// Available memory.
     pub memory_available: String,
 }

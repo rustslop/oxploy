@@ -121,22 +121,22 @@ pub enum PreviewLifecycle {
 impl PreviewLifecycle {
     /// Returns `true` if this lifecycle state is terminal (no further transitions).
     pub fn is_terminal(self) -> bool {
-        matches!(self, PreviewLifecycle::Destroyed)
+        matches!(self, Self::Destroyed)
     }
 
     /// Returns `true` if the preview is currently active (deploying or running).
     pub fn is_active(self) -> bool {
-        matches!(self, PreviewLifecycle::Created | PreviewLifecycle::Deploying | PreviewLifecycle::Running)
+        matches!(self, Self::Created | Self::Deploying | Self::Running)
     }
 
     /// Returns the string label for display purposes.
     pub fn as_str(self) -> &'static str {
         match self {
-            PreviewLifecycle::Created => "created",
-            PreviewLifecycle::Deploying => "deploying",
-            PreviewLifecycle::Running => "running",
-            PreviewLifecycle::Destroying => "destroying",
-            PreviewLifecycle::Destroyed => "destroyed",
+            Self::Created => "created",
+            Self::Deploying => "deploying",
+            Self::Running => "running",
+            Self::Destroying => "destroying",
+            Self::Destroyed => "destroyed",
         }
     }
 }
@@ -256,7 +256,7 @@ fn collapse_hyphens(s: &str) -> String {
 /// assert!(!should_destroy_preview("feature/new", &[]));
 /// ```
 pub fn should_destroy_preview(branch: &str, closed_branches: &[&str]) -> bool {
-    closed_branches.iter().any(|closed| *closed == branch)
+    closed_branches.contains(&branch)
 }
 
 // ---------------------------------------------------------------------------
@@ -411,8 +411,7 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         // Hash consistency (same value must produce same hash)
-        use std::collections::HashSet;
-        let set: HashSet<PreviewLifecycle> = [a, b, c].into_iter().collect();
+        let set: std::collections::HashSet<PreviewLifecycle> = [a, b, c].into_iter().collect();
         assert_eq!(set.len(), 2); // Created and Destroyed
     }
 

@@ -58,6 +58,7 @@ impl ReverseProxy for TraefikProxy {
         ProxyType::Traefik
     }
 
+    #[allow(clippy::unnecessary_literal_bound)]
     fn container_name(&self) -> &str {
         "oxploy-traefik"
     }

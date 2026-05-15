@@ -608,10 +608,10 @@ pub async fn list_backup_files(
         })?;
 
     // Build the list prefix from the backup config.
-    let base_prefix = if !backup.prefix.is_empty() {
-        backup.prefix.clone()
-    } else {
+    let base_prefix = if backup.prefix.is_empty() {
         format!("backups/{}/", backup.app_name)
+    } else {
+        backup.prefix.clone()
     };
 
     // Decrypt S3 credentials.

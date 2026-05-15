@@ -273,7 +273,7 @@ pub async fn get_access_logs(
 
     // Paginate and sort
     let page_index = query.page_index.unwrap_or(0);
-    let page_size = query.page_size.unwrap_or(50).max(1).min(500);
+    let page_size = query.page_size.unwrap_or(50).clamp(1, 500);
     let sort_by = query.sort_by.as_deref();
     let sort_desc = query.sort_desc.unwrap_or(true);
 

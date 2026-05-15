@@ -307,6 +307,7 @@ impl DockerClient {
 
     /// Restart a container.
     #[instrument(skip(self))]
+    #[allow(clippy::cast_possible_truncation)]
     pub async fn restart_container(&self, id: &str, timeout: Option<i64>) -> Result<(), InfraError> {
         let options = bollard::query_parameters::RestartContainerOptionsBuilder::default()
             .t(timeout.unwrap_or(10) as i32)

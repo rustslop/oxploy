@@ -694,7 +694,8 @@ pub async fn read_stats_logs(
     auth.require_admin()?;
     let page = query.page.unwrap_or(1);
     let per_page = query.per_page.unwrap_or(50);
-    let _offset = (page - 1) * per_page;
+    // Offset reserved for future pagination implementation.
+    let _ = (page - 1) * per_page;
 
     let logs: Vec<serde_json::Value> = Vec::new();
 

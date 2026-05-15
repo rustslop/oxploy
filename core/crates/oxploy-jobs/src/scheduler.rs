@@ -98,7 +98,7 @@ impl JobScheduler {
         schedule: &oxploy_infra::db::entities::schedule::Model,
     ) -> Result<(), JobError> {
         let cron_expr = schedule.cron_expression.clone();
-        let schedule_type = schedule.schedule_type.clone();
+        let schedule_type = schedule.schedule_type;
         let command = schedule.command.clone();
         let app_name = schedule.app_name.clone();
         let service_name = schedule.service_name.clone();
@@ -110,7 +110,7 @@ impl JobScheduler {
 
         let job = Job::new_async(&cron_expr, move |_uuid, _l| {
             let db = db.clone();
-            let schedule_type = schedule_type.clone();
+            let schedule_type = schedule_type;
             let command = command.clone();
             let app_name = app_name.clone();
             let service_name = service_name.clone();
@@ -164,9 +164,10 @@ impl JobScheduler {
 
     /// Remove a schedule's cron job at runtime.
     #[instrument(skip(self))]
+    #[allow(clippy::significant_drop_tightening)]
     pub async fn remove_schedule(&self, schedule_id: &str) -> Result<(), JobError> {
-        let mut ids = self.job_ids.write().await;
-        if let Some(uuid) = ids.remove(schedule_id) {
+        let uuid = self.job_ids.write().await.remove(schedule_id);
+        if let Some(uuid) = uuid {
             self.inner.remove(&uuid).await.map_err(|e| {
                 JobError::Other(format!("failed to remove cron job {uuid}: {e}"))
             })?;

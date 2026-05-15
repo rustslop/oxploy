@@ -67,7 +67,7 @@ pub async fn run_restore(
                 &job.database_user,
                 &data,
             )
-            .await?
+            .await?;
         }
         DatabaseRestoreType::Mysql => {
             restore_mysql(
@@ -76,7 +76,7 @@ pub async fn run_restore(
                 &job.database_password,
                 &data,
             )
-            .await?
+            .await?;
         }
         DatabaseRestoreType::Mariadb => {
             restore_mariadb(
@@ -86,7 +86,7 @@ pub async fn run_restore(
                 &job.database_password,
                 &data,
             )
-            .await?
+            .await?;
         }
         DatabaseRestoreType::Mongo => {
             restore_mongo(
@@ -96,10 +96,10 @@ pub async fn run_restore(
                 &job.database_password,
                 &data,
             )
-            .await?
+            .await?;
         }
         DatabaseRestoreType::Libsql => {
-            restore_libsql(&container_id, &job.database, &data).await?
+            restore_libsql(&container_id, &job.database, &data).await?;
         }
     }
 
@@ -126,7 +126,7 @@ async fn find_container_for_service(service_name: &str) -> JobResult<String> {
             "ps",
             "-q",
             "--filter",
-            &format!("status=running"),
+            "status=running",
             "--filter",
             &format!("label=com.docker.swarm.service.name={service_name}"),
         ])
@@ -447,6 +447,7 @@ async fn restore_libsql(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::uninlined_format_args)]
 mod tests {
     use super::*;
 

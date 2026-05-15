@@ -205,10 +205,10 @@ impl BitbucketClient {
                     .and_then(|c| c.as_array())
                     .map(|arr| {
                         arr.iter()
-                            .filter_map(|link| {
+                            .map(|link| {
                                 let name = link.get("name").and_then(|n| n.as_str()).unwrap_or_default();
                                 let href = link.get("href").and_then(|h| h.as_str()).unwrap_or_default();
-                                Some(CloneLink { name: name.to_owned(), href: href.to_owned() })
+                                CloneLink { name: name.to_owned(), href: href.to_owned() }
                             })
                             .collect()
                     })

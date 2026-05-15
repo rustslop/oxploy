@@ -731,7 +731,6 @@ mod tests {
 
     #[test]
     fn test_enterprise_resources_list() {
-        assert!(!ENTERPRISE_ONLY_RESOURCES.is_empty());
         assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::VolumeBackup));
         assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::Deployment));
         assert!(ENTERPRISE_ONLY_RESOURCES.contains(&ResourceType::Server));

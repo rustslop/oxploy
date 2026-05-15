@@ -390,7 +390,7 @@ pub async fn forgot_password(
     let user_model = auth_service::find_user_by_email(&state.db, &body.email).await?;
 
     if let Some(user) = user_model {
-        let reset = request_reset(&state.config.admin_url());
+        let reset = request_reset(state.config.admin_url());
 
         // Store token hash and expiry on the credentials account
         if let Some(acct) =

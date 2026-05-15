@@ -1,6 +1,6 @@
 //! Oxploy CLI entry point.
 #![deny(unsafe_code)]
-#![allow(clippy::print_stdout, clippy::expect_used, clippy::uninlined_format_args)]
+#![allow(clippy::print_stdout, clippy::expect_used, clippy::uninlined_format_args, clippy::field_reassign_with_default, clippy::needless_update)]
 
 use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;

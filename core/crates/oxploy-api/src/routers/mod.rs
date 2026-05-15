@@ -84,6 +84,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/forgot-password", post(auth::forgot_password))
         .route("/auth/reset-password", post(auth::reset_password))
+        .route("/auth/send-verification", post(auth::send_verification))
+        .route("/auth/verify-email", post(auth::verify_email))
         .route("/auth/2fa/enroll", post(auth::enroll_2fa))
         .route("/auth/2fa/verify", post(auth::verify_2fa))
         .route("/auth/2fa/challenge", post(auth::challenge_2fa))

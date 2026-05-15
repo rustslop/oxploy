@@ -476,6 +476,111 @@ pub async fn reset_password(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// Request email verification.
+#[derive(Debug, Deserialize, Validate)]
+pub struct SendVerificationRequest {
+    #[garde(email, length(min = 1, max = 255))]
+    pub email: String,
+}
+
+/// Send an email verification link.
+///
+/// Generates a verification token, stores the hash on the account record, and
+/// sends the verification URL via email. Always returns the same generic
+/// response to prevent user enumeration.
+#[instrument(skip_all)]
+pub async fn send_verification(
+    State(state): State<AppState>,
+    Json(body): Json<SendVerificationRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+    let user_model = auth_service::find_user_by_email(&state.db, &body.email).await?;
+
+    if let Some(user) = user_model {
+        let token = oxploy_auth::verification::generate_email_verification_token();
+        let verify_url = oxploy_auth::verification::build_verification_url(
+            state.config.admin_url(),
+            oxploy_auth::verification::VerificationKind::EmailVerification,
+            &token.raw,
+        );
+
+        if let Some(acct) =
+            auth_service::find_credentials_account_by_user(&state.db, &user.id).await?
+        {
+            let update = account::ActiveModel {
+                id: Set(acct.id),
+                confirmation_token: Set(Some(token.hash)),
+                confirmation_expires_at: Set(Some(token.expires_at.to_string())),
+                ..Default::default()
+            };
+            auth_service::update_credentials_account(&state.db, update).await?;
+        }
+
+        if let Err(e) =
+            send_verification_email_helper(&state, &body.email, &verify_url).await
+        {
+            tracing::warn!(error = %e, "failed to send verification email");
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "If the email exists, a verification link has been sent.",
+    })))
+}
+
+/// Verify email address with token.
+#[derive(Debug, Deserialize, Validate)]
+pub struct VerifyEmailRequest {
+    #[garde(length(min = 1))]
+    pub token: String,
+}
+
+/// Confirm email verification.
+#[instrument(skip_all)]
+pub async fn verify_email(
+    State(state): State<AppState>,
+    Json(body): Json<VerifyEmailRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    body.validate()?;
+
+    let accounts = auth_service::find_accounts_with_confirmation_token(&state.db).await?;
+
+    let mut found_user_id: Option<String> = None;
+    for acct in accounts {
+        let stored_hash = acct.confirmation_token.as_deref().unwrap_or("");
+        let expires_str = acct.confirmation_expires_at.as_deref().unwrap_or("");
+        if stored_hash.is_empty() || expires_str.is_empty() {
+            continue;
+        }
+        let Ok(expires_at) = parse_expiry(expires_str) else { continue };
+        if oxploy_auth::verification::verify_token(stored_hash, &body.token, expires_at).is_ok() {
+            let update = account::ActiveModel {
+                id: Set(acct.id),
+                confirmation_token: Set(None),
+                confirmation_expires_at: Set(None),
+                ..Default::default()
+            };
+            auth_service::update_credentials_account(&state.db, update).await?;
+            found_user_id = Some(acct.user_id);
+            break;
+        }
+    }
+
+    let user_id =
+        found_user_id.ok_or_else(|| ApiError::BadRequest("Invalid or expired verification token".into()))?;
+
+    let uid = user_id.clone();
+    let update = user::ActiveModel {
+        id: Set(user_id),
+        email_verified: Set(true),
+        ..Default::default()
+    };
+    auth_service::update_user(&state.db, &uid, update).await?;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
 /// Generate backup codes for 2FA.
 #[derive(Debug, Deserialize, Validate)]
 pub struct BackupCodesRequest {
@@ -576,6 +681,54 @@ async fn send_password_reset_email(
     email_sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
 
     tracing::info!(to = %to, "password reset email sent");
+    Ok(())
+}
+
+/// Send an email verification link using the first configured SMTP channel.
+async fn send_verification_email_helper(
+    state: &AppState,
+    to: &str,
+    verify_url: &str,
+) -> Result<(), String> {
+    use oxploy_infra::db::entities::email_notification;
+    use sea_orm::EntityTrait;
+
+    let email_config = email_notification::Entity::find()
+        .one(&state.db)
+        .await
+        .map_err(|e| format!("db lookup: {e}"))?;
+
+    let Some(config) = email_config else {
+        tracing::info!("no email notification channel configured — skipping verification email");
+        return Ok(());
+    };
+
+    let email_sender = oxploy_notifications::channels::EmailSender::new(
+        oxploy_notifications::channels::EmailConfig {
+            smtp_server: config.smtp_server,
+            smtp_port: config.smtp_port as u16,
+            username: config.username,
+            password: config.password,
+            from_address: config.from_address,
+            to_addresses: vec![to.to_owned()],
+        },
+    )
+    .map_err(|e| format!("email sender: {e}"))?;
+
+    let message = oxploy_notifications::types::NotificationMessage {
+        title: "Verify Your Email".into(),
+        body: format!(
+            "Please verify your email address by clicking the link below:\n\n{verify_url}\n\nIf you did not create an account, ignore this email."
+        ),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: Some(verify_url.to_owned()),
+        fields: std::collections::BTreeMap::new(),
+    };
+
+    use oxploy_notifications::channels::NotificationSender;
+    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
+
+    tracing::info!(to = %to, "verification email sent");
     Ok(())
 }
 
@@ -1096,6 +1249,45 @@ mod tests {
         assert!(serde_json::from_str::<ForgotPasswordRequest>("[]").is_err());
         assert!(serde_json::from_str::<ResetPasswordRequest>("[]").is_err());
         assert!(serde_json::from_str::<BackupCodesRequest>("[]").is_err());
+        assert!(serde_json::from_str::<SendVerificationRequest>("[]").is_err());
+        assert!(serde_json::from_str::<VerifyEmailRequest>("[]").is_err());
+    }
+
+    #[test]
+    fn test_send_verification_request_deserialize_valid() {
+        let json = r#"{"email":"user@example.com"}"#;
+        let req: SendVerificationRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.email, "user@example.com");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_send_verification_request_deserialize_empty_fails_validation() {
+        let json = r#"{"email":""}"#;
+        let req: SendVerificationRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_send_verification_request_deserialize_invalid_email_fails() {
+        let json = r#"{"email":"not-an-email"}"#;
+        let req: SendVerificationRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_verify_email_request_deserialize_valid() {
+        let json = r#"{"token":"abc123def456"}"#;
+        let req: VerifyEmailRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.token, "abc123def456");
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_verify_email_request_deserialize_empty_token_fails() {
+        let json = r#"{"token":""}"#;
+        let req: VerifyEmailRequest = serde_json::from_str(json).unwrap();
+        assert!(req.validate().is_err());
     }
 
     #[test]

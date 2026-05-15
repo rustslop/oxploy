@@ -209,6 +209,7 @@ pub async fn dispatch_alerts(
 /// # Errors
 ///
 /// Returns a [`MonitorError`] if metric collection or dispatching fails.
+#[instrument(skip(thresholds, dispatcher))]
 #[allow(clippy::cast_precision_loss)]
 pub async fn evaluate_and_dispatch(
     thresholds: &AlertThreshold,

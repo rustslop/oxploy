@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use tracing::instrument;
+
 use crate::channels::{
     DiscordSender, EmailConfig, EmailSender, GotifySender, NotificationSender, NtfySender,
     PushoverSender, ResendSender, SlackSender, TelegramSender, WebhookSender,
@@ -299,6 +301,7 @@ impl NotificationDispatcher {
     ///
     /// Returns an error if no sender is registered for the given channel/name,
     /// or if the send operation itself fails.
+    #[instrument(skip(self, message))]
     pub async fn send_to(
         &self,
         channel: NotificationChannel,
@@ -323,6 +326,7 @@ impl NotificationDispatcher {
     /// # Errors
     ///
     /// Returns the first error encountered, if any.
+    #[instrument(skip(self, message))]
     pub async fn send(
         &self,
         channel: NotificationChannel,
@@ -347,6 +351,7 @@ impl NotificationDispatcher {
     /// Broadcast a notification to all registered senders regardless of channel.
     ///
     /// Useful when an event should be sent to every configured channel.
+    #[instrument(skip(self, message))]
     pub async fn broadcast(
         &self,
         message: &NotificationMessage,

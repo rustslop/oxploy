@@ -87,7 +87,9 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
             "user_agent"  TEXT,
             "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
             "impersonated_by" TEXT,
-            "active_organization_id" TEXT
+            "active_organization_id" TEXT,
+            "is_revoked"   BOOLEAN NOT NULL DEFAULT 0,
+            "last_active_at" TEXT
         )
         "#.into(),
     ))
@@ -209,6 +211,7 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "name"            TEXT NOT NULL,
             "description"     TEXT,
             "created_at"      TEXT NOT NULL,
+            "updatedAt"       TEXT NOT NULL DEFAULT '',
             "organization_id" TEXT NOT NULL REFERENCES "organization"("id"),
             "env"             TEXT NOT NULL DEFAULT ''
         )
@@ -250,6 +253,7 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "enable_docker_cleanup" INTEGER NOT NULL DEFAULT 0,
             "created_at"  TEXT NOT NULL,
             "organization_id" TEXT NOT NULL REFERENCES "organization"("id"),
+            "updatedAt"   TEXT NOT NULL DEFAULT '',
             "server_status" TEXT NOT NULL DEFAULT 'active',
             "server_type" TEXT NOT NULL DEFAULT 'deploy',
             "command"     TEXT NOT NULL DEFAULT '',
@@ -355,6 +359,7 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "is_static_spa" INTEGER,
             "create_env_file" INTEGER NOT NULL DEFAULT 0,
             "created_at"    TEXT NOT NULL,
+            "updatedAt"     TEXT NOT NULL DEFAULT '',
             "registryId"    TEXT,
             "rollbackRegistryId" TEXT,
             "environmentId" TEXT NOT NULL REFERENCES "environment"("environmentId"),
@@ -415,6 +420,7 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "compose_status" TEXT NOT NULL DEFAULT 'idle',
             "environmentId" TEXT NOT NULL REFERENCES "environment"("environmentId"),
             "created_at" TEXT NOT NULL,
+            "updatedAt"  TEXT NOT NULL DEFAULT '',
             "watch_paths" TEXT,
             "githubId"  TEXT,
             "gitlabId"  TEXT,
@@ -479,7 +485,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "userId"    TEXT,
             "enabled"   INTEGER NOT NULL DEFAULT 1,
             "timezone"  TEXT,
-            "created_at" TEXT NOT NULL
+            "created_at" TEXT NOT NULL,
+            "updatedAt"  TEXT NOT NULL DEFAULT ''
         )
         "#.into(),
     ))
@@ -552,6 +559,7 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "server_threshold" INTEGER NOT NULL DEFAULT 0,
             "notification_type" TEXT NOT NULL,
             "createdAt"      TEXT NOT NULL,
+            "updatedAt"      TEXT NOT NULL DEFAULT '',
             "slackId"        TEXT,
             "telegramId"     TEXT,
             "discordId"      TEXT,

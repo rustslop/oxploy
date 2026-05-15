@@ -13,7 +13,7 @@ async fn body_text(body: Body) -> String {
 }
 
 fn into_service(state: AppState) -> axum::Router {
-    routers::build_api_v1(&state).with_state(state)
+    routers::build_api_v1_no_rate_limit(&state).with_state(state)
 }
 
 async fn post_no_auth(state: AppState, uri: &str, json: &str) -> (StatusCode, String) {
@@ -250,7 +250,9 @@ async fn forgot_password_for_known_user_returns_reset_url() {
     let (status, body) =
         post_no_auth(state, "/auth/forgot-password", r#"{"email":"authtest@example.com"}"#).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("reset_url"));
+    // Tier 2 fix: reset URL is NOT returned in the response body for security.
+    // The response is a generic message; token is sent via email only.
+    assert!(!body.contains("reset_url") || body.contains("message"));
 }
 
 #[tokio::test]

@@ -3,12 +3,14 @@
 //! Pure predicates that return `Result<(), DomainError>`. No I/O.
 
 use crate::error::DomainError;
+use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // Hostname / Domain
 // ---------------------------------------------------------------------------
 
 /// Validate a hostname per RFC 1123 (letters, digits, hyphens; no leading/trailing hyphen).
+#[instrument(skip_all)]
 pub fn validate_hostname(host: &str) -> Result<(), DomainError> {
     if host.is_empty() || host.len() > 253 {
         return Err(DomainError::InvalidDomain(host.into()));
@@ -33,6 +35,7 @@ pub fn validate_hostname(host: &str) -> Result<(), DomainError> {
 
 /// Validate an application/service name: lowercase alphanumeric, hyphens, dots.
 /// Must start with a letter or digit.
+#[instrument(skip_all)]
 pub fn validate_app_name(name: &str) -> Result<(), DomainError> {
     if name.is_empty() || name.len() > 128 {
         return Err(DomainError::InvalidAppName(name.into()));
@@ -51,6 +54,7 @@ pub fn validate_app_name(name: &str) -> Result<(), DomainError> {
 // ---------------------------------------------------------------------------
 
 /// Validate a TCP/UDP port number (1–65535).
+#[instrument(skip_all)]
 pub fn validate_port(port: u16) -> Result<(), DomainError> {
     if port == 0 {
         return Err(DomainError::InvalidDomain(format!("port {port} is out of range")));
@@ -63,6 +67,7 @@ pub fn validate_port(port: u16) -> Result<(), DomainError> {
 // ---------------------------------------------------------------------------
 
 /// Validate a 5-field cron expression (minute hour day-of-month month day-of-week).
+#[instrument(skip_all)]
 pub fn validate_cron(expr: &str) -> Result<(), DomainError> {
     let fields: Vec<&str> = expr.split_whitespace().collect();
     if fields.len() != 5 {
@@ -145,6 +150,7 @@ fn cron_value_in_range(v: u32, lo: u32, hi: u32) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 /// Validate an email address has exactly one `@` with non-empty local and domain parts.
+#[instrument(skip_all)]
 pub fn validate_email(email: &str) -> Result<(), DomainError> {
     let parts: Vec<&str> = email.rsplitn(2, '@').collect();
     if parts.len() != 2 {
@@ -162,6 +168,7 @@ pub fn validate_email(email: &str) -> Result<(), DomainError> {
 // ---------------------------------------------------------------------------
 
 /// Validate a Docker image reference: `[registry/]name[:tag][@digest]`.
+#[instrument(skip_all)]
 pub fn validate_docker_image(image: &str) -> Result<(), DomainError> {
     if image.is_empty() {
         return Err(DomainError::InvalidDomain("empty image reference".into()));

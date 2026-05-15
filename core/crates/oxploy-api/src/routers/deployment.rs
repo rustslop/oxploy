@@ -55,6 +55,8 @@ impl From<oxploy_infra::db::entities::deployment::Model> for DeploymentResponse 
 pub struct ListDeploymentsQuery {
     pub application_id: Option<String>,
     pub compose_id: Option<String>,
+    pub server_id: Option<String>,
+    pub status: Option<String>,
     #[serde(default)]
     pub page: Option<usize>,
     #[serde(default)]
@@ -74,12 +76,29 @@ pub async fn list_deployments(
         .into_iter()
         .filter(|d| {
             if let Some(ref app_id) = query.application_id {
-                d.application_id.as_ref() == Some(app_id)
-            } else if let Some(ref comp_id) = query.compose_id {
-                d.compose_id.as_ref() == Some(comp_id)
-            } else {
-                true
+                if d.application_id.as_ref() != Some(app_id) {
+                    return false;
+                }
             }
+            if let Some(ref comp_id) = query.compose_id {
+                if d.compose_id.as_ref() != Some(comp_id) {
+                    return false;
+                }
+            }
+            if let Some(ref srv_id) = query.server_id {
+                if d.server_id.as_ref() != Some(srv_id) {
+                    return false;
+                }
+            }
+            if let Some(ref status) = query.status {
+                let matches = d.status.as_ref().is_some_and(|s| {
+                    format!("{s:?}").to_lowercase() == status.to_lowercase()
+                });
+                if !matches {
+                    return false;
+                }
+            }
+            true
         })
         .map(DeploymentResponse::from)
         .collect();
@@ -323,5 +342,44 @@ mod tests {
         assert!(resp.application_id.is_none());
         assert_eq!(resp.compose_id, Some("compose-1".to_string()));
         assert_eq!(resp.server_id, Some("server-1".to_string()));
+    }
+
+    #[test]
+    fn test_list_deployments_query_deserialize_with_status() {
+        let raw = r#"{"status":"running","application_id":"app-1","page":1}"#;
+        let req: ListDeploymentsQuery = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.status, Some("running".to_string()));
+        assert_eq!(req.application_id, Some("app-1".to_string()));
+    }
+
+    #[test]
+    fn test_list_deployments_query_deserialize_with_server_id() {
+        let raw = r#"{"server_id":"srv-1","status":"done"}"#;
+        let req: ListDeploymentsQuery = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.server_id, Some("srv-1".to_string()));
+        assert_eq!(req.status, Some("done".to_string()));
+    }
+
+    #[test]
+    fn test_list_deployments_query_deserialize_empty() {
+        let raw = r#"{}"#;
+        let req: ListDeploymentsQuery = serde_json::from_str(raw).unwrap();
+        assert!(req.application_id.is_none());
+        assert!(req.compose_id.is_none());
+        assert!(req.server_id.is_none());
+        assert!(req.status.is_none());
+        assert!(req.page.is_none());
+        assert!(req.per_page.is_none());
+    }
+
+    #[test]
+    fn test_deployment_status_format_matches_filter() {
+        let status = oxploy_infra::db::entities::enums::DeploymentStatus::Running;
+        let formatted = format!("{status:?}").to_lowercase();
+        assert_eq!(formatted, "running");
+
+        let status = oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled;
+        let formatted = format!("{status:?}").to_lowercase();
+        assert_eq!(formatted, "cancelled");
     }
 }

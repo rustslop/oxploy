@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 
 use crate::TraefikDynamicConfig;
+use tracing::instrument;
 
 /// Generate a full set of Docker Compose / Swarm labels for a service.
 ///
@@ -38,6 +39,7 @@ use crate::TraefikDynamicConfig;
 /// assert_eq!(labels.get("traefik.enable").unwrap(), "true");
 /// ```
 #[must_use]
+#[instrument(skip_all)]
 pub fn generate_compose_labels(
     name: &str,
     domain: &str,
@@ -112,6 +114,7 @@ pub fn generate_compose_labels(
 /// assert!(labels.values().any(|v| v.contains("old.example.com")));
 /// ```
 #[must_use]
+#[instrument(skip_all)]
 pub fn generate_redirect_labels(
     name: &str,
     from: &str,

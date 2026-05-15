@@ -207,7 +207,7 @@ pub async fn restore_backup(
     // 3. Resolve the S3 key (use provided key, or list and pick latest)
     let s3_key = match body.s3_key {
         Some(key) if !key.is_empty() => key,
-        _ => resolve_latest_s3_key(&backup).await?,
+        _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
     };
 
     // 4. Load database credentials from the linked entity
@@ -292,17 +292,59 @@ pub async fn restore_backup(
     }))
 }
 
-/// Resolve the latest S3 backup key for a backup config.
-///
-/// Currently requires the caller to provide `s3_key` explicitly.
-/// Future: list objects under the backup prefix and return the most recent.
-#[allow(dead_code)]
+/// Resolve the latest S3 backup key by listing objects under the backup prefix
+/// and returning the most recently-named key (sorted lexicographically, which
+/// works for ISO-timestamped keys like `20250101_120000.dump`).
 async fn resolve_latest_s3_key(
-    _backup: &oxploy_infra::db::entities::backup::Model,
+    state: &AppState,
+    backup: &oxploy_infra::db::entities::backup::Model,
+    destination: &oxploy_infra::db::entities::destination::Model,
 ) -> Result<String, ApiError> {
-    Err(ApiError::BadRequest(
-        "s3_key is required — automatic latest-key resolution not yet implemented".to_owned(),
-    ))
+    let db_type_str = format!("{:?}", backup.database_type).to_lowercase();
+    let prefix = if backup.prefix.is_empty() {
+        format!("backups/{}/{}/", backup.app_name, db_type_str)
+    } else {
+        format!("{}/{}/{}/", backup.prefix, backup.app_name, db_type_str)
+    };
+
+    let endpoint = if destination.endpoint.is_empty() {
+        None
+    } else {
+        Some(destination.endpoint.as_str())
+    };
+
+    let access_key = crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
+        .map_err(|e| ApiError::Internal(format!("failed to decrypt access key: {e}")))?;
+    let secret_key =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
+            .map_err(|e| ApiError::Internal(format!("failed to decrypt secret key: {e}")))?;
+
+    let s3 = oxploy_infra::s3::S3Service::new(
+        endpoint,
+        &destination.region,
+        &destination.bucket,
+        &access_key,
+        &secret_key,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("failed to create S3 client: {e}")))?;
+
+    let mut keys = s3.list_objects(&prefix).await.map_err(|e| {
+        ApiError::Internal(format!("failed to list S3 objects under {prefix}: {e}"))
+    })?;
+
+    if keys.is_empty() {
+        return Err(ApiError::NotFound(format!(
+            "no backup files found under S3 prefix {prefix}"
+        )));
+    }
+
+    keys.sort();
+    let latest = keys.into_iter().next_back().unwrap_or_else(|| {
+        unreachable!("keys is non-empty after sort")
+    });
+    tracing::info!(%latest, "resolved latest S3 backup key");
+    Ok(latest)
 }
 
 /// Resolve database credentials from the linked entity in the backup record.

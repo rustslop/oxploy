@@ -36,7 +36,7 @@ pub struct ContainerStatsResponse {
 #[instrument(skip_all)]
 pub async fn host_stats(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(_state): State<AppState>, // state unused — metrics come from OS
 ) -> Result<Json<HostStatsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     let metrics = oxploy_monitoring::metrics::collect_host()
@@ -98,11 +98,11 @@ pub struct TestAlertResponse {
 #[instrument(skip_all)]
 pub async fn get_alert_thresholds(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<AlertThresholdsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
 
-    let thresholds = load_thresholds().await?;
+    let thresholds = load_thresholds(&state.config.data_dir).await?;
 
     Ok(Json(AlertThresholdsResponse { thresholds }))
 }
@@ -114,14 +114,14 @@ pub async fn get_alert_thresholds(
 #[instrument(skip_all)]
 pub async fn update_alert_thresholds(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Json(body): Json<UpdateAlertThresholdsRequest>,
 ) -> Result<Json<AlertThresholdsResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Settings)?;
 
-    let current = load_thresholds().await?;
+    let current = load_thresholds(&state.config.data_dir).await?;
     let merged = merge_thresholds(current, body.thresholds);
-    save_thresholds(&merged).await?;
+    save_thresholds(&merged, &state.config.data_dir).await?;
 
     tracing::info!(
         cpu = ?merged.cpu_percent,
@@ -141,11 +141,11 @@ pub async fn update_alert_thresholds(
 #[instrument(skip_all)]
 pub async fn test_alert(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<TestAlertResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Settings)?;
 
-    let thresholds = load_thresholds().await?;
+    let thresholds = load_thresholds(&state.config.data_dir).await?;
     let metrics = oxploy_monitoring::metrics::collect_host()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
@@ -239,12 +239,12 @@ pub struct AccessLogsSummaryResponse {
 #[instrument(skip_all)]
 pub async fn get_access_logs(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     axum::extract::Query(query): axum::extract::Query<AccessLogsQuery>,
 ) -> Result<Json<AccessLogsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
 
-    let content = read_access_log_file().await?;
+    let content = read_access_log_file(&state.config.data_dir).await?;
     let mut entries = oxploy_monitoring::access_log::parse_access_logs(&content);
 
     // Apply date range filter
@@ -295,12 +295,12 @@ pub async fn get_access_logs(
 #[instrument(skip_all)]
 pub async fn get_access_logs_summary(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     axum::extract::Query(query): axum::extract::Query<AccessLogsQuery>,
 ) -> Result<Json<AccessLogsSummaryResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
 
-    let content = read_access_log_file().await?;
+    let content = read_access_log_file(&state.config.data_dir).await?;
     let mut entries = oxploy_monitoring::access_log::parse_access_logs(&content);
 
     // Apply date range filter
@@ -336,11 +336,9 @@ pub async fn get_access_logs_summary(
 ///
 /// The access log file is located at `{traefik_dynamic_path}/access.log`.
 /// Returns an empty string if the file does not exist.
-async fn read_access_log_file() -> Result<String, ApiError> {
-    let config_dir =
-        std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_string());
+async fn read_access_log_file(data_dir: &str) -> Result<String, ApiError> {
     let access_log_path =
-        std::path::Path::new(&config_dir).join("traefik").join("dynamic").join("access.log");
+        std::path::Path::new(data_dir).join("traefik").join("dynamic").join("access.log");
 
     match tokio::fs::read_to_string(&access_log_path).await {
         Ok(contents) => Ok(contents),
@@ -365,9 +363,8 @@ async fn read_access_log_file() -> Result<String, ApiError> {
 ///
 /// Falls back to default (no thresholds) if the file does not exist or is
 /// corrupt.
-async fn load_thresholds() -> Result<AlertThreshold, ApiError> {
-    let config_dir = std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_string());
-    let path = std::path::Path::new(&config_dir).join("alert-thresholds.json");
+async fn load_thresholds(data_dir: &str) -> Result<AlertThreshold, ApiError> {
+    let path = std::path::Path::new(data_dir).join("alert-thresholds.json");
 
     match tokio::fs::read_to_string(&path).await {
         Ok(contents) => {
@@ -386,9 +383,8 @@ async fn load_thresholds() -> Result<AlertThreshold, ApiError> {
 }
 
 /// Save thresholds to a JSON file in the data directory.
-async fn save_thresholds(thresholds: &AlertThreshold) -> Result<(), ApiError> {
-    let config_dir = std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_string());
-    let dir = std::path::Path::new(&config_dir);
+async fn save_thresholds(thresholds: &AlertThreshold, data_dir: &str) -> Result<(), ApiError> {
+    let dir = std::path::Path::new(data_dir);
 
     // Ensure the directory exists.
     tokio::fs::create_dir_all(dir)
@@ -459,5 +455,71 @@ mod tests {
 
         let merged = merge_thresholds(current, new);
         assert_eq!(merged.cpu_percent, Some(80.0));
+    }
+
+    #[test]
+    fn test_host_stats_response_serialization() {
+        let resp = HostStatsResponse {
+            cpu_percent: 45.2,
+            memory_percent: 50.0,
+            disk_percent: 50.0,
+            uptime_seconds: 86400,
+            total_memory_mb: 8192,
+            used_memory_mb: 4096,
+            total_disk_gb: 100.0,
+            used_disk_gb: 50.0,
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["cpu_percent"], 45.2);
+        assert_eq!(json["memory_percent"], 50.0);
+        assert_eq!(json["uptime_seconds"], 86400);
+    }
+
+    #[test]
+    fn test_access_logs_query_defaults() {
+        let query: AccessLogsQuery = serde_json::from_str("{}").unwrap();
+        assert!(query.search.is_none());
+        assert!(query.start.is_none());
+        assert!(query.end.is_none());
+        assert!(query.status.is_none());
+        assert!(query.page_index.is_none());
+        assert!(query.page_size.is_none());
+    }
+
+    #[test]
+    fn test_access_logs_query_with_filters() {
+        let query: AccessLogsQuery = serde_json::from_str(
+            r#"{"search":"api","status":["200","404"],"pageIndex":2,"pageSize":100}"#,
+        )
+        .unwrap();
+        assert_eq!(query.search.as_deref(), Some("api"));
+        assert_eq!(query.status.as_ref().unwrap().len(), 2);
+        assert_eq!(query.page_index, Some(2));
+        assert_eq!(query.page_size, Some(100));
+    }
+
+    #[test]
+    fn test_update_thresholds_request_deserialize() {
+        let json = r#"{"thresholds":{"cpu_percent":85.0,"memory_percent":90.0}}"#;
+        let req: UpdateAlertThresholdsRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.thresholds.cpu_percent, Some(85.0));
+        assert_eq!(req.thresholds.memory_percent, Some(90.0));
+        assert!(req.thresholds.disk_percent.is_none());
+    }
+
+    #[test]
+    fn test_alert_threshold_default() {
+        let t = AlertThreshold::default();
+        assert!(t.cpu_percent.is_none());
+        assert!(t.memory_percent.is_none());
+        assert!(t.disk_percent.is_none());
+    }
+
+    #[test]
+    fn test_alert_threshold_builder() {
+        let t = AlertThreshold::new().with_cpu(75.0).with_memory(80.0).with_disk(85.0);
+        assert_eq!(t.cpu_percent, Some(75.0));
+        assert_eq!(t.memory_percent, Some(80.0));
+        assert_eq!(t.disk_percent, Some(85.0));
     }
 }

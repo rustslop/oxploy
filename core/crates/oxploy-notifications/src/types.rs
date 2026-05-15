@@ -218,3 +218,102 @@ impl NotificationMessage {
         self
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_as_str_matches_all_variants() {
+        let channels = [
+            NotificationChannel::Slack,
+            NotificationChannel::Telegram,
+            NotificationChannel::Discord,
+            NotificationChannel::Email,
+            NotificationChannel::Gotify,
+            NotificationChannel::Ntfy,
+            NotificationChannel::Webhook,
+            NotificationChannel::Resend,
+            NotificationChannel::Mattermost,
+            NotificationChannel::Lark,
+            NotificationChannel::Teams,
+            NotificationChannel::Pushover,
+        ];
+        // Verify all 12 channels produce non-empty strings
+        for ch in &channels {
+            assert!(!ch.as_str().is_empty());
+            assert_eq!(ch.to_string(), ch.as_str());
+        }
+        assert_eq!(channels.len(), 12);
+    }
+
+    #[test]
+    fn channel_serialization_roundtrip() {
+        for variant in [
+            NotificationChannel::Slack,
+            NotificationChannel::Discord,
+            NotificationChannel::Teams,
+            NotificationChannel::Pushover,
+        ] {
+            let json = serde_json::to_string(&variant).unwrap();
+            let parsed: NotificationChannel = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, variant);
+        }
+    }
+
+    #[test]
+    fn notification_event_labels_are_non_empty() {
+        let events = [
+            NotificationEvent::AppDeploy,
+            NotificationEvent::AppBuildError,
+            NotificationEvent::DatabaseBackup,
+            NotificationEvent::VolumeBackup,
+            NotificationEvent::ServerBackup,
+            NotificationEvent::ServerRestart,
+            NotificationEvent::DockerCleanup,
+            NotificationEvent::ServerThreshold,
+        ];
+        assert_eq!(events.len(), 8);
+        for ev in &events {
+            assert!(!ev.label().is_empty());
+            assert!(!ev.as_str().is_empty());
+        }
+    }
+
+    #[test]
+    fn notification_message_builder() {
+        let msg = NotificationMessage::new("Title", "Body text")
+            .severity(Severity::Error)
+            .url("https://example.com")
+            .field("key1", "value1");
+
+        assert_eq!(msg.title, "Title");
+        assert_eq!(msg.body, "Body text");
+        assert_eq!(msg.severity, Severity::Error);
+        assert_eq!(msg.url.as_deref(), Some("https://example.com"));
+        assert_eq!(msg.fields.get("key1").unwrap(), "value1");
+    }
+
+    #[test]
+    fn notification_message_default_severity_is_info() {
+        let msg = NotificationMessage::new("Test", "Test body");
+        assert_eq!(msg.severity, Severity::Info);
+        assert!(msg.url.is_none());
+        assert!(msg.fields.is_empty());
+    }
+
+    #[test]
+    fn severity_variants_exist() {
+        let _ = Severity::Info;
+        let _ = Severity::Warn;
+        let _ = Severity::Error;
+        assert_ne!(Severity::Info, Severity::Warn);
+        assert_ne!(Severity::Warn, Severity::Error);
+    }
+
+    #[test]
+    fn severity_default_is_info() {
+        assert_eq!(Severity::default(), Severity::Info);
+    }
+}

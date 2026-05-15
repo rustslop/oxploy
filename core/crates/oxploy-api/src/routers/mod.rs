@@ -479,16 +479,19 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/gitlab/{id}/branches", get(gitlab::list_branches))
         .route("/gitlab/access-token", post(gitlab::get_access_token))
         .route("/gitlab/refresh-token", post(gitlab::refresh_token))
+        .route("/gitlab/webhook", post(gitlab::gitlab_webhook))
         // Bitbucket
         .route("/bitbucket/repositories", get(bitbucket::list_repositories))
         .route("/bitbucket/{id}/branches", get(bitbucket::list_branches))
         .route("/bitbucket/access-token", post(bitbucket::get_access_token))
         .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
+        .route("/bitbucket/webhook", post(bitbucket::bitbucket_webhook))
         // Gitea
         .route("/gitea/repositories", get(gitea::list_repositories))
         .route("/gitea/{id}/branches", get(gitea::list_branches))
         .route("/gitea/access-token", post(gitea::get_access_token))
         .route("/gitea/refresh-token", post(gitea::refresh_token))
+        .route("/gitea/webhook", post(gitea::gitea_webhook))
         // Destinations
         .route(
             "/destinations",

@@ -1,11 +1,13 @@
 //! Maps to: dokploy/routes/git-providers/bitbucket.ts
 //!
 //! Bitbucket-specific workflow handlers: repository listing, branch listing,
-//! OAuth token exchange, and token refresh.
+//! OAuth token exchange, token refresh, and webhook receiver.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 
@@ -280,4 +282,158 @@ pub async fn refresh_token(
         status: "not_applicable".to_owned(),
         message: "Bitbucket integration uses app password authentication. App passwords do not expire — reconfigure with a new app password if needed.".to_owned(),
     }))
+}
+
+/// Handle incoming Bitbucket webhooks.
+///
+/// Receives raw webhook payload from Bitbucket, parses the event using the
+/// provider library, and triggers a deploy for matching applications on push.
+#[instrument(skip_all)]
+pub async fn bitbucket_webhook(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+
+    let event = oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(
+        &headers,
+        &body,
+        None,
+    )
+    .map_err(|e| ApiError::BadRequest(format!("Invalid Bitbucket webhook: {e}")))?;
+
+    tracing::info!(
+        kind = ?event.kind,
+        repository = %event.repository,
+        "received Bitbucket webhook"
+    );
+
+    if event.kind != oxploy_providers::webhook::WebhookEventKind::Push {
+        return Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "event": format!("{:?}", event.kind),
+            "message": "Only push events trigger deploys",
+        })));
+    }
+
+    let full_name = &event.repository;
+    let branch = event.r#ref.as_deref().unwrap_or("");
+
+    if full_name.is_empty() {
+        return Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "message": "No repository info in payload",
+        })));
+    }
+
+    let parts: Vec<&str> = full_name.splitn(2, '/').collect();
+    let (payload_owner, payload_repo) = if parts.len() == 2 {
+        (parts[0], parts[1])
+    } else {
+        return Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "message": "Invalid repository format",
+        })));
+    };
+
+    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let matching: Vec<_> = apps
+        .into_iter()
+        .filter(|app| {
+            let repo_match = app.owner.as_deref() == Some(payload_owner)
+                && app.repository.as_deref() == Some(payload_repo);
+            let branch_match = app.branch.as_deref() == Some(branch);
+            repo_match && branch_match
+        })
+        .collect();
+
+    if matching.is_empty() {
+        return Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "message": format!("No applications found for {full_name} branch {branch}"),
+        })));
+    }
+
+    let mut triggered = Vec::new();
+
+    for app in matching {
+        let app_name = app.app_name.clone();
+
+        let deployment = oxploy_infra::db::services::core::create_deployment(
+            &state.db,
+            format!("Bitbucket push to {branch}"),
+            format!("/etc/oxploy/logs/{app_name}/deploy.log"),
+            Some(app.application_id.clone()),
+            None,
+        )
+        .await;
+
+        if let Ok(deployment) = deployment {
+            let build_type: oxploy_domain::types::BuildType = app.build_type.into();
+            let job = oxploy_jobs::job::DeployJob {
+                deployment_id: deployment.deployment_id.clone(),
+                application_id: app.application_id.clone(),
+                environment_id: app.environment_id.clone(),
+                build_type,
+                source_type: format!("{:?}", app.source_type).to_lowercase(),
+                docker_image: app.docker_image.clone(),
+                registry_url: app.registry_url.clone(),
+                registry_id: app.registry_id.clone(),
+                repository: app.repository.clone(),
+                owner: app.owner.clone(),
+                branch: app.branch.clone(),
+                build_path: app.build_path.clone(),
+                dockerfile: app.dockerfile.clone(),
+                docker_build_stage: app.docker_build_stage.clone(),
+                build_args: app.build_args.clone(),
+                build_secrets: app.build_secrets.clone(),
+                command: app.command.clone(),
+                args: app.args.as_ref().map(|v| v.to_string()),
+                replicas: app.replicas,
+                enable_submodules: app.enable_submodules,
+                clean_cache: app.clean_cache,
+                app_name: app.app_name.clone(),
+                server_id: app.server_id.clone(),
+                internal_port: None,
+                is_preview: false,
+                preview_deployment_id: None,
+                log_path: deployment.log_path.clone(),
+                ssh_key_path: None,
+                git_token: None,
+                gitea_url: None,
+            };
+
+            let db = state.db.clone();
+            let docker = state.docker.clone();
+            let dep_id = deployment.deployment_id.clone();
+            tokio::spawn(async move {
+                let deploy_future =
+                    Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
+                match deploy_future.await {
+                    Ok(_) => {
+                        tracing::info!(deployment_id = %dep_id, "Bitbucket webhook deploy completed");
+                    }
+                    Err(e) => {
+                        tracing::error!(deployment_id = %dep_id, error = %e, "Bitbucket webhook deploy failed");
+                        let _ = oxploy_infra::db::services::core::update_deployment_status(
+                            &db,
+                            &dep_id,
+                            oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                        )
+                        .await;
+                    }
+                }
+            });
+
+            triggered.push(app_name);
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "status": "triggered",
+        "triggered_applications": triggered,
+        "count": triggered.len(),
+    })))
 }

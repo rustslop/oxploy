@@ -6,6 +6,9 @@
 //! them as cron jobs. When a schedule fires, it dispatches to the appropriate
 //! job handler (backup, server cleanup, or shell command execution).
 //!
+//! Application and Compose schedules execute the user-defined command inside
+//! the already-running container via `docker exec` (matching Dokploy behavior).
+//!
 //! The scheduler is a long-lived background task managed by the CLI `serve`
 //! command. Schedule CRUD through the API triggers live add/remove/updates.
 
@@ -18,8 +21,11 @@ use tokio_cron_scheduler::{Job, JobScheduler as InnerScheduler, JobSchedulerErro
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
-use oxploy_infra::db::entities::enums::ScheduleType;
-use oxploy_infra::db::services::core::find_enabled_schedules;
+use oxploy_infra::db::entities::enums::{DeploymentStatus, ScheduleType, ShellType};
+use oxploy_infra::db::services::core::{
+    create_deployment, find_compose_by_id, find_enabled_schedules, update_deployment_status,
+};
+use oxploy_infra::docker::DockerClient;
 
 use crate::{JobError, JobResult};
 
@@ -37,6 +43,8 @@ pub struct JobScheduler {
     job_ids: Arc<RwLock<HashMap<String, Uuid>>>,
     /// Shared DB handle for job dispatch.
     db: DatabaseConnection,
+    /// Docker client for container exec operations.
+    docker: DockerClient,
 }
 
 impl std::fmt::Debug for JobScheduler {
@@ -49,13 +57,17 @@ impl std::fmt::Debug for JobScheduler {
 
 impl JobScheduler {
     /// Create a new scheduler and load enabled schedules from the database.
-    #[instrument(skip(db))]
-    pub async fn new(db: DatabaseConnection) -> Result<Self, JobSchedulerError> {
+    #[instrument(skip(db, docker))]
+    pub async fn new(
+        db: DatabaseConnection,
+        docker: DockerClient,
+    ) -> Result<Self, JobSchedulerError> {
         let inner = InnerScheduler::new().await?;
         Ok(Self {
             inner,
             job_ids: Arc::new(RwLock::new(HashMap::new())),
             db,
+            docker,
         })
     }
 
@@ -102,26 +114,36 @@ impl JobScheduler {
         let command = schedule.command.clone();
         let app_name = schedule.app_name.clone();
         let service_name = schedule.service_name.clone();
+        let shell_type = schedule.shell_type;
+        let schedule_id_val = schedule.schedule_id.clone();
+        let application_id = schedule.application_id.clone();
+        let compose_id = schedule.compose_id.clone();
+        let server_id = schedule.server_id.clone();
         let db = self.db.clone();
+        let docker = self.docker.clone();
         let job_ids = self.job_ids.clone();
-        let schedule_id = schedule.schedule_id.clone();
         let sid_for_log = schedule.schedule_id.clone();
         let sid_for_closure = schedule.schedule_id.clone();
 
         let job = Job::new_async(&cron_expr, move |_uuid, _l| {
             let db = db.clone();
-            let schedule_type = schedule_type;
-            let command = command.clone();
-            let app_name = app_name.clone();
-            let service_name = service_name.clone();
-            let sid = sid_for_closure.clone();
+            let docker = docker.clone();
+            let ctx = ScheduleContext {
+                schedule_id: sid_for_closure.clone(),
+                schedule_type,
+                command: command.clone(),
+                app_name: app_name.clone(),
+                service_name: service_name.clone(),
+                shell_type,
+                application_id: application_id.clone(),
+                compose_id: compose_id.clone(),
+                server_id: server_id.clone(),
+            };
 
             Box::pin(async move {
-                if let Err(e) =
-                    dispatch_scheduled_job(&db, &sid, &schedule_type, &command, &app_name, &service_name).await
-                {
+                if let Err(e) = dispatch_scheduled_job(&db, &docker, &ctx).await {
                     error!(
-                        schedule_id = %sid,
+                        schedule_id = %ctx.schedule_id,
                         error = %e,
                         "scheduled job dispatch failed"
                     );
@@ -135,7 +157,7 @@ impl JobScheduler {
             JobError::Other(format!("failed to add cron job for schedule {sid_for_log}: {e}"))
         })?;
 
-        job_ids.write().await.insert(schedule_id, job_id);
+        job_ids.write().await.insert(schedule_id_val, job_id);
         info!(
             schedule_id = %sid_for_log,
             job_id = %job_id,
@@ -181,52 +203,257 @@ impl JobScheduler {
 // Job dispatch
 // ---------------------------------------------------------------------------
 
+/// Captured schedule data for dispatch inside the cron closure.
+struct ScheduleContext {
+    schedule_id: String,
+    schedule_type: ScheduleType,
+    command: String,
+    app_name: String,
+    service_name: Option<String>,
+    shell_type: ShellType,
+    application_id: Option<String>,
+    compose_id: Option<String>,
+    server_id: Option<String>,
+}
+
 /// Dispatch a scheduled job based on schedule type.
 ///
 /// Maps to: dokploy/apps/schedules/src/utils.ts `runJobs()`
+/// and dokploy/packages/server/src/utils/schedules/utils.ts `runCommand()`
 async fn dispatch_scheduled_job(
     db: &DatabaseConnection,
-    schedule_id: &str,
-    schedule_type: &ScheduleType,
-    command: &str,
-    app_name: &str,
-    service_name: &Option<String>,
+    docker: &DockerClient,
+    ctx: &ScheduleContext,
 ) -> JobResult<()> {
     info!(
-        schedule_id,
-        app_name,
+        schedule_id = %ctx.schedule_id,
+        app_name = %ctx.app_name,
+        schedule_type = ?ctx.schedule_type,
         "cron job fired"
     );
 
-    match schedule_type {
+    match ctx.schedule_type {
         ScheduleType::Application => {
-            // Application schedules trigger a deploy.
-            // Future: enqueue DeployJob for the linked application.
-            info!(
-                schedule_id,
-                app_name,
-                "application schedule: deploy trigger not yet wired"
-            );
+            dispatch_application_schedule(db, docker, ctx).await?;
         }
         ScheduleType::Compose => {
-            // Compose schedules trigger a compose deploy.
-            info!(
-                schedule_id,
-                app_name,
-                "compose schedule: deploy trigger not yet wired"
-            );
+            dispatch_compose_schedule(db, docker, ctx).await?;
         }
         ScheduleType::Server => {
-            // Server schedules run a cleanup or shell command.
-            dispatch_server_schedule(db, schedule_id, command, app_name, service_name).await?;
+            dispatch_server_schedule(
+                db,
+                &ctx.schedule_id,
+                &ctx.command,
+                &ctx.app_name,
+                &ctx.service_name,
+            )
+            .await?;
         }
         ScheduleType::DokployServer => {
-            // Self-host schedule — run shell command locally.
-            dispatch_local_command(schedule_id, command).await?;
+            dispatch_local_command(&ctx.schedule_id, &ctx.command).await?;
         }
     }
 
     Ok(())
+}
+
+/// Execute an Application schedule: find the running container and exec the command.
+///
+/// Maps to: dokploy/packages/server/src/utils/schedules/utils.ts lines 60-66
+async fn dispatch_application_schedule(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    ctx: &ScheduleContext,
+) -> JobResult<()> {
+    if ctx.command.is_empty() {
+        warn!(schedule_id = %ctx.schedule_id, "application schedule has empty command, skipping");
+        return Ok(());
+    }
+
+    let shell = shell_to_str(ctx.shell_type);
+
+    // Create a deployment record to track this execution
+    let log_path = format!("/etc/oxploy/logs/schedule-{}.log", ctx.schedule_id);
+    let deployment = create_deployment(
+        db,
+        format!("Scheduled command: {}", ctx.app_name),
+        log_path,
+        ctx.application_id.clone(),
+        None,
+    )
+    .await
+    .map_err(JobError::Database)?;
+
+    // Find the running container for this Swarm service
+    let container_id = docker.find_swarm_container(&ctx.app_name).await.map_err(|e| {
+        JobError::Other(format!("failed to find container for app '{}': {e}", ctx.app_name))
+    })?;
+
+    let Some(container_id) = container_id else {
+        warn!(
+            schedule_id = %ctx.schedule_id,
+            app_name = %ctx.app_name,
+            "no running container found for application schedule"
+        );
+        let _ = update_deployment_status(db, &deployment.deployment_id, DeploymentStatus::Error)
+            .await;
+        return Err(JobError::Other(format!(
+            "no running container for app '{}'",
+            ctx.app_name
+        )));
+    };
+
+    info!(
+        schedule_id = %ctx.schedule_id,
+        app_name = %ctx.app_name,
+        %container_id,
+        "executing scheduled command in application container"
+    );
+
+    // For remote servers, use SSH exec (future: use ProcessExecutor)
+    let _ = &ctx.server_id; // TODO: remote exec via SSH when server_id is set
+
+    let result = docker
+        .exec_in_container(&container_id, shell, &ctx.command)
+        .await
+        .map_err(|e| JobError::Other(format!("exec failed in container {container_id}: {e}")))?;
+
+    let status = if result.exit_code == 0 {
+        DeploymentStatus::Done
+    } else {
+        warn!(
+            schedule_id = %ctx.schedule_id,
+            exit_code = result.exit_code,
+            stderr = %result.stderr,
+            "scheduled command exited with error"
+        );
+        DeploymentStatus::Error
+    };
+
+    let _ = update_deployment_status(db, &deployment.deployment_id, status).await;
+    Ok(())
+}
+
+/// Execute a Compose schedule: find the running container and exec the command.
+///
+/// Maps to: dokploy/packages/server/src/utils/schedules/utils.ts lines 68-72
+async fn dispatch_compose_schedule(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    ctx: &ScheduleContext,
+) -> JobResult<()> {
+    if ctx.command.is_empty() {
+        warn!(schedule_id = %ctx.schedule_id, "compose schedule has empty command, skipping");
+        return Ok(());
+    }
+
+    let shell = shell_to_str(ctx.shell_type);
+    let service = ctx.service_name.as_deref().unwrap_or("");
+
+    // Create a deployment record to track this execution
+    let log_path = format!("/etc/oxploy/logs/schedule-{}.log", ctx.schedule_id);
+    let deployment = create_deployment(
+        db,
+        format!("Scheduled command: {}", ctx.app_name),
+        log_path,
+        None,
+        ctx.compose_id.clone(),
+    )
+    .await
+    .map_err(JobError::Database)?;
+
+    // Determine compose type for label matching
+    let is_stack = if let Some(ref cid) = ctx.compose_id {
+        find_compose_by_id(db, cid)
+            .await
+            .map(|m| {
+                m.map(|c| c.compose_type == oxploy_infra::db::entities::enums::ComposeType::Stack)
+            })
+            .unwrap_or(None)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    // Find the running container for this compose service
+    let container_id = if is_stack {
+        let stack_service = if service.is_empty() {
+            ctx.app_name.clone()
+        } else {
+            format!("{}_{}", ctx.app_name, service)
+        };
+        docker
+            .find_container_by_label("com.docker.swarm.service.name", &stack_service)
+            .await
+            .map_err(|e| {
+                JobError::Other(format!(
+                    "failed to find stack container for '{stack_service}': {e}"
+                ))
+            })?
+    } else {
+        docker
+            .find_compose_container(&ctx.app_name, service)
+            .await
+            .map_err(|e| {
+                JobError::Other(format!(
+                    "failed to find compose container for '{}': {e}",
+                    ctx.app_name
+                ))
+            })?
+    };
+
+    let Some(container_id) = container_id else {
+        warn!(
+            schedule_id = %ctx.schedule_id,
+            app_name = %ctx.app_name,
+            service,
+            "no running container found for compose schedule"
+        );
+        let _ = update_deployment_status(db, &deployment.deployment_id, DeploymentStatus::Error)
+            .await;
+        return Err(JobError::Other(format!(
+            "no running container for compose '{}' service '{service}'",
+            ctx.app_name
+        )));
+    };
+
+    info!(
+        schedule_id = %ctx.schedule_id,
+        app_name = %ctx.app_name,
+        service,
+        %container_id,
+        "executing scheduled command in compose container"
+    );
+
+    let _ = &ctx.server_id; // TODO: remote exec via SSH when server_id is set
+
+    let result = docker
+        .exec_in_container(&container_id, shell, &ctx.command)
+        .await
+        .map_err(|e| JobError::Other(format!("exec failed in container {container_id}: {e}")))?;
+
+    let status = if result.exit_code == 0 {
+        DeploymentStatus::Done
+    } else {
+        warn!(
+            schedule_id = %ctx.schedule_id,
+            exit_code = result.exit_code,
+            stderr = %result.stderr,
+            "scheduled command exited with error"
+        );
+        DeploymentStatus::Error
+    };
+
+    let _ = update_deployment_status(db, &deployment.deployment_id, status).await;
+    Ok(())
+}
+
+/// Convert ShellType enum to shell binary name.
+fn shell_to_str(shell: ShellType) -> &'static str {
+    match shell {
+        ShellType::Bash => "bash",
+        ShellType::Sh => "sh",
+    }
 }
 
 /// Execute a server-type schedule (shell command via docker exec or local).
@@ -242,7 +469,7 @@ async fn dispatch_server_schedule(
         return Ok(());
     }
 
-    // For now, run locally. Remote execution requires execAsyncRemote (Tier 1 #4).
+    // For now, run locally. Remote execution requires execAsyncRemote.
     dispatch_local_command(schedule_id, command).await
 }
 

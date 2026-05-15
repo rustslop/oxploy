@@ -65,11 +65,12 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         verify_infrastructure(&docker).await;
     }
 
-    let mut state = AppState::new(db, config.clone(), docker);
+    let mut state = AppState::new(db, config.clone(), docker.clone());
 
     // Start the cron scheduler (loads enabled schedules from DB)
     let scheduler = oxploy_jobs::scheduler::JobScheduler::new(
         sea_orm::Database::connect(&args.database_url).await?,
+        docker,
     )
     .await
     .map_err(|e| anyhow::anyhow!("failed to create scheduler: {e}"))?;

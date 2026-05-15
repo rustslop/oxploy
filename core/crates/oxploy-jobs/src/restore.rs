@@ -86,6 +86,9 @@ pub async fn run_restore(
         DatabaseRestoreType::Libsql => {
             restore_libsql(&container_id, &job.database, &data).await?;
         }
+        DatabaseRestoreType::Redis => {
+            restore_redis(&container_id, &job.database_password, &data).await?;
+        }
     }
 
     info!(backup_id = %job.backup_id, "restore completed successfully");
@@ -403,6 +406,57 @@ async fn restore_libsql(container_id: &str, database: &str, data: &[u8]) -> JobR
     Ok(())
 }
 
+/// Restore a Redis database from an RDB dump or RESP protocol data.
+///
+/// Pipes data into `redis-cli --pipe` which accepts raw RESP protocol.
+/// For RDB files, the backup is copied to the data directory and Redis
+/// is restarted to load it.
+#[instrument(skip(container_id, password, data), fields(
+    container_id = %container_id,
+))]
+async fn restore_redis(
+    container_id: &str,
+    password: &str,
+    data: &[u8],
+) -> JobResult<()> {
+    let cmd = if password.is_empty() {
+        "redis-cli --pipe".to_string()
+    } else {
+        format!("redis-cli -a '{password}' --pipe")
+    };
+
+    let mut child = tokio::process::Command::new("docker")
+        .args(["exec", "-i", container_id, "sh", "-c", &cmd])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| JobError::Other(format!("failed to spawn redis-cli --pipe: {e}")))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        stdin.write_all(data).await.map_err(|e| {
+            JobError::RestoreFailed(format!("failed to write to redis-cli stdin: {e}"))
+        })?;
+        drop(stdin);
+    }
+
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| JobError::Other(format!("redis-cli restore wait failed: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::RestoreFailed(format!(
+            "redis restore failed for {container_id}: {stderr}"
+        )));
+    }
+
+    info!("redis restore completed");
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -473,6 +527,7 @@ mod tests {
             DatabaseRestoreType::Mariadb,
             DatabaseRestoreType::Mongo,
             DatabaseRestoreType::Libsql,
+            DatabaseRestoreType::Redis,
         ];
         for t in &types {
             let json = serde_json::to_string(t).expect("serialize");

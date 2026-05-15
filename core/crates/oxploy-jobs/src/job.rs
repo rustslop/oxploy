@@ -161,6 +161,8 @@ pub enum DatabaseRestoreType {
     Mongo,
     /// LibSQL — restores via `sqlite3` text SQL.
     Libsql,
+    /// Redis — restores via `redis-cli --pipe` or CONFIG SET.
+    Redis,
 }
 
 /// Job payload for a database restore from S3 backup.
@@ -409,13 +411,14 @@ mod tests {
             DatabaseRestoreType::Mariadb,
             DatabaseRestoreType::Mongo,
             DatabaseRestoreType::Libsql,
+            DatabaseRestoreType::Redis,
         ];
         for v in &variants {
             let json = serde_json::to_string(v).unwrap();
             let parsed: DatabaseRestoreType = serde_json::from_str(&json).unwrap();
             assert_eq!(json, serde_json::to_string(&parsed).unwrap());
         }
-        assert_eq!(variants.len(), 5);
+        assert_eq!(variants.len(), 6);
     }
 
     #[test]

@@ -202,3 +202,198 @@ pub async fn export_audit_logs(
 
     Ok(Json(data.into_iter().map(AuditLogResponse::from).collect()))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- AuditLogResponse (Serialize) ----
+
+    #[test]
+    fn test_audit_log_response_serialize_full() {
+        let resp = AuditLogResponse {
+            id: "audit-001".into(),
+            organization_id: Some("org-1".into()),
+            user_id: Some("user-42".into()),
+            user_email: "admin@example.com".into(),
+            user_role: "admin".into(),
+            action: "create".into(),
+            resource_type: "application".into(),
+            resource_id: Some("app-99".into()),
+            resource_name: Some("my-app".into()),
+            metadata: Some(r#"{"image":"nginx:latest"}"#.into()),
+            created_at: "2025-06-15T10:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["id"], "audit-001");
+        assert_eq!(json["organization_id"], "org-1");
+        assert_eq!(json["user_id"], "user-42");
+        assert_eq!(json["user_email"], "admin@example.com");
+        assert_eq!(json["user_role"], "admin");
+        assert_eq!(json["action"], "create");
+        assert_eq!(json["resource_type"], "application");
+        assert_eq!(json["resource_id"], "app-99");
+        assert_eq!(json["resource_name"], "my-app");
+        assert_eq!(json["metadata"], r#"{"image":"nginx:latest"}"#);
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+    }
+
+    #[test]
+    fn test_audit_log_response_serialize_minimal() {
+        let resp = AuditLogResponse {
+            id: "audit-002".into(),
+            organization_id: None,
+            user_id: None,
+            user_email: "system@internal".into(),
+            user_role: "system".into(),
+            action: "delete".into(),
+            resource_type: "server".into(),
+            resource_id: None,
+            resource_name: None,
+            metadata: None,
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["organization_id"], serde_json::Value::Null);
+        assert_eq!(json["user_id"], serde_json::Value::Null);
+        assert_eq!(json["resource_id"], serde_json::Value::Null);
+        assert_eq!(json["resource_name"], serde_json::Value::Null);
+        assert_eq!(json["metadata"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn test_audit_log_response_serialize_all_actions() {
+        for action in &["create", "update", "delete", "read", "deploy"] {
+            let resp = AuditLogResponse {
+                id: "audit-003".into(),
+                organization_id: None,
+                user_id: None,
+                user_email: "user@example.com".into(),
+                user_role: "member".into(),
+                action: action.to_string(),
+                resource_type: "application".into(),
+                resource_id: None,
+                resource_name: None,
+                metadata: None,
+                created_at: "2025-06-15T10:00:00Z".into(),
+            };
+            let json = serde_json::to_value(&resp).expect("serialize");
+            assert_eq!(json["action"], *action);
+        }
+    }
+
+    #[test]
+    fn test_audit_log_response_serialize_empty_metadata_string() {
+        let resp = AuditLogResponse {
+            id: "audit-004".into(),
+            organization_id: None,
+            user_id: None,
+            user_email: "user@example.com".into(),
+            user_role: "member".into(),
+            action: "update".into(),
+            resource_type: "server".into(),
+            resource_id: Some("srv-1".into()),
+            resource_name: Some("prod-server".into()),
+            metadata: Some(String::new()),
+            created_at: "2025-06-15T10:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["metadata"], "");
+    }
+
+    // ---- AuditLogQuery (Deserialize) ----
+
+    #[test]
+    fn test_audit_log_query_deserialize_empty() {
+        let raw = r#"{}"#;
+        let query: AuditLogQuery = serde_json::from_str(raw).expect("deserialize");
+        assert!(query.page.is_none());
+        assert!(query.per_page.is_none());
+        assert!(query.user_id.is_none());
+        assert!(query.action.is_none());
+        assert!(query.resource_type.is_none());
+        assert!(query.from_date.is_none());
+        assert!(query.to_date.is_none());
+    }
+
+    #[test]
+    fn test_audit_log_query_deserialize_all_fields() {
+        let raw = r#"{
+            "page": 3,
+            "per_page": 50,
+            "user_id": "user-42",
+            "action": "delete",
+            "resource_type": "application",
+            "from_date": "2025-01-01T00:00:00Z",
+            "to_date": "2025-12-31T23:59:59Z"
+        }"#;
+        let query: AuditLogQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(query.page, Some(3));
+        assert_eq!(query.per_page, Some(50));
+        assert_eq!(query.user_id.as_deref(), Some("user-42"));
+        assert_eq!(query.action.as_deref(), Some("delete"));
+        assert_eq!(query.resource_type.as_deref(), Some("application"));
+        assert_eq!(query.from_date.as_deref(), Some("2025-01-01T00:00:00Z"));
+        assert_eq!(query.to_date.as_deref(), Some("2025-12-31T23:59:59Z"));
+    }
+
+    #[test]
+    fn test_audit_log_query_deserialize_page_only() {
+        let raw = r#"{"page": 5}"#;
+        let query: AuditLogQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(query.page, Some(5));
+        assert!(query.per_page.is_none());
+    }
+
+    #[test]
+    fn test_audit_log_query_deserialize_per_page_only() {
+        let raw = r#"{"per_page": 100}"#;
+        let query: AuditLogQuery = serde_json::from_str(raw).expect("deserialize");
+        assert!(query.page.is_none());
+        assert_eq!(query.per_page, Some(100));
+    }
+
+    #[test]
+    fn test_audit_log_query_deserialize_filter_by_user() {
+        let raw = r#"{"user_id":"user-123"}"#;
+        let query: AuditLogQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(query.user_id.as_deref(), Some("user-123"));
+        assert!(query.action.is_none());
+        assert!(query.resource_type.is_none());
+    }
+
+    #[test]
+    fn test_audit_log_query_deserialize_filter_by_action() {
+        let raw = r#"{"action":"create"}"#;
+        let query: AuditLogQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(query.action.as_deref(), Some("create"));
+        assert!(query.user_id.is_none());
+    }
+
+    #[test]
+    fn test_audit_log_query_deserialize_filter_by_resource_type() {
+        let raw = r#"{"resource_type":"server"}"#;
+        let query: AuditLogQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(query.resource_type.as_deref(), Some("server"));
+    }
+
+    #[test]
+    fn test_audit_log_query_deserialize_date_range() {
+        let raw = r#"{"from_date":"2025-06-01T00:00:00Z","to_date":"2025-06-30T23:59:59Z"}"#;
+        let query: AuditLogQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(query.from_date.as_deref(), Some("2025-06-01T00:00:00Z"));
+        assert_eq!(query.to_date.as_deref(), Some("2025-06-30T23:59:59Z"));
+    }
+
+    #[test]
+    fn test_audit_log_query_deserialize_combined_filters() {
+        let raw = r#"{"user_id":"user-1","action":"update","resource_type":"compose"}"#;
+        let query: AuditLogQuery = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(query.user_id.as_deref(), Some("user-1"));
+        assert_eq!(query.action.as_deref(), Some("update"));
+        assert_eq!(query.resource_type.as_deref(), Some("compose"));
+        assert!(query.page.is_none());
+        assert!(query.per_page.is_none());
+    }
+}

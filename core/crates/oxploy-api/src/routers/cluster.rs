@@ -83,6 +83,21 @@ pub async fn join_cluster(
     })))
 }
 
+/// Leave the Docker Swarm cluster.
+#[instrument(skip_all)]
+pub async fn leave_cluster(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    state.docker.leave_swarm(false).await?;
+
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Successfully left the Swarm",
+    })))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -169,19 +184,4 @@ mod tests {
         };
         assert!(req.validate().is_err());
     }
-}
-
-/// Leave the Docker Swarm cluster.
-#[instrument(skip_all)]
-pub async fn leave_cluster(
-    auth: AuthUser,
-    State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Execute, ResourceType::Server)?;
-    state.docker.leave_swarm(false).await?;
-
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "message": "Successfully left the Swarm",
-    })))
 }

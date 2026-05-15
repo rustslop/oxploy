@@ -636,7 +636,7 @@ pub async fn read_logs(
     }
 
     let container_id = matching[0].id.clone().unwrap_or_default();
-    let log_stream = state.docker.container_logs(&container_id, 100);
+    let log_stream = state.docker.container_logs(&container_id, 100, None);
 
     use futures::StreamExt;
     let logs: Vec<String> = log_stream

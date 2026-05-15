@@ -180,19 +180,26 @@ impl DockerClient {
     }
 
     /// Get container logs as a stream of log lines.
+    ///
+    /// `since` is an optional UNIX timestamp; only log lines after this time are returned.
     #[instrument(skip(self))]
     pub fn container_logs(
         &self,
         id: &str,
         tail: u64,
+        since: Option<i64>,
     ) -> impl Stream<Item = Result<LogOutput, bollard::errors::Error>> {
-        let options = LogsOptionsBuilder::default()
+        let mut builder = LogsOptionsBuilder::default()
             .stdout(true)
             .stderr(true)
             .tail(&tail.to_string())
-            .follow(true)
-            .build();
-        self.docker.logs(id, Some(options))
+            .follow(true);
+        if let Some(ts) = since {
+            if let Ok(ts_i32) = ts.try_into() {
+                builder = builder.since(ts_i32);
+            }
+        }
+        self.docker.logs(id, Some(builder.build()))
     }
 
     /// Create and start a container.

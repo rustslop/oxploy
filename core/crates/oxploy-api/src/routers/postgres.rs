@@ -491,7 +491,7 @@ pub async fn read_logs(
     let db_entry = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
-    let log_stream = state.docker.container_logs(&db_entry.app_name, params.tail);
+    let log_stream = state.docker.container_logs(&db_entry.app_name, params.tail, None);
     use futures::StreamExt;
     let logs: Vec<String> = log_stream
         .filter_map(|item| async move {

@@ -57,9 +57,11 @@ pub async fn run_backup(
         format!("{}/{}/{}/{}.dump", job.prefix, job.app_name, job.database_type, timestamp)
     };
 
-    // 3. Perform the backup (database dump or compose volume tar)
+    // 3. Perform the backup (database dump, compose volume tar, or web-server archive)
     let backup_data = if job.backup_type == "compose" {
         dump_compose_volumes(&job.app_name, &job.service_name).await?
+    } else if job.backup_type == "web-server" {
+        dump_webserver(job.data_dir.as_deref()).await?
     } else {
         dump_database(&job).await?
     };
@@ -415,15 +417,63 @@ async fn tar_docker_volume(volume_name: &str) -> JobResult<Vec<u8>> {
     Ok(output.stdout)
 }
 
+// ---------------------------------------------------------------------------
+// Web-server backup
+// ---------------------------------------------------------------------------
+
+/// Backup web-server data (Traefik configs, ACME certs, settings) as a tar archive.
+///
+/// Archives the contents of the data directory (typically `/var/lib/oxploy`)
+/// into a tar.gz and returns the compressed bytes.
+#[instrument(skip(data_dir), fields(data_dir = ?data_dir))]
+async fn dump_webserver(data_dir: Option<&str>) -> JobResult<Vec<u8>> {
+    let base = data_dir.unwrap_or("/var/lib/oxploy");
+
+    let path = std::path::Path::new(base);
+    if !path.is_dir() {
+        return Err(JobError::Other(format!("data directory does not exist: {base}")));
+    }
+
+    info!(path = %base, "archiving web-server data directory");
+
+    let output = tokio::process::Command::new("tar")
+        .args([
+            "cf",
+            "-",
+            "-C",
+            base,
+            "--exclude",
+            "monitoring",
+            ".",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| JobError::Other(format!("failed to archive data directory: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::DeployFailed(format!(
+            "web-server backup failed for {base}: {stderr}"
+        )));
+    }
+
+    info!(size_bytes = output.stdout.len(), "web-server data archived");
+    Ok(output.stdout)
+}
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
     clippy::expect_used,
-    clippy::case_sensitive_file_extension_comparisons
+    clippy::case_sensitive_file_extension_comparisons,
+    clippy::wildcard_imports,
+    unused_imports
 )]
 mod tests {
     use super::*;
 
+    #[cfg(test)]
     fn make_backup_job() -> BackupJob {
         BackupJob {
             backup_id: "bak_1".to_string(),
@@ -435,6 +485,7 @@ mod tests {
             prefix: String::new(),
             keep_latest_count: Some(5),
             backup_type: "database".to_string(),
+            data_dir: None,
         }
     }
 

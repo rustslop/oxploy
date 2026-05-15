@@ -692,6 +692,94 @@ pub async fn manual_backup_webserver(
     Ok(Json(ManualBackupResponse { ok: true, message: "web-server backup job started".to_owned() }))
 }
 
+/// Request body for a web-server restore.
+#[derive(Debug, Deserialize)]
+pub struct WebServerRestoreRequest {
+    /// Specific S3 key to restore. If empty, restores the latest backup.
+    pub s3_key: Option<String>,
+}
+
+/// Trigger a web-server restore from S3.
+///
+/// POST /api/v1/backups/{id}/restore/webserver
+///
+/// Downloads the tar archive from S3 and extracts it into the data directory.
+/// Restores Traefik configs, ACME certificates, and other web-server settings.
+#[instrument(skip_all)]
+pub async fn restore_webserver(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<WebServerRestoreRequest>,
+) -> Result<Json<RestoreResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+
+    // 1. Load backup record
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+
+    // 2. Load destination for S3 config
+    let destination =
+        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
+        })?;
+
+    // 3. Resolve the S3 key
+    let s3_key = match body.s3_key {
+        Some(key) if !key.is_empty() => key,
+        _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
+    };
+
+    // 4. Build and spawn the web-server restore job
+    let data_dir = state.config.data_dir.clone();
+    let job = oxploy_jobs::job::WebServerRestoreJob {
+        backup_id: backup.backup_id.clone(),
+        destination_id: backup.destination_id.clone(),
+        app_name: backup.app_name.clone(),
+        prefix: backup.prefix.clone(),
+        s3_key: s3_key.clone(),
+        data_dir,
+        server_id: None,
+    };
+
+    let backup_id_clone = backup.backup_id.clone();
+
+    tokio::spawn(async move {
+        let endpoint = if destination.endpoint.is_empty() {
+            None
+        } else {
+            Some(destination.endpoint.as_str())
+        };
+
+        match oxploy_infra::s3::S3Service::new(
+            endpoint,
+            &destination.region,
+            &destination.bucket,
+            &destination.access_key,
+            &destination.secret_access_key,
+        )
+        .await
+        {
+            Ok(s3) => {
+                if let Err(e) = oxploy_jobs::restore::run_webserver_restore(&s3, job).await {
+                    tracing::error!(backup_id = %backup_id_clone, error = %e, "web-server restore job failed");
+                }
+            }
+            Err(e) => {
+                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for web-server restore");
+            }
+        }
+    });
+
+    Ok(Json(RestoreResponse {
+        ok: true,
+        backup_id: backup.backup_id,
+        s3_key,
+        message: "web-server restore job started".to_owned(),
+    }))
+}
+
 // ---------------------------------------------------------------------------
 // List backup files
 // ---------------------------------------------------------------------------
@@ -990,6 +1078,7 @@ fn spawn_backup_job(
     let database_type = database_type.to_owned();
     let service_name = service_name.to_owned();
     let database = database.to_owned();
+    let data_dir = Some(state.config.data_dir.clone());
 
     tokio::spawn(async move {
         // Load destination for S3 credentials.
@@ -1056,6 +1145,7 @@ fn spawn_backup_job(
             prefix: prefix.clone(),
             keep_latest_count,
             backup_type: backup_type_str,
+            data_dir,
         };
 
         match oxploy_jobs::backup::run_backup(&db, &s3, job).await {
@@ -2005,5 +2095,23 @@ mod tests {
         let req: ComposeRestoreRequest = serde_json::from_str(raw).unwrap();
         assert_eq!(req.volume_name, "vol1");
         assert_eq!(req.s3_key.as_deref(), Some(""));
+    }
+
+    // =========================================================================
+    // WebServerRestoreRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn webserver_restore_request_deserialize_full() {
+        let raw = r#"{"s3_key":"backups/dokploy/web-server/20250101.tar"}"#;
+        let req: WebServerRestoreRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.s3_key.as_deref(), Some("backups/dokploy/web-server/20250101.tar"));
+    }
+
+    #[test]
+    fn webserver_restore_request_deserialize_no_key() {
+        let raw = r#"{}"#;
+        let req: WebServerRestoreRequest = serde_json::from_str(raw).unwrap();
+        assert!(req.s3_key.is_none());
     }
 }

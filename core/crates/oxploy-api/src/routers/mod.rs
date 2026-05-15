@@ -369,6 +369,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/backups/{id}/manual/compose", post(backup::manual_backup_compose))
         .route("/backups/{id}/manual/webserver", post(backup::manual_backup_webserver))
         .route("/backups/{id}/restore/compose", post(backup::restore_compose_volume))
+        .route("/backups/{id}/restore/webserver", post(backup::restore_webserver))
         // Schedules
         .route("/schedules", get(schedule::list_schedules).post(schedule::create_schedule))
         .route(

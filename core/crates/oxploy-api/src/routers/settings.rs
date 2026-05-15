@@ -711,17 +711,44 @@ pub async fn read_stats_logs(
 #[instrument(skip_all)]
 pub async fn read_stats(
     auth: AuthUser,
-    State(_state): State<AppState>,
-    Query(_query): Query<StatsPaginationQuery>,
+    State(state): State<AppState>,
+    Query(query): Query<StatsPaginationQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    // Monitoring stats are stored in rolling JSONL files, not in the database.
-    // Return host-level summary from the monitoring crate.
-    // Monitoring stats are stored in rolling JSONL files, not in the database.
-    // Return a placeholder — real implementation reads from monitoring crate.
+    let page = query.page.unwrap_or(1);
+    let per_page = query.per_page.unwrap_or(50);
+
+    let monitoring_dir = std::path::PathBuf::from(&state.config.data_dir).join("monitoring");
+    let storage = oxploy_monitoring::storage::SampleStore::new(monitoring_dir);
+
+    // Collect all app directories
+    let mut all_samples: Vec<serde_json::Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(storage.base_dir()) {
+        for entry in entries.flatten() {
+            if entry.file_type().map_or(false, |t| t.is_dir()) {
+                if let Some(app_name) = entry.file_name().to_str() {
+                    let samples = storage.load(app_name);
+                    for sample in samples {
+                        all_samples.push(serde_json::to_value(&sample).unwrap_or_default());
+                    }
+                }
+            }
+        }
+    }
+
+    let total = all_samples.len();
+    let offset = ((page - 1) * per_page) as usize;
+    let page_samples: Vec<_> = all_samples
+        .into_iter()
+        .skip(offset)
+        .take(per_page as usize)
+        .collect();
+
     Ok(Json(serde_json::json!({
-        "stats": [],
-        "total": 0
+        "stats": page_samples,
+        "total": total,
+        "page": page,
+        "per_page": per_page
     })))
 }
 

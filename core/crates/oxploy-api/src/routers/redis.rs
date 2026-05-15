@@ -388,8 +388,36 @@ pub async fn change_password(
     let existing = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
+
+    // Redis: update requirepass via CONFIG SET, then persist
+    let container = &existing.app_name;
+    let escaped = body.new_password.replace(' ', "\\ ");
+    let config_cmd = format!("CONFIG SET requirepass \"{escaped}\"");
+    let result = state
+        .docker
+        .exec_in_container(container, "sh", &format!("redis-cli {config_cmd}"))
+        .await;
+    match result {
+        Ok(exec_result) if exec_result.exit_code == 0 => {
+            // Also persist the config so it survives restart
+            let _ = state
+                .docker
+                .exec_in_container(container, "sh", "redis-cli CONFIG REWRITE")
+                .await;
+            tracing::info!(container, "redis password changed in running container");
+        }
+        Ok(exec_result) => {
+            tracing::warn!(container, exit_code = exec_result.exit_code, stderr = %exec_result.stderr, "CONFIG SET failed, password will apply on next rebuild");
+        }
+        Err(e) => {
+            tracing::warn!(container, error = %e, "could not exec into container, password will apply on next rebuild");
+        }
+    }
+
     let mut active: oxploy_infra::db::entities::redis::ActiveModel = existing.into();
-    active.database_password = Set(body.new_password);
+    let enc_pw = crypto::encrypt_value(state.encryption_key.as_deref(), &body.new_password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    active.database_password = Set(enc_pw);
     active
         .update(&state.db)
         .await

@@ -181,6 +181,21 @@ pub async fn kill_process(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
 
+    // Attempt to stop the associated Docker container
+    if let Some(ref app_id) = dep.application_id {
+        if let Ok(Some(app)) =
+            oxploy_infra::db::services::core::find_application_by_id(&state.db, app_id).await
+        {
+            let _ = state.docker.stop_container(&app.app_name, Some(10)).await;
+        }
+    } else if let Some(ref compose_id) = dep.compose_id {
+        if let Ok(Some(compose)) =
+            oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id).await
+        {
+            let _ = state.docker.stop_container(&compose.app_name, Some(10)).await;
+        }
+    }
+
     // Cancel the deployment
     oxploy_infra::db::services::core::update_deployment_status(
         &state.db,
@@ -197,6 +212,16 @@ pub async fn kill_process(
             oxploy_infra::db::entities::enums::ApplicationStatus::Idle,
         )
         .await;
+    } else if let Some(ref compose_id) = dep.compose_id {
+        if let Ok(Some(compose)) =
+            oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id).await
+        {
+            use sea_orm::{ActiveModelTrait, Set};
+            let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.into();
+            active.compose_status =
+                Set(oxploy_infra::db::entities::enums::ApplicationStatus::Idle);
+            let _ = active.update(&state.db).await;
+        }
     }
 
     Ok(Json(serde_json::json!({"ok": true})))

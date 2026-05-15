@@ -1677,11 +1677,37 @@ pub async fn test_resend(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Notification)?;
-    let _notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
+    let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    // Resend channel test: stub pending Resend provider integration
-    Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to resend"})))
+    let fk = notification.resend_id.ok_or_else(|| {
+        ApiError::NotFound("Resend channel not linked to this notification".into())
+    })?;
+    let resend = oxploy_infra::db::entities::resend::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("resend config {fk} not found")))?;
+    let to_addresses: Vec<String> = serde_json::from_value(resend.to_addresses.clone())
+        .unwrap_or_default();
+    use oxploy_notifications::dispatcher::NotificationDispatcher;
+    use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
+    let mut dispatcher = NotificationDispatcher::new();
+    dispatcher
+        .register_resend(&notification.name, &resend.api_key, &resend.from_address, to_addresses)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let message = NotificationMessage {
+        title: "Test Notification".into(),
+        body: "This is a test notification from Oxploy via Resend.".into(),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: None,
+        fields: std::collections::BTreeMap::new(),
+    };
+    match dispatcher.send_to(NotificationChannel::Resend, &notification.name, &message).await {
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to resend"}),
+        )),
+        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+    }
 }
 
 /// Test a Gotify notification channel by sending a test message.
@@ -1776,11 +1802,35 @@ pub async fn test_mattermost(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Notification)?;
-    let _notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
+    let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    // Mattermost channel test: stub pending Mattermost provider integration
-    Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to mattermost"})))
+    let fk = notification.mattermost_id.ok_or_else(|| {
+        ApiError::NotFound("Mattermost channel not linked to this notification".into())
+    })?;
+    let mattermost = oxploy_infra::db::entities::mattermost::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mattermost config {fk} not found")))?;
+    use oxploy_notifications::dispatcher::NotificationDispatcher;
+    use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
+    let mut dispatcher = NotificationDispatcher::new();
+    dispatcher
+        .register_mattermost(&notification.name, &mattermost.webhook_url)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let message = NotificationMessage {
+        title: "Test Notification".into(),
+        body: "This is a test notification from Oxploy via Mattermost.".into(),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: None,
+        fields: std::collections::BTreeMap::new(),
+    };
+    match dispatcher.send_to(NotificationChannel::Mattermost, &notification.name, &message).await {
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to mattermost"}),
+        )),
+        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+    }
 }
 
 /// Test a Custom (webhook) notification channel by sending a test message.
@@ -1791,11 +1841,41 @@ pub async fn test_custom(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Notification)?;
-    let _notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
+    let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    // Custom webhook channel test: stub pending custom webhook provider integration
-    Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to custom"})))
+    let fk = notification.custom_id.ok_or_else(|| {
+        ApiError::NotFound("Custom webhook channel not linked to this notification".into())
+    })?;
+    let custom = oxploy_infra::db::entities::custom_notification::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("custom notification config {fk} not found")))?;
+    use oxploy_notifications::dispatcher::NotificationDispatcher;
+    use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
+    let mut dispatcher = NotificationDispatcher::new();
+    let mut headers = std::collections::BTreeMap::new();
+    if let Some(h) = &custom.headers {
+        if let Ok(map) = serde_json::from_value::<std::collections::BTreeMap<String, String>>(h.clone()) {
+            headers = map;
+        }
+    }
+    dispatcher
+        .register_webhook(&notification.name, &custom.endpoint, headers)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let message = NotificationMessage {
+        title: "Test Notification".into(),
+        body: "This is a test notification from Oxploy via custom webhook.".into(),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: None,
+        fields: std::collections::BTreeMap::new(),
+    };
+    match dispatcher.send_to(NotificationChannel::Webhook, &notification.name, &message).await {
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to custom"}),
+        )),
+        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+    }
 }
 
 /// Test a Lark notification channel by sending a test message.
@@ -1806,11 +1886,35 @@ pub async fn test_lark(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Notification)?;
-    let _notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
+    let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    // Lark channel test: stub pending Lark provider integration
-    Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to lark"})))
+    let fk = notification.lark_id.ok_or_else(|| {
+        ApiError::NotFound("Lark channel not linked to this notification".into())
+    })?;
+    let lark = oxploy_infra::db::entities::lark::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("lark config {fk} not found")))?;
+    use oxploy_notifications::dispatcher::NotificationDispatcher;
+    use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
+    let mut dispatcher = NotificationDispatcher::new();
+    dispatcher
+        .register_lark(&notification.name, &lark.webhook_url)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let message = NotificationMessage {
+        title: "Test Notification".into(),
+        body: "This is a test notification from Oxploy via Lark.".into(),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: None,
+        fields: std::collections::BTreeMap::new(),
+    };
+    match dispatcher.send_to(NotificationChannel::Lark, &notification.name, &message).await {
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to lark"}),
+        )),
+        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+    }
 }
 
 /// Test a Teams notification channel by sending a test message.
@@ -1821,11 +1925,35 @@ pub async fn test_teams(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Notification)?;
-    let _notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
+    let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    // Teams channel test: stub pending Teams provider integration
-    Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to teams"})))
+    let fk = notification.teams_id.ok_or_else(|| {
+        ApiError::NotFound("Teams channel not linked to this notification".into())
+    })?;
+    let teams = oxploy_infra::db::entities::teams::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("teams config {fk} not found")))?;
+    use oxploy_notifications::dispatcher::NotificationDispatcher;
+    use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
+    let mut dispatcher = NotificationDispatcher::new();
+    dispatcher
+        .register_teams(&notification.name, &teams.webhook_url)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let message = NotificationMessage {
+        title: "Test Notification".into(),
+        body: "This is a test notification from Oxploy via Teams.".into(),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: None,
+        fields: std::collections::BTreeMap::new(),
+    };
+    match dispatcher.send_to(NotificationChannel::Teams, &notification.name, &message).await {
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to teams"}),
+        )),
+        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+    }
 }
 
 /// Test a Pushover notification channel by sending a test message.
@@ -1836,9 +1964,40 @@ pub async fn test_pushover(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Notification)?;
-    let _notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
+    let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
-    // Pushover channel test: stub pending Pushover provider integration
-    Ok(Json(serde_json::json!({"status": "ok", "message": "Test notification sent to pushover"})))
+    let fk = notification.pushover_id.ok_or_else(|| {
+        ApiError::NotFound("Pushover channel not linked to this notification".into())
+    })?;
+    let pushover = oxploy_infra::db::entities::pushover::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("pushover config {fk} not found")))?;
+    use oxploy_notifications::dispatcher::NotificationDispatcher;
+    use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
+    let mut dispatcher = NotificationDispatcher::new();
+    dispatcher
+        .register_pushover(
+            &notification.name,
+            &pushover.user_key,
+            &pushover.api_token,
+            pushover.priority,
+            pushover.retry,
+            pushover.expire,
+        )
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let message = NotificationMessage {
+        title: "Test Notification".into(),
+        body: "This is a test notification from Oxploy via Pushover.".into(),
+        severity: oxploy_notifications::types::Severity::Info,
+        url: None,
+        fields: std::collections::BTreeMap::new(),
+    };
+    match dispatcher.send_to(NotificationChannel::Pushover, &notification.name, &message).await {
+        Ok(()) => Ok(Json(
+            serde_json::json!({"status": "ok", "message": "Test notification sent to pushover"}),
+        )),
+        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+    }
 }

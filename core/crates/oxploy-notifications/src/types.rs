@@ -22,6 +22,16 @@ pub enum NotificationChannel {
     Ntfy,
     /// Generic webhook.
     Webhook,
+    /// Resend email API.
+    Resend,
+    /// Mattermost incoming webhook.
+    Mattermost,
+    /// Lark/Feishu webhook.
+    Lark,
+    /// Microsoft Teams webhook.
+    Teams,
+    /// Pushover push notifications.
+    Pushover,
 }
 
 impl NotificationChannel {
@@ -36,6 +46,11 @@ impl NotificationChannel {
             Self::Gotify => "gotify",
             Self::Ntfy => "ntfy",
             Self::Webhook => "webhook",
+            Self::Resend => "resend",
+            Self::Mattermost => "mattermost",
+            Self::Lark => "lark",
+            Self::Teams => "teams",
+            Self::Pushover => "pushover",
         }
     }
 }

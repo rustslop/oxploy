@@ -1226,3 +1226,156 @@ pub async fn import_compose(
         "status": "running"
     })))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn make_compose_model() -> oxploy_infra::db::entities::compose::Model {
+        use oxploy_infra::db::entities::enums::{ApplicationStatus, ComposeType, SourceTypeCompose};
+        oxploy_infra::db::entities::compose::Model {
+            compose_id: "c_1".to_string(),
+            name: "My Compose".to_string(),
+            app_name: "my-compose".to_string(),
+            description: Some("A test compose".to_string()),
+            env: None,
+            compose_file: "services:\n  web:\n    image: nginx".to_string(),
+            refresh_token: None,
+            source_type: SourceTypeCompose::Github,
+            compose_type: ComposeType::DockerCompose,
+            repository: Some("repo".to_string()),
+            owner: Some("org".to_string()),
+            branch: Some("main".to_string()),
+            auto_deploy: None,
+            gitlab_project_id: None,
+            gitlab_repository: None,
+            gitlab_owner: None,
+            gitlab_branch: None,
+            gitlab_path_namespace: None,
+            bitbucket_repository: None,
+            bitbucket_repository_slug: None,
+            bitbucket_owner: None,
+            bitbucket_branch: None,
+            gitea_repository: None,
+            gitea_owner: None,
+            gitea_branch: None,
+            custom_git_url: None,
+            custom_git_branch: None,
+            custom_git_ssh_key_id: None,
+            command: String::new(),
+            enable_submodules: false,
+            compose_path: String::new(),
+            suffix: String::new(),
+            randomize: false,
+            isolated_deployment: false,
+            isolated_deployments_volume: false,
+            trigger_type: None,
+            compose_status: ApplicationStatus::Idle,
+            environment_id: "env_1".to_string(),
+            created_at: "2025-01-01".to_string(),
+            updated_at: "2025-01-01".to_string(),
+            watch_paths: None,
+            github_id: None,
+            gitlab_id: None,
+            bitbucket_id: None,
+            gitea_id: None,
+            server_id: None,
+        }
+    }
+
+    #[test]
+    fn compose_response_from_model() {
+        let model = make_compose_model();
+        let resp = ComposeResponse::from(model);
+        assert_eq!(resp.id, "c_1");
+        assert_eq!(resp.name, "My Compose");
+        assert_eq!(resp.app_name, "my-compose");
+        assert_eq!(resp.environment_id, "env_1");
+        assert!(resp.repo_url.is_some());
+        assert_eq!(resp.branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn compose_response_no_repo_url_without_owner_and_repo() {
+        let mut model = make_compose_model();
+        model.owner = None;
+        model.repository = None;
+        let resp = ComposeResponse::from(model);
+        assert!(resp.repo_url.is_none());
+    }
+
+    #[test]
+    fn deploy_template_request_deserialization() {
+        let json = r#"{
+            "name": "wordpress",
+            "project_id": "proj_1",
+            "compose_content": "services:\n  wp:\n    image: wordpress",
+            "variables": {"DB_PASS": "secret123"},
+            "server_ip": "192.168.1.1"
+        }"#;
+        let req: DeployTemplateRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "wordpress");
+        assert_eq!(req.project_id, "proj_1");
+        assert!(req.variables.is_some());
+        assert!(req.server_ip.is_some());
+    }
+
+    #[test]
+    fn deploy_template_request_minimal() {
+        let json = r#"{
+            "name": "test",
+            "project_id": "proj_1",
+            "compose_content": "services: {}"
+        }"#;
+        let req: DeployTemplateRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "test");
+        assert!(req.variables.is_none());
+        assert!(req.server_ip.is_none());
+    }
+
+    #[test]
+    fn import_compose_request_deserialization() {
+        let json = r#"{
+            "name": "imported-app",
+            "project_id": "proj_1",
+            "compose_content": "services:\n  web:\n    image: nginx",
+            "source_url": "https://github.com/org/compose"
+        }"#;
+        let req: ImportComposeRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "imported-app");
+        assert_eq!(req.source_url.as_deref(), Some("https://github.com/org/compose"));
+    }
+
+    #[test]
+    fn update_compose_request_deserialization() {
+        let json = r#"{"name": "updated-name"}"#;
+        let req: UpdateComposeRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name.as_deref(), Some("updated-name"));
+    }
+
+    #[test]
+    fn update_isolated_request_deserialization() {
+        let json = r#"{"isolated_deployment": true, "isolated_deployments_volume": "my-vol"}"#;
+        let req: UpdateIsolatedRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.isolated_deployment, Some(true));
+        assert_eq!(req.isolated_deployments_volume.as_deref(), Some("my-vol"));
+    }
+
+    #[test]
+    fn search_composes_params_has_correct_fields() {
+        let json = r#"{"q": "test", "environment_id": "env1", "page": 2, "per_page": 50}"#;
+        let params: SearchComposesParams = serde_json::from_str(json).unwrap();
+        assert_eq!(params.q.as_deref(), Some("test"));
+        assert_eq!(params.environment_id.as_deref(), Some("env1"));
+        assert_eq!(params.page, 2);
+        assert_eq!(params.per_page, 50);
+    }
+
+    #[test]
+    fn move_compose_request_deserialization() {
+        let json = r#"{"target_environment_id": "env_2"}"#;
+        let req: MoveComposeRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.target_environment_id, "env_2");
+    }
+}

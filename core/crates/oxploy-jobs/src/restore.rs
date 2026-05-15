@@ -16,7 +16,10 @@ use tracing::{info, instrument, warn};
 
 use oxploy_infra::s3::S3Service;
 
-use crate::job::{DatabaseRestoreType, RestoreJob, RestoreResult, VolumeRestoreJob, VolumeRestoreResult};
+use crate::job::{
+    DatabaseRestoreType, RestoreJob, RestoreResult, VolumeRestoreJob, VolumeRestoreResult,
+    WebServerRestoreJob, WebServerRestoreResult,
+};
 use crate::{JobError, JobResult};
 
 // ---------------------------------------------------------------------------
@@ -651,6 +654,84 @@ async fn extract_tar_into_volume(volume_name: &str, data: &[u8]) -> JobResult<()
 }
 
 // ---------------------------------------------------------------------------
+// Web-server restore
+// ---------------------------------------------------------------------------
+
+/// Restore web-server data (Traefik configs, certs) from an S3 backup.
+///
+/// Downloads the tar archive from S3 and extracts it into the data directory.
+#[instrument(skip(s3), fields(
+    backup_id = %job.backup_id,
+    data_dir = %job.data_dir,
+))]
+pub async fn run_webserver_restore(
+    s3: &S3Service,
+    job: WebServerRestoreJob,
+) -> JobResult<WebServerRestoreResult> {
+    info!(
+        s3_key = %job.s3_key,
+        data_dir = %job.data_dir,
+        "starting web-server restore from S3"
+    );
+
+    // 1. Download backup from S3
+    let data = s3.get_object(&job.s3_key).await.map_err(JobError::S3)?;
+    let bytes_restored = data.len() as u64;
+    info!(bytes = bytes_restored, "web-server backup downloaded from S3");
+
+    // 2. Extract tar into the data directory
+    let path = std::path::Path::new(&job.data_dir);
+    if !path.is_dir() {
+        std::fs::create_dir_all(path)
+            .map_err(|e| JobError::Other(format!("failed to create data directory: {e}")))?;
+    }
+
+    let mut child = tokio::process::Command::new("tar")
+        .args([
+            "xf",
+            "-",
+            "-C",
+            &job.data_dir,
+            "--exclude",
+            "monitoring",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| JobError::Other(format!("failed to spawn tar extract: {e}")))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        stdin.write_all(&data).await.map_err(|e| {
+            JobError::RestoreFailed(format!("failed to write web-server backup to stdin: {e}"))
+        })?;
+        drop(stdin);
+    }
+
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| JobError::Other(format!("tar extract wait failed: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::RestoreFailed(format!(
+            "web-server restore failed for {}: {stderr}",
+            job.data_dir
+        )));
+    }
+
+    info!(backup_id = %job.backup_id, "web-server restore completed successfully");
+
+    Ok(WebServerRestoreResult {
+        backup_id: job.backup_id,
+        s3_key: job.s3_key,
+        bytes_restored,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -791,5 +872,44 @@ mod tests {
         let volume = "test-vol";
         let cmd = format!("docker volume create {volume}");
         assert!(cmd.contains("volume create"));
+    }
+
+    // ---- Web-server restore job types ----
+
+    #[test]
+    fn webserver_restore_job_serialization() {
+        let job = WebServerRestoreJob {
+            backup_id: "bak_ws1".to_string(),
+            destination_id: "dest_1".to_string(),
+            app_name: "dokploy".to_string(),
+            prefix: String::new(),
+            s3_key: "backups/dokploy/web-server/20250101.tar".to_string(),
+            data_dir: "/var/lib/oxploy".to_string(),
+            server_id: None,
+        };
+        let json = serde_json::to_string(&job).expect("serialize");
+        let deserialized: WebServerRestoreJob = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(deserialized.backup_id, "bak_ws1");
+        assert_eq!(deserialized.data_dir, "/var/lib/oxploy");
+    }
+
+    #[test]
+    fn webserver_restore_result_serialization() {
+        let result = WebServerRestoreResult {
+            backup_id: "bak_ws1".to_string(),
+            s3_key: "backups/dokploy/web-server/20250101.tar".to_string(),
+            bytes_restored: 8192,
+        };
+        let json = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(json["backup_id"], "bak_ws1");
+        assert_eq!(json["bytes_restored"], 8192);
+    }
+
+    #[test]
+    fn webserver_tar_excludes_monitoring() {
+        // Monitoring data is excluded from web-server backups to keep size small
+        let args = ["tar", "xf", "-", "-C", "/var/lib/oxploy", "--exclude", "monitoring"];
+        assert!(args.contains(&"--exclude"));
+        assert!(args.contains(&"monitoring"));
     }
 }

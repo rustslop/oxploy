@@ -140,8 +140,10 @@ pub struct BackupJob {
     pub prefix: String,
     /// Number of old backups to keep (0 = unlimited).
     pub keep_latest_count: Option<i32>,
-    /// Backup type (database or compose).
+    /// Backup type (database, compose, or web-server).
     pub backup_type: String,
+    /// Data directory path (used for web-server backup to archive configs/certs).
+    pub data_dir: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -237,6 +239,40 @@ pub struct VolumeRestoreResult {
     pub bytes_restored: u64,
     /// Volume name that was restored.
     pub volume_name: String,
+}
+
+// ---------------------------------------------------------------------------
+// Web-server restore job
+// ---------------------------------------------------------------------------
+
+/// Job payload for restoring web-server data (Traefik configs, certs) from S3.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebServerRestoreJob {
+    /// Backup record ID.
+    pub backup_id: String,
+    /// S3 destination ID.
+    pub destination_id: String,
+    /// App name (used for S3 key construction).
+    pub app_name: String,
+    /// S3 prefix where the backup file lives.
+    pub prefix: String,
+    /// Exact S3 key of the backup file.
+    pub s3_key: String,
+    /// Data directory to restore into (default `/var/lib/oxploy`).
+    pub data_dir: String,
+    /// Server ID (reserved for remote execution).
+    pub server_id: Option<String>,
+}
+
+/// Result of a web-server restore operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebServerRestoreResult {
+    /// Backup record ID.
+    pub backup_id: String,
+    /// S3 key that was restored.
+    pub s3_key: String,
+    /// Bytes restored.
+    pub bytes_restored: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +441,7 @@ mod tests {
             prefix: "backups".to_string(),
             keep_latest_count: Some(5),
             backup_type: "database".to_string(),
+            data_dir: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: BackupJob = serde_json::from_str(&json).unwrap();

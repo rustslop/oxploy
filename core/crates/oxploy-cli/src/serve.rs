@@ -21,8 +21,8 @@ pub struct ServeArgs {
     #[arg(long, default_value = "/var/lib/oxploy")]
     pub data_dir: String,
     /// Admin SPA directory.
-    #[arg(long, default_value = "/usr/local/share/oxploy/admin")]
-    pub admin_dir: String,
+    #[arg(long)]
+    pub admin_dir: Option<String>,
     /// Public URL of the admin UI (for password-reset links, CORS, etc.).
     #[arg(long, env = "OXPLOY_ADMIN_URL", default_value = "http://localhost:3000")]
     pub admin_url: String,
@@ -33,11 +33,14 @@ pub struct ServeArgs {
 
 /// Start the HTTP server with graceful shutdown.
 pub async fn run(args: ServeArgs) -> Result<()> {
+    let admin_dir = resolve_admin_dir(args.admin_dir.as_deref());
+    tracing::info!(admin_dir = %admin_dir.display(), "Admin SPA directory");
+
     let config = AppConfig {
         bind_addr: args.bind.clone(),
         secret: args.secret.clone(),
         data_dir: args.data_dir.clone(),
-        admin_dir: std::path::PathBuf::from(&args.admin_dir),
+        admin_dir,
         admin_url: args.admin_url.clone(),
     };
 
@@ -131,6 +134,44 @@ async fn shutdown_signal() {
         () = ctrl_c => tracing::info!("received Ctrl+C"),
         () = terminate => tracing::info!("received SIGTERM"),
     }
+}
+
+/// Resolve the admin SPA directory.
+///
+/// Search order:
+/// 1. Explicit `--admin-dir` flag
+/// 2. `<exe_dir>/../admin/dist` (dev: cargo run from core/)
+/// 3. `<exe_dir>/admin` (installed layout)
+/// 4. `/usr/local/share/oxploy/admin` (system default)
+fn resolve_admin_dir(explicit: Option<&str>) -> std::path::PathBuf {
+    if let Some(dir) = explicit {
+        return std::path::PathBuf::from(dir);
+    }
+
+    let exe = std::env::current_exe().unwrap_or_default();
+    let exe_dir = exe.parent().unwrap_or_else(|| std::path::Path::new("."));
+
+    // Dev mode: running from core/target/debug/oxploy-cli → ../../admin/dist
+    let dev_path = exe_dir.join("..").join("..").join("admin").join("dist");
+    if dev_path.join("index.html").exists() {
+        return dev_path;
+    }
+
+    // Installed: binary in /usr/local/bin/ → ./admin/
+    let installed_path = exe_dir.join("admin");
+    if installed_path.join("index.html").exists() {
+        return installed_path;
+    }
+
+    // System default
+    let system_path = std::path::PathBuf::from("/usr/local/share/oxploy/admin");
+    if system_path.is_dir() {
+        return system_path;
+    }
+
+    // Fallback: return the dev path even if it doesn't exist yet
+    // (the API layer will show a helpful message)
+    dev_path
 }
 
 /// Mask password in database URL for logging.

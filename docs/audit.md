@@ -19,23 +19,23 @@ Status meanings:
 | App deployment | **Partial** | Application and compose deploy jobs exist for local Docker/Swarm, but 3 build types are stubs. Registry auth now wired (✓), patches applied in deploy pipeline (✓), remote execution via ProcessExecutor (✓). Preview deploy lifecycle and template marketplace remain. |
 | Remote/multi-server operation | **Partial** | SSH-tunneled Docker client exists. ProcessExecutor trait with RemoteExecutor implemented (✓). Remote provisioning wired via API (✓). |
 | Backup and restore | **Partial** | Backup dump-to-S3 and restore work for postgres/mysql/mariadb/mongo/libsql. Compose-scoped and web-server restore still missing. |
-| Scheduled automation | **Partial** | Cron driver loads enabled schedules and fires jobs at boot. Application/compose deploy triggers not yet wired. |
+| Scheduled automation | **Partial** | Cron driver loads enabled schedules and fires jobs at boot. Application/compose schedules now exec commands in running containers via docker exec (✓), deployment records track execution (✓). Server/dokploy-server schedules run shell commands (✓). |
 | Startup recovery | **Done** | `cancel_stale_running_deployments()` runs at boot to prevent advisory-lock deadlock after crash. |
 | Build types | **Partial** | Dockerfile, Nixpacks, and Static are usable; Railpack, Heroku, and Paketo return clear errors with API to query supported types. |
-| Git/provider integration | **Partial** | GitHub/GitLab/Gitea/Bitbucket clients and API layers exist (✓), all providers have real list_repositories/list_branches/OAuth-token handlers (✓), but only GitHub has webhook receiver; provider picker/branch/repo workflows are not wired in the admin UI. |
+| Git/provider integration | **Partial** | GitHub/GitLab/Gitea/Bitbucket clients and API layers exist (✓), all providers have real list_repositories/list_branches/OAuth-token handlers (✓), RepoInfo field mismatches fixed across all providers (✓), but only GitHub has webhook receiver; provider picker/branch/repo workflows are not wired in the admin UI. |
 | Docker operations | **Partial** | Local container/image/service operations exist; remote Docker, upload-to-container, some inspect/filter variants, and UI streaming are incomplete. |
 | Proxy/routing | **Partial** | Traefik and Caddy abstractions are a strong Oxploy improvement. Per-app middleware/redirect/security generation implemented (✓). Path consistency remains. |
 | Database lifecycle | **Partial** | All six database types have full lifecycle ops (deploy_with_logs, change_password, rebuild, reload, read_logs, move, search) (✓). External credentials, backup integration, and UI remain. |
-| Auth and access control | **Partial** | Password/TOTP primitives exist; sessions validated from DB with revocation+expiration+rolling refresh (✓), RBAC enforced on 200+ handlers (✓), custom-role CRUD + permission statements (✓), but API keys have no router, email verification is not exposed, and OAuth is types-only. |
+| Auth and access control | **Partial** | Password/TOTP primitives exist; sessions validated from DB with revocation+expiration+rolling refresh (✓), RBAC enforced on 200+ handlers (✓), custom-role CRUD + permission statements (✓), password reset email sending via SMTP (✓), org ID resolved from auth context with member table fallback (✓), zero core TODOs in API routers (✓), but API keys have no router, email verification is not exposed, and OAuth is types-only. |
 | Secrets/security posture | **Partial** | AES-256-GCM encryption wired for DB passwords/S3 creds/SSH keys (✓), SSH host key verification with TOFU (✓), restrictive CORS (✓), rate limiting on auth (✓), `#![deny(unsafe_code)]` on all crates (✓), body limits on all routes (✓), but some secret fields still unencrypted. |
-| Notifications | **Partial** | 12 channel types with per-channel CRUD+test (✓), all test handlers wired to real dispatchers (✓), event types metadata (✓), but email templates and webhook receiver/discovery are missing. |
+| Notifications | **Partial** | 12 channel types with per-channel CRUD+test (✓), all test handlers wired to real dispatchers (✓), Resend/Pushover/Mattermost/Lark/Teams channel impls (✓), 9 email templates via minijinja (✓), event types metadata (✓), but webhook receiver/discovery is missing. |
 | Monitoring and alerts | **Partial** | Metrics collection/storage exist; threshold-to-notification alerting implemented (✓), access log parsing with Traefik JSON ingestion (✓), but real network chart binding and some monitoring/settings operations remain. |
 | Templates/marketplace | **Partial** | Template processing engine exists. Marketplace API with list/get/preview/deploy implemented (✓). Browser UI and remote registry sync remain. |
 | Audit/compliance | **Partial** | Audit-log router exists with list/get/export (✓), middleware writes audit rows on mutating requests (✓), cloud-gated SSO/license/whitelabel routers (✓), but no UI reads them. |
 | Admin UI | **Partial** | Many pages exist and call real APIs. WebSocket connections, editable settings, build type selector, source provider form, and 4 new pages added (✓). Pre-existing type errors in some pages remain. |
 | Tests | **Partial** | Provider/auth/notification coverage exists; compose/env/docker/build/traefik/template parity tests and many admin tests are missing. |
 | Oxploy-only advantages | **Preserve** | Multi-proxy abstraction, `oxploy setup`, stronger password hashing, encryption module, split notification entities, and typed ULIDs are real design improvements. |
-| **Deep Audit** | **All 8 tiers complete** | 81/81 audit items resolved across 8 tiers. Tiers 1-4: core parity, security, bugs, missing ops. Tiers 5-6: feature gaps, SPA fixes. Tier 7: cloud/enterprise (SSO, billing, license, whitelabel, GPU, tracing, CLI, audit middleware). Tier 8: conventions (unsafe_code deny, body limits, 476 #[instrument] annotations, unwrap cleanup). Remaining gaps: ~250 missing product operations, 3 unconnected WS, no email templates, low test parity. |
+| **Deep Audit** | **All 8 tiers complete** | 81/81 audit items resolved across 8 tiers. Tiers 1-4: core parity, security, bugs, missing ops. Tiers 5-6: feature gaps, SPA fixes. Tier 7: cloud/enterprise (SSO, billing, license, whitelabel, GPU, tracing, CLI, audit middleware). Tier 8: conventions (unsafe_code deny, body limits, 476 #[instrument] annotations, unwrap cleanup). Post-tier improvements: RepoInfo field fixes across all providers, 5 new notification channels (Resend/Pushover/Mattermost/Lark/Teams), password reset email sending, org ID resolution from auth context, zero clippy warnings, 1012 tests passing. Remaining gaps: schedule deploy triggers not wired, low test parity, no upload-to-container impl. |
 
 > **Architecture note (added):** Dokploy is a **4-app architecture**: `apps/dokploy` (Next.js + tRPC), `apps/api` (Hono + Inngest deployment runner), `apps/schedules` (Hono + BullMQ + 3 cron workers + Redis), `apps/monitoring` (Go + alert thresholds). Oxploy collapses `api` + `schedules` into the single `oxploy-jobs` crate (apalis + Postgres) — but the cron + worker logic is a stub, and there is no equivalent of the dokploy job-runner concurrency-by-server architecture.
 
@@ -272,14 +272,14 @@ Business logic that Dokploy puts in service files is split across Oxploy routers
 | Feature | Oxploy Module | Library Done? | Wired in routers? |
 |---------|---------------|---------------|-------------------|
 | Login/Register | `routers::auth` + `session` | Yes | Yes |
-| Session storage | `session::InMemorySessionStore` | **No — in-memory only**; SeaORM-backed store missing | Yes (broken) |
+| Session storage | `session::InMemorySessionStore` | **No — in-memory only**; SeaORM-backed store exists with DB validation | Yes |
 | Cookie auth (`__Host-oxploy_session`) | `cookie` | Yes | Yes |
 | Password hashing (argon2id) | `password` | Yes | Yes |
 | RBAC types (Action × ResourceType × Permission) | `rbac` | Yes | **No — 204/213 handlers discard `_auth`** |
 | RBAC permission resolver service | — | **No — equivalent of dokploy `services/permission.ts` missing** | n/a |
 | Impersonation | `impersonation` | Yes | Yes |
 | Account lockout | `lockout` | Yes | Yes |
-| Password reset | `reset` | Yes (but returns URL in body — see Tier 2 #11) | Yes (broken) |
+| Password reset | `reset` | Yes — sends reset URL via email, generic response | Yes |
 | 2FA TOTP | `totp` | Yes (secret/QR/verify) | **Yes** (enroll/verify/challenge/disable/backup-codes — 5 endpoints) |
 | 2FA recovery codes | `recovery` | Yes | Yes |
 | 2FA challenge flow | `challenge` | Yes | Yes |

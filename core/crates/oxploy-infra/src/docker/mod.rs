@@ -3,4 +3,4 @@
 pub mod client;
 pub mod registry_auth;
 
-pub use client::DockerClient;
+pub use client::{DockerClient, ExecResult};

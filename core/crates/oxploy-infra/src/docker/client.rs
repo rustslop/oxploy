@@ -402,6 +402,111 @@ impl DockerClient {
             .map_err(InfraError::Docker)
     }
 
+    /// Find a running container matching a Docker label filter.
+    ///
+    /// Returns the first matching container's ID, or `None` if no match.
+    #[instrument(skip(self))]
+    pub async fn find_container_by_label(
+        &self,
+        label_key: &str,
+        label_value: &str,
+    ) -> Result<Option<String>, InfraError> {
+        let mut filters = HashMap::new();
+        filters.insert("status".to_string(), vec!["running".to_string()]);
+        filters.insert("label".to_string(), vec![format!("{label_key}={label_value}")]);
+        let options = ListContainersOptionsBuilder::default()
+            .filters(&filters)
+            .build();
+        let containers =
+            self.docker.list_containers(Some(options)).await.map_err(InfraError::Docker)?;
+        Ok(containers.into_iter().next().and_then(|c| c.id))
+    }
+
+    /// Find a running container for a Swarm service by app name.
+    #[instrument(skip(self))]
+    pub async fn find_swarm_container(
+        &self,
+        app_name: &str,
+    ) -> Result<Option<String>, InfraError> {
+        self.find_container_by_label("com.docker.swarm.service.name", app_name).await
+    }
+
+    /// Find a running container for a docker-compose project+service.
+    #[instrument(skip(self))]
+    pub async fn find_compose_container(
+        &self,
+        project: &str,
+        service: &str,
+    ) -> Result<Option<String>, InfraError> {
+        // Try docker-compose label first (plain compose)
+        if let Some(id) = self
+            .find_container_by_label("com.docker.compose.project", project)
+            .await?
+        {
+            // Narrow by service label if provided
+            if !service.is_empty() {
+                if let Some(svc_id) = self
+                    .find_container_by_label("com.docker.compose.service", service)
+                    .await?
+                {
+                    return Ok(Some(svc_id));
+                }
+            }
+            return Ok(Some(id));
+        }
+        // Fall back to stack labels
+        if service.is_empty() {
+            self.find_container_by_label("com.docker.stack.namespace", project).await
+        } else {
+            let stack_service = format!("{project}_{service}");
+            self.find_container_by_label("com.docker.swarm.service.name", &stack_service).await
+        }
+    }
+
+    /// Execute a command inside a running container and capture the output.
+    ///
+    /// Creates an exec instance, starts it, and collects stdout/stderr.
+    #[instrument(skip(self))]
+    pub async fn exec_in_container(
+        &self,
+        container_id: &str,
+        shell: &str,
+        command: &str,
+    ) -> Result<ExecResult, InfraError> {
+        let exec_id = self.create_exec(container_id, &[shell, "-c", command]).await?;
+        let result = self.docker.start_exec(&exec_id, None).await.map_err(InfraError::Docker)?;
+        match result {
+            bollard::exec::StartExecResults::Attached { output, .. } => {
+                use futures_util::StreamExt;
+                let mut stdout = String::new();
+                let mut stderr = String::new();
+                let mut stream = output;
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(LogOutput::StdErr { message }) => {
+                            stderr.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        Ok(LogOutput::StdOut { message } | LogOutput::Console { message }) => {
+                            stdout.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        _ => {}
+                    }
+                }
+                // Check exit code
+                let inspect = self
+                    .docker
+                    .inspect_exec(&exec_id)
+                    .await
+                    .map_err(InfraError::Docker)?;
+                let exit_code = inspect.exit_code.unwrap_or(-1);
+                Ok(ExecResult { stdout, stderr, exit_code })
+            }
+            bollard::exec::StartExecResults::Detached => {
+                Ok(ExecResult { stdout: String::new(), stderr: String::new(), exit_code: 0 })
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------------
     // Swarm service operations
     // ---------------------------------------------------------------------------
@@ -932,4 +1037,15 @@ fn walk_dir_into_tar<W: std::io::Write>(
         }
     }
     Ok(())
+}
+
+/// Result of executing a command inside a container.
+#[derive(Debug, Clone)]
+pub struct ExecResult {
+    /// Captured stdout.
+    pub stdout: String,
+    /// Captured stderr.
+    pub stderr: String,
+    /// Process exit code (-1 if unknown).
+    pub exit_code: i64,
 }

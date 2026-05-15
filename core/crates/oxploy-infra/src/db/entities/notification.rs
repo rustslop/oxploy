@@ -1,0 +1,138 @@
+//! Maps to: dokploy/packages/server/src/db/schema/Notification.ts
+
+#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+
+use sea_orm::entity::prelude::*;
+
+use super::enums::NotificationType;
+
+/// Notification channel configuration.
+#[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+#[sea_orm(table_name = "notification")]
+pub struct Model {
+    #[sea_orm(primary_key, auto_increment = false, column_name = "notificationId")]
+    pub notification_id: String,
+    pub name: String,
+    pub app_deploy: bool,
+    pub app_build_error: bool,
+    pub database_backup: bool,
+    pub volume_backup: bool,
+    pub dokploy_restart: bool,
+    pub dokploy_backup: bool,
+    pub docker_cleanup: bool,
+    pub server_threshold: bool,
+    pub notification_type: NotificationType,
+    pub created_at: String,
+    #[sea_orm(column_name = "updatedAt")]
+    pub updated_at: String,
+    #[sea_orm(column_name = "slackId")]
+    pub slack_id: Option<String>,
+    #[sea_orm(column_name = "telegramId")]
+    pub telegram_id: Option<String>,
+    #[sea_orm(column_name = "discordId")]
+    pub discord_id: Option<String>,
+    #[sea_orm(column_name = "emailId")]
+    pub email_id: Option<String>,
+    #[sea_orm(column_name = "resendId")]
+    pub resend_id: Option<String>,
+    #[sea_orm(column_name = "gotifyId")]
+    pub gotify_id: Option<String>,
+    #[sea_orm(column_name = "ntfyId")]
+    pub ntfy_id: Option<String>,
+    #[sea_orm(column_name = "mattermostId")]
+    pub mattermost_id: Option<String>,
+    #[sea_orm(column_name = "customId")]
+    pub custom_id: Option<String>,
+    #[sea_orm(column_name = "larkId")]
+    pub lark_id: Option<String>,
+    #[sea_orm(column_name = "pushoverId")]
+    pub pushover_id: Option<String>,
+    #[sea_orm(column_name = "teamsId")]
+    pub teams_id: Option<String>,
+    #[sea_orm(column_name = "organizationId")]
+    pub organization_id: String,
+}
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {
+    #[sea_orm(
+        belongs_to = "super::slack::Entity",
+        from = "Column::SlackId",
+        to = "super::slack::Column::SlackId"
+    )]
+    Slack,
+    #[sea_orm(
+        belongs_to = "super::telegram::Entity",
+        from = "Column::TelegramId",
+        to = "super::telegram::Column::TelegramId"
+    )]
+    Telegram,
+    #[sea_orm(
+        belongs_to = "super::discord::Entity",
+        from = "Column::DiscordId",
+        to = "super::discord::Column::DiscordId"
+    )]
+    Discord,
+    #[sea_orm(
+        belongs_to = "super::email_notification::Entity",
+        from = "Column::EmailId",
+        to = "super::email_notification::Column::EmailId"
+    )]
+    EmailNotification,
+    #[sea_orm(
+        belongs_to = "super::resend::Entity",
+        from = "Column::ResendId",
+        to = "super::resend::Column::ResendId"
+    )]
+    Resend,
+    #[sea_orm(
+        belongs_to = "super::gotify::Entity",
+        from = "Column::GotifyId",
+        to = "super::gotify::Column::GotifyId"
+    )]
+    Gotify,
+    #[sea_orm(
+        belongs_to = "super::ntfy::Entity",
+        from = "Column::NtfyId",
+        to = "super::ntfy::Column::NtfyId"
+    )]
+    Ntfy,
+    #[sea_orm(
+        belongs_to = "super::mattermost::Entity",
+        from = "Column::MattermostId",
+        to = "super::mattermost::Column::MattermostId"
+    )]
+    Mattermost,
+    #[sea_orm(
+        belongs_to = "super::custom_notification::Entity",
+        from = "Column::CustomId",
+        to = "super::custom_notification::Column::CustomId"
+    )]
+    CustomNotification,
+    #[sea_orm(
+        belongs_to = "super::lark::Entity",
+        from = "Column::LarkId",
+        to = "super::lark::Column::LarkId"
+    )]
+    Lark,
+    #[sea_orm(
+        belongs_to = "super::pushover::Entity",
+        from = "Column::PushoverId",
+        to = "super::pushover::Column::PushoverId"
+    )]
+    Pushover,
+    #[sea_orm(
+        belongs_to = "super::teams::Entity",
+        from = "Column::TeamsId",
+        to = "super::teams::Column::TeamsId"
+    )]
+    Teams,
+    #[sea_orm(
+        belongs_to = "super::organization::Entity",
+        from = "Column::OrganizationId",
+        to = "super::organization::Column::Id"
+    )]
+    Organization,
+}
+
+impl ActiveModelBehavior for ActiveModel {}

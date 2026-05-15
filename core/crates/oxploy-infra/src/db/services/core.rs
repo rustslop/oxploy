@@ -1,0 +1,1725 @@
+//! Core CRUD services: organization, project, environment, application, compose, deployment, server.
+//!
+//! Each service function wraps a SeaORM active-model operation with tracing spans
+//! and returns `DbErr` on failure. IDs are generated via ULID; text timestamps use
+//! RFC 3339 via `chrono::Utc`.
+
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::doc_markdown,
+    clippy::too_many_lines,
+    clippy::wildcard_imports
+)]
+
+use sea_orm::sea_query::Expr;
+use sea_orm::*;
+use tracing::instrument;
+
+use crate::db::entities::enums::{
+    ApplicationStatus, BuildType, CertificateType, ComposeType, DeploymentStatus, ScheduleType,
+    ServerStatus, ServerTypeEnum, ShellType, SourceType, SourceTypeCompose,
+};
+use crate::db::entities::{
+    application, compose, deployment, environment, member, organization, project, schedule, server,
+    web_server_settings,
+};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Generate a new ULID string suitable for primary keys.
+fn generate_id() -> String {
+    ulid::Ulid::new().to_string()
+}
+
+/// Current timestamp as an RFC 3339 string (for entities that store `created_at` as text).
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+// ===========================================================================
+// Organization
+// ===========================================================================
+
+/// Create a new organization and persist it.
+#[instrument(skip(db), fields(org_name = %name))]
+pub async fn create_organization(
+    db: &DatabaseConnection,
+    name: String,
+    owner_id: String,
+) -> Result<organization::Model, DbErr> {
+    let model = organization::ActiveModel {
+        id: Set(generate_id()),
+        name: Set(name),
+        slug: Set(None),
+        logo: Set(None),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+        metadata: Set(None),
+        owner_id: Set(owner_id),
+    };
+
+    model.insert(db).await
+}
+
+/// Find an organization by its primary key.
+#[instrument(skip(db), fields(org_id = %id))]
+pub async fn find_organization_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<organization::Model>, DbErr> {
+    organization::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// List all organizations owned by a given user.
+#[instrument(skip(db), fields(owner_id = %owner_id))]
+pub async fn find_organizations_by_owner(
+    db: &DatabaseConnection,
+    owner_id: &str,
+) -> Result<Vec<organization::Model>, DbErr> {
+    organization::Entity::find().filter(organization::Column::OwnerId.eq(owner_id)).all(db).await
+}
+
+/// List all organizations.
+#[instrument(skip(db))]
+pub async fn find_all_organizations(
+    db: &DatabaseConnection,
+) -> Result<Vec<organization::Model>, DbErr> {
+    organization::Entity::find().all(db).await
+}
+
+/// Update optional fields on an existing organization.
+///
+/// Only fields wrapped in `Some(..)` are changed; `None` means "leave as-is".
+#[instrument(skip(db), fields(org_id = %id))]
+pub async fn update_organization(
+    db: &DatabaseConnection,
+    id: &str,
+    name: Option<String>,
+    slug: Option<String>,
+) -> Result<organization::Model, DbErr> {
+    let existing = organization::Entity::find_by_id(id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("organization {id} not found")))?;
+
+    let mut active: organization::ActiveModel = existing.into();
+
+    if let Some(val) = name {
+        active.name = Set(val);
+    }
+    if let Some(val) = slug {
+        active.slug = Set(Some(val));
+    }
+
+    active.update(db).await
+}
+
+// ===========================================================================
+// Project
+// ===========================================================================
+
+/// Create a new project inside an organization.
+#[instrument(skip(db), fields(project_name = %name, org_id = %organization_id))]
+pub async fn create_project(
+    db: &DatabaseConnection,
+    name: String,
+    organization_id: String,
+) -> Result<project::Model, DbErr> {
+    let model = project::ActiveModel {
+        project_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(None),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
+        organization_id: Set(organization_id),
+        env: Set(String::new()),
+    };
+
+    let project = model.insert(db).await?;
+
+    // Create a default "production" environment for the new project.
+    let env_model = environment::ActiveModel {
+        environment_id: Set(generate_id()),
+        name: Set("production".into()),
+        description: Set(None),
+        created_at: Set(now_rfc3339()),
+        env: Set(String::new()),
+        project_id: Set(project.project_id.clone()),
+        is_default: Set(true),
+    };
+    env_model.insert(db).await?;
+
+    Ok(project)
+}
+
+/// Find a project by its primary key (`projectId`).
+#[instrument(skip(db), fields(project_id = %project_id))]
+pub async fn find_project_by_id(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<Option<project::Model>, DbErr> {
+    project::Entity::find_by_id(project_id.to_owned()).one(db).await
+}
+
+/// List all projects belonging to an organization.
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_projects_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<project::Model>, DbErr> {
+    project::Entity::find().filter(project::Column::OrganizationId.eq(org_id)).all(db).await
+}
+
+/// Update optional fields on an existing project.
+#[instrument(skip(db), fields(project_id = %project_id))]
+pub async fn update_project(
+    db: &DatabaseConnection,
+    project_id: &str,
+    name: Option<String>,
+    description: Option<String>,
+) -> Result<project::Model, DbErr> {
+    let existing = project::Entity::find_by_id(project_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("project {project_id} not found")))?;
+
+    let mut active: project::ActiveModel = existing.into();
+
+    if let Some(val) = name {
+        active.name = Set(val);
+    }
+    if let Some(val) = description {
+        active.description = Set(Some(val));
+    }
+
+    active.update(db).await
+}
+
+/// Delete a project by its primary key.
+#[instrument(skip(db), fields(project_id = %project_id))]
+pub async fn delete_project(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    project::Entity::delete_by_id(project_id.to_owned()).exec(db).await
+}
+
+/// List all projects (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_projects(db: &DatabaseConnection) -> Result<Vec<project::Model>, DbErr> {
+    project::Entity::find().all(db).await
+}
+
+// ===========================================================================
+// Environment
+// ===========================================================================
+
+/// Create a new environment inside a project.
+#[instrument(skip(db), fields(env_name = %name, project_id = %project_id))]
+pub async fn create_environment(
+    db: &DatabaseConnection,
+    name: String,
+    project_id: String,
+) -> Result<environment::Model, DbErr> {
+    let model = environment::ActiveModel {
+        environment_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(None),
+        created_at: Set(now_rfc3339()),
+        env: Set(String::new()),
+        project_id: Set(project_id),
+        is_default: Set(false),
+    };
+
+    model.insert(db).await
+}
+
+/// List all environments in a project.
+#[instrument(skip(db), fields(project_id = %project_id))]
+pub async fn find_environments_by_project(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<Vec<environment::Model>, DbErr> {
+    environment::Entity::find().filter(environment::Column::ProjectId.eq(project_id)).all(db).await
+}
+
+/// Find a single environment by its primary key (`environmentId`).
+#[instrument(skip(db), fields(environment_id = %environment_id))]
+pub async fn find_environment_by_id(
+    db: &DatabaseConnection,
+    environment_id: &str,
+) -> Result<Option<environment::Model>, DbErr> {
+    environment::Entity::find_by_id(environment_id.to_owned()).one(db).await
+}
+
+/// Duplicate an environment within the same project.
+///
+/// Creates a new environment with the given name, copying the description
+/// and environment variables from the source. The new environment is not
+/// marked as default.
+#[instrument(skip(db), fields(source_id = %source_environment_id, new_name = %name))]
+pub async fn duplicate_environment(
+    db: &DatabaseConnection,
+    source_environment_id: &str,
+    name: String,
+    description: Option<String>,
+) -> Result<environment::Model, DbErr> {
+    let source = environment::Entity::find_by_id(source_environment_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| {
+        DbErr::RecordNotFound(format!("environment {source_environment_id} not found"))
+    })?;
+
+    let model = environment::ActiveModel {
+        environment_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(description.or(source.description)),
+        created_at: Set(now_rfc3339()),
+        env: Set(source.env),
+        project_id: Set(source.project_id),
+        is_default: Set(false),
+    };
+
+    model.insert(db).await
+}
+
+/// Duplicate a project within the same organization.
+///
+/// Creates a new project with the given name, copying the description
+/// from the source. A default "production" environment is created for the
+/// new project (mirroring `create_project` behavior). Environment variables
+/// from the source project are also copied.
+#[instrument(skip(db), fields(source_id = %source_project_id, new_name = %name))]
+pub async fn duplicate_project(
+    db: &DatabaseConnection,
+    source_project_id: &str,
+    name: String,
+    description: Option<String>,
+) -> Result<project::Model, DbErr> {
+    let source = project::Entity::find_by_id(source_project_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("project {source_project_id} not found")))?;
+
+    let model = project::ActiveModel {
+        project_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(description.or(source.description)),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
+        organization_id: Set(source.organization_id),
+        env: Set(source.env),
+    };
+
+    let new_project = model.insert(db).await?;
+
+    // Create a default "production" environment for the new project.
+    let env_model = environment::ActiveModel {
+        environment_id: Set(generate_id()),
+        name: Set("production".into()),
+        description: Set(None),
+        created_at: Set(now_rfc3339()),
+        env: Set(String::new()),
+        project_id: Set(new_project.project_id.clone()),
+        is_default: Set(true),
+    };
+    env_model.insert(db).await?;
+
+    Ok(new_project)
+}
+
+// ===========================================================================
+// Application
+// ===========================================================================
+
+/// Create a new application inside an environment.
+///
+/// Sensible defaults are applied for required enum/flag fields (status idle,
+/// Nixpacks build, no submodules, single replica, etc.). All optional fields
+/// are left as `NotSet` so SeaORM will use the database defaults.
+#[instrument(skip(db), fields(app_name = %app_name, env_id = %environment_id))]
+pub async fn create_application(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    environment_id: String,
+) -> Result<application::Model, DbErr> {
+    let model = application::ActiveModel {
+        application_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        description: Set(None),
+        env: Set(None),
+        preview_env: Set(None),
+        watch_paths: Set(None),
+        preview_build_args: Set(None),
+        preview_build_secrets: Set(None),
+        preview_labels: Set(None),
+        preview_wildcard: Set(None),
+        preview_port: Set(None),
+        preview_https: Set(None),
+        preview_path: Set(None),
+        preview_certificate_type: Set(CertificateType::None),
+        preview_custom_cert_resolver: Set(None),
+        preview_limit: Set(None),
+        is_preview_deployments_active: Set(None),
+        preview_require_collaborator_permissions: Set(None),
+        rollback_active: Set(None),
+        build_args: Set(None),
+        build_secrets: Set(None),
+        memory_reservation: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        title: Set(None),
+        enabled: Set(None),
+        subtitle: Set(None),
+        command: Set(None),
+        args: Set(None),
+        icon: Set(None),
+        refresh_token: Set(None),
+        source_type: Set(SourceType::Github),
+        clean_cache: Set(None),
+        repository: Set(None),
+        owner: Set(None),
+        branch: Set(None),
+        build_path: Set(None),
+        trigger_type: Set(None),
+        auto_deploy: Set(None),
+        gitlab_project_id: Set(None),
+        gitlab_repository: Set(None),
+        gitlab_owner: Set(None),
+        gitlab_branch: Set(None),
+        gitlab_build_path: Set(None),
+        gitlab_path_namespace: Set(None),
+        gitea_repository: Set(None),
+        gitea_owner: Set(None),
+        gitea_branch: Set(None),
+        gitea_build_path: Set(None),
+        bitbucket_repository: Set(None),
+        bitbucket_repository_slug: Set(None),
+        bitbucket_owner: Set(None),
+        bitbucket_branch: Set(None),
+        bitbucket_build_path: Set(None),
+        username: Set(None),
+        password: Set(None),
+        docker_image: Set(None),
+        registry_url: Set(None),
+        custom_git_url: Set(None),
+        custom_git_branch: Set(None),
+        custom_git_build_path: Set(None),
+        custom_git_ssh_key_id: Set(None),
+        enable_submodules: Set(false),
+        dockerfile: Set(None),
+        docker_context_path: Set(None),
+        docker_build_stage: Set(None),
+        drop_build_path: Set(None),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        application_status: Set(ApplicationStatus::Idle),
+        build_type: Set(BuildType::Nixpacks),
+        railpack_version: Set(None),
+        heroku_version: Set(None),
+        publish_directory: Set(None),
+        is_static_spa: Set(None),
+        create_env_file: Set(false),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
+        registry_id: Set(None),
+        rollback_registry_id: Set(None),
+        environment_id: Set(environment_id),
+        github_id: Set(None),
+        gitlab_id: Set(None),
+        gitea_id: Set(None),
+        bitbucket_id: Set(None),
+        server_id: Set(None),
+        build_server_id: Set(None),
+        build_registry_id: Set(None),
+    };
+
+    model.insert(db).await
+}
+
+/// Find an application by its primary key.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn find_application_by_id(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<Option<application::Model>, DbErr> {
+    application::Entity::find_by_id(application_id.to_owned()).one(db).await
+}
+
+/// List all applications in an environment.
+#[instrument(skip(db), fields(env_id = %env_id))]
+pub async fn find_applications_by_environment(
+    db: &DatabaseConnection,
+    env_id: &str,
+) -> Result<Vec<application::Model>, DbErr> {
+    application::Entity::find().filter(application::Column::EnvironmentId.eq(env_id)).all(db).await
+}
+
+/// List all applications (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_applications(
+    db: &DatabaseConnection,
+) -> Result<Vec<application::Model>, DbErr> {
+    application::Entity::find().all(db).await
+}
+
+/// Update an application by primary key.
+///
+/// Takes an active model with the `application_id` set and applies it.
+#[instrument(skip(db, active))]
+pub async fn update_application(
+    db: &DatabaseConnection,
+    active: application::ActiveModel,
+) -> Result<application::Model, DbErr> {
+    active.update(db).await
+}
+
+/// Delete an application by primary key.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn delete_application(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    application::Entity::delete_by_id(application_id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Compose
+// ===========================================================================
+
+/// Create a new compose service inside an environment.
+///
+/// Defaults to GitHub source and Docker Compose type. Most fields are set to
+/// sensible empty/zero defaults.
+#[instrument(skip(db), fields(compose_name = %name, app_name = %app_name))]
+pub async fn create_compose(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    environment_id: String,
+    compose_file: String,
+) -> Result<compose::Model, DbErr> {
+    let model = compose::ActiveModel {
+        compose_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        description: Set(None),
+        env: Set(None),
+        compose_file: Set(compose_file),
+        refresh_token: Set(None),
+        source_type: Set(SourceTypeCompose::Github),
+        compose_type: Set(ComposeType::DockerCompose),
+        repository: Set(None),
+        owner: Set(None),
+        branch: Set(None),
+        auto_deploy: Set(None),
+        gitlab_project_id: Set(None),
+        gitlab_repository: Set(None),
+        gitlab_owner: Set(None),
+        gitlab_branch: Set(None),
+        gitlab_path_namespace: Set(None),
+        bitbucket_repository: Set(None),
+        bitbucket_repository_slug: Set(None),
+        bitbucket_owner: Set(None),
+        bitbucket_branch: Set(None),
+        gitea_repository: Set(None),
+        gitea_owner: Set(None),
+        gitea_branch: Set(None),
+        custom_git_url: Set(None),
+        custom_git_branch: Set(None),
+        custom_git_ssh_key_id: Set(None),
+        command: Set(String::new()),
+        enable_submodules: Set(false),
+        compose_path: Set(String::new()),
+        suffix: Set(String::new()),
+        randomize: Set(false),
+        isolated_deployment: Set(false),
+        isolated_deployments_volume: Set(false),
+        trigger_type: Set(None),
+        compose_status: Set(ApplicationStatus::Idle),
+        environment_id: Set(environment_id),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
+        watch_paths: Set(None),
+        github_id: Set(None),
+        gitlab_id: Set(None),
+        bitbucket_id: Set(None),
+        gitea_id: Set(None),
+        server_id: Set(None),
+    };
+
+    model.insert(db).await
+}
+
+/// Find a compose service by its primary key.
+#[instrument(skip(db), fields(compose_id = %compose_id))]
+pub async fn find_compose_by_id(
+    db: &DatabaseConnection,
+    compose_id: &str,
+) -> Result<Option<compose::Model>, DbErr> {
+    compose::Entity::find_by_id(compose_id.to_owned()).one(db).await
+}
+
+/// List all compose services (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_composes(db: &DatabaseConnection) -> Result<Vec<compose::Model>, DbErr> {
+    compose::Entity::find().all(db).await
+}
+
+/// List compose services filtered by environment.
+#[instrument(skip(db), fields(environment_id = %environment_id))]
+pub async fn find_composes_by_environment(
+    db: &DatabaseConnection,
+    environment_id: &str,
+) -> Result<Vec<compose::Model>, DbErr> {
+    compose::Entity::find()
+        .filter(compose::Column::EnvironmentId.eq(environment_id.to_owned()))
+        .all(db)
+        .await
+}
+
+/// Update a compose service by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_compose(
+    db: &DatabaseConnection,
+    active: compose::ActiveModel,
+) -> Result<compose::Model, DbErr> {
+    active.update(db).await
+}
+
+/// Delete a compose service by primary key.
+#[instrument(skip(db), fields(compose_id = %compose_id))]
+pub async fn delete_compose(
+    db: &DatabaseConnection,
+    compose_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    compose::Entity::delete_by_id(compose_id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Deployment
+// ===========================================================================
+
+/// Create a new deployment record.
+///
+/// Status defaults to `Running`. All association IDs are left as `None` and can
+/// be set later via `update_deployment_*` helpers.
+#[instrument(skip(db), fields(deployment_title = %title))]
+pub async fn create_deployment(
+    db: &DatabaseConnection,
+    title: String,
+    log_path: String,
+    app_id: Option<String>,
+    compose_id: Option<String>,
+) -> Result<deployment::Model, DbErr> {
+    let model = deployment::ActiveModel {
+        deployment_id: Set(generate_id()),
+        title: Set(title),
+        description: Set(None),
+        status: Set(Some(DeploymentStatus::Running)),
+        log_path: Set(log_path),
+        pid: Set(None),
+        application_id: Set(app_id),
+        compose_id: Set(compose_id),
+        server_id: Set(None),
+        is_preview_deployment: Set(None),
+        preview_deployment_id: Set(None),
+        created_at: Set(now_rfc3339()),
+        started_at: Set(None),
+        finished_at: Set(None),
+        error_message: Set(None),
+        schedule_id: Set(None),
+        backup_id: Set(None),
+        rollback_id: Set(None),
+        volume_backup_id: Set(None),
+        build_server_id: Set(None),
+    };
+
+    model.insert(db).await
+}
+
+/// Update the status of an existing deployment.
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn update_deployment_status(
+    db: &DatabaseConnection,
+    deployment_id: &str,
+    status: DeploymentStatus,
+) -> Result<deployment::Model, DbErr> {
+    let existing = deployment::Entity::find_by_id(deployment_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("deployment {deployment_id} not found")))?;
+
+    let mut active: deployment::ActiveModel = existing.into();
+    active.status = Set(Some(status));
+
+    // Auto-set finished_at when the deployment reaches a terminal state.
+    if matches!(
+        status,
+        DeploymentStatus::Done | DeploymentStatus::Error | DeploymentStatus::Cancelled
+    ) {
+        active.finished_at = Set(Some(now_rfc3339()));
+    }
+
+    active.update(db).await
+}
+
+/// Cancel all deployments stuck in `Running` status.
+///
+/// Called once at server startup to recover from crashes. Without this,
+/// a deployment that was in progress when the server died would remain
+/// `Running` forever, potentially holding an advisory lock and blocking
+/// all future deploys to the same server.
+///
+/// Maps to: dokploy/packages/server/src/utils/startup/cancel-deployments.ts
+#[instrument(skip(db))]
+pub async fn cancel_stale_running_deployments(db: &DatabaseConnection) -> Result<u64, DbErr> {
+    use deployment::Column;
+
+    let now = now_rfc3339();
+
+    // Bulk UPDATE: set status = cancelled, finished_at = now WHERE status = running
+    let result = deployment::Entity::update_many()
+        .col_expr(Column::Status, Expr::cust("'cancelled'::deployment_status"))
+        .col_expr(Column::FinishedAt, Expr::value(now))
+        .filter(Column::Status.eq(DeploymentStatus::Running))
+        .exec(db)
+        .await?;
+
+    Ok(result.rows_affected)
+}
+
+/// Find a deployment by its primary key.
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn find_deployment_by_id(
+    db: &DatabaseConnection,
+    deployment_id: &str,
+) -> Result<Option<deployment::Model>, DbErr> {
+    deployment::Entity::find_by_id(deployment_id.to_owned()).one(db).await
+}
+
+/// List all deployments (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_deployments(
+    db: &DatabaseConnection,
+) -> Result<Vec<deployment::Model>, DbErr> {
+    deployment::Entity::find().all(db).await
+}
+
+/// Find deployments for a specific application.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn find_deployments_by_application(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<Vec<deployment::Model>, DbErr> {
+    deployment::Entity::find()
+        .filter(deployment::Column::ApplicationId.eq(application_id.to_owned()))
+        .order_by_desc(deployment::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// Delete a deployment by ID.
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn delete_deployment(
+    db: &DatabaseConnection,
+    deployment_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    deployment::Entity::delete_by_id(deployment_id.to_owned()).exec(db).await
+}
+
+/// Delete all deployments for a given application except the most recent one.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn clear_old_deployments(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<u64, DbErr> {
+    let all = deployment::Entity::find()
+        .filter(deployment::Column::ApplicationId.eq(application_id.to_owned()))
+        .order_by_desc(deployment::Column::CreatedAt)
+        .all(db)
+        .await?;
+
+    if all.len() <= 1 {
+        return Ok(0);
+    }
+
+    let keep_id = &all[0].deployment_id;
+    let mut deleted = 0u64;
+    for d in &all[1..] {
+        if d.deployment_id != *keep_id {
+            deployment::Entity::delete_by_id(d.deployment_id.clone()).exec(db).await?;
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
+}
+
+/// Update application status by ID.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn update_application_status(
+    db: &DatabaseConnection,
+    application_id: &str,
+    status: ApplicationStatus,
+) -> Result<application::Model, DbErr> {
+    let existing = application::Entity::find_by_id(application_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("application {application_id} not found")))?;
+
+    let mut active: application::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+/// Search applications by query string across name, app_name, description, repository, owner, docker_image.
+/// Returns filtered results and total count.
+#[instrument(skip(db), fields(query = ?query))]
+pub async fn search_applications(
+    db: &DatabaseConnection,
+    query: &str,
+    project_id: Option<&str>,
+    environment_id: Option<&str>,
+    page: u64,
+    per_page: u64,
+) -> Result<(Vec<application::Model>, u64), DbErr> {
+    use application::Column;
+    let pattern = format!("%{query}%");
+
+    let mut condition = Condition::all();
+    condition = condition.add(
+        Condition::any()
+            .add(Column::Name.like(&pattern))
+            .add(Column::AppName.like(&pattern))
+            .add(Column::Description.like(&pattern))
+            .add(Column::Repository.like(&pattern))
+            .add(Column::Owner.like(&pattern))
+            .add(Column::DockerImage.like(&pattern)),
+    );
+
+    if let Some(pid) = project_id {
+        // Find environments for this project first
+        let envs = environment::Entity::find()
+            .filter(environment::Column::ProjectId.eq(pid.to_owned()))
+            .all(db)
+            .await?;
+        let env_ids: Vec<String> = envs.iter().map(|e| e.environment_id.clone()).collect();
+        condition = condition.add(Column::EnvironmentId.is_in(env_ids));
+    }
+    if let Some(eid) = environment_id {
+        condition = condition.add(Column::EnvironmentId.eq(eid.to_owned()));
+    }
+
+    let total = application::Entity::find().filter(condition.clone()).count(db).await?;
+
+    let items = application::Entity::find()
+        .filter(condition)
+        .order_by_desc(Column::CreatedAt)
+        .offset(page * per_page)
+        .limit(per_page)
+        .all(db)
+        .await?;
+
+    Ok((items, total))
+}
+
+// ===========================================================================
+// Server
+// ===========================================================================
+
+/// Create a new remote server attached to an organization.
+///
+/// Defaults to active status, deploy type, and an empty metrics config.
+#[instrument(skip(db), fields(server_name = %name, org_id = %organization_id))]
+pub async fn create_server(
+    db: &DatabaseConnection,
+    name: String,
+    ip_address: String,
+    port: i32,
+    username: String,
+    app_name: String,
+    organization_id: String,
+) -> Result<server::Model, DbErr> {
+    let model = server::ActiveModel {
+        server_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(None),
+        ip_address: Set(ip_address),
+        port: Set(port),
+        username: Set(username),
+        app_name: Set(app_name),
+        enable_docker_cleanup: Set(false),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
+        organization_id: Set(organization_id),
+        server_status: Set(ServerStatus::Active),
+        server_type: Set(ServerTypeEnum::Deploy),
+        command: Set(String::new()),
+        ssh_key_id: Set(None),
+        metrics_config: Set(serde_json::json!({})),
+    };
+
+    model.insert(db).await
+}
+
+/// Find a server by its primary key.
+#[instrument(skip(db), fields(server_id = %server_id))]
+pub async fn find_server_by_id(
+    db: &DatabaseConnection,
+    server_id: &str,
+) -> Result<Option<server::Model>, DbErr> {
+    server::Entity::find_by_id(server_id.to_owned()).one(db).await
+}
+
+/// List all servers belonging to an organization.
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_servers_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<server::Model>, DbErr> {
+    server::Entity::find().filter(server::Column::OrganizationId.eq(org_id)).all(db).await
+}
+
+/// List all servers (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_servers(db: &DatabaseConnection) -> Result<Vec<server::Model>, DbErr> {
+    server::Entity::find().all(db).await
+}
+
+/// Update a server by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_server(
+    db: &DatabaseConnection,
+    active: server::ActiveModel,
+) -> Result<server::Model, DbErr> {
+    active.update(db).await
+}
+
+/// Delete a server by primary key.
+#[instrument(skip(db), fields(server_id = %server_id))]
+pub async fn delete_server(
+    db: &DatabaseConnection,
+    server_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    server::Entity::delete_by_id(server_id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Schedule
+// ===========================================================================
+
+/// Create a new schedule.
+#[instrument(skip(db), fields(schedule_name = %name))]
+pub async fn create_schedule(
+    db: &DatabaseConnection,
+    name: String,
+    cron_expression: String,
+    command: String,
+    shell_type: ShellType,
+    schedule_type: ScheduleType,
+    service_id: String,
+) -> Result<schedule::Model, DbErr> {
+    let model = schedule::ActiveModel {
+        schedule_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(None),
+        cron_expression: Set(cron_expression),
+        app_name: Set(String::new()),
+        service_name: Set(None),
+        shell_type: Set(shell_type),
+        schedule_type: Set(schedule_type),
+        command: Set(command),
+        script: Set(None),
+        application_id: Set(None),
+        compose_id: Set(None),
+        server_id: Set(None),
+        user_id: Set(None),
+        enabled: Set(true),
+        timezone: Set(None),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
+    };
+    model.insert(db).await
+}
+
+/// Find a schedule by its primary key.
+#[instrument(skip(db), fields(schedule_id = %schedule_id))]
+pub async fn find_schedule_by_id(
+    db: &DatabaseConnection,
+    schedule_id: &str,
+) -> Result<Option<schedule::Model>, DbErr> {
+    schedule::Entity::find_by_id(schedule_id.to_owned()).one(db).await
+}
+
+/// List all schedules (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_schedules(db: &DatabaseConnection) -> Result<Vec<schedule::Model>, DbErr> {
+    schedule::Entity::find().all(db).await
+}
+
+/// Find all enabled schedules.
+#[instrument(skip(db))]
+pub async fn find_enabled_schedules(
+    db: &DatabaseConnection,
+) -> Result<Vec<schedule::Model>, DbErr> {
+    use schedule::Column;
+    schedule::Entity::find().filter(Column::Enabled.eq(true)).all(db).await
+}
+
+/// Update a schedule by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_schedule(
+    db: &DatabaseConnection,
+    active: schedule::ActiveModel,
+) -> Result<schedule::Model, DbErr> {
+    active.update(db).await
+}
+
+/// Delete a schedule by primary key.
+#[instrument(skip(db), fields(schedule_id = %schedule_id))]
+pub async fn delete_schedule(
+    db: &DatabaseConnection,
+    schedule_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    schedule::Entity::delete_by_id(schedule_id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Web Server Settings (singleton)
+// ===========================================================================
+
+/// Get the web server settings row by ID (conventionally "default").
+#[instrument(skip(db))]
+pub async fn find_web_server_settings(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<web_server_settings::Model>, DbErr> {
+    web_server_settings::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// Update web server settings.
+#[instrument(skip(db))]
+pub async fn update_web_server_settings(
+    db: &DatabaseConnection,
+    active: web_server_settings::ActiveModel,
+) -> Result<web_server_settings::Model, DbErr> {
+    active.update(db).await
+}
+
+// ---------------------------------------------------------------------------
+// ===========================================================================
+// Custom Role
+// ===========================================================================
+
+/// Create a new custom role for an organization.
+#[instrument(skip(db), fields(role_name = %name, org_id = %organization_id))]
+pub async fn create_custom_role(
+    db: &DatabaseConnection,
+    name: String,
+    description: Option<String>,
+    permissions: Vec<String>,
+    organization_id: String,
+) -> Result<crate::db::entities::custom_role::Model, DbErr> {
+    let permissions_json = serde_json::json!(permissions);
+    let model = crate::db::entities::custom_role::ActiveModel {
+        id: Set(generate_id()),
+        organization_id: Set(organization_id),
+        name: Set(name),
+        description: Set(description),
+        permissions: Set(permissions_json),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+        updated_at: Set(None),
+    };
+    model.insert(db).await
+}
+
+/// Find a custom role by its primary key.
+#[instrument(skip(db), fields(role_id = %id))]
+pub async fn find_custom_role_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<crate::db::entities::custom_role::Model>, DbErr> {
+    crate::db::entities::custom_role::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// List all custom roles for an organization.
+#[instrument(skip(db), fields(org_id = %organization_id))]
+pub async fn find_custom_roles_by_organization(
+    db: &DatabaseConnection,
+    organization_id: &str,
+) -> Result<Vec<crate::db::entities::custom_role::Model>, DbErr> {
+    use crate::db::entities::custom_role::Column;
+    crate::db::entities::custom_role::Entity::find()
+        .filter(Column::OrganizationId.eq(organization_id.to_owned()))
+        .all(db)
+        .await
+}
+
+/// List all custom roles (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_custom_roles(
+    db: &DatabaseConnection,
+) -> Result<Vec<crate::db::entities::custom_role::Model>, DbErr> {
+    crate::db::entities::custom_role::Entity::find().all(db).await
+}
+
+/// Update an existing custom role's name, description, and/or permissions.
+#[instrument(skip(db), fields(role_id = %id))]
+pub async fn update_custom_role(
+    db: &DatabaseConnection,
+    id: &str,
+    name: Option<String>,
+    description: Option<String>,
+    permissions: Option<Vec<String>>,
+) -> Result<crate::db::entities::custom_role::Model, DbErr> {
+    let existing = find_custom_role_by_id(db, id)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("custom role {id} not found")))?;
+
+    let mut active: crate::db::entities::custom_role::ActiveModel = existing.into();
+
+    if let Some(val) = name {
+        active.name = Set(val);
+    }
+    if let Some(val) = description {
+        active.description = Set(Some(val));
+    }
+    if let Some(perms) = permissions {
+        active.permissions = Set(serde_json::json!(perms));
+    }
+    active.updated_at = Set(Some(chrono::Utc::now().naive_utc()));
+
+    active.update(db).await
+}
+
+/// Delete a custom role by its primary key.
+#[instrument(skip(db), fields(role_id = %id))]
+pub async fn delete_custom_role(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    crate::db::entities::custom_role::Entity::delete_by_id(id.to_owned()).exec(db).await
+}
+
+/// Count the number of members assigned a specific custom role.
+///
+/// Members are identified by their `role` field matching the role ID.
+#[instrument(skip(db), fields(role_id = %role_id))]
+pub async fn count_members_by_role(db: &DatabaseConnection, role_id: &str) -> Result<u64, DbErr> {
+    use member::Column;
+    member::Entity::find().filter(Column::Role.eq(role_id.to_owned())).count(db).await
+}
+
+/// Find members assigned a specific custom role.
+#[instrument(skip(db), fields(role_id = %role_id))]
+pub async fn find_members_by_role(
+    db: &DatabaseConnection,
+    role_id: &str,
+) -> Result<Vec<member::Model>, DbErr> {
+    use member::Column;
+    member::Entity::find().filter(Column::Role.eq(role_id.to_owned())).all(db).await
+}
+
+// ---------------------------------------------------------------------------
+// Tests via oxploy-test-support (shared fixtures)
+// ---------------------------------------------------------------------------
+
+#[cfg(all(test, feature = "test-sqlite"))]
+mod test_support {
+    use super::*;
+    use crate::db::services::auth::create_user;
+    use oxploy_test_support::db::create_test_db_core;
+
+    /// Helper: create a user + organization pair for tests that need FK chains.
+    async fn setup(db: &DatabaseConnection) -> (String, organization::Model) {
+        let user = create_user(db, "test-owner@example.com".into(), true)
+            .await
+            .expect("failed to create test user");
+        let org = create_organization(db, "Test Org".into(), user.id.clone())
+            .await
+            .expect("failed to create test org");
+        (user.id, org)
+    }
+
+    /// Helper: create a user + organization + project triple.
+    async fn setup_with_project(
+        db: &DatabaseConnection,
+    ) -> (String, organization::Model, project::Model) {
+        let (user_id, org) = setup(db).await;
+        let project = create_project(db, "Test Project".into(), org.id.clone())
+            .await
+            .expect("failed to create test project");
+        (user_id, org, project)
+    }
+
+    // ── organization tests ────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_organization() {
+        let db = create_test_db_core().await;
+        let (user_id, org) = setup(&db).await;
+
+        assert!(!org.id.is_empty(), "org ID should be auto-generated");
+        assert_eq!(org.name, "Test Org");
+        assert_eq!(org.owner_id, user_id);
+
+        let found = find_organization_by_id(&db, &org.id)
+            .await
+            .expect("failed to query org")
+            .expect("org should exist");
+        assert_eq!(found.id, org.id);
+        assert_eq!(found.name, "Test Org");
+    }
+
+    #[tokio::test]
+    async fn test_find_organization_by_id_returns_none_for_nonexistent() {
+        let db = create_test_db_core().await;
+
+        let found =
+            find_organization_by_id(&db, "nonexistent-org-id").await.expect("failed to query");
+        assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_find_organizations_by_owner_filters_correctly() {
+        let db = create_test_db_core().await;
+        let (user_id, _) = setup(&db).await;
+
+        // Create a second user + org to verify owner filtering
+        let other_user = create_user(&db, "other-owner@example.com".into(), true)
+            .await
+            .expect("failed to create second user");
+        create_organization(&db, "Other Org".into(), other_user.id)
+            .await
+            .expect("failed to create other org");
+
+        let orgs =
+            find_organizations_by_owner(&db, &user_id).await.expect("failed to find orgs by owner");
+        assert_eq!(orgs.len(), 1, "should only return orgs for the given owner");
+        assert_eq!(orgs[0].name, "Test Org");
+    }
+
+    #[tokio::test]
+    async fn test_update_organization_name_and_slug() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        let updated = update_organization(
+            &db,
+            &org.id,
+            Some("Renamed Org".into()),
+            Some("renamed-slug".into()),
+        )
+        .await
+        .expect("failed to update org");
+
+        assert_eq!(updated.name, "Renamed Org");
+        assert_eq!(updated.slug.as_deref(), Some("renamed-slug"));
+    }
+
+    #[tokio::test]
+    async fn test_update_organization_partial_update_name_only() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        let updated = update_organization(&db, &org.id, Some("Only Name".into()), None)
+            .await
+            .expect("failed to update org");
+
+        assert_eq!(updated.name, "Only Name");
+        // Slug should remain None since we did not set it
+        assert!(updated.slug.is_none());
+    }
+
+    // ── project tests ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_project() {
+        let db = create_test_db_core().await;
+        let (_, org, project) = setup_with_project(&db).await;
+
+        assert!(!project.project_id.is_empty(), "project ID should be auto-generated");
+        assert_eq!(project.name, "Test Project");
+        assert_eq!(project.organization_id, org.id);
+
+        let found = find_project_by_id(&db, &project.project_id)
+            .await
+            .expect("failed to query project")
+            .expect("project should exist");
+        assert_eq!(found.project_id, project.project_id);
+        assert_eq!(found.name, "Test Project");
+    }
+
+    #[tokio::test]
+    async fn test_find_project_by_id_returns_none_for_nonexistent() {
+        let db = create_test_db_core().await;
+
+        let found =
+            find_project_by_id(&db, "nonexistent-project-id").await.expect("failed to query");
+        assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_find_all_projects_returns_empty_when_none_exist() {
+        let db = create_test_db_core().await;
+
+        let all = find_all_projects(&db).await.expect("failed to list projects");
+        assert!(all.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_find_all_projects_lists_all() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        create_project(&db, "P1".into(), org.id.clone()).await.expect("failed to create P1");
+        create_project(&db, "P2".into(), org.id.clone()).await.expect("failed to create P2");
+
+        let all = find_all_projects(&db).await.expect("failed to list projects");
+        assert_eq!(all.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_find_projects_by_organization() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        create_project(&db, "Org-Proj-1".into(), org.id.clone())
+            .await
+            .expect("failed to create project 1");
+        create_project(&db, "Org-Proj-2".into(), org.id.clone())
+            .await
+            .expect("failed to create project 2");
+
+        let projects = find_projects_by_organization(&db, &org.id)
+            .await
+            .expect("failed to find projects by org");
+        assert_eq!(projects.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_update_project() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let updated = update_project(
+            &db,
+            &project.project_id,
+            Some("Updated Project".into()),
+            Some("A meaningful description".into()),
+        )
+        .await
+        .expect("failed to update project");
+
+        assert_eq!(updated.name, "Updated Project");
+        assert_eq!(updated.description.as_deref(), Some("A meaningful description"));
+    }
+
+    #[tokio::test]
+    async fn test_delete_project() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let result =
+            delete_project(&db, &project.project_id).await.expect("failed to delete project");
+        assert_eq!(result.rows_affected, 1);
+
+        let found = find_project_by_id(&db, &project.project_id)
+            .await
+            .expect("failed to query after delete");
+        assert!(found.is_none(), "deleted project should not be found");
+    }
+
+    // ── environment tests ─────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_environment() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let env = create_environment(&db, "production".into(), project.project_id.clone())
+            .await
+            .expect("failed to create environment");
+
+        assert!(!env.environment_id.is_empty(), "env ID should be auto-generated");
+        assert_eq!(env.name, "production");
+        assert_eq!(env.project_id, project.project_id);
+        assert!(!env.is_default, "default envs should be false by default");
+    }
+
+    #[tokio::test]
+    async fn test_create_environment_default_is_false() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let env = create_environment(&db, "staging".into(), project.project_id)
+            .await
+            .expect("failed to create environment");
+
+        assert!(!env.is_default);
+    }
+
+    #[tokio::test]
+    async fn test_find_environments_by_project_returns_only_for_that_project() {
+        let db = create_test_db_core().await;
+        let (_, org, project1) = setup_with_project(&db).await;
+
+        // Create a second project in the same org
+        let project2 = create_project(&db, "Project Two".into(), org.id)
+            .await
+            .expect("failed to create second project");
+
+        // Add environments to each project
+        create_environment(&db, "prod".into(), project1.project_id.clone())
+            .await
+            .expect("failed to create env for project 1");
+        create_environment(&db, "staging".into(), project2.project_id.clone())
+            .await
+            .expect("failed to create env for project 2");
+
+        let envs1 = find_environments_by_project(&db, &project1.project_id)
+            .await
+            .expect("failed to find envs for project 1");
+        // auto-created "production" + explicitly created "prod" = 2
+        assert_eq!(envs1.len(), 2);
+        assert!(envs1.iter().any(|e| e.name == "prod"));
+
+        let envs2 = find_environments_by_project(&db, &project2.project_id)
+            .await
+            .expect("failed to find envs for project 2");
+        // auto-created "production" + explicitly created "staging" = 2
+        assert_eq!(envs2.len(), 2);
+        assert!(envs2.iter().any(|e| e.name == "staging"));
+    }
+
+    #[tokio::test]
+    async fn test_find_environments_by_project_empty_when_none() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        let envs = find_environments_by_project(&db, &project.project_id)
+            .await
+            .expect("failed to query environments");
+        // create_project auto-creates a "production" environment
+        assert_eq!(envs.len(), 1);
+        assert_eq!(envs[0].name, "production");
+    }
+
+    #[tokio::test]
+    async fn test_create_multiple_environments_for_same_project() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+
+        create_environment(&db, "production".into(), project.project_id.clone())
+            .await
+            .expect("failed to create prod env");
+        create_environment(&db, "staging".into(), project.project_id.clone())
+            .await
+            .expect("failed to create staging env");
+        create_environment(&db, "development".into(), project.project_id.clone())
+            .await
+            .expect("failed to create dev env");
+
+        let envs = find_environments_by_project(&db, &project.project_id)
+            .await
+            .expect("failed to list environments");
+        // auto-created "production" + 3 explicitly created = 4
+        assert_eq!(envs.len(), 4);
+    }
+
+    // ── full chain test ───────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_full_org_project_environment_chain() {
+        let db = create_test_db_core().await;
+
+        // 1. Create user
+        let user = create_user(&db, "chain-test@example.com".into(), true)
+            .await
+            .expect("failed to create user");
+        let user_id = user.id.clone();
+
+        // 2. Create org under user
+        let org = create_organization(&db, "Chain Org".into(), user_id.clone())
+            .await
+            .expect("failed to create org");
+        let org_id = org.id.clone();
+
+        // 3. Create project under org
+        let project = create_project(&db, "Chain Project".into(), org_id.clone())
+            .await
+            .expect("failed to create project");
+        let project_id = project.project_id.clone();
+
+        // 4. Create environments under project
+        let prod = create_environment(&db, "production".into(), project_id.clone())
+            .await
+            .expect("failed to create prod env");
+        let staging = create_environment(&db, "staging".into(), project_id.clone())
+            .await
+            .expect("failed to create staging env");
+
+        // Verify the full chain
+        let found_org = find_organization_by_id(&db, &org_id)
+            .await
+            .expect("failed to find org")
+            .expect("org not found");
+        assert_eq!(found_org.owner_id, user_id);
+
+        let found_project = find_project_by_id(&db, &project_id)
+            .await
+            .expect("failed to find project")
+            .expect("project not found");
+        assert_eq!(found_project.organization_id, org_id);
+
+        let envs =
+            find_environments_by_project(&db, &project_id).await.expect("failed to list envs");
+        // auto-created "production" + 2 explicitly created = 3
+        assert_eq!(envs.len(), 3);
+        assert!(envs.iter().any(|e| e.environment_id == prod.environment_id));
+        assert!(envs.iter().any(|e| e.environment_id == staging.environment_id));
+    }
+
+    // ── server tests ──────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_server() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        let server = create_server(
+            &db,
+            "prod-server".into(),
+            "10.0.0.1".into(),
+            22,
+            "root".into(),
+            "prod".into(),
+            org.id.clone(),
+        )
+        .await
+        .expect("failed to create server");
+
+        assert!(!server.server_id.is_empty());
+        assert_eq!(server.name, "prod-server");
+        assert_eq!(server.ip_address, "10.0.0.1");
+
+        let found = find_server_by_id(&db, &server.server_id)
+            .await
+            .expect("failed to find server")
+            .expect("server not found");
+
+        assert_eq!(found.server_id, server.server_id);
+    }
+
+    #[tokio::test]
+    async fn test_find_servers_by_organization() {
+        let db = create_test_db_core().await;
+        let (_, org) = setup(&db).await;
+
+        create_server(
+            &db,
+            "s1".into(),
+            "1.2.3.4".into(),
+            22,
+            "root".into(),
+            "s1".into(),
+            org.id.clone(),
+        )
+        .await
+        .expect("failed to create server 1");
+        create_server(
+            &db,
+            "s2".into(),
+            "5.6.7.8".into(),
+            22,
+            "root".into(),
+            "s2".into(),
+            org.id.clone(),
+        )
+        .await
+        .expect("failed to create server 2");
+
+        let servers =
+            find_servers_by_organization(&db, &org.id).await.expect("failed to find servers");
+        assert_eq!(servers.len(), 2);
+    }
+
+    // ── application tests ─────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_application() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+        let environment = create_environment(&db, "production".into(), project.project_id)
+            .await
+            .expect("failed to create environment");
+
+        let app = create_application(
+            &db,
+            "My App".into(),
+            "my-app".into(),
+            environment.environment_id.clone(),
+        )
+        .await
+        .expect("failed to create application");
+
+        assert!(!app.application_id.is_empty());
+        assert_eq!(app.name, "My App");
+        assert_eq!(app.app_name, "my-app");
+
+        let found = find_application_by_id(&db, &app.application_id)
+            .await
+            .expect("failed to find application")
+            .expect("application not found");
+
+        assert_eq!(found.name, "My App");
+    }
+
+    #[tokio::test]
+    async fn test_find_applications_by_environment() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+        let environment = create_environment(&db, "production".into(), project.project_id)
+            .await
+            .expect("failed to create environment");
+
+        create_application(&db, "App1".into(), "app1".into(), environment.environment_id.clone())
+            .await
+            .expect("failed to create app 1");
+        create_application(&db, "App2".into(), "app2".into(), environment.environment_id.clone())
+            .await
+            .expect("failed to create app 2");
+
+        let apps = find_applications_by_environment(&db, &environment.environment_id)
+            .await
+            .expect("failed to find applications");
+        assert_eq!(apps.len(), 2);
+    }
+
+    // ── compose tests ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    #[ignore = "compose entity uses Vec<String> (watch_paths) which SQLite does not support"]
+    async fn test_create_and_find_compose() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+        let environment = create_environment(&db, "production".into(), project.project_id)
+            .await
+            .expect("failed to create environment");
+
+        let compose = create_compose(
+            &db,
+            "My Stack".into(),
+            "my-stack".into(),
+            environment.environment_id.clone(),
+            "version: '3'\nservices: {}".into(),
+        )
+        .await
+        .expect("failed to create compose");
+
+        assert!(!compose.compose_id.is_empty());
+        assert_eq!(compose.name, "My Stack");
+
+        let found = find_compose_by_id(&db, &compose.compose_id)
+            .await
+            .expect("failed to find compose")
+            .expect("compose not found");
+
+        assert_eq!(found.compose_id, compose.compose_id);
+    }
+
+    // ── deployment tests ──────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_deployment() {
+        let db = create_test_db_core().await;
+
+        let deployment =
+            create_deployment(&db, "Deploy v1".into(), "/var/log/deploy.log".into(), None, None)
+                .await
+                .expect("failed to create deployment");
+
+        assert!(!deployment.deployment_id.is_empty());
+        assert_eq!(deployment.title, "Deploy v1");
+
+        let found = find_deployment_by_id(&db, &deployment.deployment_id)
+            .await
+            .expect("failed to find deployment")
+            .expect("deployment not found");
+
+        assert_eq!(found.deployment_id, deployment.deployment_id);
+    }
+
+    // ── schedule tests ────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_create_and_find_schedule() {
+        let db = create_test_db_core().await;
+
+        let schedule = create_schedule(
+            &db,
+            "Nightly Backup".into(),
+            "0 2 * * *".into(),
+            "echo hello".into(),
+            ShellType::Bash,
+            ScheduleType::Server,
+            "service-123".into(),
+        )
+        .await
+        .expect("failed to create schedule");
+
+        assert!(!schedule.schedule_id.is_empty());
+        assert_eq!(schedule.name, "Nightly Backup");
+        assert_eq!(schedule.cron_expression, "0 2 * * *");
+
+        let found = find_schedule_by_id(&db, &schedule.schedule_id)
+            .await
+            .expect("failed to find schedule")
+            .expect("schedule not found");
+
+        assert_eq!(found.schedule_id, schedule.schedule_id);
+    }
+
+    #[tokio::test]
+    async fn test_find_all_schedules() {
+        let db = create_test_db_core().await;
+
+        create_schedule(
+            &db,
+            "S1".into(),
+            "* * * * *".into(),
+            "echo 1".into(),
+            ShellType::Sh,
+            ScheduleType::Application,
+            "svc1".into(),
+        )
+        .await
+        .expect("failed to create schedule 1");
+        create_schedule(
+            &db,
+            "S2".into(),
+            "0 * * * *".into(),
+            "echo 2".into(),
+            ShellType::Bash,
+            ScheduleType::Compose,
+            "svc2".into(),
+        )
+        .await
+        .expect("failed to create schedule 2");
+
+        let all = find_all_schedules(&db).await.expect("failed to list schedules");
+        assert_eq!(all.len(), 2);
+    }
+}

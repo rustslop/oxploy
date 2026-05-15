@@ -1,0 +1,350 @@
+//! Rollback management endpoints.
+
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
+use serde::{Deserialize, Serialize};
+use tracing::instrument;
+
+/// Response for rollback resources.
+#[derive(Debug, Serialize)]
+pub struct RollbackResponse {
+    pub id: String,
+    pub deployment_id: String,
+    pub version: Option<i32>,
+    pub image: Option<String>,
+    pub created_at: String,
+}
+
+impl From<oxploy_infra::db::entities::rollback::Model> for RollbackResponse {
+    fn from(m: oxploy_infra::db::entities::rollback::Model) -> Self {
+        Self {
+            id: m.rollback_id,
+            deployment_id: m.deployment_id,
+            version: m.version,
+            image: m.image,
+            created_at: m.created_at,
+        }
+    }
+}
+
+/// List rollbacks by deployment ID.
+#[instrument(skip_all)]
+pub async fn list_rollbacks(
+    auth: AuthUser,
+    Query(params): Query<PaginationParams>,
+    State(state): State<AppState>,
+) -> Result<Json<PaginatedResponse<RollbackResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let result = oxploy_infra::db::services::infra::paginate::<
+        oxploy_infra::db::entities::rollback::Entity,
+    >(&state.db, params.page as u64, params.limit())
+    .await?;
+    let items: Vec<RollbackResponse> =
+        result.data.into_iter().map(RollbackResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+}
+
+/// Request body for creating a rollback.
+#[derive(Debug, Deserialize, Validate)]
+pub struct CreateRollbackRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub deployment_id: String,
+    #[garde(skip)]
+    pub version: Option<i32>,
+    #[garde(length(max = 1000))]
+    pub image: Option<String>,
+}
+
+/// Create a new rollback.
+#[instrument(skip_all)]
+pub async fn create_rollback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateRollbackRequest>,
+) -> Result<Json<RollbackResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
+    body.validate()?;
+    let rollback = oxploy_infra::db::services::infra::create_rollback(
+        &state.db,
+        body.deployment_id,
+        body.version,
+        body.image,
+        None,
+    )
+    .await?;
+
+    Ok(Json(RollbackResponse::from(rollback)))
+}
+
+/// Get a rollback by ID.
+#[instrument(skip_all)]
+pub async fn get_rollback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<RollbackResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let rollback = oxploy_infra::db::services::infra::find_rollback_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("rollback {id} not found")))?;
+    Ok(Json(RollbackResponse::from(rollback)))
+}
+
+/// Delete a rollback by ID.
+#[instrument(skip_all)]
+pub async fn delete_rollback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
+    oxploy_infra::db::services::infra::delete_rollback(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Restore a rollback by ID.
+///
+/// Looks up the rollback record, validates that it has image information,
+/// then creates a new deployment record that will re-deploy the saved image.
+/// The actual container deployment is handled by the deployment queue.
+#[instrument(skip_all)]
+pub async fn restore_rollback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
+    // Fetch the rollback record
+    let rollback = oxploy_infra::db::services::infra::find_rollback_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("rollback {id} not found")))?;
+
+    // Validate that the rollback has an image to restore to
+    let image = rollback.image.as_ref().ok_or_else(|| {
+        ApiError::BadRequest(format!("rollback {id} has no associated image; cannot restore"))
+    })?;
+
+    // Create a new deployment record for the rollback
+    let title = format!(
+        "Rollback to v{} (image: {})",
+        rollback.version.map(|v| v.to_string()).unwrap_or_else(|| "?".to_string()),
+        image,
+    );
+
+    let log_path = format!("/var/log/oxploy/deployments/{}.log", ulid::Ulid::new());
+
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        title.clone(),
+        log_path,
+        None,
+        None,
+    )
+    .await?;
+
+    tracing::info!(
+        rollback_id = %id,
+        deployment_id = %deployment.deployment_id,
+        image = %image,
+        title = %title,
+        "rollback restore: deployment record created"
+    );
+
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "rollback_id": id,
+        "deployment_id": deployment.deployment_id,
+        "image": image,
+        "message": "Deployment record created for rollback. Queue processing will deploy the saved image.",
+    })))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---------------------------------------------------------------------------
+    // RollbackResponse (Serialize)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_rollback_response_serialize_full() {
+        let resp = RollbackResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            deployment_id: "01JZZ0000000000000000001".into(),
+            version: Some(3),
+            image: Some("myapp:sha-abc123".into()),
+            created_at: "2025-06-15T10:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize RollbackResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["deployment_id"], "01JZZ0000000000000000001");
+        assert_eq!(json["version"], 3);
+        assert_eq!(json["image"], "myapp:sha-abc123");
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+    }
+
+    #[test]
+    fn test_rollback_response_serialize_optionals_none() {
+        let resp = RollbackResponse {
+            id: "01J0000000000000000000001".into(),
+            deployment_id: "01JZZ0000000000000000002".into(),
+            version: None,
+            image: None,
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["version"], serde_json::Value::Null);
+        assert_eq!(json["image"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn test_rollback_response_serialize_negative_version() {
+        let resp = RollbackResponse {
+            id: "01J0000000000000000000003".into(),
+            deployment_id: "01JZZ0000000000000000004".into(),
+            version: Some(-1),
+            image: Some("myapp:latest".into()),
+            created_at: "2025-03-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["version"], -1);
+    }
+
+    #[test]
+    fn test_rollback_response_serialize_zero_version() {
+        let resp = RollbackResponse {
+            id: "01J0000000000000000000005".into(),
+            deployment_id: "01JZZ0000000000000000006".into(),
+            version: Some(0),
+            image: None,
+            created_at: "2025-04-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["version"], 0);
+    }
+
+    // ---------------------------------------------------------------------------
+    // CreateRollbackRequest (Deserialize + Validate)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_create_rollback_request_deserialize_minimal() {
+        let raw = r#"{"deployment_id":"deploy-123"}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.deployment_id, "deploy-123");
+        assert!(req.version.is_none());
+        assert!(req.image.is_none());
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_all_fields() {
+        let raw = r#"{"deployment_id":"deploy-456","version":5,"image":"myapp:v1.0.0"}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.deployment_id, "deploy-456");
+        assert_eq!(req.version, Some(5));
+        assert_eq!(req.image.as_deref(), Some("myapp:v1.0.0"));
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_null_optionals() {
+        let raw = r#"{"deployment_id":"deploy-789","version":null,"image":null}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.deployment_id, "deploy-789");
+        assert!(req.version.is_none());
+        assert!(req.image.is_none());
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_zero_version() {
+        let raw = r#"{"deployment_id":"deploy-000","version":0}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.version, Some(0));
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_valid() {
+        let req = CreateRollbackRequest {
+            deployment_id: "valid-deploy-id".into(),
+            version: Some(1),
+            image: Some("myapp:sha-abc".into()),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_empty_deployment_id() {
+        let req = CreateRollbackRequest {
+            deployment_id: "".into(),
+            version: None,
+            image: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_deployment_id_too_long() {
+        let req = CreateRollbackRequest {
+            deployment_id: "a".repeat(256),
+            version: None,
+            image: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_image_too_long() {
+        let req = CreateRollbackRequest {
+            deployment_id: "valid-id".into(),
+            version: None,
+            image: Some("x".repeat(1001)),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_image_max_length() {
+        let req = CreateRollbackRequest {
+            deployment_id: "valid-id".into(),
+            version: None,
+            image: Some("x".repeat(1000)),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_no_optionals_ok() {
+        let req = CreateRollbackRequest {
+            deployment_id: "deploy-only".into(),
+            version: None,
+            image: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_extra_fields_ignored() {
+        let raw = r#"{"deployment_id":"d1","version":2,"image":"img:tag","unexpected":"data"}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.deployment_id, "d1");
+        assert_eq!(req.version, Some(2));
+        assert_eq!(req.image.as_deref(), Some("img:tag"));
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_missing_deployment_id_rejects() {
+        let raw = r#"{"version":1}"#;
+        let result: Result<CreateRollbackRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+}

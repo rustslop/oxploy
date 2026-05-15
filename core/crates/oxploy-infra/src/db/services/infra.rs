@@ -1,0 +1,2472 @@
+//! Infrastructure CRUD services: registry, ssh_key, destination, backup,
+//! certificate, domain, git_provider, notification, tag, project_tag.
+//!
+//! Each function wraps a SeaORM active-model operation with tracing spans.
+
+#![allow(
+    clippy::missing_errors_doc,
+    missing_docs,
+    clippy::doc_markdown,
+    clippy::too_many_arguments,
+    clippy::wildcard_imports,
+    unused_imports
+)]
+
+use sea_orm::PaginatorTrait;
+use sea_orm::*;
+use tracing::instrument;
+
+use crate::db::entities::enums::{
+    ApplicationStatus, BackupType, CertificateType, DatabaseType, GitProviderType, MountType,
+    NotificationType, ProtocolType, PublishModeType, RegistryType, ScheduleType, ServiceType,
+    ShellType, SqldNode,
+};
+use crate::db::entities::{
+    ai, backup, certificate, custom_notification, destination, discord, domain, email_notification,
+    git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount, mysql, notification,
+    ntfy, patch, port, postgres, preview_deployment, project_tag, pushover, redirect, redis,
+    registry, resend, rollback, schedule, security, slack, ssh_key, tag, teams, telegram,
+    volume_backup, web_server_settings,
+};
+
+fn generate_id() -> String {
+    ulid::Ulid::new().to_string()
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+/// Paginated query result.
+#[derive(Debug)]
+pub struct PaginatedResult<T> {
+    /// Items on the current page.
+    pub data: Vec<T>,
+    /// Total item count across all pages.
+    pub total: u64,
+}
+
+/// Apply pagination to a SeaORM query. Returns page items + total count.
+#[instrument(skip_all)]
+pub async fn paginate<E: EntityTrait>(
+    db: &DatabaseConnection,
+    page: u64,
+    per_page: u64,
+) -> Result<PaginatedResult<E::Model>, DbErr> {
+    use sea_orm::QueryResult;
+    let total: u64 = E::find()
+        .into_json()
+        .count(db)
+        .await
+        .map_err(|e| DbErr::Custom(format!("count failed: {e}")))?;
+    let data = E::find().offset(page.saturating_sub(1) * per_page).limit(per_page).all(db).await?;
+    Ok(PaginatedResult { data, total })
+}
+
+// ===========================================================================
+// Registry
+// ===========================================================================
+
+#[instrument(skip(db), fields(registry_name = %name))]
+pub async fn create_registry(
+    db: &DatabaseConnection,
+    name: String,
+    username: String,
+    password: String,
+    registry_url: String,
+    registry_type: RegistryType,
+    organization_id: String,
+) -> Result<registry::Model, DbErr> {
+    let model = registry::ActiveModel {
+        registry_id: Set(generate_id()),
+        registry_name: Set(name),
+        image_prefix: Set(None),
+        username: Set(username),
+        password: Set(password),
+        registry_url: Set(registry_url),
+        created_at: Set(now_rfc3339()),
+        registry_type: Set(registry_type),
+        organization_id: Set(organization_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(registry_id = %id))]
+pub async fn find_registry_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<registry::Model>, DbErr> {
+    registry::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_registries_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<registry::Model>, DbErr> {
+    registry::Entity::find().filter(registry::Column::OrganizationId.eq(org_id)).all(db).await
+}
+
+/// List all registries (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_registries(db: &DatabaseConnection) -> Result<Vec<registry::Model>, DbErr> {
+    registry::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(registry_id = %id))]
+pub async fn delete_registry(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    registry::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// SSH Key
+// ===========================================================================
+
+#[instrument(skip(db), fields(key_name = %name))]
+pub async fn create_ssh_key(
+    db: &DatabaseConnection,
+    name: String,
+    private_key: String,
+    public_key: String,
+    organization_id: String,
+) -> Result<ssh_key::Model, DbErr> {
+    let model = ssh_key::ActiveModel {
+        ssh_key_id: Set(generate_id()),
+        private_key: Set(private_key),
+        public_key: Set(public_key),
+        name: Set(name),
+        description: Set(None),
+        created_at: Set(now_rfc3339()),
+        last_used_at: Set(None),
+        organization_id: Set(organization_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(ssh_key_id = %id))]
+pub async fn find_ssh_key_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<ssh_key::Model>, DbErr> {
+    ssh_key::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_ssh_keys_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<ssh_key::Model>, DbErr> {
+    ssh_key::Entity::find().filter(ssh_key::Column::OrganizationId.eq(org_id)).all(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_ssh_keys(db: &DatabaseConnection) -> Result<Vec<ssh_key::Model>, DbErr> {
+    ssh_key::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(ssh_key_id = %id))]
+pub async fn delete_ssh_key(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    ssh_key::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Destination (S3 backup target)
+// ===========================================================================
+
+#[instrument(skip(db), fields(dest_name = %name))]
+pub async fn create_destination(
+    db: &DatabaseConnection,
+    name: String,
+    access_key: String,
+    secret_access_key: String,
+    bucket: String,
+    region: String,
+    endpoint: String,
+    organization_id: String,
+) -> Result<destination::Model, DbErr> {
+    let model = destination::ActiveModel {
+        destination_id: Set(generate_id()),
+        name: Set(name),
+        provider: Set(None),
+        access_key: Set(access_key),
+        secret_access_key: Set(secret_access_key),
+        bucket: Set(bucket),
+        region: Set(region),
+        endpoint: Set(endpoint),
+        additional_flags: Set(None),
+        organization_id: Set(organization_id),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(destination_id = %id))]
+pub async fn find_destination_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<destination::Model>, DbErr> {
+    destination::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_destinations_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<destination::Model>, DbErr> {
+    destination::Entity::find().filter(destination::Column::OrganizationId.eq(org_id)).all(db).await
+}
+
+/// List all destinations (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_destinations(
+    db: &DatabaseConnection,
+) -> Result<Vec<destination::Model>, DbErr> {
+    destination::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(destination_id = %id))]
+pub async fn delete_destination(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    destination::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Backup
+// ===========================================================================
+
+#[instrument(skip(db), fields(backup_app = %app_name))]
+pub async fn create_backup(
+    db: &DatabaseConnection,
+    app_name: String,
+    schedule: String,
+    database: String,
+    prefix: String,
+    destination_id: String,
+    backup_type: BackupType,
+    database_type: DatabaseType,
+) -> Result<backup::Model, DbErr> {
+    let model = backup::ActiveModel {
+        backup_id: Set(generate_id()),
+        app_name: Set(app_name),
+        schedule: Set(schedule),
+        enabled: Set(Some(true)),
+        database: Set(database),
+        prefix: Set(prefix),
+        service_name: Set(None),
+        destination_id: Set(destination_id),
+        keep_latest_count: Set(None),
+        backup_type: Set(backup_type),
+        database_type: Set(database_type),
+        compose_id: Set(None),
+        postgres_id: Set(None),
+        mariadb_id: Set(None),
+        mysql_id: Set(None),
+        mongo_id: Set(None),
+        libsql_id: Set(None),
+        user_id: Set(None),
+        metadata: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(backup_id = %id))]
+pub async fn find_backup_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<backup::Model>, DbErr> {
+    backup::Entity::find_by_id(id).one(db).await
+}
+
+/// List all backups (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_backups(db: &DatabaseConnection) -> Result<Vec<backup::Model>, DbErr> {
+    backup::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(dest_id = %dest_id))]
+pub async fn find_backups_by_destination(
+    db: &DatabaseConnection,
+    dest_id: &str,
+) -> Result<Vec<backup::Model>, DbErr> {
+    backup::Entity::find().filter(backup::Column::DestinationId.eq(dest_id)).all(db).await
+}
+
+#[instrument(skip(db), fields(backup_id = %id))]
+pub async fn delete_backup(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    backup::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Certificate
+// ===========================================================================
+
+#[instrument(skip(db), fields(cert_name = %name))]
+pub async fn create_certificate(
+    db: &DatabaseConnection,
+    name: String,
+    certificate_data: String,
+    private_key: String,
+    certificate_path: String,
+    organization_id: String,
+) -> Result<certificate::Model, DbErr> {
+    let model = certificate::ActiveModel {
+        certificate_id: Set(generate_id()),
+        name: Set(name),
+        certificate_data: Set(certificate_data),
+        private_key: Set(private_key),
+        certificate_path: Set(certificate_path),
+        auto_renew: Set(None),
+        organization_id: Set(organization_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(cert_id = %id))]
+pub async fn find_certificate_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<certificate::Model>, DbErr> {
+    certificate::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_certificates_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<certificate::Model>, DbErr> {
+    certificate::Entity::find().filter(certificate::Column::OrganizationId.eq(org_id)).all(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_certificates(
+    db: &DatabaseConnection,
+) -> Result<Vec<certificate::Model>, DbErr> {
+    certificate::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(cert_id = %id))]
+pub async fn delete_certificate(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    certificate::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Domain
+// ===========================================================================
+
+#[instrument(skip(db), fields(host = %host))]
+pub async fn create_domain(
+    db: &DatabaseConnection,
+    host: String,
+    https: bool,
+    certificate_type: CertificateType,
+) -> Result<domain::Model, DbErr> {
+    let model = domain::ActiveModel {
+        domain_id: Set(generate_id()),
+        host: Set(host),
+        https: Set(https),
+        port: Set(None),
+        custom_entrypoint: Set(None),
+        path: Set(None),
+        service_name: Set(None),
+        domain_type: Set(None),
+        unique_config_key: Set(None),
+        created_at: Set(now_rfc3339()),
+        compose_id: Set(None),
+        custom_cert_resolver: Set(None),
+        application_id: Set(None),
+        preview_deployment_id: Set(None),
+        certificate_type: Set(certificate_type),
+        internal_path: Set(None),
+        strip_path: Set(false),
+        middlewares: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(domain_id = %id))]
+pub async fn find_domain_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<domain::Model>, DbErr> {
+    domain::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_domains_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<domain::Model>, DbErr> {
+    domain::Entity::find().filter(domain::Column::ApplicationId.eq(app_id)).all(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_domains(db: &DatabaseConnection) -> Result<Vec<domain::Model>, DbErr> {
+    domain::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(domain_id = %id))]
+pub async fn delete_domain(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    domain::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Git Provider
+// ===========================================================================
+
+#[instrument(skip(db), fields(provider_name = %name))]
+pub async fn create_git_provider(
+    db: &DatabaseConnection,
+    name: String,
+    provider_type: GitProviderType,
+    organization_id: String,
+    user_id: String,
+) -> Result<git_provider::Model, DbErr> {
+    let model = git_provider::ActiveModel {
+        git_provider_id: Set(generate_id()),
+        name: Set(name),
+        provider_type: Set(provider_type),
+        created_at: Set(now_rfc3339()),
+        organization_id: Set(organization_id),
+        user_id: Set(user_id),
+        shared_with_organization: Set(false),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(provider_id = %id))]
+pub async fn find_git_provider_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<git_provider::Model>, DbErr> {
+    git_provider::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_git_providers_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<git_provider::Model>, DbErr> {
+    git_provider::Entity::find()
+        .filter(git_provider::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await
+}
+
+/// List all git providers (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_git_providers(
+    db: &DatabaseConnection,
+) -> Result<Vec<git_provider::Model>, DbErr> {
+    git_provider::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(provider_id = %id))]
+pub async fn delete_git_provider(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    git_provider::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Notification
+// ===========================================================================
+
+#[instrument(skip(db), fields(notification_name = %name))]
+pub async fn create_notification(
+    db: &DatabaseConnection,
+    name: String,
+    notification_type: NotificationType,
+    organization_id: String,
+) -> Result<notification::Model, DbErr> {
+    let model = notification::ActiveModel {
+        notification_id: Set(generate_id()),
+        name: Set(name),
+        app_deploy: Set(false),
+        app_build_error: Set(false),
+        database_backup: Set(false),
+        volume_backup: Set(false),
+        dokploy_restart: Set(false),
+        dokploy_backup: Set(false),
+        docker_cleanup: Set(false),
+        server_threshold: Set(false),
+        notification_type: Set(notification_type),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
+        slack_id: Set(None),
+        telegram_id: Set(None),
+        discord_id: Set(None),
+        email_id: Set(None),
+        resend_id: Set(None),
+        gotify_id: Set(None),
+        ntfy_id: Set(None),
+        mattermost_id: Set(None),
+        custom_id: Set(None),
+        lark_id: Set(None),
+        pushover_id: Set(None),
+        teams_id: Set(None),
+        organization_id: Set(organization_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(notification_id = %id))]
+pub async fn find_notification_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<notification::Model>, DbErr> {
+    notification::Entity::find_by_id(id).one(db).await
+}
+
+/// List all notifications (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_notifications(
+    db: &DatabaseConnection,
+) -> Result<Vec<notification::Model>, DbErr> {
+    notification::Entity::find().all(db).await
+}
+
+/// Update a notification by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_notification(
+    db: &DatabaseConnection,
+    active: notification::ActiveModel,
+) -> Result<notification::Model, DbErr> {
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_notifications_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<notification::Model>, DbErr> {
+    notification::Entity::find()
+        .filter(notification::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(notification_id = %id))]
+pub async fn delete_notification(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    notification::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Mount
+// ===========================================================================
+
+#[instrument(skip(db), fields(service_type = ?service_type))]
+pub async fn create_mount(
+    db: &DatabaseConnection,
+    mount_type: MountType,
+    service_type: ServiceType,
+    mount_path: String,
+    application_id: Option<String>,
+    compose_id: Option<String>,
+    host_path: Option<String>,
+    volume_name: Option<String>,
+    file_path: Option<String>,
+    content: Option<String>,
+) -> Result<mount::Model, DbErr> {
+    let model = mount::ActiveModel {
+        mount_id: Set(generate_id()),
+        mount_type: Set(mount_type),
+        host_path: Set(host_path),
+        volume_name: Set(volume_name),
+        file_path: Set(file_path),
+        content: Set(content),
+        service_type: Set(service_type),
+        mount_path: Set(mount_path),
+        application_id: Set(application_id),
+        compose_id: Set(compose_id),
+        libsql_id: Set(None),
+        mariadb_id: Set(None),
+        mongo_id: Set(None),
+        mysql_id: Set(None),
+        postgres_id: Set(None),
+        redis_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mount_id = %id))]
+pub async fn find_mount_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<mount::Model>, DbErr> {
+    mount::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_mounts_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<mount::Model>, DbErr> {
+    mount::Entity::find().filter(mount::Column::ApplicationId.eq(app_id)).all(db).await
+}
+
+#[instrument(skip(db), fields(mount_id = %id))]
+pub async fn delete_mount(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    mount::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Port
+// ===========================================================================
+
+#[instrument(skip(db), fields(app_id = %application_id))]
+pub async fn create_port(
+    db: &DatabaseConnection,
+    published_port: i32,
+    target_port: i32,
+    protocol: ProtocolType,
+    publish_mode: PublishModeType,
+    application_id: String,
+) -> Result<port::Model, DbErr> {
+    let model = port::ActiveModel {
+        port_id: Set(generate_id()),
+        published_port: Set(published_port),
+        publish_mode: Set(publish_mode),
+        target_port: Set(target_port),
+        protocol: Set(protocol),
+        application_id: Set(application_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(port_id = %id))]
+pub async fn find_port_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<port::Model>, DbErr> {
+    port::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_ports_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<port::Model>, DbErr> {
+    port::Entity::find().filter(port::Column::ApplicationId.eq(app_id)).all(db).await
+}
+
+#[instrument(skip(db), fields(port_id = %id))]
+pub async fn delete_port(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    port::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Security (basic auth)
+// ===========================================================================
+
+#[instrument(skip(db, password), fields(app_id = %application_id))]
+pub async fn create_security(
+    db: &DatabaseConnection,
+    username: String,
+    password: String,
+    application_id: String,
+) -> Result<security::Model, DbErr> {
+    let model = security::ActiveModel {
+        security_id: Set(generate_id()),
+        username: Set(username),
+        password: Set(password),
+        created_at: Set(now_rfc3339()),
+        application_id: Set(application_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(security_id = %id))]
+pub async fn find_security_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<security::Model>, DbErr> {
+    security::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_securities_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<security::Model>, DbErr> {
+    security::Entity::find().filter(security::Column::ApplicationId.eq(app_id)).all(db).await
+}
+
+#[instrument(skip(db), fields(security_id = %id))]
+pub async fn delete_security(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    security::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Redirect
+// ===========================================================================
+
+#[instrument(skip(db), fields(app_id = %application_id))]
+pub async fn create_redirect(
+    db: &DatabaseConnection,
+    regex: String,
+    replacement: String,
+    permanent: bool,
+    application_id: String,
+) -> Result<redirect::Model, DbErr> {
+    let model = redirect::ActiveModel {
+        redirect_id: Set(generate_id()),
+        regex: Set(regex),
+        replacement: Set(replacement),
+        permanent: Set(permanent),
+        unique_config_key: Set(None),
+        created_at: Set(now_rfc3339()),
+        application_id: Set(application_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(redirect_id = %id))]
+pub async fn find_redirect_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<redirect::Model>, DbErr> {
+    redirect::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_redirects_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<redirect::Model>, DbErr> {
+    redirect::Entity::find().filter(redirect::Column::ApplicationId.eq(app_id)).all(db).await
+}
+
+#[instrument(skip(db), fields(redirect_id = %id))]
+pub async fn delete_redirect(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    redirect::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Rollback
+// ===========================================================================
+
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn create_rollback(
+    db: &DatabaseConnection,
+    deployment_id: String,
+    version: Option<i32>,
+    image: Option<String>,
+    full_context: Option<serde_json::Value>,
+) -> Result<rollback::Model, DbErr> {
+    let model = rollback::ActiveModel {
+        rollback_id: Set(generate_id()),
+        deployment_id: Set(deployment_id),
+        version: Set(version),
+        image: Set(image),
+        created_at: Set(now_rfc3339()),
+        full_context: Set(full_context),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(rollback_id = %id))]
+pub async fn find_rollback_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<rollback::Model>, DbErr> {
+    rollback::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn find_rollbacks_by_deployment(
+    db: &DatabaseConnection,
+    deployment_id: &str,
+) -> Result<Vec<rollback::Model>, DbErr> {
+    rollback::Entity::find().filter(rollback::Column::DeploymentId.eq(deployment_id)).all(db).await
+}
+
+/// List all rollbacks (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_rollbacks(db: &DatabaseConnection) -> Result<Vec<rollback::Model>, DbErr> {
+    rollback::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(rollback_id = %id))]
+pub async fn delete_rollback(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    rollback::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Volume Backup
+// ===========================================================================
+
+#[instrument(skip(db), fields(vol_name = %volume_name))]
+pub async fn create_volume_backup(
+    db: &DatabaseConnection,
+    name: String,
+    volume_name: String,
+    prefix: String,
+    service_type: ServiceType,
+    app_name: String,
+    cron_expression: String,
+    turn_off: bool,
+    destination_id: String,
+    application_id: Option<String>,
+) -> Result<volume_backup::Model, DbErr> {
+    let model = volume_backup::ActiveModel {
+        volume_backup_id: Set(generate_id()),
+        name: Set(name),
+        volume_name: Set(volume_name),
+        prefix: Set(prefix),
+        service_type: Set(service_type),
+        app_name: Set(app_name),
+        service_name: Set(None),
+        turn_off: Set(turn_off),
+        cron_expression: Set(cron_expression),
+        keep_latest_count: Set(None),
+        enabled: Set(Some(true)),
+        application_id: Set(application_id),
+        postgres_id: Set(None),
+        mariadb_id: Set(None),
+        mongo_id: Set(None),
+        mysql_id: Set(None),
+        redis_id: Set(None),
+        libsql_id: Set(None),
+        compose_id: Set(None),
+        created_at: Set(now_rfc3339()),
+        destination_id: Set(destination_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(volume_backup_id = %id))]
+pub async fn find_volume_backup_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<volume_backup::Model>, DbErr> {
+    volume_backup::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_volume_backups_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<volume_backup::Model>, DbErr> {
+    volume_backup::Entity::find()
+        .filter(volume_backup::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(volume_backup_id = %id))]
+pub async fn delete_volume_backup(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    volume_backup::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Preview Deployment
+// ===========================================================================
+
+#[instrument(skip(db), fields(branch = %branch))]
+pub async fn create_preview_deployment(
+    db: &DatabaseConnection,
+    branch: String,
+    pull_request_id: String,
+    pull_request_number: String,
+    pull_request_url: String,
+    pull_request_title: String,
+    pull_request_comment_id: String,
+    app_name: String,
+    application_id: String,
+) -> Result<preview_deployment::Model, DbErr> {
+    let model = preview_deployment::ActiveModel {
+        preview_deployment_id: Set(generate_id()),
+        branch: Set(branch),
+        pull_request_id: Set(pull_request_id),
+        pull_request_number: Set(pull_request_number),
+        pull_request_url: Set(pull_request_url),
+        pull_request_title: Set(pull_request_title),
+        pull_request_comment_id: Set(pull_request_comment_id),
+        preview_status: Set(ApplicationStatus::Idle),
+        app_name: Set(app_name),
+        application_id: Set(application_id),
+        domain_id: Set(None),
+        created_at: Set(now_rfc3339()),
+        expires_at: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(preview_deployment_id = %id))]
+pub async fn find_preview_deployment_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<preview_deployment::Model>, DbErr> {
+    preview_deployment::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_preview_deployments_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<preview_deployment::Model>, DbErr> {
+    preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::ApplicationId.eq(app_id))
+        .all(db)
+        .await
+}
+
+/// List all preview deployments (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_preview_deployments(
+    db: &DatabaseConnection,
+) -> Result<Vec<preview_deployment::Model>, DbErr> {
+    preview_deployment::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(preview_deployment_id = %id))]
+pub async fn delete_preview_deployment(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    preview_deployment::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Patch
+// ===========================================================================
+
+#[instrument(skip(db), fields(file_path = %file_path))]
+pub async fn create_patch(
+    db: &DatabaseConnection,
+    patch_type: crate::db::entities::enums::PatchType,
+    file_path: String,
+    content: String,
+    enabled: bool,
+    application_id: Option<String>,
+    compose_id: Option<String>,
+) -> Result<patch::Model, DbErr> {
+    let model = patch::ActiveModel {
+        patch_id: Set(generate_id()),
+        patch_type: Set(patch_type),
+        file_path: Set(file_path),
+        enabled: Set(enabled),
+        content: Set(content),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(None),
+        application_id: Set(application_id),
+        compose_id: Set(compose_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(patch_id = %id))]
+pub async fn find_patch_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<patch::Model>, DbErr> {
+    patch::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_patches_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<patch::Model>, DbErr> {
+    patch::Entity::find().filter(patch::Column::ApplicationId.eq(app_id)).all(db).await
+}
+
+/// List all patches (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_patches(db: &DatabaseConnection) -> Result<Vec<patch::Model>, DbErr> {
+    patch::Entity::find().all(db).await
+}
+
+/// Update a patch by primary key.
+#[instrument(skip(db, active))]
+pub async fn update_patch(
+    db: &DatabaseConnection,
+    active: patch::ActiveModel,
+) -> Result<patch::Model, DbErr> {
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(patch_id = %id))]
+pub async fn delete_patch(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    patch::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Schedule
+// ===========================================================================
+
+#[instrument(skip(db), fields(schedule_name = %name))]
+pub async fn create_schedule(
+    db: &DatabaseConnection,
+    name: String,
+    cron_expression: String,
+    app_name: String,
+    shell_type: ShellType,
+    schedule_type: ScheduleType,
+    command: String,
+    enabled: bool,
+    application_id: Option<String>,
+    compose_id: Option<String>,
+    server_id: Option<String>,
+) -> Result<schedule::Model, DbErr> {
+    let model = schedule::ActiveModel {
+        schedule_id: Set(generate_id()),
+        name: Set(name),
+        description: Set(None),
+        cron_expression: Set(cron_expression),
+        app_name: Set(app_name),
+        service_name: Set(None),
+        shell_type: Set(shell_type),
+        schedule_type: Set(schedule_type),
+        command: Set(command),
+        script: Set(None),
+        application_id: Set(application_id),
+        compose_id: Set(compose_id),
+        server_id: Set(server_id),
+        user_id: Set(None),
+        enabled: Set(enabled),
+        timezone: Set(None),
+        created_at: Set(now_rfc3339()),
+        updated_at: Set(now_rfc3339()),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(schedule_id = %id))]
+pub async fn find_schedule_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<schedule::Model>, DbErr> {
+    schedule::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_schedules_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<schedule::Model>, DbErr> {
+    schedule::Entity::find().filter(schedule::Column::ApplicationId.eq(app_id)).all(db).await
+}
+
+#[instrument(skip(db), fields(schedule_id = %id))]
+pub async fn delete_schedule(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    schedule::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Web Server Settings (Traefik global config)
+// ===========================================================================
+
+#[instrument(skip(db))]
+pub async fn create_web_server_settings(
+    db: &DatabaseConnection,
+    certificate_type: CertificateType,
+    https: bool,
+    enable_docker_cleanup: bool,
+    cleanup_cache_applications: bool,
+    cleanup_cache_on_previews: bool,
+    cleanup_cache_on_compose: bool,
+) -> Result<web_server_settings::Model, DbErr> {
+    let model = web_server_settings::ActiveModel {
+        id: Set(generate_id()),
+        server_ip: Set(None),
+        certificate_type: Set(certificate_type),
+        https: Set(https),
+        host: Set(None),
+        lets_encrypt_email: Set(None),
+        ssh_private_key: Set(None),
+        enable_docker_cleanup: Set(enable_docker_cleanup),
+        log_cleanup_cron: Set(None),
+        metrics_config: Set(None),
+        whitelabeling_config: Set(None),
+        cleanup_cache_applications: Set(cleanup_cache_applications),
+        cleanup_cache_on_previews: Set(cleanup_cache_on_previews),
+        cleanup_cache_on_compose: Set(cleanup_cache_on_compose),
+        created_at: Set(None),
+        updated_at: Set(chrono::Utc::now().naive_utc()),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(settings_id = %id))]
+pub async fn find_web_server_settings_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<web_server_settings::Model>, DbErr> {
+    web_server_settings::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_web_server_settings(
+    db: &DatabaseConnection,
+) -> Result<Vec<web_server_settings::Model>, DbErr> {
+    web_server_settings::Entity::find().all(db).await
+}
+
+#[instrument(skip(db, active))]
+pub async fn update_web_server_settings(
+    db: &DatabaseConnection,
+    active: web_server_settings::ActiveModel,
+) -> Result<web_server_settings::Model, DbErr> {
+    active.update(db).await
+}
+
+// ===========================================================================
+// Postgres
+// ===========================================================================
+
+#[instrument(skip(db), fields(postgres_name = %name))]
+pub async fn create_postgres(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_name: String,
+    database_user: String,
+    database_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<postgres::Model, DbErr> {
+    let model = postgres::ActiveModel {
+        postgres_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_name: Set(database_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn find_postgres_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<postgres::Model>, DbErr> {
+    postgres::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_postgres(db: &DatabaseConnection) -> Result<Vec<postgres::Model>, DbErr> {
+    postgres::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn delete_postgres(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    postgres::Entity::delete_by_id(id).exec(db).await
+}
+
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn update_postgres_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<postgres::Model, DbErr> {
+    let existing = postgres::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("postgres {id} not found")))?;
+    let mut active: postgres::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn update_postgres_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<postgres::Model, DbErr> {
+    let existing = postgres::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("postgres {id} not found")))?;
+    let mut active: postgres::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(postgres_id = %id))]
+pub async fn update_postgres_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<postgres::Model, DbErr> {
+    let existing = postgres::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("postgres {id} not found")))?;
+    let mut active: postgres::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
+}
+
+// ===========================================================================
+// MySQL
+// ===========================================================================
+
+#[instrument(skip(db), fields(mysql_name = %name))]
+pub async fn create_mysql(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_name: String,
+    database_user: String,
+    database_password: String,
+    database_root_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<mysql::Model, DbErr> {
+    let model = mysql::ActiveModel {
+        mysql_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_name: Set(database_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        database_root_password: Set(database_root_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn find_mysql_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<mysql::Model>, DbErr> {
+    mysql::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_mysql(db: &DatabaseConnection) -> Result<Vec<mysql::Model>, DbErr> {
+    mysql::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn delete_mysql(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    mysql::Entity::delete_by_id(id).exec(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn update_mysql_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<mysql::Model, DbErr> {
+    let existing = mysql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mysql {id} not found")))?;
+    let mut active: mysql::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn update_mysql_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<mysql::Model, DbErr> {
+    let existing = mysql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mysql {id} not found")))?;
+    let mut active: mysql::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mysql_id = %id))]
+pub async fn update_mysql_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<mysql::Model, DbErr> {
+    let existing = mysql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mysql {id} not found")))?;
+    let mut active: mysql::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
+}
+
+// ===========================================================================
+// MariaDB
+// ===========================================================================
+
+#[instrument(skip(db), fields(mariadb_name = %name))]
+pub async fn create_mariadb(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_name: String,
+    database_user: String,
+    database_password: String,
+    database_root_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<mariadb::Model, DbErr> {
+    let model = mariadb::ActiveModel {
+        mariadb_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_name: Set(database_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        database_root_password: Set(database_root_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn find_mariadb_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<mariadb::Model>, DbErr> {
+    mariadb::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_mariadb(db: &DatabaseConnection) -> Result<Vec<mariadb::Model>, DbErr> {
+    mariadb::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn delete_mariadb(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    mariadb::Entity::delete_by_id(id).exec(db).await
+}
+
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn update_mariadb_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<mariadb::Model, DbErr> {
+    let existing = mariadb::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mariadb {id} not found")))?;
+    let mut active: mariadb::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn update_mariadb_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<mariadb::Model, DbErr> {
+    let existing = mariadb::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mariadb {id} not found")))?;
+    let mut active: mariadb::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mariadb_id = %id))]
+pub async fn update_mariadb_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<mariadb::Model, DbErr> {
+    let existing = mariadb::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mariadb {id} not found")))?;
+    let mut active: mariadb::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
+}
+
+// ===========================================================================
+// MongoDB
+// ===========================================================================
+
+#[instrument(skip(db), fields(mongo_name = %name))]
+pub async fn create_mongo(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_user: String,
+    database_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<mongo::Model, DbErr> {
+    let model = mongo::ActiveModel {
+        mongo_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        replica_sets: Set(None),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn find_mongo_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<mongo::Model>, DbErr> {
+    mongo::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_mongo(db: &DatabaseConnection) -> Result<Vec<mongo::Model>, DbErr> {
+    mongo::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn delete_mongo(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    mongo::Entity::delete_by_id(id).exec(db).await
+}
+
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn update_mongo_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<mongo::Model, DbErr> {
+    let existing = mongo::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mongo {id} not found")))?;
+    let mut active: mongo::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn update_mongo_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<mongo::Model, DbErr> {
+    let existing = mongo::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mongo {id} not found")))?;
+    let mut active: mongo::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(mongo_id = %id))]
+pub async fn update_mongo_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<mongo::Model, DbErr> {
+    let existing = mongo::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mongo {id} not found")))?;
+    let mut active: mongo::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
+}
+
+// ===========================================================================
+// Redis
+// ===========================================================================
+
+#[instrument(skip(db), fields(redis_name = %name))]
+pub async fn create_redis(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<redis::Model, DbErr> {
+    let model = redis::ActiveModel {
+        redis_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_password: Set(database_password),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn find_redis_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<redis::Model>, DbErr> {
+    redis::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_redis(db: &DatabaseConnection) -> Result<Vec<redis::Model>, DbErr> {
+    redis::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn delete_redis(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    redis::Entity::delete_by_id(id).exec(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn update_redis_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<redis::Model, DbErr> {
+    let existing = redis::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("redis {id} not found")))?;
+    let mut active: redis::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn update_redis_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<redis::Model, DbErr> {
+    let existing = redis::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("redis {id} not found")))?;
+    let mut active: redis::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(redis_id = %id))]
+pub async fn update_redis_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<redis::Model, DbErr> {
+    let existing = redis::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("redis {id} not found")))?;
+    let mut active: redis::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
+}
+
+// ===========================================================================
+// LibSQL
+// ===========================================================================
+
+#[instrument(skip(db), fields(libsql_name = %name))]
+pub async fn create_libsql(
+    db: &DatabaseConnection,
+    name: String,
+    app_name: String,
+    database_user: String,
+    database_password: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<libsql::Model, DbErr> {
+    let model = libsql::ActiveModel {
+        libsql_id: Set(generate_id()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_user: Set(database_user),
+        database_password: Set(database_password),
+        sqld_node: Set(SqldNode::Primary),
+        sqld_primary_url: Set(None),
+        enable_namespaces: Set(false),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        external_grpc_port: Set(None),
+        external_admin_port: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        health_check_swarm: Set(None),
+        restart_policy_swarm: Set(None),
+        placement_swarm: Set(None),
+        update_config_swarm: Set(None),
+        rollback_config_swarm: Set(None),
+        mode_swarm: Set(None),
+        labels_swarm: Set(None),
+        network_swarm: Set(None),
+        stop_grace_period_swarm: Set(None),
+        endpoint_spec_swarm: Set(None),
+        ulimits_swarm: Set(None),
+        replicas: Set(1),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn find_libsql_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<libsql::Model>, DbErr> {
+    libsql::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db))]
+pub async fn find_all_libsql(db: &DatabaseConnection) -> Result<Vec<libsql::Model>, DbErr> {
+    libsql::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn delete_libsql(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    libsql::Entity::delete_by_id(id).exec(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn update_libsql_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: ApplicationStatus,
+) -> Result<libsql::Model, DbErr> {
+    let existing = libsql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("libsql {id} not found")))?;
+    let mut active: libsql::ActiveModel = existing.into();
+    active.application_status = Set(status);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn update_libsql_env(
+    db: &DatabaseConnection,
+    id: &str,
+    env: Option<String>,
+) -> Result<libsql::Model, DbErr> {
+    let existing = libsql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("libsql {id} not found")))?;
+    let mut active: libsql::ActiveModel = existing.into();
+    active.env = Set(env);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(libsql_id = %id))]
+pub async fn update_libsql_external_port(
+    db: &DatabaseConnection,
+    id: &str,
+    external_port: Option<i32>,
+) -> Result<libsql::Model, DbErr> {
+    let existing = libsql::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("libsql {id} not found")))?;
+    let mut active: libsql::ActiveModel = existing.into();
+    active.external_port = Set(external_port);
+    active.update(db).await
+}
+
+// ===========================================================================
+// AI Provider Configuration
+// ===========================================================================
+
+/// Create a new AI provider configuration.
+#[instrument(skip(db), fields(ai_name = %name, org_id = %organization_id))]
+pub async fn create_ai(
+    db: &DatabaseConnection,
+    name: String,
+    api_url: String,
+    api_key: String,
+    model: String,
+    is_enabled: bool,
+    organization_id: String,
+) -> Result<ai::Model, DbErr> {
+    let model = ai::ActiveModel {
+        ai_id: Set(generate_id()),
+        name: Set(name),
+        api_url: Set(api_url),
+        api_key: Set(api_key),
+        model: Set(model),
+        is_enabled: Set(is_enabled),
+        organization_id: Set(organization_id),
+        created_at: Set(now_rfc3339()),
+    };
+    model.insert(db).await
+}
+
+/// Find an AI provider configuration by its primary key.
+#[instrument(skip(db), fields(ai_id = %id))]
+pub async fn find_ai_by_id(db: &DatabaseConnection, id: &str) -> Result<Option<ai::Model>, DbErr> {
+    ai::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// List all AI provider configurations belonging to an organization.
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_ais_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<ai::Model>, DbErr> {
+    ai::Entity::find().filter(ai::Column::OrganizationId.eq(org_id)).all(db).await
+}
+
+/// List all AI provider configurations (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_ais(db: &DatabaseConnection) -> Result<Vec<ai::Model>, DbErr> {
+    ai::Entity::find().all(db).await
+}
+
+/// Update an AI provider configuration by primary key.
+///
+/// Only fields wrapped in `Some(..)` are changed; `None` means "leave as-is".
+#[instrument(skip(db), fields(ai_id = %id))]
+pub async fn update_ai(
+    db: &DatabaseConnection,
+    id: &str,
+    name: Option<String>,
+    api_url: Option<String>,
+    api_key: Option<String>,
+    model: Option<String>,
+    is_enabled: Option<bool>,
+) -> Result<ai::Model, DbErr> {
+    let existing = ai::Entity::find_by_id(id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("ai {id} not found")))?;
+
+    let mut active: ai::ActiveModel = existing.into();
+
+    if let Some(val) = name {
+        active.name = Set(val);
+    }
+    if let Some(val) = api_url {
+        active.api_url = Set(val);
+    }
+    if let Some(val) = api_key {
+        active.api_key = Set(val);
+    }
+    if let Some(val) = model {
+        active.model = Set(val);
+    }
+    if let Some(val) = is_enabled {
+        active.is_enabled = Set(val);
+    }
+
+    active.update(db).await
+}
+
+/// Delete an AI provider configuration by its primary key.
+#[instrument(skip(db), fields(ai_id = %id))]
+pub async fn delete_ai(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    ai::Entity::delete_by_id(id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Tag
+// ===========================================================================
+
+#[instrument(skip(db), fields(tag_name = %name))]
+pub async fn create_tag(
+    db: &DatabaseConnection,
+    name: String,
+    color: Option<String>,
+    organization_id: String,
+) -> Result<tag::Model, DbErr> {
+    let model = tag::ActiveModel {
+        tag_id: Set(generate_id()),
+        name: Set(name),
+        color: Set(color),
+        created_at: Set(now_rfc3339()),
+        organization_id: Set(organization_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(tag_id = %id))]
+pub async fn find_tag_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<tag::Model>, DbErr> {
+    tag::Entity::find_by_id(id).one(db).await
+}
+
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_tags_by_organization(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<tag::Model>, DbErr> {
+    tag::Entity::find().filter(tag::Column::OrganizationId.eq(org_id)).all(db).await
+}
+
+/// List all tags (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_tags(db: &DatabaseConnection) -> Result<Vec<tag::Model>, DbErr> {
+    tag::Entity::find().all(db).await
+}
+
+#[instrument(skip(db), fields(tag_id = %id))]
+pub async fn delete_tag(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    tag::Entity::delete_by_id(id).exec(db).await
+}
+
+// ===========================================================================
+// Project Tag (join table)
+// ===========================================================================
+
+#[instrument(skip(db), fields(project_id = %project_id, tag_id = %tag_id))]
+pub async fn assign_tag_to_project(
+    db: &DatabaseConnection,
+    project_id: String,
+    tag_id: String,
+) -> Result<project_tag::Model, DbErr> {
+    let model = project_tag::ActiveModel {
+        id: Set(generate_id()),
+        project_id: Set(project_id),
+        tag_id: Set(tag_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(project_id = %project_id, tag_id = %tag_id))]
+pub async fn unassign_tag_from_project(
+    db: &DatabaseConnection,
+    project_id: &str,
+    tag_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    project_tag::Entity::delete_many()
+        .filter(project_tag::Column::ProjectId.eq(project_id))
+        .filter(project_tag::Column::TagId.eq(tag_id))
+        .exec(db)
+        .await
+}
+
+#[instrument(skip(db), fields(project_id = %project_id))]
+pub async fn find_tags_by_project(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<Vec<tag::Model>, DbErr> {
+    project_tag::Entity::find()
+        .filter(project_tag::Column::ProjectId.eq(project_id))
+        .find_also_related(tag::Entity)
+        .all(db)
+        .await
+        .map(|pairs| pairs.into_iter().filter_map(|(_, tag_opt)| tag_opt).collect())
+}
+
+#[instrument(skip(db), fields(tag_id = %tag_id))]
+pub async fn find_projects_by_tag(
+    db: &DatabaseConnection,
+    tag_id: &str,
+) -> Result<Vec<project_tag::Model>, DbErr> {
+    project_tag::Entity::find().filter(project_tag::Column::TagId.eq(tag_id)).all(db).await
+}
+
+// ===========================================================================
+// Notification channel entities
+// ===========================================================================
+
+// ---- Slack ----
+
+#[instrument(skip(db))]
+pub async fn create_slack(
+    db: &DatabaseConnection,
+    webhook_url: String,
+    channel: Option<String>,
+) -> Result<slack::Model, DbErr> {
+    let model = slack::ActiveModel {
+        slack_id: Set(generate_id()),
+        webhook_url: Set(webhook_url),
+        channel: Set(channel),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(slack_id = %id))]
+pub async fn update_slack(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+    channel: Option<String>,
+) -> Result<slack::Model, DbErr> {
+    let existing = slack::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("slack {id} not found")))?;
+    let mut active: slack::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.channel = Set(channel);
+    active.update(db).await
+}
+
+// ---- Telegram ----
+
+#[instrument(skip(db))]
+pub async fn create_telegram(
+    db: &DatabaseConnection,
+    bot_token: String,
+    chat_id: String,
+    message_thread_id: Option<String>,
+) -> Result<telegram::Model, DbErr> {
+    let model = telegram::ActiveModel {
+        telegram_id: Set(generate_id()),
+        bot_token: Set(bot_token),
+        chat_id: Set(chat_id),
+        message_thread_id: Set(message_thread_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(telegram_id = %id))]
+pub async fn update_telegram(
+    db: &DatabaseConnection,
+    id: String,
+    bot_token: String,
+    chat_id: String,
+    message_thread_id: Option<String>,
+) -> Result<telegram::Model, DbErr> {
+    let existing = telegram::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("telegram {id} not found")))?;
+    let mut active: telegram::ActiveModel = existing.into();
+    active.bot_token = Set(bot_token);
+    active.chat_id = Set(chat_id);
+    active.message_thread_id = Set(message_thread_id);
+    active.update(db).await
+}
+
+// ---- Discord ----
+
+#[instrument(skip(db))]
+pub async fn create_discord(
+    db: &DatabaseConnection,
+    webhook_url: String,
+    decoration: Option<bool>,
+) -> Result<discord::Model, DbErr> {
+    let model = discord::ActiveModel {
+        discord_id: Set(generate_id()),
+        webhook_url: Set(webhook_url),
+        decoration: Set(decoration),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(discord_id = %id))]
+pub async fn update_discord(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+    decoration: Option<bool>,
+) -> Result<discord::Model, DbErr> {
+    let existing = discord::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("discord {id} not found")))?;
+    let mut active: discord::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.decoration = Set(decoration);
+    active.update(db).await
+}
+
+// ---- Email (SMTP) ----
+
+#[instrument(skip(db))]
+pub async fn create_email(
+    db: &DatabaseConnection,
+    smtp_server: String,
+    smtp_port: i32,
+    username: String,
+    password: String,
+    from_address: String,
+    to_addresses: serde_json::Value,
+) -> Result<email_notification::Model, DbErr> {
+    let model = email_notification::ActiveModel {
+        email_id: Set(generate_id()),
+        smtp_server: Set(smtp_server),
+        smtp_port: Set(smtp_port),
+        username: Set(username),
+        password: Set(password),
+        from_address: Set(from_address),
+        to_addresses: Set(to_addresses),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(email_id = %id))]
+pub async fn update_email(
+    db: &DatabaseConnection,
+    id: String,
+    smtp_server: String,
+    smtp_port: i32,
+    username: String,
+    password: String,
+    from_address: String,
+    to_addresses: serde_json::Value,
+) -> Result<email_notification::Model, DbErr> {
+    let existing = email_notification::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("email {id} not found")))?;
+    let mut active: email_notification::ActiveModel = existing.into();
+    active.smtp_server = Set(smtp_server);
+    active.smtp_port = Set(smtp_port);
+    active.username = Set(username);
+    active.password = Set(password);
+    active.from_address = Set(from_address);
+    active.to_addresses = Set(to_addresses);
+    active.update(db).await
+}
+
+// ---- Resend ----
+
+#[instrument(skip(db))]
+pub async fn create_resend(
+    db: &DatabaseConnection,
+    api_key: String,
+    from_address: String,
+    to_addresses: serde_json::Value,
+) -> Result<resend::Model, DbErr> {
+    let model = resend::ActiveModel {
+        resend_id: Set(generate_id()),
+        api_key: Set(api_key),
+        from_address: Set(from_address),
+        to_addresses: Set(to_addresses),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(resend_id = %id))]
+pub async fn update_resend(
+    db: &DatabaseConnection,
+    id: String,
+    api_key: String,
+    from_address: String,
+    to_addresses: serde_json::Value,
+) -> Result<resend::Model, DbErr> {
+    let existing = resend::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("resend {id} not found")))?;
+    let mut active: resend::ActiveModel = existing.into();
+    active.api_key = Set(api_key);
+    active.from_address = Set(from_address);
+    active.to_addresses = Set(to_addresses);
+    active.update(db).await
+}
+
+// ---- Gotify ----
+
+#[instrument(skip(db))]
+pub async fn create_gotify(
+    db: &DatabaseConnection,
+    server_url: String,
+    app_token: String,
+    priority: i32,
+    decoration: Option<bool>,
+) -> Result<gotify::Model, DbErr> {
+    let model = gotify::ActiveModel {
+        gotify_id: Set(generate_id()),
+        server_url: Set(server_url),
+        app_token: Set(app_token),
+        priority: Set(priority),
+        decoration: Set(decoration),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(gotify_id = %id))]
+pub async fn update_gotify(
+    db: &DatabaseConnection,
+    id: String,
+    server_url: String,
+    app_token: String,
+    priority: i32,
+    decoration: Option<bool>,
+) -> Result<gotify::Model, DbErr> {
+    let existing = gotify::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("gotify {id} not found")))?;
+    let mut active: gotify::ActiveModel = existing.into();
+    active.server_url = Set(server_url);
+    active.app_token = Set(app_token);
+    active.priority = Set(priority);
+    active.decoration = Set(decoration);
+    active.update(db).await
+}
+
+// ---- Ntfy ----
+
+#[instrument(skip(db))]
+pub async fn create_ntfy(
+    db: &DatabaseConnection,
+    server_url: String,
+    topic: String,
+    access_token: Option<String>,
+    priority: i32,
+) -> Result<ntfy::Model, DbErr> {
+    let model = ntfy::ActiveModel {
+        ntfy_id: Set(generate_id()),
+        server_url: Set(server_url),
+        topic: Set(topic),
+        access_token: Set(access_token),
+        priority: Set(priority),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(ntfy_id = %id))]
+pub async fn update_ntfy(
+    db: &DatabaseConnection,
+    id: String,
+    server_url: String,
+    topic: String,
+    access_token: Option<String>,
+    priority: i32,
+) -> Result<ntfy::Model, DbErr> {
+    let existing = ntfy::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("ntfy {id} not found")))?;
+    let mut active: ntfy::ActiveModel = existing.into();
+    active.server_url = Set(server_url);
+    active.topic = Set(topic);
+    active.access_token = Set(access_token);
+    active.priority = Set(priority);
+    active.update(db).await
+}
+
+// ---- Mattermost ----
+
+#[instrument(skip(db))]
+pub async fn create_mattermost(
+    db: &DatabaseConnection,
+    webhook_url: String,
+    channel: Option<String>,
+    username: Option<String>,
+) -> Result<mattermost::Model, DbErr> {
+    let model = mattermost::ActiveModel {
+        mattermost_id: Set(generate_id()),
+        webhook_url: Set(webhook_url),
+        channel: Set(channel),
+        username: Set(username),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(mattermost_id = %id))]
+pub async fn update_mattermost(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+    channel: Option<String>,
+    username: Option<String>,
+) -> Result<mattermost::Model, DbErr> {
+    let existing = mattermost::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mattermost {id} not found")))?;
+    let mut active: mattermost::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.channel = Set(channel);
+    active.username = Set(username);
+    active.update(db).await
+}
+
+// ---- Custom (webhook) ----
+
+#[instrument(skip(db))]
+pub async fn create_custom_notification(
+    db: &DatabaseConnection,
+    endpoint: String,
+    headers: Option<serde_json::Value>,
+) -> Result<custom_notification::Model, DbErr> {
+    let model = custom_notification::ActiveModel {
+        custom_id: Set(generate_id()),
+        endpoint: Set(endpoint),
+        headers: Set(headers),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(custom_id = %id))]
+pub async fn update_custom_notification(
+    db: &DatabaseConnection,
+    id: String,
+    endpoint: String,
+    headers: Option<serde_json::Value>,
+) -> Result<custom_notification::Model, DbErr> {
+    let existing = custom_notification::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("custom {id} not found")))?;
+    let mut active: custom_notification::ActiveModel = existing.into();
+    active.endpoint = Set(endpoint);
+    active.headers = Set(headers);
+    active.update(db).await
+}
+
+// ---- Lark ----
+
+#[instrument(skip(db))]
+pub async fn create_lark(
+    db: &DatabaseConnection,
+    webhook_url: String,
+) -> Result<lark::Model, DbErr> {
+    let model = lark::ActiveModel { lark_id: Set(generate_id()), webhook_url: Set(webhook_url) };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(lark_id = %id))]
+pub async fn update_lark(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+) -> Result<lark::Model, DbErr> {
+    let existing = lark::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("lark {id} not found")))?;
+    let mut active: lark::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.update(db).await
+}
+
+// ---- Teams ----
+
+#[instrument(skip(db))]
+pub async fn create_teams(
+    db: &DatabaseConnection,
+    webhook_url: String,
+) -> Result<teams::Model, DbErr> {
+    let model = teams::ActiveModel { teams_id: Set(generate_id()), webhook_url: Set(webhook_url) };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(teams_id = %id))]
+pub async fn update_teams(
+    db: &DatabaseConnection,
+    id: String,
+    webhook_url: String,
+) -> Result<teams::Model, DbErr> {
+    let existing = teams::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("teams {id} not found")))?;
+    let mut active: teams::ActiveModel = existing.into();
+    active.webhook_url = Set(webhook_url);
+    active.update(db).await
+}
+
+// ---- Pushover ----
+
+#[instrument(skip(db))]
+pub async fn create_pushover(
+    db: &DatabaseConnection,
+    user_key: String,
+    api_token: String,
+    priority: i32,
+    retry: Option<i32>,
+    expire: Option<i32>,
+) -> Result<pushover::Model, DbErr> {
+    let model = pushover::ActiveModel {
+        pushover_id: Set(generate_id()),
+        user_key: Set(user_key),
+        api_token: Set(api_token),
+        priority: Set(priority),
+        retry: Set(retry),
+        expire: Set(expire),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(pushover_id = %id))]
+pub async fn update_pushover(
+    db: &DatabaseConnection,
+    id: String,
+    user_key: String,
+    api_token: String,
+    priority: i32,
+    retry: Option<i32>,
+    expire: Option<i32>,
+) -> Result<pushover::Model, DbErr> {
+    let existing = pushover::Entity::find_by_id(&id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("pushover {id} not found")))?;
+    let mut active: pushover::ActiveModel = existing.into();
+    active.user_key = Set(user_key);
+    active.api_token = Set(api_token);
+    active.priority = Set(priority);
+    active.retry = Set(retry);
+    active.expire = Set(expire);
+    active.update(db).await
+}
+
+// ---- Notification FK linker ----
+
+/// Link a channel entity FK to a notification record.
+#[instrument(skip_all)]
+pub async fn link_notification_channel(
+    db: &DatabaseConnection,
+    notification_id: &str,
+    channel_id: &str,
+    notification_type: NotificationType,
+) -> Result<notification::Model, DbErr> {
+    let existing =
+        notification::Entity::find_by_id(notification_id).one(db).await?.ok_or_else(|| {
+            DbErr::RecordNotFound(format!("notification {notification_id} not found"))
+        })?;
+    let mut active: notification::ActiveModel = existing.into();
+    active.updated_at = Set(now_rfc3339());
+    match notification_type {
+        NotificationType::Slack => active.slack_id = Set(Some(channel_id.to_string())),
+        NotificationType::Telegram => active.telegram_id = Set(Some(channel_id.to_string())),
+        NotificationType::Discord => active.discord_id = Set(Some(channel_id.to_string())),
+        NotificationType::Email => active.email_id = Set(Some(channel_id.to_string())),
+        NotificationType::Resend => active.resend_id = Set(Some(channel_id.to_string())),
+        NotificationType::Gotify => active.gotify_id = Set(Some(channel_id.to_string())),
+        NotificationType::Ntfy => active.ntfy_id = Set(Some(channel_id.to_string())),
+        NotificationType::Mattermost => active.mattermost_id = Set(Some(channel_id.to_string())),
+        NotificationType::Custom => active.custom_id = Set(Some(channel_id.to_string())),
+        NotificationType::Lark => active.lark_id = Set(Some(channel_id.to_string())),
+        NotificationType::Pushover => active.pushover_id = Set(Some(channel_id.to_string())),
+        NotificationType::Teams => active.teams_id = Set(Some(channel_id.to_string())),
+    }
+    active.update(db).await
+}

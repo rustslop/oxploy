@@ -1,0 +1,40 @@
+services:
+  oxploy:
+    build:
+      context: .
+      dockerfile: core/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://oxploy:oxploy@postgres:5432/oxploy
+      - OXPLOY_SECRET=${OXPLOY_SECRET:-changeme}
+      - OXPLOY_PROXY=${OXPLOY_PROXY:-traefik}
+    command: ["--no-setup"]
+    volumes:
+      - oxploy-data:/var/lib/oxploy
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: oxploy
+      POSTGRES_PASSWORD: oxploy
+      POSTGRES_DB: oxploy
+    ports:
+      - "5432:5432"
+    volumes:
+      - oxploy-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oxploy"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  oxploy-data:
+  oxploy-pgdata:

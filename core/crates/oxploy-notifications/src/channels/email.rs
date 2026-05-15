@@ -1,0 +1,141 @@
+//! Email notification sender via SMTP (lettre).
+
+#![allow(clippy::unnecessary_literal_bound, clippy::format_push_string)]
+
+use crate::channels::NotificationSender;
+use crate::error::NotificationError;
+use crate::types::NotificationMessage;
+use lettre::message::header::ContentType;
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+
+/// Email sender configuration.
+#[derive(Debug, Clone)]
+pub struct EmailConfig {
+    /// SMTP server hostname.
+    pub smtp_server: String,
+    /// SMTP server port.
+    pub smtp_port: u16,
+    /// SMTP username.
+    pub username: String,
+    /// SMTP password.
+    pub password: String,
+    /// From address.
+    pub from_address: String,
+    /// Recipient addresses.
+    pub to_addresses: Vec<String>,
+}
+
+/// Parse an email address string (e.g., "user@example.com") into a lettre Address.
+fn parse_address(addr: &str) -> Result<lettre::Address, String> {
+    let (user, domain) =
+        addr.trim().rsplit_once('@').ok_or_else(|| format!("missing '@' in address: {addr}"))?;
+    lettre::Address::new(user, domain).map_err(|e| e.to_string())
+}
+
+/// SMTP email sender.
+pub struct EmailSender {
+    mailer: AsyncSmtpTransport<Tokio1Executor>,
+    from_address: String,
+    to_addresses: Vec<String>,
+}
+
+impl std::fmt::Debug for EmailSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailSender")
+            .field("from_address", &self.from_address)
+            .field("to_addresses", &self.to_addresses)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EmailSender {
+    /// Create a new email sender from configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration is invalid (empty fields, bad address).
+    pub fn new(config: EmailConfig) -> Result<Self, NotificationError> {
+        if config.smtp_server.is_empty() {
+            return Err(NotificationError::config("email", "SMTP server is required"));
+        }
+        if config.from_address.is_empty() {
+            return Err(NotificationError::config("email", "from address is required"));
+        }
+        if config.to_addresses.is_empty() {
+            return Err(NotificationError::config("email", "at least one recipient is required"));
+        }
+
+        let credentials = Credentials::new(config.username.clone(), config.password);
+
+        let mailer = AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.smtp_server)
+            .map_err(|e| {
+                NotificationError::config("email", format!("failed to create mailer: {e}"))
+            })?
+            .port(config.smtp_port)
+            .credentials(credentials)
+            .build();
+
+        Ok(Self { mailer, from_address: config.from_address, to_addresses: config.to_addresses })
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSender for EmailSender {
+    fn name(&self) -> &str {
+        "email"
+    }
+
+    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+        let from = parse_address(&self.from_address).map_err(|e| {
+            NotificationError::config("email", format!("invalid from address: {e}"))
+        })?;
+
+        let mut email = Message::builder()
+            .from(lettre::message::Mailbox { name: None, email: from })
+            .subject(format!("{} {}", message.severity.emoji(), message.title));
+
+        for to in &self.to_addresses {
+            let addr = parse_address(to).map_err(|e| {
+                NotificationError::config("email", format!("invalid to address {to}: {e}"))
+            })?;
+            email = email.to(lettre::message::Mailbox { name: None, email: addr });
+        }
+
+        // Build HTML body
+        let mut html_body = format!(
+            "<h2>{} {}</h2>\n<p>{}</p>",
+            message.severity.emoji(),
+            message.title,
+            message.body,
+        );
+
+        if !message.fields.is_empty() {
+            html_body.push_str("<table style=\"margin-top: 12px;\">");
+            for (key, value) in &message.fields {
+                html_body.push_str(&format!(
+                    "<tr><td style=\"font-weight: bold; padding: 4px 8px;\">{key}:</td><td style=\"padding: 4px 8px;\">{value}</td></tr>"
+                ));
+            }
+            html_body.push_str("</table>");
+        }
+
+        if let Some(url) = &message.url {
+            html_body.push_str(&format!(
+                "<p style=\"margin-top: 12px;\"><a href=\"{url}\">View Details</a></p>"
+            ));
+        }
+
+        let email = email
+            .header(ContentType::TEXT_HTML)
+            .body(html_body)
+            .map_err(|e| NotificationError::send("email", format!("failed to build email: {e}")))?;
+
+        self.mailer
+            .send(email)
+            .await
+            .map_err(|e| NotificationError::send("email", format!("failed to send email: {e}")))?;
+
+        Ok(())
+    }
+}

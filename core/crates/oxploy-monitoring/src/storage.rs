@@ -56,6 +56,12 @@ impl SampleStore {
         Self { base_dir }
     }
 
+    /// Returns the base directory path for monitoring data.
+    #[must_use]
+    pub fn base_dir(&self) -> &PathBuf {
+        &self.base_dir
+    }
+
     /// Append a monitoring sample to the application's JSONL file.
     ///
     /// Creates the app directory and file if they do not exist.

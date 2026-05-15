@@ -401,9 +401,16 @@ pub async fn change_password(
     let existing = oxploy_infra::db::services::infra::find_libsql_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;
-    use sea_orm::ActiveModelTrait;
+
+    // LibSQL reads auth from SQLD_DB_PASS env var at startup — no live ALTER.
+    // Password change takes effect on next rebuild/redeploy.
+    tracing::info!(container = %existing.app_name, "libsql password updated in DB, will apply on next rebuild");
+
     let mut active: oxploy_infra::db::entities::libsql::ActiveModel = existing.into();
-    active.database_password = Set(body.new_password);
+    let enc_pw = crypto::encrypt_value(state.encryption_key.as_deref(), &body.new_password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    active.database_password = Set(enc_pw);
+    use sea_orm::ActiveModelTrait;
     active
         .update(&state.db)
         .await

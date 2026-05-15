@@ -419,8 +419,44 @@ pub async fn change_password(
     let existing = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
+
+    // Execute ALTER USER against the running container
+    let container = &existing.app_name;
+    let alter_cmd = format!(
+        "psql -U postgres -c \"ALTER USER postgres WITH PASSWORD '{}';\"",
+        body.new_password.replace('\'', "''")
+    );
+    let result = state
+        .docker
+        .exec_in_container(container, "sh", &alter_cmd)
+        .await;
+
+    match result {
+        Ok(exec_result) if exec_result.exit_code == 0 => {
+            tracing::info!(container, "postgres password changed in running container");
+        }
+        Ok(exec_result) => {
+            tracing::warn!(
+                container,
+                exit_code = exec_result.exit_code,
+                stderr = %exec_result.stderr,
+                "ALTER USER failed, password will apply on next rebuild"
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                container,
+                error = %e,
+                "could not exec into container, password will apply on next rebuild"
+            );
+        }
+    }
+
+    // Always update the stored password so rebuild uses it
+    let enc_pw = crypto::encrypt_value(state.encryption_key.as_deref(), &body.new_password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let mut active: oxploy_infra::db::entities::postgres::ActiveModel = existing.into();
-    active.database_password = Set(body.new_password);
+    active.database_password = Set(enc_pw);
     use sea_orm::ActiveModelTrait;
     active
         .update(&state.db)

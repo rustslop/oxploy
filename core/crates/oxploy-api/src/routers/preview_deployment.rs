@@ -219,6 +219,31 @@ pub async fn preview_deploy(
     )
     .await?;
 
+    // Spawn the actual deployment in the background
+    let deploy_state = state.clone();
+    let deploy_app_name = app.app_name.clone();
+    let deploy_docker_image = app.docker_image.clone().unwrap_or_else(|| "nginx:alpine".to_string());
+    let preview_id_for_spawn = preview.preview_deployment_id.clone();
+    tokio::spawn(async move {
+        let container_name = format!("{deploy_app_name}-preview-{}", &preview_id_for_spawn[..8.min(preview_id_for_spawn.len())]);
+        let mut labels: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        labels.insert("com.oxploy.type".into(), "preview".into());
+        labels.insert("com.oxploy.previewId".into(), preview_id_for_spawn.clone());
+
+        match deploy_state
+            .docker
+            .create_and_start(&container_name, &deploy_docker_image, std::collections::HashMap::new(), labels)
+            .await
+        {
+            Ok(_) => {
+                tracing::info!(container = %container_name, "preview container started");
+            }
+            Err(e) => {
+                tracing::warn!(container = %container_name, error = %e, "failed to start preview container");
+            }
+        }
+    });
+
     Ok(Json(PreviewDeployResponse {
         preview_id: preview.preview_deployment_id,
         subdomain,
@@ -257,7 +282,16 @@ pub async fn destroy_preview_deploy(
         )));
     }
 
-    // Delete the preview deployment.
+    // Stop and remove the preview container
+    let container_name = format!(
+        "{}-preview-{}",
+        _app.app_name,
+        &preview_id[..8.min(preview_id.len())]
+    );
+    let _ = state.docker.stop_container(&container_name, Some(5)).await;
+    let _ = state.docker.remove_container(&container_name, true).await;
+
+    // Delete the preview deployment record.
     oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &preview_id).await?;
 
     Ok(Json(serde_json::json!({"ok": true, "preview_id": preview_id})))

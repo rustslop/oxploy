@@ -550,5 +550,7 @@ pub async fn search(
     } else {
         all
     };
-    Ok(Json(serde_json::json!({"items": filtered.len(), "total": filtered.len()})))
+    let items: Vec<MongoResponse> = filtered.into_iter().map(MongoResponse::from).collect();
+    let total = items.len();
+    Ok(Json(serde_json::json!({"items": items, "total": total})))
 }

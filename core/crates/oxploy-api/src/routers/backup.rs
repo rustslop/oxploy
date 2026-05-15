@@ -292,6 +292,101 @@ pub async fn restore_backup(
     }))
 }
 
+/// Request body for a compose volume restore.
+#[derive(Debug, Deserialize)]
+pub struct ComposeRestoreRequest {
+    /// Specific S3 key to restore. If empty, restores the latest backup.
+    pub s3_key: Option<String>,
+    /// Target volume name to restore into.
+    pub volume_name: String,
+}
+
+/// Trigger a compose volume restore from S3.
+///
+/// POST /api/v1/backups/{id}/restore/compose
+///
+/// Downloads the tar archive from S3 and extracts it into the target
+/// Docker volume using a helper container. Requires that no containers
+/// are currently using the target volume.
+#[instrument(skip_all)]
+pub async fn restore_compose_volume(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<ComposeRestoreRequest>,
+) -> Result<Json<RestoreResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+
+    // 1. Load backup record
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+
+    if backup.compose_id.is_none() {
+        return Err(ApiError::BadRequest("backup is not linked to a compose service".to_owned()));
+    }
+
+    // 2. Load destination for S3 config
+    let destination =
+        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
+        })?;
+
+    // 3. Resolve the S3 key
+    let s3_key = match body.s3_key {
+        Some(key) if !key.is_empty() => key,
+        _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
+    };
+
+    // 4. Build and spawn the volume restore job
+    let job = oxploy_jobs::job::VolumeRestoreJob {
+        backup_id: backup.backup_id.clone(),
+        destination_id: backup.destination_id.clone(),
+        app_name: backup.app_name.clone(),
+        prefix: backup.prefix.clone(),
+        s3_key: s3_key.clone(),
+        volume_name: body.volume_name.clone(),
+        server_id: None,
+        log_path: None,
+    };
+
+    let backup_id_clone = backup.backup_id.clone();
+
+    tokio::spawn(async move {
+        let endpoint = if destination.endpoint.is_empty() {
+            None
+        } else {
+            Some(destination.endpoint.as_str())
+        };
+
+        match oxploy_infra::s3::S3Service::new(
+            endpoint,
+            &destination.region,
+            &destination.bucket,
+            &destination.access_key,
+            &destination.secret_access_key,
+        )
+        .await
+        {
+            Ok(s3) => {
+                if let Err(e) = oxploy_jobs::restore::run_volume_restore(&s3, job).await {
+                    tracing::error!(backup_id = %backup_id_clone, error = %e, "volume restore job failed");
+                }
+            }
+            Err(e) => {
+                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for volume restore");
+            }
+        }
+    });
+
+    Ok(Json(RestoreResponse {
+        ok: true,
+        backup_id: backup.backup_id,
+        s3_key,
+        message: format!("volume restore job started for {}", body.volume_name),
+    }))
+}
+
 /// Resolve the latest S3 backup key by listing objects under the backup prefix
 /// and returning the most recently-named key (sorted lexicographically, which
 /// works for ISO-timestamped keys like `20250101_120000.dump`).
@@ -1882,5 +1977,33 @@ mod tests {
         })
         .unwrap();
         assert!(restore_logs.is_object());
+    }
+
+    // =========================================================================
+    // ComposeRestoreRequest (Deserialize)
+    // =========================================================================
+
+    #[test]
+    fn compose_restore_request_deserialize_full() {
+        let raw = r#"{"volume_name":"my-compose_data","s3_key":"backups/app/compose/20250101.tar"}"#;
+        let req: ComposeRestoreRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.volume_name, "my-compose_data");
+        assert_eq!(req.s3_key.as_deref(), Some("backups/app/compose/20250101.tar"));
+    }
+
+    #[test]
+    fn compose_restore_request_deserialize_no_s3_key() {
+        let raw = r#"{"volume_name":"my-compose_data"}"#;
+        let req: ComposeRestoreRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.volume_name, "my-compose_data");
+        assert!(req.s3_key.is_none());
+    }
+
+    #[test]
+    fn compose_restore_request_deserialize_empty_s3_key() {
+        let raw = r#"{"volume_name":"vol1","s3_key":""}"#;
+        let req: ComposeRestoreRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.volume_name, "vol1");
+        assert_eq!(req.s3_key.as_deref(), Some(""));
     }
 }

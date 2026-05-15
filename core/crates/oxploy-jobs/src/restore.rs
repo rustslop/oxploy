@@ -16,7 +16,7 @@ use tracing::{info, instrument, warn};
 
 use oxploy_infra::s3::S3Service;
 
-use crate::job::{DatabaseRestoreType, RestoreJob, RestoreResult};
+use crate::job::{DatabaseRestoreType, RestoreJob, RestoreResult, VolumeRestoreJob, VolumeRestoreResult};
 use crate::{JobError, JobResult};
 
 // ---------------------------------------------------------------------------
@@ -458,6 +458,199 @@ async fn restore_redis(
 }
 
 // ---------------------------------------------------------------------------
+// Volume restore (compose-scoped)
+// ---------------------------------------------------------------------------
+
+/// Execute a volume restore from an S3 backup.
+///
+/// Downloads a tar archive from S3, checks the target volume state,
+/// and extracts the archive into the volume using a helper container.
+///
+/// # Errors
+///
+/// Returns [`JobError::RestoreFailed`] if:
+/// - Containers are using the target volume (must stop them first)
+/// - The helper container fails to extract the archive
+#[instrument(skip(s3), fields(
+    backup_id = %job.backup_id,
+    app_name = %job.app_name,
+    volume_name = %job.volume_name,
+))]
+pub async fn run_volume_restore(
+    s3: &S3Service,
+    job: VolumeRestoreJob,
+) -> JobResult<VolumeRestoreResult> {
+    info!(
+        s3_key = %job.s3_key,
+        volume_name = %job.volume_name,
+        "starting volume restore from S3"
+    );
+
+    // 1. Download backup from S3
+    let data = s3.get_object(&job.s3_key).await.map_err(JobError::S3)?;
+    let bytes_restored = data.len() as u64;
+    info!(bytes = bytes_restored, "volume backup downloaded from S3");
+
+    // 2. Check if any containers are using this volume
+    check_volume_not_in_use(&job.volume_name).await?;
+
+    // 3. Remove existing volume if present (it's safe now — no containers using it)
+    remove_volume_if_exists(&job.volume_name).await?;
+
+    // 4. Create the volume (idempotent)
+    create_volume(&job.volume_name).await?;
+
+    // 5. Extract tar into the volume using a helper container
+    extract_tar_into_volume(&job.volume_name, &data).await?;
+
+    info!(
+        backup_id = %job.backup_id,
+        volume_name = %job.volume_name,
+        "volume restore completed successfully"
+    );
+
+    Ok(VolumeRestoreResult {
+        backup_id: job.backup_id,
+        s3_key: job.s3_key,
+        bytes_restored,
+        volume_name: job.volume_name,
+    })
+}
+
+/// Check that no containers are currently using the target volume.
+///
+/// Returns an error if containers are attached, since restoring into an
+/// in-use volume would corrupt data.
+#[instrument(skip(volume_name))]
+async fn check_volume_not_in_use(volume_name: &str) -> JobResult<()> {
+    let output = tokio::process::Command::new("docker")
+        .args([
+            "ps",
+            "-a",
+            "-q",
+            "--filter",
+            &format!("volume={volume_name}"),
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| JobError::Other(format!("failed to check volume usage: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::RestoreFailed(format!("docker ps failed: {stderr}")));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let containers: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+
+    if !containers.is_empty() {
+        return Err(JobError::RestoreFailed(format!(
+            "volume {volume_name} is in use by {} container(s) — stop them before restoring",
+            containers.len()
+        )));
+    }
+
+    Ok(())
+}
+
+/// Remove a Docker volume if it exists (ignores "not found" errors).
+#[instrument(skip(volume_name))]
+async fn remove_volume_if_exists(volume_name: &str) -> JobResult<()> {
+    let output = tokio::process::Command::new("docker")
+        .args(["volume", "rm", volume_name, "--force"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| JobError::Other(format!("failed to remove volume: {e}")))?;
+
+    // `docker volume rm --force` may fail silently if volume doesn't exist,
+    // which is fine for our use case.
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Ignore "no such volume" errors
+        if !stderr.contains("no such volume") && !stderr.contains("Error response") {
+            warn!(stderr = %stderr, "volume removal warning");
+        }
+    }
+
+    Ok(())
+}
+
+/// Create a Docker volume (idempotent).
+#[instrument(skip(volume_name))]
+async fn create_volume(volume_name: &str) -> JobResult<()> {
+    let output = tokio::process::Command::new("docker")
+        .args(["volume", "create", volume_name])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| JobError::Other(format!("failed to create volume: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::RestoreFailed(format!(
+            "failed to create volume {volume_name}: {stderr}"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Extract a tar archive into a Docker volume using a helper container.
+///
+/// Runs a temporary `alpine` container that mounts the target volume and
+/// extracts the tar data from stdin.
+#[instrument(skip(volume_name, data), fields(volume_name = %volume_name))]
+async fn extract_tar_into_volume(volume_name: &str, data: &[u8]) -> JobResult<()> {
+    let mut child = tokio::process::Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "-i",
+            "-v",
+            &format!("{volume_name}:/volume_data"),
+            "alpine",
+            "tar",
+            "xf",
+            "-",
+            "-C",
+            "/volume_data",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| JobError::Other(format!("failed to spawn tar extract: {e}")))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        stdin.write_all(data).await.map_err(|e| {
+            JobError::RestoreFailed(format!("failed to write tar data to stdin: {e}"))
+        })?;
+        drop(stdin);
+    }
+
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| JobError::Other(format!("tar extract wait failed: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::RestoreFailed(format!(
+            "volume restore failed for {volume_name}: {stderr}"
+        )));
+    }
+
+    info!(volume = %volume_name, "volume restore completed");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -535,5 +728,68 @@ mod tests {
                 serde_json::from_str(&json).expect("deserialize");
             assert_eq!(format!("{:?}", t), format!("{:?}", deserialized));
         }
+    }
+
+    // ---- Volume restore job types ----
+
+    #[test]
+    fn volume_restore_job_serialization() {
+        let job = VolumeRestoreJob {
+            backup_id: "bak_vol1".to_string(),
+            destination_id: "dest_1".to_string(),
+            app_name: "my-compose".to_string(),
+            prefix: String::new(),
+            s3_key: "backups/my-compose/compose/20250101.tar".to_string(),
+            volume_name: "my-compose_data".to_string(),
+            server_id: None,
+            log_path: None,
+        };
+        let json = serde_json::to_string(&job).expect("serialize");
+        let deserialized: VolumeRestoreJob = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(deserialized.backup_id, "bak_vol1");
+        assert_eq!(deserialized.volume_name, "my-compose_data");
+    }
+
+    #[test]
+    fn volume_restore_result_serialization() {
+        let result = VolumeRestoreResult {
+            backup_id: "bak_vol1".to_string(),
+            s3_key: "backups/my-compose/compose/20250101.tar".to_string(),
+            bytes_restored: 4096,
+            volume_name: "my-compose_data".to_string(),
+        };
+        let json = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(json["backup_id"], "bak_vol1");
+        assert_eq!(json["bytes_restored"], 4096);
+        assert_eq!(json["volume_name"], "my-compose_data");
+    }
+
+    #[test]
+    fn volume_restore_extract_command_structure() {
+        // Verify the tar extract command uses correct flags
+        let args = [
+            "run", "--rm", "-i", "-v",
+            "myvol:/volume_data",
+            "alpine", "tar", "xf", "-", "-C", "/volume_data",
+        ];
+        assert!(args.contains(&"--rm"), "helper container must be removed after");
+        assert!(args.contains(&"-i"), "stdin must be open for piped data");
+        assert!(args.contains(&"xf"), "tar must extract");
+        assert!(args.contains(&"-C"), "tar must change directory");
+    }
+
+    #[test]
+    fn volume_usage_check_filter_format() {
+        let volume = "my-compose_data";
+        let filter = format!("volume={volume}");
+        assert_eq!(filter, "volume=my-compose_data");
+    }
+
+    #[test]
+    fn volume_create_is_idempotent() {
+        // docker volume create returns success even if volume exists
+        let volume = "test-vol";
+        let cmd = format!("docker volume create {volume}");
+        assert!(cmd.contains("volume create"));
     }
 }

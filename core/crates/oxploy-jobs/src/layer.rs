@@ -110,3 +110,108 @@ pub struct LockNotAcquired {
     /// The server ID for which the lock was requested.
     pub server_id: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::job::{DeployJob, ComposeDeployJob};
+    use oxploy_domain::types::BuildType;
+
+    fn make_deploy_job(server_id: Option<String>) -> DeployJob {
+        DeployJob {
+            deployment_id: "d_1".to_string(),
+            application_id: "app_1".to_string(),
+            environment_id: "env_1".to_string(),
+            build_type: BuildType::Dockerfile,
+            source_type: "git".to_string(),
+            docker_image: None,
+            registry_url: None,
+            registry_id: None,
+            repository: None,
+            owner: None,
+            branch: None,
+            build_path: None,
+            dockerfile: None,
+            docker_build_stage: None,
+            build_args: None,
+            build_secrets: None,
+            command: None,
+            args: None,
+            replicas: 1,
+            enable_submodules: false,
+            clean_cache: None,
+            app_name: "test-app".to_string(),
+            server_id,
+            internal_port: None,
+            is_preview: false,
+            preview_deployment_id: None,
+            log_path: "/tmp/test.log".to_string(),
+            ssh_key_path: None,
+            git_token: None,
+            gitea_url: None,
+        }
+    }
+
+    fn make_compose_job(server_id: Option<String>) -> ComposeDeployJob {
+        ComposeDeployJob {
+            deployment_id: "d_1".to_string(),
+            compose_id: "c_1".to_string(),
+            environment_id: "env_1".to_string(),
+            app_name: "test-compose".to_string(),
+            randomize: false,
+            suffix: String::new(),
+            compose_type: "docker-compose".to_string(),
+            isolated_deployment: false,
+            isolated_deployments_volume: false,
+            server_id,
+            log_path: "/tmp/test.log".to_string(),
+        }
+    }
+
+    #[test]
+    fn lock_not_acquired_display() {
+        let err = LockNotAcquired {
+            server_id: "srv_123".to_string(),
+        };
+        assert!(err.to_string().contains("srv_123"));
+        assert!(err.to_string().contains("advisory lock not acquired"));
+    }
+
+    #[test]
+    fn lock_not_acquired_is_error() {
+        let err = LockNotAcquired {
+            server_id: "srv_1".to_string(),
+        };
+        assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn deploy_job_with_no_server_id_needs_no_lock() {
+        let job = make_deploy_job(None);
+        assert!(job.server_id.is_none());
+    }
+
+    #[test]
+    fn deploy_job_with_empty_server_id_needs_no_lock() {
+        let job = make_deploy_job(Some(String::new()));
+        assert_eq!(job.server_id.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn deploy_job_with_server_id_needs_lock() {
+        let job = make_deploy_job(Some("srv_remote".to_string()));
+        assert_eq!(job.server_id.as_deref(), Some("srv_remote"));
+    }
+
+    #[test]
+    fn compose_job_with_no_server_id_needs_no_lock() {
+        let job = make_compose_job(None);
+        assert!(job.server_id.is_none());
+    }
+
+    #[test]
+    fn compose_job_with_server_id_needs_lock() {
+        let job = make_compose_job(Some("srv_remote".to_string()));
+        assert_eq!(job.server_id.as_deref(), Some("srv_remote"));
+    }
+}

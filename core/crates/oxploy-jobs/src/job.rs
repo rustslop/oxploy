@@ -276,3 +276,245 @@ pub struct RestoreResult {
     /// Size of the restored data in bytes.
     pub bytes_restored: u64,
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use oxploy_domain::types::BuildType;
+
+    #[test]
+    fn deploy_job_serialization_roundtrip() {
+        let job = DeployJob {
+            deployment_id: "deploy_123".to_string(),
+            application_id: "app_456".to_string(),
+            environment_id: "env_789".to_string(),
+            build_type: BuildType::Dockerfile,
+            source_type: "git".to_string(),
+            docker_image: None,
+            registry_url: Some("registry.example.com".to_string()),
+            registry_id: None,
+            repository: Some("https://github.com/org/repo".to_string()),
+            owner: Some("org".to_string()),
+            branch: Some("main".to_string()),
+            build_path: None,
+            dockerfile: None,
+            docker_build_stage: None,
+            build_args: None,
+            build_secrets: None,
+            command: None,
+            args: None,
+            replicas: 1,
+            enable_submodules: false,
+            clean_cache: None,
+            app_name: "my-app".to_string(),
+            server_id: None,
+            internal_port: Some(3000),
+            is_preview: false,
+            preview_deployment_id: None,
+            log_path: "/tmp/deploy.log".to_string(),
+            ssh_key_path: None,
+            git_token: None,
+            gitea_url: None,
+        };
+        let json = serde_json::to_string(&job).unwrap();
+        let parsed: DeployJob = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.deployment_id, "deploy_123");
+        assert_eq!(parsed.app_name, "my-app");
+        assert_eq!(parsed.build_type, BuildType::Dockerfile);
+        assert_eq!(parsed.replicas, 1);
+        assert!(!parsed.is_preview);
+    }
+
+    #[test]
+    fn compose_deploy_job_serialization() {
+        let job = ComposeDeployJob {
+            deployment_id: "d_1".to_string(),
+            compose_id: "c_1".to_string(),
+            environment_id: "env_1".to_string(),
+            app_name: "my-compose".to_string(),
+            randomize: true,
+            suffix: "a1b2c3d4".to_string(),
+            compose_type: "docker-compose".to_string(),
+            isolated_deployment: false,
+            isolated_deployments_volume: false,
+            server_id: None,
+            log_path: "/tmp/compose.log".to_string(),
+        };
+        let json = serde_json::to_string(&job).unwrap();
+        assert!(json.contains("\"my-compose\""));
+        assert!(json.contains("\"a1b2c3d4\""));
+        let parsed: ComposeDeployJob = serde_json::from_str(&json).unwrap();
+        assert!(parsed.randomize);
+        assert_eq!(parsed.compose_type, "docker-compose");
+    }
+
+    #[test]
+    fn backup_job_serialization() {
+        let job = BackupJob {
+            backup_id: "bak_1".to_string(),
+            destination_id: "dest_1".to_string(),
+            app_name: "postgres-app".to_string(),
+            database_type: "postgres".to_string(),
+            service_name: "pg-container".to_string(),
+            database: "mydb".to_string(),
+            prefix: "backups".to_string(),
+            keep_latest_count: Some(5),
+            backup_type: "database".to_string(),
+        };
+        let json = serde_json::to_string(&job).unwrap();
+        let parsed: BackupJob = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.database_type, "postgres");
+        assert_eq!(parsed.keep_latest_count, Some(5));
+    }
+
+    #[test]
+    fn cleanup_job_serialization() {
+        let job = CleanupJob {
+            server_id: "srv_1".to_string(),
+            prune_dangling: true,
+            min_age_hours: 24,
+        };
+        let json = serde_json::to_string(&job).unwrap();
+        let parsed: CleanupJob = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.server_id, "srv_1");
+        assert!(parsed.prune_dangling);
+        assert_eq!(parsed.min_age_hours, 24);
+    }
+
+    #[test]
+    fn restore_job_serialization() {
+        let job = RestoreJob {
+            backup_id: "bak_2".to_string(),
+            destination_id: "dest_1".to_string(),
+            app_name: "app".to_string(),
+            database_type: DatabaseRestoreType::Postgres,
+            service_name: "pg".to_string(),
+            database: "mydb".to_string(),
+            prefix: "backups".to_string(),
+            s3_key: "backups/app/postgres/20250101.dump".to_string(),
+            server_id: None,
+            log_path: None,
+            database_user: "postgres".to_string(),
+            database_password: String::new(),
+        };
+        let json = serde_json::to_string(&job).unwrap();
+        let parsed: RestoreJob = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.backup_id, "bak_2");
+        assert!(matches!(parsed.database_type, DatabaseRestoreType::Postgres));
+    }
+
+    #[test]
+    fn database_restore_type_all_variants() {
+        let variants = [
+            DatabaseRestoreType::Postgres,
+            DatabaseRestoreType::Mysql,
+            DatabaseRestoreType::Mariadb,
+            DatabaseRestoreType::Mongo,
+            DatabaseRestoreType::Libsql,
+        ];
+        for v in &variants {
+            let json = serde_json::to_string(v).unwrap();
+            let parsed: DatabaseRestoreType = serde_json::from_str(&json).unwrap();
+            assert_eq!(json, serde_json::to_string(&parsed).unwrap());
+        }
+        assert_eq!(variants.len(), 5);
+    }
+
+    #[test]
+    fn deploy_result_fields() {
+        let result = DeployResult {
+            deployment_id: "d_1".to_string(),
+            image: "registry/app:v1".to_string(),
+            service_name: Some("my-app".to_string()),
+            message: "Deployed successfully".to_string(),
+        };
+        assert_eq!(result.deployment_id, "d_1");
+        assert_eq!(result.image, "registry/app:v1");
+        assert!(result.service_name.is_some());
+    }
+
+    #[test]
+    fn compose_deploy_result_fields() {
+        let result = ComposeDeployResult {
+            deployment_id: "d_2".to_string(),
+            suffix: "abcd1234".to_string(),
+            service_count: 3,
+            message: "3 services deployed".to_string(),
+        };
+        assert_eq!(result.service_count, 3);
+        assert_eq!(result.suffix, "abcd1234");
+    }
+
+    #[test]
+    fn backup_result_fields() {
+        let result = BackupResult {
+            backup_id: "bak_1".to_string(),
+            s3_key: "backups/app/pg.dump".to_string(),
+            size_bytes: 1024,
+        };
+        assert_eq!(result.size_bytes, 1024);
+    }
+
+    #[test]
+    fn cleanup_result_fields() {
+        let result = CleanupResult {
+            server_id: "srv_1".to_string(),
+            images_removed: 5,
+            containers_removed: 2,
+            bytes_freed: 1024 * 1024 * 500,
+        };
+        assert_eq!(result.images_removed, 5);
+        assert_eq!(result.containers_removed, 2);
+    }
+
+    #[test]
+    fn restore_result_fields() {
+        let result = RestoreResult {
+            backup_id: "bak_1".to_string(),
+            s3_key: "backups/app/pg.dump".to_string(),
+            bytes_restored: 2048,
+        };
+        assert_eq!(result.bytes_restored, 2048);
+    }
+
+    #[test]
+    fn deploy_job_with_preview_fields() {
+        let job = DeployJob {
+            deployment_id: "d_preview".to_string(),
+            application_id: "app_1".to_string(),
+            environment_id: "env_1".to_string(),
+            build_type: BuildType::Dockerfile,
+            source_type: "github".to_string(),
+            docker_image: None,
+            registry_url: None,
+            registry_id: None,
+            repository: Some("https://github.com/org/repo".to_string()),
+            owner: Some("org".to_string()),
+            branch: Some("feature-branch".to_string()),
+            build_path: None,
+            dockerfile: None,
+            docker_build_stage: None,
+            build_args: Some(r#"[("KEY","VAL")]"#.to_string()),
+            build_secrets: None,
+            command: None,
+            args: None,
+            replicas: 1,
+            enable_submodules: false,
+            clean_cache: Some(true),
+            app_name: "pr-42-preview".to_string(),
+            server_id: Some("srv_remote".to_string()),
+            internal_port: None,
+            is_preview: true,
+            preview_deployment_id: Some("preview_42".to_string()),
+            log_path: "/tmp/preview.log".to_string(),
+            ssh_key_path: Some("/tmp/key".to_string()),
+            git_token: None,
+            gitea_url: None,
+        };
+        assert!(job.is_preview);
+        assert_eq!(job.preview_deployment_id.as_deref(), Some("preview_42"));
+        assert_eq!(job.server_id.as_deref(), Some("srv_remote"));
+        assert_eq!(job.clean_cache, Some(true));
+    }
+}

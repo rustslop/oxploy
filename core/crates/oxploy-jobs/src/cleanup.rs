@@ -222,3 +222,62 @@ pub async fn cleanup_dangling_images(docker: &DockerClient) -> JobResult<usize> 
     let result = prune_dangling_images(docker).await?;
     Ok(result.images)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_job_default_fields() {
+        let job = CleanupJob {
+            server_id: "srv_1".to_string(),
+            prune_dangling: true,
+            min_age_hours: 24,
+        };
+        assert_eq!(job.server_id, "srv_1");
+        assert!(job.prune_dangling);
+        assert_eq!(job.min_age_hours, 24);
+    }
+
+    #[test]
+    fn cleanup_result_fields() {
+        let result = CleanupResult {
+            server_id: "srv_1".to_string(),
+            images_removed: 10,
+            containers_removed: 3,
+            bytes_freed: 1024 * 1024 * 100,
+        };
+        assert_eq!(result.images_removed, 10);
+        assert_eq!(result.containers_removed, 3);
+        assert_eq!(result.bytes_freed, 104_857_600);
+    }
+
+    #[test]
+    fn cleanup_job_serialization_roundtrip() {
+        let job = CleanupJob {
+            server_id: "srv_test".to_string(),
+            prune_dangling: false,
+            min_age_hours: 48,
+        };
+        let json = serde_json::to_string(&job).unwrap();
+        let parsed: CleanupJob = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.server_id, "srv_test");
+        assert!(!parsed.prune_dangling);
+        assert_eq!(parsed.min_age_hours, 48);
+    }
+
+    #[test]
+    fn cleanup_result_serialization_roundtrip() {
+        let result = CleanupResult {
+            server_id: "srv_1".to_string(),
+            images_removed: 5,
+            containers_removed: 2,
+            bytes_freed: 0,
+        };
+        let json = serde_json::to_string(&result).unwrap();
+        let parsed: CleanupResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.images_removed, 5);
+        assert_eq!(parsed.containers_removed, 2);
+    }
+}

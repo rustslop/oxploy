@@ -107,10 +107,9 @@ pub struct GitlabTokenResponse {
 
 /// List GitLab repositories accessible to the configured provider.
 ///
-/// Filters git providers by `GitProviderType::Gitlab`, then attempts to
-/// call the GitLab API via [`oxploy_providers::GitLabClient`]. If the
-/// provider does not have an access token stored yet (sub-tables not wired),
-/// returns a structured stub response.
+/// Filters git providers by `GitProviderType::Gitlab`, queries the `gitlab`
+/// sub-table for credentials, then calls the GitLab API via
+/// [`oxploy_providers::GitLabClient::list_repositories`].
 #[instrument(skip_all)]
 pub async fn list_repositories(
     auth: AuthUser,

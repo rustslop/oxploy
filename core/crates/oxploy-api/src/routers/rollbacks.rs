@@ -167,3 +167,184 @@ pub async fn restore_rollback(
         "message": "Deployment record created for rollback. Queue processing will deploy the saved image.",
     })))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---------------------------------------------------------------------------
+    // RollbackResponse (Serialize)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_rollback_response_serialize_full() {
+        let resp = RollbackResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            deployment_id: "01JZZ0000000000000000001".into(),
+            version: Some(3),
+            image: Some("myapp:sha-abc123".into()),
+            created_at: "2025-06-15T10:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize RollbackResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["deployment_id"], "01JZZ0000000000000000001");
+        assert_eq!(json["version"], 3);
+        assert_eq!(json["image"], "myapp:sha-abc123");
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+    }
+
+    #[test]
+    fn test_rollback_response_serialize_optionals_none() {
+        let resp = RollbackResponse {
+            id: "01J0000000000000000000001".into(),
+            deployment_id: "01JZZ0000000000000000002".into(),
+            version: None,
+            image: None,
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["version"], serde_json::Value::Null);
+        assert_eq!(json["image"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn test_rollback_response_serialize_negative_version() {
+        let resp = RollbackResponse {
+            id: "01J0000000000000000000003".into(),
+            deployment_id: "01JZZ0000000000000000004".into(),
+            version: Some(-1),
+            image: Some("myapp:latest".into()),
+            created_at: "2025-03-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["version"], -1);
+    }
+
+    #[test]
+    fn test_rollback_response_serialize_zero_version() {
+        let resp = RollbackResponse {
+            id: "01J0000000000000000000005".into(),
+            deployment_id: "01JZZ0000000000000000006".into(),
+            version: Some(0),
+            image: None,
+            created_at: "2025-04-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["version"], 0);
+    }
+
+    // ---------------------------------------------------------------------------
+    // CreateRollbackRequest (Deserialize + Validate)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_create_rollback_request_deserialize_minimal() {
+        let raw = r#"{"deployment_id":"deploy-123"}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.deployment_id, "deploy-123");
+        assert!(req.version.is_none());
+        assert!(req.image.is_none());
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_all_fields() {
+        let raw = r#"{"deployment_id":"deploy-456","version":5,"image":"myapp:v1.0.0"}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.deployment_id, "deploy-456");
+        assert_eq!(req.version, Some(5));
+        assert_eq!(req.image.as_deref(), Some("myapp:v1.0.0"));
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_null_optionals() {
+        let raw = r#"{"deployment_id":"deploy-789","version":null,"image":null}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.deployment_id, "deploy-789");
+        assert!(req.version.is_none());
+        assert!(req.image.is_none());
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_zero_version() {
+        let raw = r#"{"deployment_id":"deploy-000","version":0}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.version, Some(0));
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_valid() {
+        let req = CreateRollbackRequest {
+            deployment_id: "valid-deploy-id".into(),
+            version: Some(1),
+            image: Some("myapp:sha-abc".into()),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_empty_deployment_id() {
+        let req = CreateRollbackRequest {
+            deployment_id: "".into(),
+            version: None,
+            image: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_deployment_id_too_long() {
+        let req = CreateRollbackRequest {
+            deployment_id: "a".repeat(256),
+            version: None,
+            image: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_image_too_long() {
+        let req = CreateRollbackRequest {
+            deployment_id: "valid-id".into(),
+            version: None,
+            image: Some("x".repeat(1001)),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_image_max_length() {
+        let req = CreateRollbackRequest {
+            deployment_id: "valid-id".into(),
+            version: None,
+            image: Some("x".repeat(1000)),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_rollback_request_validate_no_optionals_ok() {
+        let req = CreateRollbackRequest {
+            deployment_id: "deploy-only".into(),
+            version: None,
+            image: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_extra_fields_ignored() {
+        let raw = r#"{"deployment_id":"d1","version":2,"image":"img:tag","unexpected":"data"}"#;
+        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.deployment_id, "d1");
+        assert_eq!(req.version, Some(2));
+        assert_eq!(req.image.as_deref(), Some("img:tag"));
+    }
+
+    #[test]
+    fn test_create_rollback_request_deserialize_missing_deployment_id_rejects() {
+        let raw = r#"{"version":1}"#;
+        let result: Result<CreateRollbackRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+}

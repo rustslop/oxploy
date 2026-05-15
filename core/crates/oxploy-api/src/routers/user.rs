@@ -275,3 +275,543 @@ pub async fn get_permissions(
     let resolver = resolve_permissions(&role, &[]);
     Ok(Json(resolver.to_map()))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---------------------------------------------------------------------------
+    // UserResponse (Serialize)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_user_response_serialize_full() {
+        let resp = UserResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            email: "admin@example.com".into(),
+            is_admin: true,
+            first_name: Some("Alice".into()),
+            last_name: Some("Smith".into()),
+            avatar_url: Some("https://example.com/avatar.png".into()),
+            two_factor_enabled: true,
+            created_at: "2025-06-15T10:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize UserResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["email"], "admin@example.com");
+        assert_eq!(json["is_admin"], true);
+        assert_eq!(json["first_name"], "Alice");
+        assert_eq!(json["last_name"], "Smith");
+        assert_eq!(json["avatar_url"], "https://example.com/avatar.png");
+        assert_eq!(json["two_factor_enabled"], true);
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+    }
+
+    #[test]
+    fn test_user_response_serialize_non_admin_minimal() {
+        let resp = UserResponse {
+            id: "01J0000000000000000000001".into(),
+            email: "user@example.com".into(),
+            is_admin: false,
+            first_name: None,
+            last_name: None,
+            avatar_url: None,
+            two_factor_enabled: false,
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["is_admin"], false);
+        assert_eq!(json["two_factor_enabled"], false);
+        assert_eq!(json["first_name"], serde_json::Value::Null);
+        assert_eq!(json["last_name"], serde_json::Value::Null);
+        assert_eq!(json["avatar_url"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn test_user_response_serialize_empty_strings_in_optionals() {
+        let resp = UserResponse {
+            id: "01J0000000000000000000002".into(),
+            email: "test@example.com".into(),
+            is_admin: false,
+            first_name: Some("".into()),
+            last_name: Some("".into()),
+            avatar_url: Some("".into()),
+            two_factor_enabled: false,
+            created_at: "2025-03-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["first_name"], "");
+        assert_eq!(json["last_name"], "");
+        assert_eq!(json["avatar_url"], "");
+    }
+
+    // ---------------------------------------------------------------------------
+    // CreateUserRequest (Deserialize + Validate)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_create_user_request_deserialize_minimal() {
+        let raw = r#"{"email":"user@example.com","password":"password123"}"#;
+        let req: CreateUserRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.email, "user@example.com");
+        assert_eq!(req.password, "password123");
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+    }
+
+    #[test]
+    fn test_create_user_request_deserialize_all_fields() {
+        let raw = r#"{"email":"admin@example.com","password":"securePass1","first_name":"Alice","last_name":"Smith"}"#;
+        let req: CreateUserRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.email, "admin@example.com");
+        assert_eq!(req.password, "securePass1");
+        assert_eq!(req.first_name.as_deref(), Some("Alice"));
+        assert_eq!(req.last_name.as_deref(), Some("Smith"));
+    }
+
+    #[test]
+    fn test_create_user_request_deserialize_null_optionals() {
+        let raw = r#"{"email":"u@e.com","password":"12345678","first_name":null,"last_name":null}"#;
+        let req: CreateUserRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+    }
+
+    #[test]
+    fn test_create_user_request_validate_valid() {
+        let req = CreateUserRequest {
+            email: "valid@example.com".into(),
+            password: "longpassword".into(),
+            first_name: Some("Alice".into()),
+            last_name: Some("Smith".into()),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_user_request_validate_empty_email() {
+        let req = CreateUserRequest {
+            email: "".into(),
+            password: "longpassword".into(),
+            first_name: None,
+            last_name: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_user_request_validate_invalid_email() {
+        let req = CreateUserRequest {
+            email: "not-an-email".into(),
+            password: "longpassword".into(),
+            first_name: None,
+            last_name: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_user_request_validate_password_too_short() {
+        let req = CreateUserRequest {
+            email: "user@example.com".into(),
+            password: "short".into(),
+            first_name: None,
+            last_name: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_user_request_validate_password_min_length() {
+        let req = CreateUserRequest {
+            email: "user@example.com".into(),
+            password: "12345678".into(),
+            first_name: None,
+            last_name: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_user_request_validate_password_too_long() {
+        let req = CreateUserRequest {
+            email: "user@example.com".into(),
+            password: "a".repeat(129),
+            first_name: None,
+            last_name: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_user_request_validate_password_max_length() {
+        let req = CreateUserRequest {
+            email: "user@example.com".into(),
+            password: "a".repeat(128),
+            first_name: None,
+            last_name: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_user_request_validate_first_name_too_long() {
+        let req = CreateUserRequest {
+            email: "user@example.com".into(),
+            password: "longpassword".into(),
+            first_name: Some("a".repeat(101)),
+            last_name: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_user_request_validate_last_name_too_long() {
+        let req = CreateUserRequest {
+            email: "user@example.com".into(),
+            password: "longpassword".into(),
+            first_name: None,
+            last_name: Some("b".repeat(101)),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_user_request_deserialize_missing_email_rejects() {
+        let raw = r#"{"password":"longpassword"}"#;
+        let result: Result<CreateUserRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_create_user_request_deserialize_missing_password_rejects() {
+        let raw = r#"{"email":"user@example.com"}"#;
+        let result: Result<CreateUserRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_create_user_request_deserialize_extra_fields_ignored() {
+        let raw = r#"{"email":"u@e.com","password":"longpassword","is_admin":true}"#;
+        let req: CreateUserRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.email, "u@e.com");
+    }
+
+    // ---------------------------------------------------------------------------
+    // UpdateUserRequest (Deserialize + Validate)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_update_user_request_deserialize_empty() {
+        let raw = r#"{}"#;
+        let req: UpdateUserRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.email.is_none());
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+        assert!(req.password.is_none());
+    }
+
+    #[test]
+    fn test_update_user_request_deserialize_all_fields() {
+        let raw = r#"{"email":"new@example.com","first_name":"Bob","last_name":"Jones","password":"newpass123"}"#;
+        let req: UpdateUserRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.email.as_deref(), Some("new@example.com"));
+        assert_eq!(req.first_name.as_deref(), Some("Bob"));
+        assert_eq!(req.last_name.as_deref(), Some("Jones"));
+        assert_eq!(req.password.as_deref(), Some("newpass123"));
+    }
+
+    #[test]
+    fn test_update_user_request_deserialize_partial() {
+        let raw = r#"{"email":"partial@example.com"}"#;
+        let req: UpdateUserRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.email.as_deref(), Some("partial@example.com"));
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+        assert!(req.password.is_none());
+    }
+
+    #[test]
+    fn test_update_user_request_deserialize_null_fields() {
+        let raw = r#"{"email":null,"first_name":null,"last_name":null,"password":null}"#;
+        let req: UpdateUserRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.email.is_none());
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+        assert!(req.password.is_none());
+    }
+
+    #[test]
+    fn test_update_user_request_validate_empty_email() {
+        let req = UpdateUserRequest {
+            email: Some("".into()),
+            first_name: None,
+            last_name: None,
+            password: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_user_request_validate_invalid_email() {
+        let req = UpdateUserRequest {
+            email: Some("bad".into()),
+            first_name: None,
+            last_name: None,
+            password: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_user_request_validate_valid_email() {
+        let req = UpdateUserRequest {
+            email: Some("good@example.com".into()),
+            first_name: None,
+            last_name: None,
+            password: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_update_user_request_validate_password_too_short() {
+        let req = UpdateUserRequest {
+            email: None,
+            first_name: None,
+            last_name: None,
+            password: Some("short".into()),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_user_request_validate_password_valid() {
+        let req = UpdateUserRequest {
+            email: None,
+            first_name: None,
+            last_name: None,
+            password: Some("longpassword".into()),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_update_user_request_validate_first_name_too_long() {
+        let req = UpdateUserRequest {
+            email: None,
+            first_name: Some("a".repeat(101)),
+            last_name: None,
+            password: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_user_request_validate_last_name_too_long() {
+        let req = UpdateUserRequest {
+            email: None,
+            first_name: None,
+            last_name: Some("b".repeat(101)),
+            password: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    // ---------------------------------------------------------------------------
+    // UpdateProfileRequest (Deserialize + Validate)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_update_profile_request_deserialize_empty() {
+        let raw = r#"{}"#;
+        let req: UpdateProfileRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+        assert!(req.email.is_none());
+    }
+
+    #[test]
+    fn test_update_profile_request_deserialize_all_fields() {
+        let raw = r#"{"first_name":"Alice","last_name":"Smith","email":"new@example.com"}"#;
+        let req: UpdateProfileRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.first_name.as_deref(), Some("Alice"));
+        assert_eq!(req.last_name.as_deref(), Some("Smith"));
+        assert_eq!(req.email.as_deref(), Some("new@example.com"));
+    }
+
+    #[test]
+    fn test_update_profile_request_deserialize_partial() {
+        let raw = r#"{"email":"me@example.com"}"#;
+        let req: UpdateProfileRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+        assert_eq!(req.email.as_deref(), Some("me@example.com"));
+    }
+
+    #[test]
+    fn test_update_profile_request_deserialize_null_fields() {
+        let raw = r#"{"first_name":null,"last_name":null,"email":null}"#;
+        let req: UpdateProfileRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.first_name.is_none());
+        assert!(req.last_name.is_none());
+        assert!(req.email.is_none());
+    }
+
+    #[test]
+    fn test_update_profile_request_validate_empty_email() {
+        let req = UpdateProfileRequest {
+            first_name: None,
+            last_name: None,
+            email: Some("".into()),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_profile_request_validate_invalid_email() {
+        let req = UpdateProfileRequest {
+            first_name: None,
+            last_name: None,
+            email: Some("not-email".into()),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_profile_request_validate_valid_email() {
+        let req = UpdateProfileRequest {
+            first_name: None,
+            last_name: None,
+            email: Some("valid@example.com".into()),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_update_profile_request_validate_first_name_too_long() {
+        let req = UpdateProfileRequest {
+            first_name: Some("a".repeat(101)),
+            last_name: None,
+            email: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_profile_request_validate_last_name_too_long() {
+        let req = UpdateProfileRequest {
+            first_name: None,
+            last_name: Some("b".repeat(101)),
+            email: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_profile_request_validate_all_valid() {
+        let req = UpdateProfileRequest {
+            first_name: Some("Alice".into()),
+            last_name: Some("Smith".into()),
+            email: Some("alice@example.com".into()),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    // ---------------------------------------------------------------------------
+    // ChangePasswordRequest (Deserialize + Validate)
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn test_change_password_request_deserialize() {
+        let raw = r#"{"current_password":"oldpass","new_password":"newlongpass"}"#;
+        let req: ChangePasswordRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.current_password, "oldpass");
+        assert_eq!(req.new_password, "newlongpass");
+    }
+
+    #[test]
+    fn test_change_password_request_deserialize_empty_strings() {
+        let raw = r#"{"current_password":"","new_password":""}"#;
+        let req: ChangePasswordRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.current_password, "");
+        assert_eq!(req.new_password, "");
+    }
+
+    #[test]
+    fn test_change_password_request_validate_valid() {
+        let req = ChangePasswordRequest {
+            current_password: "oldpassword".into(),
+            new_password: "newlongpassword".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_change_password_request_validate_empty_current_password() {
+        let req = ChangePasswordRequest {
+            current_password: "".into(),
+            new_password: "newlongpassword".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_change_password_request_validate_new_password_too_short() {
+        let req = ChangePasswordRequest {
+            current_password: "oldpass".into(),
+            new_password: "short".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_change_password_request_validate_new_password_min_length() {
+        let req = ChangePasswordRequest {
+            current_password: "oldpass".into(),
+            new_password: "12345678".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_change_password_request_validate_new_password_too_long() {
+        let req = ChangePasswordRequest {
+            current_password: "oldpass".into(),
+            new_password: "a".repeat(129),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_change_password_request_validate_new_password_max_length() {
+        let req = ChangePasswordRequest {
+            current_password: "oldpass".into(),
+            new_password: "a".repeat(128),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_change_password_request_deserialize_missing_current_password_rejects() {
+        let raw = r#"{"new_password":"longpassword"}"#;
+        let result: Result<ChangePasswordRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_change_password_request_deserialize_missing_new_password_rejects() {
+        let raw = r#"{"current_password":"oldpass"}"#;
+        let result: Result<ChangePasswordRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_change_password_request_deserialize_extra_fields_ignored() {
+        let raw = r#"{"current_password":"old","new_password":"newlongpass","confirm_password":"newlongpass"}"#;
+        let req: ChangePasswordRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.current_password, "old");
+        assert_eq!(req.new_password, "newlongpass");
+    }
+}

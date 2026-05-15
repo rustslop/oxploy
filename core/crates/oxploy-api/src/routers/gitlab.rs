@@ -592,3 +592,161 @@ pub async fn gitlab_webhook(
         "count": triggered.len(),
     })))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // ListGitlabReposParams (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn list_gitlab_repos_params_all_fields() {
+        let json = r#"{"page": 3, "per_page": 50, "search": "my-project"}"#;
+        let params: ListGitlabReposParams =
+            serde_json::from_str(json).expect("deserialize ListGitlabReposParams");
+        assert_eq!(params.page, 3);
+        assert_eq!(params.per_page, 50);
+        assert_eq!(params.search.as_deref(), Some("my-project"));
+    }
+
+    #[test]
+    fn list_gitlab_repos_params_defaults() {
+        let json = r#"{}"#;
+        let params: ListGitlabReposParams =
+            serde_json::from_str(json).expect("deserialize default ListGitlabReposParams");
+        assert_eq!(params.page, 1);
+        assert_eq!(params.per_page, 30);
+        assert!(params.search.is_none());
+    }
+
+    #[test]
+    fn list_gitlab_repos_params_partial() {
+        let json = r#"{"search": "group/subgroup"}"#;
+        let params: ListGitlabReposParams =
+            serde_json::from_str(json).expect("deserialize partial ListGitlabReposParams");
+        assert_eq!(params.page, 1);
+        assert_eq!(params.per_page, 30);
+        assert_eq!(params.search.as_deref(), Some("group/subgroup"));
+    }
+
+    // -----------------------------------------------------------------------
+    // ListGitlabBranchesParams (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn list_gitlab_branches_params() {
+        let json = r#"{"repo": "my-group/my-project"}"#;
+        let params: ListGitlabBranchesParams =
+            serde_json::from_str(json).expect("deserialize ListGitlabBranchesParams");
+        assert_eq!(params.repo, "my-group/my-project");
+    }
+
+    // -----------------------------------------------------------------------
+    // GitlabTokenExchangeRequest (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitlab_token_exchange_request() {
+        let json = r#"{
+            "code": "abc123def456",
+            "redirect_uri": "https://example.com/oauth/callback"
+        }"#;
+        let req: GitlabTokenExchangeRequest =
+            serde_json::from_str(json).expect("deserialize GitlabTokenExchangeRequest");
+        assert_eq!(req.code, "abc123def456");
+        assert_eq!(req.redirect_uri, "https://example.com/oauth/callback");
+    }
+
+    // -----------------------------------------------------------------------
+    // GitlabTokenRefreshRequest (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitlab_token_refresh_request() {
+        let json = r#"{"refresh_token": "ref_tok_789xyz"}"#;
+        let req: GitlabTokenRefreshRequest =
+            serde_json::from_str(json).expect("deserialize GitlabTokenRefreshRequest");
+        assert_eq!(req.refresh_token, "ref_tok_789xyz");
+    }
+
+    // -----------------------------------------------------------------------
+    // GitlabRepoItem (Serialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitlab_repo_item_serialize_full() {
+        let item = GitlabRepoItem {
+            path_with_namespace: "my-group/my-project".to_string(),
+            visibility: "private".to_string(),
+            default_branch: "main".to_string(),
+            description: Some("A sample project".to_string()),
+            http_url: "https://gitlab.com/my-group/my-project.git".to_string(),
+            ssh_url: "git@gitlab.com:my-group/my-project.git".to_string(),
+        };
+        let val = serde_json::to_value(&item).expect("serialize GitlabRepoItem");
+        assert_eq!(val["path_with_namespace"], "my-group/my-project");
+        assert_eq!(val["visibility"], "private");
+        assert_eq!(val["default_branch"], "main");
+        assert_eq!(val["description"], "A sample project");
+        assert_eq!(val["http_url"], "https://gitlab.com/my-group/my-project.git");
+        assert_eq!(val["ssh_url"], "git@gitlab.com:my-group/my-project.git");
+    }
+
+    #[test]
+    fn gitlab_repo_item_serialize_no_description() {
+        let item = GitlabRepoItem {
+            path_with_namespace: "group/repo".to_string(),
+            visibility: "public".to_string(),
+            default_branch: "develop".to_string(),
+            description: None,
+            http_url: "https://gitlab.com/group/repo.git".to_string(),
+            ssh_url: "git@gitlab.com:group/repo.git".to_string(),
+        };
+        let val = serde_json::to_value(&item).expect("serialize GitlabRepoItem no desc");
+        assert_eq!(val["description"], serde_json::Value::Null);
+    }
+
+    // -----------------------------------------------------------------------
+    // GitlabBranchItem (Serialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitlab_branch_item_serialize() {
+        let item = GitlabBranchItem {
+            name: "feature/login".to_string(),
+            commit_sha: "a1b2c3d4e5f6".to_string(),
+        };
+        let val = serde_json::to_value(&item).expect("serialize GitlabBranchItem");
+        assert_eq!(val["name"], "feature/login");
+        assert_eq!(val["commit_sha"], "a1b2c3d4e5f6");
+    }
+
+    // -----------------------------------------------------------------------
+    // GitlabTokenResponse (Serialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitlab_token_response_serialize_ok() {
+        let resp = GitlabTokenResponse {
+            status: "ok".to_string(),
+            message: "GitLab access token obtained and stored".to_string(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize GitlabTokenResponse");
+        assert_eq!(val["status"], "ok");
+        assert_eq!(val["message"], "GitLab access token obtained and stored");
+    }
+
+    #[test]
+    fn gitlab_token_response_serialize_empty() {
+        let resp = GitlabTokenResponse {
+            status: String::new(),
+            message: String::new(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize empty GitlabTokenResponse");
+        assert_eq!(val["status"], "");
+        assert_eq!(val["message"], "");
+    }
+}

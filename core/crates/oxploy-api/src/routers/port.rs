@@ -126,3 +126,217 @@ pub async fn delete_port(
     oxploy_infra::db::services::infra::delete_port(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- PortResponse (Serialize) ----
+
+    #[test]
+    fn test_port_response_serialize_full() {
+        let resp = PortResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            published_port: 8080,
+            target_port: 80,
+            protocol: r#""tcp""#.into(),
+            publish_mode: r#""ingress""#.into(),
+            application_id: "app-123".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize PortResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["published_port"], 8080);
+        assert_eq!(json["target_port"], 80);
+        assert_eq!(json["protocol"], r#""tcp""#);
+        assert_eq!(json["publish_mode"], r#""ingress""#);
+        assert_eq!(json["application_id"], "app-123");
+    }
+
+    #[test]
+    fn test_port_response_serialize_udp() {
+        let resp = PortResponse {
+            id: "01J0000000000000000000001".into(),
+            published_port: 51820,
+            target_port: 51820,
+            protocol: r#""udp""#.into(),
+            publish_mode: r#""host""#.into(),
+            application_id: "app-wg".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["published_port"], 51820);
+        assert_eq!(json["protocol"], r#""udp""#);
+        assert_eq!(json["publish_mode"], r#""host""#);
+    }
+
+    #[test]
+    fn test_port_response_serialize_edge_ports() {
+        let resp = PortResponse {
+            id: "01J0000000000000000000002".into(),
+            published_port: 1,
+            target_port: 65535,
+            protocol: r#""tcp""#.into(),
+            publish_mode: r#""ingress""#.into(),
+            application_id: "app-edge".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["published_port"], 1);
+        assert_eq!(json["target_port"], 65535);
+    }
+
+    // ---- CreatePortRequest (Deserialize) ----
+
+    #[test]
+    fn test_create_port_request_deserialize_minimal() {
+        let raw = r#"{
+            "published_port":8080,
+            "target_port":80,
+            "application_id":"app-1"
+        }"#;
+        let req: CreatePortRequest = serde_json::from_str(raw).expect("deserialize minimal port");
+        assert_eq!(req.published_port, 8080);
+        assert_eq!(req.target_port, 80);
+        assert!(req.protocol.is_none());
+        assert!(req.publish_mode.is_none());
+        assert_eq!(req.application_id, "app-1");
+    }
+
+    #[test]
+    fn test_create_port_request_deserialize_full() {
+        let raw = r#"{
+            "published_port":3000,
+            "target_port":3000,
+            "protocol":"tcp",
+            "publish_mode":"ingress",
+            "application_id":"app-2"
+        }"#;
+        let req: CreatePortRequest = serde_json::from_str(raw).expect("deserialize full port");
+        assert_eq!(req.published_port, 3000);
+        assert_eq!(req.target_port, 3000);
+        assert_eq!(req.protocol.as_deref(), Some("tcp"));
+        assert_eq!(req.publish_mode.as_deref(), Some("ingress"));
+    }
+
+    #[test]
+    fn test_create_port_request_deserialize_udp_host() {
+        let raw = r#"{
+            "published_port":51820,
+            "target_port":51820,
+            "protocol":"udp",
+            "publish_mode":"host",
+            "application_id":"wg-app"
+        }"#;
+        let req: CreatePortRequest = serde_json::from_str(raw).expect("deserialize udp host port");
+        assert_eq!(req.protocol.as_deref(), Some("udp"));
+        assert_eq!(req.publish_mode.as_deref(), Some("host"));
+    }
+
+    #[test]
+    fn test_create_port_request_validate_valid() {
+        let req = CreatePortRequest {
+            published_port: 8080,
+            target_port: 80,
+            protocol: None,
+            publish_mode: None,
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_port_request_validate_valid_edge_ports() {
+        let req = CreatePortRequest {
+            published_port: 1,
+            target_port: 65535,
+            protocol: None,
+            publish_mode: None,
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_port_request_validate_published_port_zero_fails() {
+        let req = CreatePortRequest {
+            published_port: 0,
+            target_port: 80,
+            protocol: None,
+            publish_mode: None,
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_port_request_validate_published_port_too_high_fails() {
+        let req = CreatePortRequest {
+            published_port: 65536,
+            target_port: 80,
+            protocol: None,
+            publish_mode: None,
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_port_request_validate_target_port_zero_fails() {
+        let req = CreatePortRequest {
+            published_port: 8080,
+            target_port: 0,
+            protocol: None,
+            publish_mode: None,
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_port_request_validate_target_port_too_high_fails() {
+        let req = CreatePortRequest {
+            published_port: 8080,
+            target_port: 65536,
+            protocol: None,
+            publish_mode: None,
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_port_request_validate_negative_ports_fails() {
+        let req = CreatePortRequest {
+            published_port: -1,
+            target_port: -1,
+            protocol: None,
+            publish_mode: None,
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_port_request_validate_empty_application_id_fails() {
+        let req = CreatePortRequest {
+            published_port: 8080,
+            target_port: 80,
+            protocol: None,
+            publish_mode: None,
+            application_id: String::new(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_port_request_validate_long_application_id_fails() {
+        let long_id = "a".repeat(256);
+        let req = CreatePortRequest {
+            published_port: 8080,
+            target_port: 80,
+            protocol: None,
+            publish_mode: None,
+            application_id: long_id,
+        };
+        assert!(req.validate().is_err());
+    }
+}

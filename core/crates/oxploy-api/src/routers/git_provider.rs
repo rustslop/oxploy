@@ -125,3 +125,126 @@ pub async fn delete_git_provider(
     oxploy_infra::db::services::infra::delete_git_provider(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- GitProviderResponse (Serialize) ----
+
+    #[test]
+    fn test_git_provider_response_serialize_full() {
+        let resp = GitProviderResponse {
+            id: "gp-123".into(),
+            name: "my-github".into(),
+            provider_type: "github".into(),
+            organization_id: "org-abc".into(),
+            user_id: "user-xyz".into(),
+            shared_with_organization: true,
+            created_at: "2025-06-15T10:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["id"], "gp-123");
+        assert_eq!(json["name"], "my-github");
+        assert_eq!(json["provider_type"], "github");
+        assert_eq!(json["organization_id"], "org-abc");
+        assert_eq!(json["user_id"], "user-xyz");
+        assert_eq!(json["shared_with_organization"], true);
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+    }
+
+    #[test]
+    fn test_git_provider_response_serialize_not_shared() {
+        let resp = GitProviderResponse {
+            id: "gp-456".into(),
+            name: "personal-gitlab".into(),
+            provider_type: "gitlab".into(),
+            organization_id: "org-abc".into(),
+            user_id: "user-1".into(),
+            shared_with_organization: false,
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["shared_with_organization"], false);
+        assert_eq!(json["provider_type"], "gitlab");
+    }
+
+    // ---- CreateGitProviderRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_create_git_provider_request_deserialize_valid() {
+        let raw = r#"{"name":"my-github","provider_type":"github","organization_id":"org-1","user_id":"user-1"}"#;
+        let req: CreateGitProviderRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.name, "my-github");
+        assert_eq!(req.provider_type, "github");
+        assert_eq!(req.organization_id, "org-1");
+        assert_eq!(req.user_id, "user-1");
+    }
+
+    #[test]
+    fn test_create_git_provider_request_deserialize_all_types() {
+        for provider in &["github", "gitlab", "bitbucket", "gitea", "custom"] {
+            let raw = format!(
+                r#"{{"name":"p-{provider}","provider_type":"{provider}","organization_id":"o","user_id":"u"}}"#
+            );
+            let req: CreateGitProviderRequest = serde_json::from_str(&raw).expect("deserialize");
+            assert_eq!(req.provider_type, *provider);
+        }
+    }
+
+    #[test]
+    fn test_create_git_provider_request_validate_valid() {
+        let req = CreateGitProviderRequest {
+            name: "my-provider".into(),
+            provider_type: "github".into(),
+            organization_id: "org-1".into(),
+            user_id: "user-1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_git_provider_request_validate_empty_name() {
+        let req = CreateGitProviderRequest {
+            name: "".into(),
+            provider_type: "github".into(),
+            organization_id: "org-1".into(),
+            user_id: "user-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_git_provider_request_validate_name_too_long() {
+        let req = CreateGitProviderRequest {
+            name: "a".repeat(101).into(),
+            provider_type: "github".into(),
+            organization_id: "org-1".into(),
+            user_id: "user-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_git_provider_request_validate_empty_provider_type() {
+        let req = CreateGitProviderRequest {
+            name: "my-provider".into(),
+            provider_type: "".into(),
+            organization_id: "org-1".into(),
+            user_id: "user-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_git_provider_request_validate_empty_user_id() {
+        let req = CreateGitProviderRequest {
+            name: "my-provider".into(),
+            provider_type: "github".into(),
+            organization_id: "org-1".into(),
+            user_id: "".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+}

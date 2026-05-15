@@ -591,3 +591,153 @@ pub async fn gitea_webhook(
         "count": triggered.len(),
     })))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // ListGiteaReposParams (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn list_gitea_repos_params_all_fields() {
+        let json = r#"{"page": 2, "per_page": 10}"#;
+        let params: ListGiteaReposParams =
+            serde_json::from_str(json).expect("deserialize ListGiteaReposParams");
+        assert_eq!(params.page, 2);
+        assert_eq!(params.per_page, 10);
+    }
+
+    #[test]
+    fn list_gitea_repos_params_defaults() {
+        let json = r#"{}"#;
+        let params: ListGiteaReposParams =
+            serde_json::from_str(json).expect("deserialize default ListGiteaReposParams");
+        assert_eq!(params.page, 1);
+        assert_eq!(params.per_page, 30);
+    }
+
+    // -----------------------------------------------------------------------
+    // ListGiteaBranchesParams (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn list_gitea_branches_params() {
+        let json = r#"{"repo": "gitea-org/gitea-app"}"#;
+        let params: ListGiteaBranchesParams =
+            serde_json::from_str(json).expect("deserialize ListGiteaBranchesParams");
+        assert_eq!(params.repo, "gitea-org/gitea-app");
+    }
+
+    // -----------------------------------------------------------------------
+    // GiteaTokenExchangeRequest (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitea_token_exchange_request() {
+        let json = r#"{
+            "code": "auth_code_xyz",
+            "redirect_uri": "https://myapp.example.com/gitea/callback"
+        }"#;
+        let req: GiteaTokenExchangeRequest =
+            serde_json::from_str(json).expect("deserialize GiteaTokenExchangeRequest");
+        assert_eq!(req.code, "auth_code_xyz");
+        assert_eq!(req.redirect_uri, "https://myapp.example.com/gitea/callback");
+    }
+
+    // -----------------------------------------------------------------------
+    // GiteaTokenRefreshRequest (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitea_token_refresh_request() {
+        let json = r#"{"refresh_token": "gitea_refresh_abc123"}"#;
+        let req: GiteaTokenRefreshRequest =
+            serde_json::from_str(json).expect("deserialize GiteaTokenRefreshRequest");
+        assert_eq!(req.refresh_token, "gitea_refresh_abc123");
+    }
+
+    // -----------------------------------------------------------------------
+    // GiteaRepoItem (Serialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitea_repo_item_serialize_full() {
+        let item = GiteaRepoItem {
+            full_name: "myorg/myrepo".to_string(),
+            private: true,
+            default_branch: "main".to_string(),
+            description: Some("A private Gitea repo".to_string()),
+            clone_url: "https://gitea.example.com/myorg/myrepo.git".to_string(),
+            ssh_url: "git@gitea.example.com:myorg/myrepo.git".to_string(),
+        };
+        let val = serde_json::to_value(&item).expect("serialize GiteaRepoItem");
+        assert_eq!(val["full_name"], "myorg/myrepo");
+        assert_eq!(val["private"], true);
+        assert_eq!(val["default_branch"], "main");
+        assert_eq!(val["description"], "A private Gitea repo");
+        assert_eq!(
+            val["clone_url"],
+            "https://gitea.example.com/myorg/myrepo.git"
+        );
+        assert_eq!(val["ssh_url"], "git@gitea.example.com:myorg/myrepo.git");
+    }
+
+    #[test]
+    fn gitea_repo_item_serialize_public_no_description() {
+        let item = GiteaRepoItem {
+            full_name: "public/repo".to_string(),
+            private: false,
+            default_branch: "master".to_string(),
+            description: None,
+            clone_url: "https://gitea.example.com/public/repo.git".to_string(),
+            ssh_url: "git@gitea.example.com:public/repo.git".to_string(),
+        };
+        let val = serde_json::to_value(&item).expect("serialize public GiteaRepoItem");
+        assert_eq!(val["private"], false);
+        assert_eq!(val["description"], serde_json::Value::Null);
+    }
+
+    // -----------------------------------------------------------------------
+    // GiteaBranchItem (Serialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitea_branch_item_serialize() {
+        let item = GiteaBranchItem {
+            name: "release/v2".to_string(),
+            commit_sha: "deadbeef1234".to_string(),
+        };
+        let val = serde_json::to_value(&item).expect("serialize GiteaBranchItem");
+        assert_eq!(val["name"], "release/v2");
+        assert_eq!(val["commit_sha"], "deadbeef1234");
+    }
+
+    // -----------------------------------------------------------------------
+    // GiteaTokenResponse (Serialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitea_token_response_serialize_ok() {
+        let resp = GiteaTokenResponse {
+            status: "ok".to_string(),
+            message: "Gitea access token obtained and stored".to_string(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize GiteaTokenResponse");
+        assert_eq!(val["status"], "ok");
+        assert_eq!(val["message"], "Gitea access token obtained and stored");
+    }
+
+    #[test]
+    fn gitea_token_response_serialize_empty() {
+        let resp = GiteaTokenResponse {
+            status: String::new(),
+            message: String::new(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize empty GiteaTokenResponse");
+        assert_eq!(val["status"], "");
+        assert_eq!(val["message"], "");
+    }
+}

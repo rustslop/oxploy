@@ -759,3 +759,230 @@ fn generate_compose_from_processed(
 
     compose
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- TemplateSummary (Serialize) ----
+
+    #[test]
+    fn test_template_summary_serialize_full() {
+        let s = TemplateSummary {
+            name: "plausible-analytics".into(),
+            title: "Plausible Analytics".into(),
+            description: Some("Privacy-friendly analytics".into()),
+            category: Some("analytics".into()),
+            logo: Some("https://example.com/logo.svg".into()),
+            featured: true,
+        };
+        let json = serde_json::to_value(&s).expect("serialize TemplateSummary");
+        assert_eq!(json["name"], "plausible-analytics");
+        assert_eq!(json["title"], "Plausible Analytics");
+        assert_eq!(json["description"], "Privacy-friendly analytics");
+        assert_eq!(json["category"], "analytics");
+        assert_eq!(json["logo"], "https://example.com/logo.svg");
+        assert_eq!(json["featured"], true);
+    }
+
+    #[test]
+    fn test_template_summary_serialize_minimal() {
+        let s = TemplateSummary {
+            name: "postgres".into(),
+            title: "Postgres".into(),
+            description: None,
+            category: None,
+            logo: None,
+            featured: false,
+        };
+        let json = serde_json::to_value(&s).expect("serialize");
+        assert_eq!(json["name"], "postgres");
+        assert_eq!(json["title"], "Postgres");
+        assert_eq!(json["description"], serde_json::Value::Null);
+        assert_eq!(json["category"], serde_json::Value::Null);
+        assert_eq!(json["logo"], serde_json::Value::Null);
+        assert_eq!(json["featured"], false);
+    }
+
+    // ---- TemplateVariableDef (Serialize) ----
+
+    #[test]
+    fn test_template_variable_def_serialize_all_fields() {
+        let v = TemplateVariableDef {
+            default: Some("admin".into()),
+            label: Some("Admin User".into()),
+            description: Some("Database admin username".into()),
+            required: true,
+        };
+        let json = serde_json::to_value(&v).expect("serialize");
+        assert_eq!(json["default"], "admin");
+        assert_eq!(json["label"], "Admin User");
+        assert_eq!(json["description"], "Database admin username");
+        assert_eq!(json["required"], true);
+    }
+
+    #[test]
+    fn test_template_variable_def_serialize_skip_none() {
+        let v = TemplateVariableDef {
+            default: None,
+            label: None,
+            description: None,
+            required: false,
+        };
+        let json = serde_json::to_value(&v).expect("serialize");
+        assert!(!json.as_object().unwrap().contains_key("default"));
+        assert!(!json.as_object().unwrap().contains_key("label"));
+        assert!(!json.as_object().unwrap().contains_key("description"));
+        assert_eq!(json["required"], false);
+    }
+
+    // ---- TemplateDetail (Serialize) ----
+
+    #[test]
+    fn test_template_detail_serialize_full() {
+        let mut vars = HashMap::new();
+        vars.insert("DB_USER".into(), TemplateVariableDef {
+            default: Some("postgres".into()),
+            label: Some("Database User".into()),
+            description: None,
+            required: true,
+        });
+        let d = TemplateDetail {
+            name: "plausible-analytics".into(),
+            title: "Plausible Analytics".into(),
+            description: Some("Privacy-friendly web analytics".into()),
+            category: Some("analytics".into()),
+            logo: Some("https://example.com/logo.svg".into()),
+            featured: true,
+            author: Some("Plausible Team".into()),
+            source: Some("https://github.com/plausible/analytics".into()),
+            version: Some("2.0.0".into()),
+            compose_content: Some("version: '3.8'\nservices:\n  plausible:\n    image: plausible/analytics".into()),
+            variables: vars,
+        };
+        let json = serde_json::to_value(&d).expect("serialize TemplateDetail");
+        assert_eq!(json["name"], "plausible-analytics");
+        assert_eq!(json["title"], "Plausible Analytics");
+        assert_eq!(json["author"], "Plausible Team");
+        assert_eq!(json["version"], "2.0.0");
+        assert_eq!(json["featured"], true);
+        assert_eq!(json["variables"]["DB_USER"]["default"], "postgres");
+        assert_eq!(json["variables"]["DB_USER"]["required"], true);
+    }
+
+    #[test]
+    fn test_template_detail_serialize_minimal() {
+        let d = TemplateDetail {
+            name: "redis".into(),
+            title: "Redis".into(),
+            description: None,
+            category: None,
+            logo: None,
+            featured: false,
+            author: None,
+            source: None,
+            version: None,
+            compose_content: None,
+            variables: HashMap::new(),
+        };
+        let json = serde_json::to_value(&d).expect("serialize");
+        assert_eq!(json["name"], "redis");
+        assert_eq!(json["title"], "Redis");
+        assert_eq!(json["variables"], serde_json::Value::Object(serde_json::Map::new()));
+    }
+
+    // ---- DeployTemplateBody (Deserialize) ----
+
+    #[test]
+    fn test_deploy_template_body_deserialize_minimal() {
+        let raw = r#"{"project_id":"proj-123"}"#;
+        let req: DeployTemplateBody = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.project_id, "proj-123");
+        assert!(req.environment_id.is_none());
+        assert!(req.variables.is_empty());
+    }
+
+    #[test]
+    fn test_deploy_template_body_deserialize_full() {
+        let raw = r#"{
+            "project_id":"proj-abc",
+            "environment_id":"env-xyz",
+            "variables":{"DB_PASSWORD":"secret","PORT":"5432"}
+        }"#;
+        let req: DeployTemplateBody = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.project_id, "proj-abc");
+        assert_eq!(req.environment_id.as_deref(), Some("env-xyz"));
+        assert_eq!(req.variables.get("DB_PASSWORD").unwrap(), "secret");
+        assert_eq!(req.variables.get("PORT").unwrap(), "5432");
+        assert_eq!(req.variables.len(), 2);
+    }
+
+    #[test]
+    fn test_deploy_template_body_deserialize_empty_variables() {
+        let raw = r#"{"project_id":"p1","variables":{}}"#;
+        let req: DeployTemplateBody = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.variables.is_empty());
+    }
+
+    // ---- PreviewTemplateBody (Deserialize) ----
+
+    #[test]
+    fn test_preview_template_body_deserialize_minimal() {
+        let raw = r#"{}"#;
+        let req: PreviewTemplateBody = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.server_ip.is_none());
+        assert!(req.project_name.is_none());
+        assert!(req.variables.is_empty());
+    }
+
+    #[test]
+    fn test_preview_template_body_deserialize_full() {
+        let raw = r#"{
+            "server_ip":"1.2.3.4",
+            "project_name":"my-app",
+            "variables":{"DOMAIN":"app.example.com"}
+        }"#;
+        let req: PreviewTemplateBody = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.server_ip.as_deref(), Some("1.2.3.4"));
+        assert_eq!(req.project_name.as_deref(), Some("my-app"));
+        assert_eq!(req.variables["DOMAIN"], "app.example.com");
+    }
+
+    // ---- DeployTemplateResponse (Serialize) ----
+
+    #[test]
+    fn test_deploy_template_response_serialize() {
+        let resp = DeployTemplateResponse {
+            application_id: "app-123".into(),
+            name: "plausible-analytics".into(),
+            envs: vec!["DB_USER=postgres".into(), "DB_PASS=secret".into()],
+            domains: vec![
+                serde_json::json!({"serviceName": "plausible", "port": 8000, "host": "analytics.example.com"}),
+            ],
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["application_id"], "app-123");
+        assert_eq!(json["name"], "plausible-analytics");
+        assert_eq!(json["envs"].as_array().unwrap().len(), 2);
+        assert_eq!(json["envs"][0], "DB_USER=postgres");
+        assert_eq!(json["domains"][0]["serviceName"], "plausible");
+    }
+
+    // ---- sanitize_template_name helper ----
+
+    #[test]
+    fn test_sanitize_template_name_valid() {
+        assert_eq!(sanitize_template_name("plausible-analytics.toml"), Some("plausible-analytics".into()));
+        assert_eq!(sanitize_template_name("redis.json"), Some("redis".into()));
+        assert_eq!(sanitize_template_name("my-app"), Some("my-app".into()));
+    }
+
+    #[test]
+    fn test_sanitize_template_name_rejected() {
+        assert_eq!(sanitize_template_name(""), None);
+        assert_eq!(sanitize_template_name("../evil.toml"), None);
+        assert_eq!(sanitize_template_name("path/sep.toml"), None);
+        assert_eq!(sanitize_template_name("null\0byte.toml"), None);
+    }
+}

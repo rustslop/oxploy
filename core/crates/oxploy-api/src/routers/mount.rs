@@ -153,3 +153,317 @@ pub async fn delete_mount(
     oxploy_infra::db::services::infra::delete_mount(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- MountResponse (Serialize) ----
+
+    #[test]
+    fn test_mount_response_serialize_full() {
+        let resp = MountResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            mount_type: r#""bind""#.into(),
+            host_path: Some("/host/data".into()),
+            volume_name: None,
+            file_path: None,
+            content: None,
+            service_type: r#""application""#.into(),
+            mount_path: "/app/data".into(),
+            application_id: Some("app-123".into()),
+            compose_id: None,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize MountResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["mount_type"], r#""bind""#);
+        assert_eq!(json["host_path"], "/host/data");
+        assert_eq!(json["service_type"], r#""application""#);
+        assert_eq!(json["mount_path"], "/app/data");
+        assert_eq!(json["application_id"], "app-123");
+    }
+
+    #[test]
+    fn test_mount_response_serialize_volume_type() {
+        let resp = MountResponse {
+            id: "01J0000000000000000000001".into(),
+            mount_type: r#""volume""#.into(),
+            host_path: None,
+            volume_name: Some("my-volume".into()),
+            file_path: None,
+            content: None,
+            service_type: r#""postgres""#.into(),
+            mount_path: "/var/lib/postgresql/data".into(),
+            application_id: None,
+            compose_id: Some("compose-456".into()),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["mount_type"], r#""volume""#);
+        assert_eq!(json["volume_name"], "my-volume");
+        assert_eq!(json["service_type"], r#""postgres""#);
+        assert_eq!(json["compose_id"], "compose-456");
+    }
+
+    #[test]
+    fn test_mount_response_serialize_file_type() {
+        let resp = MountResponse {
+            id: "01J0000000000000000000002".into(),
+            mount_type: r#""file""#.into(),
+            host_path: None,
+            volume_name: None,
+            file_path: Some("/etc/nginx/nginx.conf".into()),
+            content: Some("server { listen 80; }".into()),
+            service_type: r#""application""#.into(),
+            mount_path: "/etc/nginx/nginx.conf".into(),
+            application_id: Some("app-789".into()),
+            compose_id: None,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["mount_type"], r#""file""#);
+        assert_eq!(json["file_path"], "/etc/nginx/nginx.conf");
+        assert_eq!(json["content"], "server { listen 80; }");
+    }
+
+    #[test]
+    fn test_mount_response_serialize_optional_none() {
+        let resp = MountResponse {
+            id: "01J0000000000000000000003".into(),
+            mount_type: r#""bind""#.into(),
+            host_path: None,
+            volume_name: None,
+            file_path: None,
+            content: None,
+            service_type: r#""redis""#.into(),
+            mount_path: "/data".into(),
+            application_id: None,
+            compose_id: None,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["host_path"], serde_json::Value::Null);
+        assert_eq!(json["volume_name"], serde_json::Value::Null);
+        assert_eq!(json["file_path"], serde_json::Value::Null);
+        assert_eq!(json["content"], serde_json::Value::Null);
+        assert_eq!(json["application_id"], serde_json::Value::Null);
+        assert_eq!(json["compose_id"], serde_json::Value::Null);
+    }
+
+    // ---- CreateMountRequest (Deserialize) ----
+
+    #[test]
+    fn test_create_mount_request_deserialize_bind() {
+        let raw = r#"{
+            "mount_type":"bind",
+            "service_type":"application",
+            "mount_path":"/app/data",
+            "host_path":"/host/data"
+        }"#;
+        let req: CreateMountRequest = serde_json::from_str(raw).expect("deserialize bind mount");
+        assert_eq!(req.mount_type, "bind");
+        assert_eq!(req.service_type, "application");
+        assert_eq!(req.mount_path, "/app/data");
+        assert_eq!(req.host_path.as_deref(), Some("/host/data"));
+        assert!(req.volume_name.is_none());
+        assert!(req.file_path.is_none());
+        assert!(req.content.is_none());
+        assert!(req.application_id.is_none());
+        assert!(req.compose_id.is_none());
+    }
+
+    #[test]
+    fn test_create_mount_request_deserialize_volume() {
+        let raw = r#"{
+            "mount_type":"volume",
+            "service_type":"postgres",
+            "mount_path":"/var/lib/postgresql/data",
+            "volume_name":"pg-data",
+            "application_id":"app-1"
+        }"#;
+        let req: CreateMountRequest = serde_json::from_str(raw).expect("deserialize volume mount");
+        assert_eq!(req.mount_type, "volume");
+        assert_eq!(req.service_type, "postgres");
+        assert_eq!(req.volume_name.as_deref(), Some("pg-data"));
+        assert_eq!(req.application_id.as_deref(), Some("app-1"));
+    }
+
+    #[test]
+    fn test_create_mount_request_deserialize_file() {
+        let raw = r#"{
+            "mount_type":"file",
+            "service_type":"application",
+            "mount_path":"/etc/app/config.yml",
+            "file_path":"/etc/app/config.yml",
+            "content":"key: value",
+            "compose_id":"cmp-1"
+        }"#;
+        let req: CreateMountRequest = serde_json::from_str(raw).expect("deserialize file mount");
+        assert_eq!(req.mount_type, "file");
+        assert_eq!(req.file_path.as_deref(), Some("/etc/app/config.yml"));
+        assert_eq!(req.content.as_deref(), Some("key: value"));
+        assert_eq!(req.compose_id.as_deref(), Some("cmp-1"));
+    }
+
+    #[test]
+    fn test_create_mount_request_deserialize_all_service_types() {
+        for stype in &[
+            "application", "postgres", "mysql", "mariadb", "mongo", "redis", "compose",
+        ] {
+            let raw = serde_json::json!({
+                "mount_type": "bind",
+                "service_type": stype,
+                "mount_path": "/data"
+            });
+            let req: CreateMountRequest =
+                serde_json::from_value(raw).unwrap_or_else(|e| panic!("failed for {stype}: {e}"));
+            assert_eq!(req.service_type, *stype);
+        }
+    }
+
+    #[test]
+    fn test_create_mount_request_validate_valid() {
+        let req = CreateMountRequest {
+            mount_type: "bind".into(),
+            service_type: "application".into(),
+            mount_path: "/data".into(),
+            application_id: None,
+            compose_id: None,
+            host_path: Some("/host/data".into()),
+            volume_name: None,
+            file_path: None,
+            content: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_mount_request_validate_empty_mount_type_fails() {
+        let req = CreateMountRequest {
+            mount_type: String::new(),
+            service_type: "application".into(),
+            mount_path: "/data".into(),
+            application_id: None,
+            compose_id: None,
+            host_path: None,
+            volume_name: None,
+            file_path: None,
+            content: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_mount_request_validate_empty_service_type_fails() {
+        let req = CreateMountRequest {
+            mount_type: "bind".into(),
+            service_type: String::new(),
+            mount_path: "/data".into(),
+            application_id: None,
+            compose_id: None,
+            host_path: None,
+            volume_name: None,
+            file_path: None,
+            content: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_mount_request_validate_empty_mount_path_fails() {
+        let req = CreateMountRequest {
+            mount_type: "bind".into(),
+            service_type: "application".into(),
+            mount_path: String::new(),
+            application_id: None,
+            compose_id: None,
+            host_path: None,
+            volume_name: None,
+            file_path: None,
+            content: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_mount_request_validate_long_host_path_fails() {
+        let long_path = "x".repeat(501);
+        let req = CreateMountRequest {
+            mount_type: "bind".into(),
+            service_type: "application".into(),
+            mount_path: "/data".into(),
+            application_id: None,
+            compose_id: None,
+            host_path: Some(long_path),
+            volume_name: None,
+            file_path: None,
+            content: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_mount_request_validate_long_volume_name_fails() {
+        let long_name = "v".repeat(256);
+        let req = CreateMountRequest {
+            mount_type: "volume".into(),
+            service_type: "application".into(),
+            mount_path: "/data".into(),
+            application_id: None,
+            compose_id: None,
+            host_path: None,
+            volume_name: Some(long_name),
+            file_path: None,
+            content: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_mount_request_validate_long_file_path_fails() {
+        let long_path = "f".repeat(501);
+        let req = CreateMountRequest {
+            mount_type: "file".into(),
+            service_type: "application".into(),
+            mount_path: "/data".into(),
+            application_id: None,
+            compose_id: None,
+            host_path: None,
+            volume_name: None,
+            file_path: Some(long_path),
+            content: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_mount_request_validate_long_mount_path_fails() {
+        let long_path = "m".repeat(501);
+        let req = CreateMountRequest {
+            mount_type: "bind".into(),
+            service_type: "application".into(),
+            mount_path: long_path,
+            application_id: None,
+            compose_id: None,
+            host_path: None,
+            volume_name: None,
+            file_path: None,
+            content: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_mount_request_validate_empty_content_passes() {
+        let req = CreateMountRequest {
+            mount_type: "file".into(),
+            service_type: "application".into(),
+            mount_path: "/config.yml".into(),
+            application_id: None,
+            compose_id: None,
+            host_path: None,
+            volume_name: None,
+            file_path: Some("/config.yml".into()),
+            content: Some(String::new()),
+        };
+        assert!(req.validate().is_ok());
+    }
+}

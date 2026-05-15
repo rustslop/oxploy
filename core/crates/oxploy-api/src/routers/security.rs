@@ -154,3 +154,170 @@ pub async fn generate_security_config(
 
     Ok(Json(GenerateConfigResponse { app_name: entry.application_id, yaml, middleware_names }))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- SecurityResponse (Serialize) ----
+
+    #[test]
+    fn test_security_response_serialize_full() {
+        let resp = SecurityResponse {
+            id: "01JABCDEF0123456789ABCDEF".into(),
+            username: "admin".into(),
+            created_at: "2025-06-15T10:00:00Z".into(),
+            application_id: "app-123".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize SecurityResponse");
+        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
+        assert_eq!(json["username"], "admin");
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+        assert_eq!(json["application_id"], "app-123");
+    }
+
+    #[test]
+    fn test_security_response_serialize_minimal() {
+        let resp = SecurityResponse {
+            id: "01J0000000000000000000001".into(),
+            username: "user".into(),
+            created_at: "2025-01-01T00:00:00Z".into(),
+            application_id: "app-456".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["username"], "user");
+        assert_eq!(json["application_id"], "app-456");
+    }
+
+    // ---- CreateSecurityRequest (Deserialize) ----
+
+    #[test]
+    fn test_create_security_request_deserialize_minimal() {
+        let raw = r#"{
+            "username":"admin",
+            "password":"s3cret",
+            "application_id":"app-1"
+        }"#;
+        let req: CreateSecurityRequest =
+            serde_json::from_str(raw).expect("deserialize minimal security");
+        assert_eq!(req.username, "admin");
+        assert_eq!(req.password, "s3cret");
+        assert_eq!(req.application_id, "app-1");
+    }
+
+    #[test]
+    fn test_create_security_request_deserialize_with_special_chars() {
+        let raw = r#"{
+            "username":"user@example.com",
+            "password":"p@$$w0rd!#%&*()",
+            "application_id":"app-special"
+        }"#;
+        let req: CreateSecurityRequest =
+            serde_json::from_str(raw).expect("deserialize security with special chars");
+        assert_eq!(req.username, "user@example.com");
+        assert_eq!(req.password, "p@$$w0rd!#%&*()");
+        assert_eq!(req.application_id, "app-special");
+    }
+
+    #[test]
+    fn test_create_security_request_validate_valid() {
+        let req = CreateSecurityRequest {
+            username: "admin".into(),
+            password: "password123".into(),
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_security_request_validate_empty_username_fails() {
+        let req = CreateSecurityRequest {
+            username: String::new(),
+            password: "password123".into(),
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_security_request_validate_empty_password_fails() {
+        let req = CreateSecurityRequest {
+            username: "admin".into(),
+            password: String::new(),
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_security_request_validate_empty_application_id_fails() {
+        let req = CreateSecurityRequest {
+            username: "admin".into(),
+            password: "password123".into(),
+            application_id: String::new(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_security_request_validate_long_username_fails() {
+        let long_username = "u".repeat(256);
+        let req = CreateSecurityRequest {
+            username: long_username,
+            password: "password123".into(),
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_security_request_validate_long_password_fails() {
+        let long_password = "p".repeat(256);
+        let req = CreateSecurityRequest {
+            username: "admin".into(),
+            password: long_password,
+            application_id: "app-1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_security_request_validate_long_application_id_fails() {
+        let long_id = "a".repeat(256);
+        let req = CreateSecurityRequest {
+            username: "admin".into(),
+            password: "password123".into(),
+            application_id: long_id,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    // ---- GenerateConfigResponse (Serialize) ----
+
+    #[test]
+    fn test_generate_config_response_serialize_full() {
+        let resp = GenerateConfigResponse {
+            app_name: "my-app".into(),
+            yaml: "http:\n  middlewares:\n    auth-my-app:\n      basicAuth: ...\n".into(),
+            middleware_names: vec!["auth-my-app".into()],
+        };
+        let json = serde_json::to_value(&resp).expect("serialize GenerateConfigResponse");
+        assert_eq!(json["app_name"], "my-app");
+        assert!(json["yaml"].as_str().unwrap().contains("middlewares"));
+        assert_eq!(json["middleware_names"].as_array().unwrap().len(), 1);
+        assert_eq!(json["middleware_names"][0], "auth-my-app");
+    }
+
+    #[test]
+    fn test_generate_config_response_serialize_empty_middlewares() {
+        let resp = GenerateConfigResponse {
+            app_name: "no-auth-app".into(),
+            yaml: "http:\n  middlewares: {}\n".into(),
+            middleware_names: vec![],
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["app_name"], "no-auth-app");
+        assert_eq!(json["middleware_names"].as_array().unwrap().len(), 0);
+    }
+}

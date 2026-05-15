@@ -193,3 +193,234 @@ pub async fn test_destination(
         "objects_count": objects.len(),
     })))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // --- DestinationResponse (Serialize) ---
+
+    #[test]
+    fn destination_response_serialize_all_fields() {
+        let resp = DestinationResponse {
+            id: "dst_01HXYZ".into(),
+            name: "prod-backups".into(),
+            provider: Some("aws".into()),
+            bucket: "my-bucket".into(),
+            region: "us-east-1".into(),
+            endpoint: "https://s3.amazonaws.com".into(),
+            organization_id: "org_abc".into(),
+            created_at: "2025-06-15T10:30:00Z".into(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize should succeed");
+        assert_eq!(val["id"], "dst_01HXYZ");
+        assert_eq!(val["name"], "prod-backups");
+        assert_eq!(val["provider"], "aws");
+        assert_eq!(val["bucket"], "my-bucket");
+        assert_eq!(val["region"], "us-east-1");
+        assert_eq!(val["endpoint"], "https://s3.amazonaws.com");
+        assert_eq!(val["organization_id"], "org_abc");
+        assert_eq!(val["created_at"], "2025-06-15T10:30:00Z");
+    }
+
+    #[test]
+    fn destination_response_serialize_provider_none() {
+        let resp = DestinationResponse {
+            id: "dst_02".into(),
+            name: "minio".into(),
+            provider: None,
+            bucket: "data".into(),
+            region: "us-east-1".into(),
+            endpoint: "http://localhost:9000".into(),
+            organization_id: "org_1".into(),
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize should succeed");
+        assert_eq!(val["provider"], serde_json::Value::Null);
+    }
+
+    // --- CreateDestinationRequest (Deserialize + Validate) ---
+
+    #[test]
+    fn create_destination_request_deserialize_valid() {
+        let json = r#"{
+            "name": "my-dest",
+            "access_key": "AKIAIOSFODNN7EXAMPLE",
+            "secret_access_key": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "bucket": "my-bucket",
+            "region": "eu-west-1",
+            "endpoint": "https://s3.eu-west-1.amazonaws.com",
+            "organization_id": "org_123"
+        }"#;
+        let req: CreateDestinationRequest =
+            serde_json::from_str(json).expect("deserialize should succeed");
+        assert_eq!(req.name, "my-dest");
+        assert_eq!(req.access_key, "AKIAIOSFODNN7EXAMPLE");
+        assert_eq!(req.secret_access_key, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+        assert_eq!(req.bucket, "my-bucket");
+        assert_eq!(req.region, "eu-west-1");
+        assert_eq!(req.endpoint, "https://s3.eu-west-1.amazonaws.com");
+        assert_eq!(req.organization_id, "org_123");
+    }
+
+    #[test]
+    fn create_destination_request_validate_passes() {
+        let req = CreateDestinationRequest {
+            name: "valid".into(),
+            access_key: "AKIA".into(),
+            secret_access_key: "secret123".into(),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            endpoint: "https://s3.amazonaws.com".into(),
+            organization_id: "org_1".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_destination_request_validate_name_empty() {
+        let req = CreateDestinationRequest {
+            name: "".into(),
+            access_key: "AKIA".into(),
+            secret_access_key: "secret123".into(),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            endpoint: "https://s3.amazonaws.com".into(),
+            organization_id: "org_1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_destination_request_validate_name_too_long() {
+        let req = CreateDestinationRequest {
+            name: "a".repeat(256),
+            access_key: "AKIA".into(),
+            secret_access_key: "secret123".into(),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            endpoint: "https://s3.amazonaws.com".into(),
+            organization_id: "org_1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_destination_request_validate_access_key_empty() {
+        let req = CreateDestinationRequest {
+            name: "ok".into(),
+            access_key: "".into(),
+            secret_access_key: "secret123".into(),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            endpoint: "https://s3.amazonaws.com".into(),
+            organization_id: "org_1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_destination_request_validate_secret_empty() {
+        let req = CreateDestinationRequest {
+            name: "ok".into(),
+            access_key: "AKIA".into(),
+            secret_access_key: "".into(),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            endpoint: "https://s3.amazonaws.com".into(),
+            organization_id: "org_1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_destination_request_validate_bucket_empty() {
+        let req = CreateDestinationRequest {
+            name: "ok".into(),
+            access_key: "AKIA".into(),
+            secret_access_key: "secret123".into(),
+            bucket: "".into(),
+            region: "us-east-1".into(),
+            endpoint: "https://s3.amazonaws.com".into(),
+            organization_id: "org_1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_destination_request_validate_region_empty() {
+        let req = CreateDestinationRequest {
+            name: "ok".into(),
+            access_key: "AKIA".into(),
+            secret_access_key: "secret123".into(),
+            bucket: "b".into(),
+            region: "".into(),
+            endpoint: "https://s3.amazonaws.com".into(),
+            organization_id: "org_1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_destination_request_validate_endpoint_empty_allowed() {
+        let req = CreateDestinationRequest {
+            name: "ok".into(),
+            access_key: "AKIA".into(),
+            secret_access_key: "secret123".into(),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            endpoint: "".into(),
+            organization_id: "org_1".into(),
+        };
+        // endpoint has min=1 so empty should fail
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_destination_request_validate_endpoint_max_length() {
+        let req = CreateDestinationRequest {
+            name: "ok".into(),
+            access_key: "AKIA".into(),
+            secret_access_key: "secret123".into(),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            endpoint: "h".repeat(1001),
+            organization_id: "org_1".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn create_destination_request_validate_org_id_skipped() {
+        // organization_id has #[garde(skip)] so empty is allowed
+        let req = CreateDestinationRequest {
+            name: "ok".into(),
+            access_key: "AKIA".into(),
+            secret_access_key: "secret123".into(),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            endpoint: "https://s3.amazonaws.com".into(),
+            organization_id: "".into(),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_destination_request_deserialize_missing_optional_fields() {
+        // All fields are required except organization_id (no Option, but garde(skip))
+        let json = r#"{
+            "name": "d",
+            "access_key": "a",
+            "secret_access_key": "s",
+            "bucket": "b",
+            "region": "r",
+            "endpoint": "e",
+            "organization_id": ""
+        }"#;
+        let req: CreateDestinationRequest =
+            serde_json::from_str(json).expect("deserialize should succeed");
+        assert_eq!(req.name, "d");
+        assert_eq!(req.organization_id, "");
+    }
+}

@@ -446,3 +446,157 @@ pub async fn bitbucket_webhook(
         "count": triggered.len(),
     })))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // ListBitbucketReposParams (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn list_bitbucket_repos_params_all_fields() {
+        let json = r#"{"page": 5, "per_page": 25}"#;
+        let params: ListBitbucketReposParams =
+            serde_json::from_str(json).expect("deserialize ListBitbucketReposParams");
+        assert_eq!(params.page, 5);
+        assert_eq!(params.per_page, 25);
+    }
+
+    #[test]
+    fn list_bitbucket_repos_params_defaults() {
+        let json = r#"{}"#;
+        let params: ListBitbucketReposParams =
+            serde_json::from_str(json).expect("deserialize default ListBitbucketReposParams");
+        assert_eq!(params.page, 1);
+        assert_eq!(params.per_page, 30);
+    }
+
+    // -----------------------------------------------------------------------
+    // ListBitbucketBranchesParams (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn list_bitbucket_branches_params() {
+        let json = r#"{"repo": "my-workspace/my-repo-slug"}"#;
+        let params: ListBitbucketBranchesParams =
+            serde_json::from_str(json).expect("deserialize ListBitbucketBranchesParams");
+        assert_eq!(params.repo, "my-workspace/my-repo-slug");
+    }
+
+    // -----------------------------------------------------------------------
+    // BitbucketTokenExchangeRequest (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn bitbucket_token_exchange_request() {
+        let json = r#"{
+            "code": "bb_auth_code_999",
+            "redirect_uri": "https://myapp.example.com/bitbucket/callback"
+        }"#;
+        let req: BitbucketTokenExchangeRequest =
+            serde_json::from_str(json).expect("deserialize BitbucketTokenExchangeRequest");
+        assert_eq!(req.code, "bb_auth_code_999");
+        assert_eq!(
+            req.redirect_uri,
+            "https://myapp.example.com/bitbucket/callback"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // BitbucketTokenRefreshRequest (Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn bitbucket_token_refresh_request() {
+        let json = r#"{"refresh_token": "bb_refresh_tok_123"}"#;
+        let req: BitbucketTokenRefreshRequest =
+            serde_json::from_str(json).expect("deserialize BitbucketTokenRefreshRequest");
+        assert_eq!(req.refresh_token, "bb_refresh_tok_123");
+    }
+
+    // -----------------------------------------------------------------------
+    // BitbucketRepoItem (Serialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn bitbucket_repo_item_serialize_full() {
+        let item = BitbucketRepoItem {
+            full_name: "myworkspace/myrepo".to_string(),
+            private: true,
+            main_branch: "main".to_string(),
+            description: Some("A Bitbucket repository".to_string()),
+            clone_url: Some("https://bitbucket.org/myworkspace/myrepo.git".to_string()),
+        };
+        let val = serde_json::to_value(&item).expect("serialize BitbucketRepoItem");
+        assert_eq!(val["full_name"], "myworkspace/myrepo");
+        assert_eq!(val["private"], true);
+        assert_eq!(val["main_branch"], "main");
+        assert_eq!(val["description"], "A Bitbucket repository");
+        assert_eq!(
+            val["clone_url"],
+            "https://bitbucket.org/myworkspace/myrepo.git"
+        );
+    }
+
+    #[test]
+    fn bitbucket_repo_item_serialize_public_no_description_no_clone() {
+        let item = BitbucketRepoItem {
+            full_name: "workspace/public-repo".to_string(),
+            private: false,
+            main_branch: "develop".to_string(),
+            description: None,
+            clone_url: None,
+        };
+        let val = serde_json::to_value(&item).expect("serialize public BitbucketRepoItem");
+        assert_eq!(val["private"], false);
+        assert_eq!(val["description"], serde_json::Value::Null);
+        assert_eq!(val["clone_url"], serde_json::Value::Null);
+    }
+
+    // -----------------------------------------------------------------------
+    // BitbucketBranchItem (Serialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn bitbucket_branch_item_serialize() {
+        let item = BitbucketBranchItem {
+            name: "feature/bitbucket-auth".to_string(),
+            commit_sha: "ff00aabbccdd".to_string(),
+        };
+        let val = serde_json::to_value(&item).expect("serialize BitbucketBranchItem");
+        assert_eq!(val["name"], "feature/bitbucket-auth");
+        assert_eq!(val["commit_sha"], "ff00aabbccdd");
+    }
+
+    // -----------------------------------------------------------------------
+    // BitbucketTokenResponse (Serialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn bitbucket_token_response_serialize_not_applicable() {
+        let resp = BitbucketTokenResponse {
+            status: "not_applicable".to_string(),
+            message: "Bitbucket integration uses app password authentication, not OAuth.".to_string(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize BitbucketTokenResponse");
+        assert_eq!(val["status"], "not_applicable");
+        assert_eq!(
+            val["message"],
+            "Bitbucket integration uses app password authentication, not OAuth."
+        );
+    }
+
+    #[test]
+    fn bitbucket_token_response_serialize_empty() {
+        let resp = BitbucketTokenResponse {
+            status: String::new(),
+            message: String::new(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize empty BitbucketTokenResponse");
+        assert_eq!(val["status"], "");
+        assert_eq!(val["message"], "");
+    }
+}

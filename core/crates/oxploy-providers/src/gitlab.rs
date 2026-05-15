@@ -90,6 +90,61 @@ impl GitLabClient {
     }
 
     /// Get project information.
+    /// List projects accessible to the authenticated user.
+    pub async fn list_repositories(
+        &self,
+        page: Option<u32>,
+        per_page: Option<u32>,
+        search: Option<&str>,
+    ) -> Result<Vec<RepoInfo>, ProviderError> {
+        let mut url = format!("{}/api/v4/projects?membership=true", self.base_url);
+        if let Some(p) = page {
+            url.push_str(&format!("&page={p}"));
+        }
+        if let Some(pp) = per_page {
+            url.push_str(&format!("&per_page={pp}"));
+        }
+        if let Some(s) = search {
+            url.push_str(&format!("&search={}", urlencoding(s)));
+        }
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("PRIVATE-TOKEN", &self.token)
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        check_status(PROVIDER, &resp, "projects")?;
+
+        let items: Vec<serde_json::Value> = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let repos = items
+            .into_iter()
+            .map(|item| {
+                RepoInfo {
+                    path_with_namespace: item.get("path_with_namespace").and_then(|f| f.as_str()).unwrap_or_default().to_owned(),
+                    visibility: item.get("visibility").and_then(|v| v.as_str()).unwrap_or("private").to_owned(),
+                    default_branch: item
+                        .get("default_branch")
+                        .and_then(|b| b.as_str())
+                        .unwrap_or("main")
+                        .to_owned(),
+                    description: item.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned()),
+                    http_url_to_repo: item.get("http_url_to_repo").and_then(|u| u.as_str()).unwrap_or_default().to_owned(),
+                    ssh_url_to_repo: item.get("ssh_url_to_repo").and_then(|u| u.as_str()).unwrap_or_default().to_owned(),
+                }
+            })
+            .collect();
+
+        Ok(repos)
+    }
+
+    /// Get a single project's info.
     ///
     /// `project` is the URL-encoded path (e.g. `group%2Fproject` or `group/project`).
     pub async fn get_repo(&self, project: &str) -> Result<RepoInfo, ProviderError> {

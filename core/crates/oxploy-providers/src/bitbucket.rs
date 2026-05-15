@@ -149,6 +149,78 @@ impl BitbucketClient {
         Ok(RepoInfo { full_name, private, main_branch, description, clone_links })
     }
 
+    /// List repositories accessible to the authenticated user.
+    ///
+    /// Queries `GET /2.0/repositories?role=member` with optional workspace filter
+    /// and pagination.
+    pub async fn list_repositories(
+        &self,
+        workspace: Option<&str>,
+        page: Option<u32>,
+        pagelen: Option<u32>,
+    ) -> Result<Vec<RepoInfo>, ProviderError> {
+        let mut url = format!("{BITBUCKET_API}/repositories?role=member");
+        if let Some(ws) = workspace {
+            url.push_str(&format!("&workspace={ws}"));
+        }
+        if let Some(p) = page {
+            url.push_str(&format!("&page={p}"));
+        }
+        if let Some(pl) = pagelen {
+            url.push_str(&format!("&pagelen={pl}"));
+        }
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", self.auth_header())
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        check_status(PROVIDER, &resp)?;
+
+        let v: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let values = v.get("values").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+
+        let repos = values
+            .into_iter()
+            .map(|item| {
+                let full_name = item.get("full_name").and_then(|f| f.as_str()).unwrap_or_default().to_owned();
+                let private = item.get("is_private").and_then(|p| p.as_bool()).unwrap_or(false);
+                let main_branch = item
+                    .get("mainbranch")
+                    .and_then(|m| m.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("main")
+                    .to_owned();
+                let description = item.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned());
+                let clone_links = item
+                    .get("links")
+                    .and_then(|l| l.get("clone"))
+                    .and_then(|c| c.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|link| {
+                                let name = link.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+                                let href = link.get("href").and_then(|h| h.as_str()).unwrap_or_default();
+                                Some(CloneLink { name: name.to_owned(), href: href.to_owned() })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                RepoInfo { full_name, private, main_branch, description, clone_links }
+            })
+            .collect();
+
+        Ok(repos)
+    }
+
     /// List branches of a repository.
     pub async fn list_branches(&self, repo_slug: &str) -> Result<Vec<Branch>, ProviderError> {
         let url = format!("{BITBUCKET_API}/repositories/{repo_slug}/refs/branches");

@@ -466,6 +466,21 @@ pub async fn find_accounts_with_reset_token(
         .await
 }
 
+/// Find all accounts that have a confirmation token set.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the database query fails.
+pub async fn find_accounts_with_confirmation_token(
+    db: &DatabaseConnection,
+) -> Result<Vec<account::Model>, DbErr> {
+    account::Entity::find()
+        .filter(account::Column::ConfirmationToken.is_not_null())
+        .filter(account::Column::ConfirmationToken.ne(""))
+        .all(db)
+        .await
+}
+
 /// Update backup codes for a two-factor record.
 ///
 /// # Errors

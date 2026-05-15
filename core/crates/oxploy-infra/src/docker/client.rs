@@ -305,6 +305,15 @@ impl DockerClient {
         self.docker.stop_container(id, Some(options)).await.map_err(InfraError::Docker)
     }
 
+    /// Restart a container.
+    #[instrument(skip(self))]
+    pub async fn restart_container(&self, id: &str, timeout: Option<i64>) -> Result<(), InfraError> {
+        let options = bollard::query_parameters::RestartContainerOptionsBuilder::default()
+            .t(timeout.unwrap_or(10) as i32)
+            .build();
+        self.docker.restart_container(id, Some(options)).await.map_err(InfraError::Docker)
+    }
+
     /// Remove a container.
     #[instrument(skip(self))]
     pub async fn remove_container(&self, id: &str, force: bool) -> Result<(), InfraError> {
@@ -754,6 +763,46 @@ impl DockerClient {
     pub async fn is_swarm_active(&self) -> Result<bool, InfraError> {
         let info = self.docker.info().await.map_err(InfraError::Docker)?;
         Ok(info.swarm.is_some() && info.swarm.as_ref().is_some_and(|s| s.local_node_state.is_some()))
+    }
+
+    // ---------------------------------------------------------------------------
+    // Cleanup / prune operations
+    // ---------------------------------------------------------------------------
+
+    /// Prune unused images.
+    #[instrument(skip(self))]
+    pub async fn prune_images(&self) -> Result<bollard::models::ImagePruneResponse, InfraError> {
+        self.docker
+            .prune_images(None::<bollard::query_parameters::PruneImagesOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    /// Prune stopped containers.
+    #[instrument(skip(self))]
+    pub async fn prune_containers(&self) -> Result<bollard::models::ContainerPruneResponse, InfraError> {
+        self.docker
+            .prune_containers(None::<bollard::query_parameters::PruneContainersOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    /// Prune unused volumes.
+    #[instrument(skip(self))]
+    pub async fn prune_volumes(&self) -> Result<bollard::models::VolumePruneResponse, InfraError> {
+        self.docker
+            .prune_volumes(None::<bollard::query_parameters::PruneVolumesOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    /// Prune the build cache.
+    #[instrument(skip(self))]
+    pub async fn prune_build_cache(&self) -> Result<bollard::models::BuildPruneResponse, InfraError> {
+        self.docker
+            .prune_build(None::<bollard::query_parameters::PruneBuildOptions>)
+            .await
+            .map_err(InfraError::Docker)
     }
 
     /// Initialize Docker Swarm on this host.

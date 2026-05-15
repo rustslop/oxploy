@@ -258,3 +258,71 @@ pub async fn read_logs(
         "logPath": dep.log_path
     })))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_deployment_response_from_model() {
+        let model = oxploy_infra::db::entities::deployment::Model {
+            deployment_id: "dep-123".to_string(),
+            title: "test deploy".to_string(),
+            description: Some("a test".to_string()),
+            status: Some(oxploy_infra::db::entities::enums::DeploymentStatus::Running),
+            log_path: "/var/log/deploy.log".to_string(),
+            pid: Some("12345".to_string()),
+            application_id: Some("app-1".to_string()),
+            compose_id: None,
+            server_id: None,
+            is_preview_deployment: Some(false),
+            preview_deployment_id: None,
+            created_at: "2024-01-01T00:00:00Z".to_string(),
+            started_at: Some("2024-01-01T00:00:01Z".to_string()),
+            finished_at: None,
+            error_message: None,
+            schedule_id: None,
+            backup_id: None,
+            rollback_id: None,
+            volume_backup_id: None,
+            build_server_id: None,
+        };
+        let resp = DeploymentResponse::from(model);
+        assert_eq!(resp.id, "dep-123");
+        assert_eq!(resp.title, "test deploy");
+        assert!(resp.application_id.is_some());
+        assert!(resp.compose_id.is_none());
+    }
+
+    #[test]
+    fn test_deployment_response_fields() {
+        let model = oxploy_infra::db::entities::deployment::Model {
+            deployment_id: "dep-456".to_string(),
+            title: "compose deploy".to_string(),
+            description: None,
+            status: Some(oxploy_infra::db::entities::enums::DeploymentStatus::Done),
+            log_path: "/var/log/compose.log".to_string(),
+            pid: None,
+            application_id: None,
+            compose_id: Some("compose-1".to_string()),
+            server_id: Some("server-1".to_string()),
+            is_preview_deployment: None,
+            preview_deployment_id: None,
+            created_at: "2024-06-01T00:00:00Z".to_string(),
+            started_at: None,
+            finished_at: Some("2024-06-01T00:01:00Z".to_string()),
+            error_message: None,
+            schedule_id: None,
+            backup_id: None,
+            rollback_id: None,
+            volume_backup_id: None,
+            build_server_id: None,
+        };
+        let resp = DeploymentResponse::from(model);
+        assert_eq!(resp.id, "dep-456");
+        assert!(resp.application_id.is_none());
+        assert_eq!(resp.compose_id, Some("compose-1".to_string()));
+        assert_eq!(resp.server_id, Some("server-1".to_string()));
+    }
+}

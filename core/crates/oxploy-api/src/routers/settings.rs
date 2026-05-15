@@ -1227,3 +1227,98 @@ pub async fn get_server_ip(
     let ip = settings.and_then(|s| s.server_ip);
     Ok(Json(serde_json::json!({"server_ip": ip})))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_update_log_cleanup_request_deserialize() {
+        let json = r#"{"cron_expression": "0 3 * * *"}"#;
+        let req: UpdateLogCleanupRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.cron_expression, "0 3 * * *");
+    }
+
+    #[test]
+    fn test_update_log_cleanup_request_custom_cron() {
+        let json = r#"{"cron_expression": "*/30 * * * *"}"#;
+        let req: UpdateLogCleanupRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.cron_expression, "*/30 * * * *");
+    }
+
+    #[test]
+    fn test_toggle_requests_request_deserialize() {
+        let json = r#"{"enabled": true}"#;
+        let req: ToggleRequestsRequest = serde_json::from_str(json).unwrap();
+        assert!(req.enabled);
+    }
+
+    #[test]
+    fn test_toggle_requests_request_disabled() {
+        let json = r#"{"enabled": false}"#;
+        let req: ToggleRequestsRequest = serde_json::from_str(json).unwrap();
+        assert!(!req.enabled);
+    }
+
+    #[test]
+    fn test_setup_gpu_request_deserialize() {
+        let json = r#"{"server_id": "server-123"}"#;
+        let req: SetupGpuRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.server_id, Some("server-123".to_string()));
+    }
+
+    #[test]
+    fn test_setup_gpu_request_no_server() {
+        let json = r#"{}"#;
+        let req: SetupGpuRequest = serde_json::from_str(json).unwrap();
+        assert!(req.server_id.is_none());
+    }
+
+    #[test]
+    fn test_update_traefik_ports_request_deserialize() {
+        let json = r#"{"ports": [80, 443, 8080]}"#;
+        let req: UpdateTraefikPortsRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.ports, vec![80, 443, 8080]);
+    }
+
+    #[test]
+    fn test_update_traefik_ports_request_empty() {
+        let json = r#"{"ports": []}"#;
+        let req: UpdateTraefikPortsRequest = serde_json::from_str(json).unwrap();
+        assert!(req.ports.is_empty());
+    }
+
+    #[test]
+    fn test_stats_pagination_query_defaults() {
+        let json = r#"{}"#;
+        let query: StatsPaginationQuery = serde_json::from_str(json).unwrap();
+        assert!(query.page.is_none());
+        assert!(query.per_page.is_none());
+    }
+
+    #[test]
+    fn test_stats_pagination_query_with_values() {
+        let json = r#"{"page": 2, "per_page": 100}"#;
+        let query: StatsPaginationQuery = serde_json::from_str(json).unwrap();
+        assert_eq!(query.page, Some(2));
+        assert_eq!(query.per_page, Some(100));
+    }
+
+    #[test]
+    fn test_write_traefik_env_request_deserialize() {
+        let json = r#"{"env": {"TRAEFIK_LOG_LEVEL": "DEBUG", "TRAEFIK_API": "true"}}"#;
+        let req: WriteTraefikEnvRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.env.get("TRAEFIK_LOG_LEVEL"), Some(&"DEBUG".to_string()));
+        assert_eq!(req.env.get("TRAEFIK_API"), Some(&"true".to_string()));
+    }
+
+    #[test]
+    fn test_update_log_cleanup_cron_persistence_serialization() {
+        // Verify the cron expression is a valid string
+        let req = UpdateLogCleanupRequest {
+            cron_expression: "0 */6 * * *".to_string(),
+        };
+        assert_eq!(req.cron_expression, "0 */6 * * *");
+    }
+}

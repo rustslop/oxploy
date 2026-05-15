@@ -296,3 +296,39 @@ pub async fn destroy_preview_deploy(
 
     Ok(Json(serde_json::json!({"ok": true, "preview_id": preview_id})))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_preview_deploy_request_deserialize() {
+        let json = r#"{"branch": "feature-x", "commit_sha": "abc123def456", "pull_request_number": 42}"#;
+        let req: PreviewDeployRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.branch, "feature-x");
+        assert_eq!(req.commit_sha, "abc123def456");
+        assert_eq!(req.pull_request_number, 42);
+        assert!(req.auto_destroy);
+    }
+
+    #[test]
+    fn test_preview_deploy_request_no_auto_destroy() {
+        let json = r#"{"branch": "main", "commit_sha": "deadbeef", "pull_request_number": 1, "auto_destroy": false}"#;
+        let req: PreviewDeployRequest = serde_json::from_str(json).unwrap();
+        assert!(!req.auto_destroy);
+    }
+
+    #[test]
+    fn test_preview_deploy_response_serialization() {
+        let resp = PreviewDeployResponse {
+            preview_id: "preview-123".to_string(),
+            subdomain: "pr-42-myapp".to_string(),
+            status: "created".to_string(),
+        };
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["preview_id"], "preview-123");
+        assert_eq!(json["subdomain"], "pr-42-myapp");
+        assert_eq!(json["status"], "created");
+    }
+}

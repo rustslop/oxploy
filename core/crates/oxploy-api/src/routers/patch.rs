@@ -287,3 +287,269 @@ pub async fn apply_single_patch(
         message: format!("patch applied successfully to {entity_kind}"),
     }))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    // ---- PatchResponse (Serialize) ----
+
+    #[test]
+    fn test_patch_response_serialize_full_with_application() {
+        let resp = PatchResponse {
+            id: "patch-001".into(),
+            patch_type: r#""update""#.into(),
+            file_path: "config/nginx.conf".into(),
+            content: "server { listen 80; }".into(),
+            enabled: true,
+            application_id: Some("app-42".into()),
+            compose_id: None,
+            created_at: "2025-06-15T10:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["id"], "patch-001");
+        assert_eq!(json["patch_type"], r#""update""#);
+        assert_eq!(json["file_path"], "config/nginx.conf");
+        assert_eq!(json["content"], "server { listen 80; }");
+        assert_eq!(json["enabled"], true);
+        assert_eq!(json["application_id"], "app-42");
+        assert_eq!(json["compose_id"], serde_json::Value::Null);
+        assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
+    }
+
+    #[test]
+    fn test_patch_response_serialize_full_with_compose() {
+        let resp = PatchResponse {
+            id: "patch-002".into(),
+            patch_type: r#""create""#.into(),
+            file_path: "docker-compose.override.yml".into(),
+            content: "services:\n  app:\n    ports:\n      - 8080:80\n".into(),
+            enabled: false,
+            application_id: None,
+            compose_id: Some("compose-99".into()),
+            created_at: "2025-07-01T12:30:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["id"], "patch-002");
+        assert_eq!(json["application_id"], serde_json::Value::Null);
+        assert_eq!(json["compose_id"], "compose-99");
+        assert_eq!(json["enabled"], false);
+    }
+
+    #[test]
+    fn test_patch_response_serialize_minimal() {
+        let resp = PatchResponse {
+            id: "patch-003".into(),
+            patch_type: r#""delete""#.into(),
+            file_path: "old-file.txt".into(),
+            content: String::new(),
+            enabled: true,
+            application_id: None,
+            compose_id: None,
+            created_at: "2025-01-01T00:00:00Z".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["content"], "");
+        assert_eq!(json["application_id"], serde_json::Value::Null);
+        assert_eq!(json["compose_id"], serde_json::Value::Null);
+    }
+
+    // ---- CreatePatchRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_create_patch_request_deserialize_minimal() {
+        let raw = r#"{"patch_type":"update","file_path":"config/app.yml","content":"key: value"}"#;
+        let req: CreatePatchRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.patch_type, "update");
+        assert_eq!(req.file_path, "config/app.yml");
+        assert_eq!(req.content, "key: value");
+        assert!(req.enabled.is_none());
+        assert!(req.application_id.is_none());
+        assert!(req.compose_id.is_none());
+    }
+
+    #[test]
+    fn test_create_patch_request_deserialize_full() {
+        let raw = r#"{
+            "patch_type":"delete",
+            "file_path":"legacy.conf",
+            "content":"",
+            "enabled":false,
+            "application_id":"app-1",
+            "compose_id":"compose-1"
+        }"#;
+        let req: CreatePatchRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.patch_type, "delete");
+        assert_eq!(req.enabled, Some(false));
+        assert_eq!(req.application_id.as_deref(), Some("app-1"));
+        assert_eq!(req.compose_id.as_deref(), Some("compose-1"));
+    }
+
+    #[test]
+    fn test_create_patch_request_validate_valid() {
+        let req = CreatePatchRequest {
+            patch_type: "update".into(),
+            file_path: "config/app.yml".into(),
+            content: "some content".into(),
+            enabled: Some(true),
+            application_id: Some("app-1".into()),
+            compose_id: None,
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_create_patch_request_validate_empty_patch_type() {
+        let req = CreatePatchRequest {
+            patch_type: String::new(),
+            file_path: "file.txt".into(),
+            content: "data".into(),
+            enabled: None,
+            application_id: None,
+            compose_id: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_patch_request_validate_empty_file_path() {
+        let req = CreatePatchRequest {
+            patch_type: "update".into(),
+            file_path: String::new(),
+            content: "data".into(),
+            enabled: None,
+            application_id: None,
+            compose_id: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_patch_request_validate_empty_content() {
+        let req = CreatePatchRequest {
+            patch_type: "update".into(),
+            file_path: "file.txt".into(),
+            content: String::new(),
+            enabled: None,
+            application_id: None,
+            compose_id: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_patch_request_validate_patch_type_too_long() {
+        let req = CreatePatchRequest {
+            patch_type: "a".repeat(256).into(),
+            file_path: "file.txt".into(),
+            content: "data".into(),
+            enabled: None,
+            application_id: None,
+            compose_id: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_create_patch_request_validate_file_path_too_long() {
+        let req = CreatePatchRequest {
+            patch_type: "update".into(),
+            file_path: "f".repeat(501).into(),
+            content: "data".into(),
+            enabled: None,
+            application_id: None,
+            compose_id: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    // ---- UpdatePatchRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_update_patch_request_deserialize_all_fields() {
+        let raw = r#"{"content":"new content","enabled":true,"patch_type":"delete"}"#;
+        let req: UpdatePatchRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.content.as_deref(), Some("new content"));
+        assert_eq!(req.enabled, Some(true));
+        assert_eq!(req.patch_type.as_deref(), Some("delete"));
+    }
+
+    #[test]
+    fn test_update_patch_request_deserialize_partial() {
+        let raw = r#"{"content":"updated file"}"#;
+        let req: UpdatePatchRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.content.as_deref(), Some("updated file"));
+        assert!(req.enabled.is_none());
+        assert!(req.patch_type.is_none());
+    }
+
+    #[test]
+    fn test_update_patch_request_deserialize_empty_object() {
+        let raw = r#"{}"#;
+        let req: UpdatePatchRequest = serde_json::from_str(raw).expect("deserialize");
+        assert!(req.content.is_none());
+        assert!(req.enabled.is_none());
+        assert!(req.patch_type.is_none());
+    }
+
+    #[test]
+    fn test_update_patch_request_validate_valid() {
+        let req = UpdatePatchRequest {
+            content: Some("new content".into()),
+            enabled: Some(true),
+            patch_type: Some("update".into()),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_update_patch_request_validate_empty_content() {
+        let req = UpdatePatchRequest {
+            content: Some(String::new()),
+            enabled: None,
+            patch_type: None,
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_patch_request_validate_patch_type_too_long() {
+        let req = UpdatePatchRequest {
+            content: None,
+            enabled: None,
+            patch_type: Some("a".repeat(256).into()),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    // ---- ApplyPatchResponse (Serialize) ----
+
+    #[test]
+    fn test_apply_patch_response_serialize() {
+        let resp = ApplyPatchResponse {
+            patch_id: "patch-100".into(),
+            file_path: "config/app.yml".into(),
+            patch_type: r#""update""#.into(),
+            message: "patch applied successfully to application".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["patch_id"], "patch-100");
+        assert_eq!(json["file_path"], "config/app.yml");
+        assert_eq!(json["patch_type"], r#""update""#);
+        assert_eq!(json["message"], "patch applied successfully to application");
+    }
+
+    #[test]
+    fn test_apply_patch_response_serialize_delete() {
+        let resp = ApplyPatchResponse {
+            patch_id: "patch-200".into(),
+            file_path: "old-file.txt".into(),
+            patch_type: r#""delete""#.into(),
+            message: "patch applied successfully to compose".into(),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize");
+        assert_eq!(json["patch_type"], r#""delete""#);
+        assert_eq!(json["message"], "patch applied successfully to compose");
+    }
+}

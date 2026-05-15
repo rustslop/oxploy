@@ -1589,7 +1589,7 @@ mod tests {
             is_dir: false,
         };
         let json = serde_json::to_value(&entry).unwrap();
-        assert_eq!(json["size"], u64::MAX as i64);
+        assert_eq!(json["size"], u64::MAX);
     }
 
     #[test]

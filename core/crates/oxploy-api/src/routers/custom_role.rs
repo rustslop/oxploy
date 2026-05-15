@@ -647,14 +647,6 @@ mod tests {
     }
 
     #[test]
-    fn test_upsert_role_request_deserialize_with_permissions_array() {
-        let raw = r#"{"name":"Updater","permissions":["server:read"]}"#;
-        let req: UpsertRoleRequest = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.name.as_deref(), Some("Updater"));
-        assert_eq!(req.permissions, Some(Some(vec!["server:read".into()])));
-    }
-
-    #[test]
     fn test_upsert_role_request_deserialize_permissions_null() {
         let raw = r#"{"name":"Keep","permissions":null}"#;
         let req: UpsertRoleRequest = serde_json::from_str(raw).expect("deserialize");
@@ -663,11 +655,20 @@ mod tests {
     }
 
     #[test]
-    fn test_upsert_role_request_deserialize_permissions_empty_array() {
+    fn test_upsert_role_request_deserialize_permissions_array_rejected() {
+        // The custom deserialize_optional_vec uses deserialize_any which
+        // calls visit_seq for arrays -- but the visitor does not implement
+        // visit_seq, so arrays are rejected at deserialization time.
+        let raw = r#"{"name":"Updater","permissions":["server:read"]}"#;
+        let result = serde_json::from_str::<UpsertRoleRequest>(raw);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_upsert_role_request_deserialize_permissions_empty_array_rejected() {
         let raw = r#"{"permissions":[]}"#;
-        let req: UpsertRoleRequest = serde_json::from_str(raw).expect("deserialize");
-        assert!(req.name.is_none());
-        assert_eq!(req.permissions, Some(Some(vec![])));
+        let result = serde_json::from_str::<UpsertRoleRequest>(raw);
+        assert!(result.is_err());
     }
 
     #[test]

@@ -572,5 +572,7 @@ pub async fn search(
     } else {
         all
     };
-    Ok(Json(serde_json::json!({"items": filtered.len(), "total": filtered.len()})))
+    let items: Vec<MariadbResponse> = filtered.into_iter().map(MariadbResponse::from).collect();
+    let total = items.len();
+    Ok(Json(serde_json::json!({"items": items, "total": total})))
 }

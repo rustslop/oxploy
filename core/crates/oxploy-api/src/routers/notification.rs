@@ -127,11 +127,12 @@ pub async fn create_notification(
         _ => NotificationType::Slack,
     };
 
+    let org_id = auth.resolve_organization_id(&state.db).await;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
         body.name,
         notification_type,
-        DEFAULT_ORG_ID.to_string(), // TODO(#17): resolve from auth context
+        org_id,
     )
     .await?;
 

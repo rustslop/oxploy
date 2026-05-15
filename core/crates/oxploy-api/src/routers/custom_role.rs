@@ -265,13 +265,13 @@ pub async fn create_role(
     body.validate()?;
     validate_permissions(&body.permissions)?;
 
+    let org_id = auth.resolve_organization_id(&state.db).await;
     let role = db_core::create_custom_role(
         &state.db,
         body.name,
         body.description,
         body.permissions,
-        // TODO: derive organization_id from the authenticated user's context
-        "default".to_owned(),
+        org_id,
     )
     .await?;
 

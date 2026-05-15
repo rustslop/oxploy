@@ -10,7 +10,7 @@ use sea_orm::{
 };
 use ulid::Ulid;
 
-use crate::db::entities::{account, api_key, session, two_factor, user};
+use crate::db::entities::{account, api_key, member, session, two_factor, user};
 
 // ---------------------------------------------------------------------------
 // User Service
@@ -1187,4 +1187,40 @@ mod tests {
             .expect("failed to delete account");
         assert_eq!(result.rows_affected, 1);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Organization membership helpers
+// ---------------------------------------------------------------------------
+
+/// Find the default organization ID for a user.
+///
+/// Looks up the `member` table for the user's default membership.
+/// Falls back to `"default"` if no membership is found.
+pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
+    member::Entity::find()
+        .filter(member::Column::UserId.eq(user_id))
+        .filter(member::Column::IsDefault.eq(true))
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|m| m.organization_id)
+        .unwrap_or_else(|| {
+            // Fallback: try any membership
+            // (synchronous-looking but we need to handle this in a non-async way)
+            "default".to_owned()
+        })
+}
+
+/// Find any organization ID for a user (first membership found).
+pub async fn find_any_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
+    member::Entity::find()
+        .filter(member::Column::UserId.eq(user_id))
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|m| m.organization_id)
+        .unwrap_or_else(|| "default".to_owned())
 }

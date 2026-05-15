@@ -505,7 +505,7 @@ pub async fn kill_build(
 // Config & Utility
 // ---------------------------------------------------------------------------
 
-/// Refresh the compose service's deploy token.
+/// Refresh the compose service's deploy token (regenerates webhook deploy token).
 #[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
@@ -519,6 +519,7 @@ pub async fn refresh_token(
 
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     active.compose_status = Set(ApplicationStatus::Idle);
+    active.refresh_token = Set(Some(ulid::Ulid::new().to_string()));
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
     Ok(Json(ComposeResponse::from(updated)))
@@ -1028,7 +1029,7 @@ pub async fn deploy_template(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<DeployTemplateRequest>,
-) -> Result<Json<ComposeResponse>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
 
     // Resolve variables in the compose content
@@ -1066,7 +1067,62 @@ pub async fn deploy_template(
     )
     .await?;
 
-    Ok(Json(ComposeResponse::from(compose)))
+    // Create deployment record and spawn the compose deploy job
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("template-deploy-{}", compose.app_name),
+        format!("/var/lib/oxploy/deployments/compose-{}/log", compose.compose_id),
+        None,
+        Some(compose.compose_id.clone()),
+    )
+    .await?;
+
+    // Update compose status to running
+    use oxploy_infra::db::entities::enums::ApplicationStatus;
+    let mut compose_active: oxploy_infra::db::entities::compose::ActiveModel =
+        compose.clone().into();
+    compose_active.compose_status = Set(ApplicationStatus::Running);
+    let compose = oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
+
+    let job = oxploy_jobs::job::ComposeDeployJob {
+        deployment_id: deployment.deployment_id.clone(),
+        compose_id: compose.compose_id.clone(),
+        environment_id: compose.environment_id.clone(),
+        app_name: compose.app_name.clone(),
+        randomize: compose.randomize,
+        suffix: compose.suffix.clone(),
+        compose_type: format!("{:?}", compose.compose_type).to_lowercase(),
+        isolated_deployment: compose.isolated_deployment,
+        isolated_deployments_volume: compose.isolated_deployments_volume,
+        server_id: compose.server_id.clone(),
+        log_path: deployment.log_path.clone(),
+    };
+
+    let db = state.db.clone();
+    let docker = state.docker.clone();
+    let deployment_id = deployment.deployment_id.clone();
+    tokio::spawn(async move {
+        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, &docker, job));
+        match deploy_future.await {
+            Ok(_result) => {
+                tracing::info!(deployment_id = %deployment_id, "template compose deploy completed");
+            }
+            Err(e) => {
+                tracing::error!(deployment_id = %deployment_id, error = %e, "template compose deploy failed");
+                let _ = oxploy_infra::db::services::core::update_deployment_status(
+                    &db,
+                    &deployment_id,
+                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                ).await;
+            }
+        }
+    });
+
+    Ok(Json(serde_json::json!({
+        "composeId": compose.compose_id,
+        "deploymentId": deployment.deployment_id,
+        "status": "running"
+    })))
 }
 
 /// Import a compose service from external source.
@@ -1083,7 +1139,7 @@ pub async fn import_compose(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<ImportComposeRequest>,
-) -> Result<Json<ComposeResponse>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
 
     let envs =
@@ -1109,10 +1165,64 @@ pub async fn import_compose(
 
     // Set source URL if provided
     if let Some(ref url) = body.source_url {
-        let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.into();
+        let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
         active.repository = Set(Some(url.clone()));
         compose = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
     }
 
-    Ok(Json(ComposeResponse::from(compose)))
+    // Create deployment record and spawn the compose deploy job
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("import-deploy-{}", compose.app_name),
+        format!("/var/lib/oxploy/deployments/compose-{}/log", compose.compose_id),
+        None,
+        Some(compose.compose_id.clone()),
+    )
+    .await?;
+
+    use oxploy_infra::db::entities::enums::ApplicationStatus;
+    let mut compose_active: oxploy_infra::db::entities::compose::ActiveModel =
+        compose.clone().into();
+    compose_active.compose_status = Set(ApplicationStatus::Running);
+    let compose = oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
+
+    let job = oxploy_jobs::job::ComposeDeployJob {
+        deployment_id: deployment.deployment_id.clone(),
+        compose_id: compose.compose_id.clone(),
+        environment_id: compose.environment_id.clone(),
+        app_name: compose.app_name.clone(),
+        randomize: compose.randomize,
+        suffix: compose.suffix.clone(),
+        compose_type: format!("{:?}", compose.compose_type).to_lowercase(),
+        isolated_deployment: compose.isolated_deployment,
+        isolated_deployments_volume: compose.isolated_deployments_volume,
+        server_id: compose.server_id.clone(),
+        log_path: deployment.log_path.clone(),
+    };
+
+    let db = state.db.clone();
+    let docker = state.docker.clone();
+    let deployment_id = deployment.deployment_id.clone();
+    tokio::spawn(async move {
+        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, &docker, job));
+        match deploy_future.await {
+            Ok(_result) => {
+                tracing::info!(deployment_id = %deployment_id, "import compose deploy completed");
+            }
+            Err(e) => {
+                tracing::error!(deployment_id = %deployment_id, error = %e, "import compose deploy failed");
+                let _ = oxploy_infra::db::services::core::update_deployment_status(
+                    &db,
+                    &deployment_id,
+                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                ).await;
+            }
+        }
+    });
+
+    Ok(Json(serde_json::json!({
+        "composeId": compose.compose_id,
+        "deploymentId": deployment.deployment_id,
+        "status": "running"
+    })))
 }

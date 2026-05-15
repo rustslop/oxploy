@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::channels::{
     DiscordSender, EmailConfig, EmailSender, GotifySender, NotificationSender, NtfySender,
-    SlackSender, TelegramSender, WebhookSender,
+    PushoverSender, ResendSender, SlackSender, TelegramSender, WebhookSender,
 };
 use crate::error::NotificationError;
 use crate::types::{NotificationChannel, NotificationMessage};
@@ -165,6 +165,131 @@ impl NotificationDispatcher {
     ) -> Result<(), NotificationError> {
         let sender = WebhookSender::new(self.http_client.clone(), endpoint, headers)?;
         self.register(NotificationChannel::Webhook, name, Box::new(sender));
+        Ok(())
+    }
+
+    /// Register a Resend email sender.
+    ///
+    /// Sends via Resend's REST API (`POST https://api.resend.com/emails`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the API key or addresses are empty.
+    pub fn register_resend(
+        &mut self,
+        name: impl Into<String>,
+        api_key: impl Into<String>,
+        from_address: impl Into<String>,
+        to_addresses: Vec<String>,
+    ) -> Result<(), NotificationError> {
+        let api_key = api_key.into();
+        let from_address = from_address.into();
+        if api_key.is_empty() {
+            return Err(NotificationError::config("resend", "API key is empty"));
+        }
+        if from_address.is_empty() {
+            return Err(NotificationError::config("resend", "from address is empty"));
+        }
+        if to_addresses.is_empty() {
+            return Err(NotificationError::config("resend", "no recipient addresses"));
+        }
+        let client = self.http_client.clone();
+        let sender = ResendSender::new(client, api_key, from_address, to_addresses);
+        self.register(NotificationChannel::Resend, name, Box::new(sender));
+        Ok(())
+    }
+
+    /// Register a Mattermost incoming webhook sender.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the webhook URL is empty.
+    pub fn register_mattermost(
+        &mut self,
+        name: impl Into<String>,
+        webhook_url: impl Into<String>,
+    ) -> Result<(), NotificationError> {
+        let webhook_url = webhook_url.into();
+        if webhook_url.is_empty() {
+            return Err(NotificationError::config("mattermost", "webhook URL is empty"));
+        }
+        let headers = std::collections::BTreeMap::new();
+        let sender = WebhookSender::new(self.http_client.clone(), webhook_url, headers)?;
+        self.register(NotificationChannel::Mattermost, name, Box::new(sender));
+        Ok(())
+    }
+
+    /// Register a Lark/Feishu webhook sender.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the webhook URL is empty.
+    pub fn register_lark(
+        &mut self,
+        name: impl Into<String>,
+        webhook_url: impl Into<String>,
+    ) -> Result<(), NotificationError> {
+        let webhook_url = webhook_url.into();
+        if webhook_url.is_empty() {
+            return Err(NotificationError::config("lark", "webhook URL is empty"));
+        }
+        let headers = std::collections::BTreeMap::new();
+        let sender = WebhookSender::new(self.http_client.clone(), webhook_url, headers)?;
+        self.register(NotificationChannel::Lark, name, Box::new(sender));
+        Ok(())
+    }
+
+    /// Register a Microsoft Teams webhook sender.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the webhook URL is empty.
+    pub fn register_teams(
+        &mut self,
+        name: impl Into<String>,
+        webhook_url: impl Into<String>,
+    ) -> Result<(), NotificationError> {
+        let webhook_url = webhook_url.into();
+        if webhook_url.is_empty() {
+            return Err(NotificationError::config("teams", "webhook URL is empty"));
+        }
+        let headers = std::collections::BTreeMap::new();
+        let sender = WebhookSender::new(self.http_client.clone(), webhook_url, headers)?;
+        self.register(NotificationChannel::Teams, name, Box::new(sender));
+        Ok(())
+    }
+
+    /// Register a Pushover notification sender.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if user_key or api_token are empty.
+    pub fn register_pushover(
+        &mut self,
+        name: impl Into<String>,
+        user_key: impl Into<String>,
+        api_token: impl Into<String>,
+        priority: i32,
+        retry: Option<i32>,
+        expire: Option<i32>,
+    ) -> Result<(), NotificationError> {
+        let user_key = user_key.into();
+        let api_token = api_token.into();
+        if user_key.is_empty() {
+            return Err(NotificationError::config("pushover", "user key is empty"));
+        }
+        if api_token.is_empty() {
+            return Err(NotificationError::config("pushover", "API token is empty"));
+        }
+        let sender = PushoverSender::new(
+            self.http_client.clone(),
+            user_key,
+            api_token,
+            priority,
+            retry,
+            expire,
+        );
+        self.register(NotificationChannel::Pushover, name, Box::new(sender));
         Ok(())
     }
 

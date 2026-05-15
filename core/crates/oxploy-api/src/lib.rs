@@ -98,6 +98,11 @@ async fn serve_admin_spa(
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
 
+    // If the admin directory doesn't exist, return a clear message instead of 500.
+    if !admin_dir.is_dir() {
+        return admin_not_installed(&admin_dir);
+    }
+
     let file_path = admin_dir.join(path);
 
     if file_path.exists() && file_path.is_file() {
@@ -115,7 +120,7 @@ async fn serve_admin_spa(
         };
 
         fs::read(&file_path).await.map_or_else(
-            |_| internal_error(),
+            |_| not_found(),
             |bytes| {
                 let mut response = axum::response::Response::new(Body::from(bytes));
                 response.headers_mut().insert(
@@ -136,7 +141,7 @@ async fn serve_admin_spa(
     } else {
         let index_path = admin_dir.join("index.html");
         fs::read(&index_path).await.map_or_else(
-            |_| internal_error(),
+            |_| not_found(),
             |bytes| {
                 let mut response = axum::response::Response::new(Body::from(bytes));
                 response.headers_mut().insert(
@@ -147,6 +152,47 @@ async fn serve_admin_spa(
             },
         )
     }
+}
+
+fn admin_not_installed(admin_dir: &std::path::Path) -> axum::response::Response {
+    use axum::body::Body;
+    use http::StatusCode;
+
+    let html = format!(
+        "<!DOCTYPE html><html><head><title>Oxploy API</title></head>\
+         <body style=\"font-family:system-ui,sans-serif;display:flex;justify-content:center;\
+         align-items:center;height:100vh;margin:0;background:#0a0a0a;color:#e5e5e5\">\
+         <div style=\"text-align:center\"><h1>Oxploy API is running</h1>\
+         <p style=\"color:#a3a3a3\">Admin SPA not found at <code>{}</code></p>\
+         <p style=\"color:#737373\">Build the admin SPA or set <code>--admin-dir</code> to the correct path.</p></div></body></html>",
+        admin_dir.display()
+    );
+    let mut resp = axum::response::Response::new(Body::from(html));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    resp
+}
+
+fn not_found() -> axum::response::Response {
+    use axum::body::Body;
+    use http::StatusCode;
+
+    let mut resp = axum::response::Response::new(Body::from("Not Found"));
+    *resp.status_mut() = StatusCode::NOT_FOUND;
+    resp
+}
+
+#[allow(dead_code)]
+fn internal_error() -> axum::response::Response {
+    use axum::body::Body;
+    use http::StatusCode;
+
+    let mut resp = axum::response::Response::new(Body::from("Not Found"));
+    *resp.status_mut() = StatusCode::NOT_FOUND;
+    resp
 }
 
 fn internal_error() -> axum::response::Response {

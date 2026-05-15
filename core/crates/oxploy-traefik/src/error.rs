@@ -41,3 +41,53 @@ impl TraefikError {
         Self::Path { path: path.into(), message: message.into() }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn io_error_display() {
+        let err = TraefikError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "file not found"));
+        let msg = err.to_string();
+        assert!(msg.contains("I/O error"));
+        assert!(msg.contains("file not found"));
+    }
+
+    #[test]
+    fn config_error_display() {
+        let err = TraefikError::Config("invalid middleware".to_string());
+        let msg = err.to_string();
+        assert!(msg.contains("Configuration error"));
+        assert!(msg.contains("invalid middleware"));
+    }
+
+    #[test]
+    fn path_error_display() {
+        let err = TraefikError::Path {
+            path: PathBuf::from("/etc/traefik/dynamic.yml"),
+            message: "not a file".to_string(),
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("/etc/traefik/dynamic.yml"));
+        assert!(msg.contains("not a file"));
+    }
+
+    #[test]
+    fn path_error_convenience_constructor() {
+        let err = TraefikError::path_error("/tmp/test", "some issue");
+        let msg = err.to_string();
+        assert!(msg.contains("/tmp/test"));
+        assert!(msg.contains("some issue"));
+    }
+
+    #[test]
+    fn yaml_error_from_serde_yaml() {
+        let result = serde_yaml::from_str::<serde_yaml::Value>(": invalid: yaml: [");
+        assert!(result.is_err());
+        let err = TraefikError::Yaml(result.unwrap_err());
+        let msg = err.to_string();
+        assert!(msg.contains("YAML error"));
+    }
+}

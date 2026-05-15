@@ -438,17 +438,36 @@ pub async fn setup_monitoring(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(_body): Json<SetupMonitoringRequest>,
+    Json(body): Json<SetupMonitoringRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
-    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    // In production this would configure the monitoring agent on the remote server.
+    // Update the server's metrics_config with the provided refresh_rate
+    let mut metrics = server.metrics_config.as_object().cloned().unwrap_or_default();
+    metrics.insert("enabled".to_string(), serde_json::json!(true));
+    if let Some(rate) = body.refresh_rate {
+        metrics.insert("refreshRate".to_string(), serde_json::json!(rate));
+    }
+    if let Some(port) = body.port {
+        metrics.insert("port".to_string(), serde_json::json!(port));
+    }
+
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = server.into();
+    active.metrics_config = sea_orm::Set(serde_json::Value::Object(metrics));
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    // Ensure monitoring directory exists
+    let monitoring_dir =
+        std::path::PathBuf::from(&state.config.data_dir).join("monitoring");
+    let _ = std::fs::create_dir_all(&monitoring_dir);
+
     Ok(Json(serde_json::json!({
         "status": "ok",
-        "message": "Monitoring setup initiated",
+        "message": "Monitoring configured",
         "serverId": id
     })))
 }

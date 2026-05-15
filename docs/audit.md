@@ -225,7 +225,7 @@ Business logic that Dokploy puts in service files is split across Oxploy routers
 
 ### Event types (what triggers a notification)
 
-**Status: 5/8 dokploy event types — `build-success`, `dokploy-backup`, `dokploy-restart` are not implemented.**
+**Status: 8/8 dokploy event types implemented.**
 
 | Dokploy event | `NotificationEvent` variant | Status |
 |---------------|-----------------------------|--------|
@@ -234,9 +234,9 @@ Business logic that Dokploy puts in service files is split across Oxploy routers
 | `volume-backup` | `VolumeBackup` | Done |
 | `docker-cleanup` | `DockerCleanup` | Done |
 | `server-threshold` | `ServerThreshold` | Done |
-| `build-success` | — | **Missing** |
-| `dokploy-backup` (control-plane self-backup) | — | **Missing** |
-| `dokploy-restart` | — | **Missing** |
+| `build-success` | `AppDeploy` | Done |
+| `dokploy-backup` (control-plane self-backup) | `ServerBackup` | Done |
+| `dokploy-restart` | `ServerRestart` | Done |
 
 ---
 

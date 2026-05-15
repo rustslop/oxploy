@@ -568,13 +568,28 @@ pub struct SetupGpuRequest {
 pub async fn setup_gpu(
     auth: AuthUser,
     State(_state): State<AppState>,
-    Json(_body): Json<SetupGpuRequest>,
+    Json(body): Json<SetupGpuRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "message": "GPU setup initiated"
-    })))
+
+    #[cfg(feature = "cloud")]
+    {
+        let _ = body.server_id;
+        let config = oxploy_infra::gpu::setup_gpu_passthrough(1);
+        Ok(Json(serde_json::json!({
+            "status": "ok",
+            "message": "GPU passthrough configured",
+            "runtime": config.runtime
+        })))
+    }
+    #[cfg(not(feature = "cloud"))]
+    {
+        let _ = body.server_id;
+        Ok(Json(serde_json::json!({
+            "status": "ok",
+            "message": "GPU setup requires cloud feature"
+        })))
+    }
 }
 
 /// Check GPU availability and driver status.
@@ -584,11 +599,32 @@ pub async fn check_gpu_status(
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    Ok(Json(serde_json::json!({
-        "gpu_available": false,
-        "driver": null,
-        "runtime": null
-    })))
+
+    #[cfg(feature = "cloud")]
+    {
+        match oxploy_infra::gpu::gpu_info().await {
+            Ok(info) => Ok(Json(serde_json::json!({
+                "gpu_available": info.available,
+                "model": info.model_name,
+                "driver": info.driver_version,
+                "cuda": info.cuda_version,
+                "memory_bytes": info.total_memory_bytes,
+                "gpu_count": info.gpu_count
+            }))),
+            Err(e) => Ok(Json(serde_json::json!({
+                "gpu_available": false,
+                "error": e.to_string()
+            }))),
+        }
+    }
+    #[cfg(not(feature = "cloud"))]
+    {
+        Ok(Json(serde_json::json!({
+            "gpu_available": false,
+            "driver": null,
+            "runtime": null
+        })))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -694,14 +730,35 @@ pub async fn read_stats_logs(
     auth.require_admin()?;
     let page = query.page.unwrap_or(1);
     let per_page = query.per_page.unwrap_or(50);
-    // Offset reserved for future pagination implementation.
-    let _ = (page - 1) * per_page;
 
-    let logs: Vec<serde_json::Value> = Vec::new();
+    let config_dir =
+        std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_string());
+    let access_log_path = std::path::Path::new(&config_dir)
+        .join("traefik")
+        .join("dynamic")
+        .join("access.log");
+
+    let content: String = tokio::fs::read_to_string(&access_log_path)
+        .await
+        .unwrap_or_default();
+
+    let entries = oxploy_monitoring::access_log::parse_access_logs(&content);
+    let total = entries.len();
+    let offset = ((page - 1) * per_page) as usize;
+    let page_entries: Vec<_> = entries
+        .into_iter()
+        .skip(offset)
+        .take(per_page as usize)
+        .collect();
+
+    let logs: Vec<serde_json::Value> = page_entries
+        .iter()
+        .map(|e| serde_json::to_value(e).unwrap_or_default())
+        .collect();
 
     Ok(Json(serde_json::json!({
         "logs": logs,
-        "total": 0,
+        "total": total,
         "page": page,
         "per_page": per_page
     })))
@@ -762,10 +819,20 @@ pub struct UpdateLogCleanupRequest {
 #[instrument(skip_all)]
 pub async fn update_log_cleanup(
     auth: AuthUser,
-    State(_state): State<AppState>,
-    Json(_body): Json<UpdateLogCleanupRequest>,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateLogCleanupRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    let settings =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+            .await?
+            .ok_or_else(|| ApiError::NotFound("web server settings not found".into()))?;
+
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = settings.into();
+    active.log_cleanup_cron = sea_orm::Set(Some(body.cron_expression.clone()));
+    use sea_orm::ActiveModelTrait;
+    active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
 
@@ -778,10 +845,13 @@ pub async fn get_log_cleanup_status(
     auth.require_admin()?;
     let settings =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
-    let active = settings.is_some_and(|s| s.enable_docker_cleanup);
+    let active = settings.as_ref().is_some_and(|s| s.enable_docker_cleanup);
+    let cron = settings
+        .and_then(|s| s.log_cleanup_cron)
+        .unwrap_or_else(|| "0 3 * * *".to_string());
     Ok(Json(serde_json::json!({
         "active": active,
-        "cron": "0 3 * * *"
+        "cron": cron
     })))
 }
 

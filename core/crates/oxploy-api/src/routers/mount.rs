@@ -154,6 +154,161 @@ pub async fn delete_mount(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// Request body for updating a mount.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateMountRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub mount_type: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub service_type: Option<String>,
+    #[garde(length(min = 1, max = 500))]
+    pub mount_path: Option<String>,
+    #[garde(length(max = 500))]
+    pub host_path: Option<String>,
+    #[garde(length(max = 255))]
+    pub volume_name: Option<String>,
+    #[garde(length(max = 500))]
+    pub file_path: Option<String>,
+    #[garde(skip)]
+    pub content: Option<String>,
+}
+
+/// Update a mount by ID.
+#[instrument(skip_all)]
+pub async fn update_mount(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateMountRequest>,
+) -> Result<Json<MountResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_mount_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mount {id} not found")))?;
+
+    use oxploy_infra::db::entities::enums::{MountType, ServiceType};
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let mut active: oxploy_infra::db::entities::mount::ActiveModel = existing.into();
+    if let Some(ref mt) = body.mount_type {
+        active.mount_type = Set(match mt.as_str() {
+            "bind" => MountType::Bind,
+            "volume" => MountType::Volume,
+            _ => MountType::File,
+        });
+    }
+    if let Some(ref st) = body.service_type {
+        active.service_type = Set(match st.as_str() {
+            "application" => ServiceType::Application,
+            "postgres" => ServiceType::Postgres,
+            "mysql" => ServiceType::Mysql,
+            "mariadb" => ServiceType::Mariadb,
+            "mongo" => ServiceType::Mongo,
+            "redis" => ServiceType::Redis,
+            "compose" => ServiceType::Compose,
+            _ => ServiceType::Application,
+        });
+    }
+    if let Some(mount_path) = body.mount_path {
+        active.mount_path = Set(mount_path);
+    }
+    if let Some(host_path) = body.host_path {
+        active.host_path = Set(Some(host_path));
+    }
+    if let Some(volume_name) = body.volume_name {
+        active.volume_name = Set(Some(volume_name));
+    }
+    if let Some(file_path) = body.file_path {
+        active.file_path = Set(Some(file_path));
+    }
+    if let Some(content) = body.content {
+        active.content = Set(Some(content));
+    }
+    let updated = active.update(&state.db).await?;
+    Ok(Json(MountResponse::from(updated)))
+}
+
+/// Query parameters for listing mounts by application.
+#[derive(Debug, Deserialize)]
+pub struct ListMountsQuery {
+    pub application_id: Option<String>,
+    pub page: Option<usize>,
+    pub per_page: Option<usize>,
+}
+
+/// List mounts with optional application filter.
+#[instrument(skip_all)]
+pub async fn list_mounts_filtered(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<ListMountsQuery>,
+) -> Result<Json<PaginatedResponse<MountResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let params = PaginationParams {
+        page: query.page.unwrap_or(1).max(1),
+        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
+    };
+
+    if let Some(app_id) = query.application_id {
+        let mounts =
+            oxploy_infra::db::services::infra::find_mounts_by_application(&state.db, &app_id)
+                .await?;
+        let items: Vec<MountResponse> = mounts.into_iter().map(MountResponse::from).collect();
+        let total = items.len();
+        Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    } else {
+        let result = oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::mount::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?;
+        let items: Vec<MountResponse> = result.data.into_iter().map(MountResponse::from).collect();
+        Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    }
+}
+
+/// List named mounts for a specific application (volume and bind mounts, not file mounts).
+#[instrument(skip_all)]
+pub async fn list_named_by_app(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(app_id): Path<String>,
+) -> Result<Json<Vec<MountResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let mounts =
+        oxploy_infra::db::services::infra::find_mounts_by_application(&state.db, &app_id).await?;
+    let named: Vec<MountResponse> = mounts
+        .into_iter()
+        .filter(|m| {
+            !matches!(
+                m.mount_type,
+                oxploy_infra::db::entities::enums::MountType::File
+            )
+        })
+        .map(MountResponse::from)
+        .collect();
+    Ok(Json(named))
+}
+
+/// List mounts for a specific compose service.
+///
+/// Accepts a service ID (compose_id) and returns all mounts linked to that compose.
+#[instrument(skip_all)]
+pub async fn list_by_service(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(service_id): Path<String>,
+) -> Result<Json<Vec<MountResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let mounts = oxploy_infra::db::entities::mount::Entity::find()
+        .filter(oxploy_infra::db::entities::mount::Column::ComposeId.eq(service_id))
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list mounts by service: {e}")))?;
+    Ok(Json(mounts.into_iter().map(MountResponse::from).collect()))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -305,9 +460,7 @@ mod tests {
 
     #[test]
     fn test_create_mount_request_deserialize_all_service_types() {
-        for stype in &[
-            "application", "postgres", "mysql", "mariadb", "mongo", "redis", "compose",
-        ] {
+        for stype in &["application", "postgres", "mysql", "mariadb", "mongo", "redis", "compose"] {
             let raw = serde_json::json!({
                 "mount_type": "bind",
                 "service_type": stype,

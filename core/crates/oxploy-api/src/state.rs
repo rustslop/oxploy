@@ -56,6 +56,8 @@ pub struct AppState {
     pub scheduler: Option<Arc<oxploy_jobs::scheduler::JobScheduler>>,
     /// AES-256-GCM encryption key for secrets at rest (parsed from `OXPLOY_DATA_KEY` hex).
     pub encryption_key: Option<Arc<Vec<u8>>>,
+    /// Optional job queue handle for pushing jobs into the apalis queue.
+    pub job_queue: Option<Arc<oxploy_jobs::queue::JobQueue>>,
 }
 
 impl AppState {
@@ -73,6 +75,7 @@ impl AppState {
             event_bus: Arc::new(DeploymentEventBus::new()),
             scheduler: None,
             encryption_key,
+            job_queue: None,
         }
     }
 

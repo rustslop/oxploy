@@ -13,6 +13,7 @@ oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-templates = { path = "../oxploy-templates" }
 apalis = { workspace = true }
+apalis-core = { workspace = true, features = ["json"] }
 tokio = { workspace = true, features = ["process", "fs"] }
 tokio-cron-scheduler = { workspace = true }
 tracing = { workspace = true }
@@ -26,11 +27,19 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
 rand = { workspace = true }
+async-stream = { workspace = true }
 uuid = { workspace = true }
+tower = { workspace = true }
+ulid = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true }
 insta = { workspace = true }
+
+[features]
+default = []
+e2e = []
 
 [lints]
 workspace = true

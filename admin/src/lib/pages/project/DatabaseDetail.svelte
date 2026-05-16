@@ -14,6 +14,7 @@
 		RefreshCw,
 		Plus,
 		Database,
+		RotateCcw,
 	} from "lucide-svelte";
 	import {
 		Card,
@@ -154,6 +155,24 @@
 				backupsQuery.refetch();
 				showDeleteBackup = false;
 				backupToDelete = null;
+			},
+		},
+	);
+
+	const restoreBackupMut = useMutation(
+		(id: string) => backupApi.restore(id),
+		{
+			onSuccess: () => {
+				backupsQuery.refetch();
+			},
+		},
+	);
+
+	const manualBackupMut = useMutation(
+		(id: string) => backupApi.manual(id, dbType),
+		{
+			onSuccess: () => {
+				backupsQuery.refetch();
 			},
 		},
 	);
@@ -387,9 +406,17 @@
 												{new Date(backup.created_at).toLocaleDateString()}
 											</td>
 											<td class="px-4 py-3 text-right">
-												<Button variant="ghost" size="sm" onclick={() => { backupToDelete = backup; showDeleteBackup = true; }}>
-													<Trash2 class="size-4 text-destructive" />
-												</Button>
+												<div class="flex items-center justify-end gap-1">
+													<Button variant="ghost" size="sm" onclick={() => manualBackupMut.mutate(backup.id)} disabled={manualBackupMut.isPending} title="Run Manual Backup">
+														<Play class="size-4" />
+													</Button>
+													<Button variant="ghost" size="sm" onclick={() => restoreBackupMut.mutate(backup.id)} disabled={restoreBackupMut.isPending} title="Restore">
+														<RotateCcw class="size-4" />
+													</Button>
+													<Button variant="ghost" size="sm" onclick={() => { backupToDelete = backup; showDeleteBackup = true; }}>
+														<Trash2 class="size-4 text-destructive" />
+													</Button>
+												</div>
 											</td>
 										</tr>
 									{/each}

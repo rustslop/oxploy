@@ -8,6 +8,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
+use garde::Validate;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 
@@ -557,6 +558,17 @@ pub async fn gitea_webhook(
                 ssh_key_path: None,
                 git_token: None,
                 gitea_url: None,
+                stop_grace_period_swarm: None,
+                ulimits_swarm: None,
+                    mounts: None,
+                    health_check: None,
+                    networks: None,
+                    placement_constraints: None,
+                    ports: None,
+                    memory_limit: None,
+                    cpu_limit: None,
+                    memory_reservation: None,
+                    cpu_reservation: None,
             };
 
             let db = state.db.clone();
@@ -590,6 +602,201 @@ pub async fn gitea_webhook(
         "triggered_applications": triggered,
         "count": triggered.len(),
     })))
+}
+
+/// Request body for creating a Gitea provider.
+#[derive(Debug, Deserialize, Validate)]
+pub struct CreateGiteaProviderRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: String,
+    #[garde(url)]
+    pub gitea_url: String,
+    #[garde(length(min = 1, max = 512))]
+    pub client_id: String,
+    #[garde(length(min = 1, max = 512))]
+    pub client_secret: String,
+    #[garde(skip)]
+    pub organization_id: Option<String>,
+    #[garde(skip)]
+    pub user_id: Option<String>,
+}
+
+/// Gitea provider response item.
+#[derive(Debug, Serialize)]
+pub struct GiteaProviderResponse {
+    pub id: String,
+    pub name: String,
+    pub provider_type: String,
+    pub gitea_url: String,
+    pub created_at: String,
+}
+
+/// Create a new Gitea provider.
+#[instrument(skip_all)]
+pub async fn create_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateGiteaProviderRequest>,
+) -> Result<Json<GiteaProviderResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::GitProvider)?;
+    body.validate()?;
+
+    let org_id = body.organization_id.clone().unwrap_or_default();
+    let user_id = body.user_id.clone().unwrap_or_default();
+
+    let provider = oxploy_infra::db::services::infra::create_git_provider(
+        &state.db,
+        body.name.clone(),
+        oxploy_infra::db::entities::enums::GitProviderType::Gitea,
+        org_id,
+        user_id,
+    )
+    .await?;
+
+    // Create the Gitea sub-table record with OAuth credentials.
+    let gitea_record = oxploy_infra::db::entities::gitea::ActiveModel {
+        git_provider_id: sea_orm::Set(provider.git_provider_id.clone()),
+        gitea_url: sea_orm::Set(body.gitea_url.clone()),
+        client_id: sea_orm::Set(Some(body.client_id)),
+        client_secret: sea_orm::Set(Some(body.client_secret)),
+        ..Default::default()
+    };
+    use sea_orm::ActiveModelTrait;
+    gitea_record.insert(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(GiteaProviderResponse {
+        id: provider.git_provider_id,
+        name: provider.name,
+        provider_type: serde_json::to_string(&provider.provider_type).unwrap_or_default(),
+        gitea_url: body.gitea_url,
+        created_at: provider.created_at,
+    }))
+}
+
+/// List all Gitea providers.
+#[instrument(skip_all)]
+pub async fn list_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<GiteaProviderResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let gitea_providers: Vec<_> = providers
+        .into_iter()
+        .filter(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea)
+        })
+        .collect();
+
+    let mut items = Vec::with_capacity(gitea_providers.len());
+    for p in gitea_providers {
+        let gitea_url = oxploy_infra::db::entities::gitea::Entity::find()
+            .filter(oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&p.git_provider_id))
+            .one(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .map(|c| c.gitea_url)
+            .unwrap_or_default();
+        items.push(GiteaProviderResponse {
+            id: p.git_provider_id,
+            name: p.name,
+            provider_type: serde_json::to_string(&p.provider_type).unwrap_or_default(),
+            gitea_url,
+            created_at: p.created_at,
+        });
+    }
+    Ok(Json(items))
+}
+
+/// Request body for updating a Gitea provider.
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct UpdateGiteaProviderRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: Option<String>,
+}
+
+/// Update a Gitea provider by ID.
+#[instrument(skip_all)]
+pub async fn update_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateGiteaProviderRequest>,
+) -> Result<Json<GiteaProviderResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::GitProvider)?;
+    body.validate()?;
+
+    let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("Gitea provider {id} not found")))?;
+
+    if !matches!(provider.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea) {
+        return Err(ApiError::BadRequest("Provider is not a Gitea provider".to_owned()));
+    }
+
+    use sea_orm::{ActiveModelTrait, Set};
+    let mut active: oxploy_infra::db::entities::git_provider::ActiveModel = provider.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    let updated = active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let gitea_url = oxploy_infra::db::entities::gitea::Entity::find()
+        .filter(oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&updated.git_provider_id))
+        .one(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.gitea_url)
+        .unwrap_or_default();
+
+    Ok(Json(GiteaProviderResponse {
+        id: updated.git_provider_id,
+        name: updated.name,
+        provider_type: serde_json::to_string(&updated.provider_type).unwrap_or_default(),
+        gitea_url,
+        created_at: updated.created_at,
+    }))
+}
+
+/// Get the Gitea URL from the configured Gitea provider.
+#[instrument(skip_all)]
+pub async fn get_gitea_url(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let gitea_provider = providers
+        .into_iter()
+        .find(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea)
+        });
+
+    match gitea_provider {
+        Some(prov) => {
+            let gitea_config = oxploy_infra::db::entities::gitea::Entity::find()
+                .filter(
+                    oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&prov.git_provider_id),
+                )
+                .one(&state.db)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+            let url = gitea_config
+                .as_ref()
+                .map(|c| c.gitea_url.clone())
+                .unwrap_or_default();
+
+            Ok(Json(serde_json::json!({
+                "gitea_url": url,
+                "provider": prov.name,
+            })))
+        }
+        None => Err(ApiError::NotFound("No Gitea provider configured".to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -678,10 +885,7 @@ mod tests {
         assert_eq!(val["private"], true);
         assert_eq!(val["default_branch"], "main");
         assert_eq!(val["description"], "A private Gitea repo");
-        assert_eq!(
-            val["clone_url"],
-            "https://gitea.example.com/myorg/myrepo.git"
-        );
+        assert_eq!(val["clone_url"], "https://gitea.example.com/myorg/myrepo.git");
         assert_eq!(val["ssh_url"], "git@gitea.example.com:myorg/myrepo.git");
     }
 
@@ -732,10 +936,7 @@ mod tests {
 
     #[test]
     fn gitea_token_response_serialize_empty() {
-        let resp = GiteaTokenResponse {
-            status: String::new(),
-            message: String::new(),
-        };
+        let resp = GiteaTokenResponse { status: String::new(), message: String::new() };
         let val = serde_json::to_value(&resp).expect("serialize empty GiteaTokenResponse");
         assert_eq!(val["status"], "");
         assert_eq!(val["message"], "");

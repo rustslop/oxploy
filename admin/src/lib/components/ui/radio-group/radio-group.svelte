@@ -1,0 +1,21 @@
+<script lang="ts">
+	import { RadioGroup as RadioGroupPrimitive } from "bits-ui";
+	import { cn, type WithoutChildrenOrChild } from "$lib/utils.js";
+
+	let {
+		ref = $bindable(null),
+		class: className,
+		value = $bindable(""),
+		onValueChange,
+		...restProps
+	}: WithoutChildrenOrChild<RadioGroupPrimitive.RootProps> = $props();
+</script>
+
+<RadioGroupPrimitive.Root
+	bind:ref
+	bind:value
+	data-slot="radio-group"
+	class={cn("grid gap-2", className)}
+	{onValueChange}
+	{...restProps}
+/>

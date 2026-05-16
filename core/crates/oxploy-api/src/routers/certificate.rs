@@ -10,7 +10,9 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -92,6 +94,87 @@ pub async fn get_certificate(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
     Ok(Json(CertificateResponse::from(cert)))
+}
+
+/// Request body for creating a certificate.
+#[derive(Debug, Deserialize, Validate)]
+pub struct CreateCertificateRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: String,
+    #[garde(length(min = 1))]
+    pub certificate_data: String,
+    #[garde(length(min = 1))]
+    pub private_key: String,
+    #[garde(length(min = 1))]
+    pub certificate_path: String,
+    #[garde(length(min = 1))]
+    pub organization_id: String,
+}
+
+/// Create a new certificate.
+#[instrument(skip_all)]
+pub async fn create_certificate(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateCertificateRequest>,
+) -> Result<Json<CertificateResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Certificate)?;
+    body.validate()?;
+    let cert = oxploy_infra::db::services::infra::create_certificate(
+        &state.db,
+        body.name,
+        body.certificate_data,
+        body.private_key,
+        body.certificate_path,
+        body.organization_id,
+    )
+    .await?;
+    Ok(Json(CertificateResponse::from(cert)))
+}
+
+/// Request body for updating a certificate.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateCertificateRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: Option<String>,
+    #[garde(length(min = 1))]
+    pub certificate_path: Option<String>,
+    #[garde(skip)]
+    pub auto_renew: Option<bool>,
+    #[garde(skip)]
+    pub server_id: Option<String>,
+}
+
+/// Update a certificate by ID.
+#[instrument(skip_all)]
+pub async fn update_certificate(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateCertificateRequest>,
+) -> Result<Json<CertificateResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Certificate)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_certificate_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::certificate::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    if let Some(certificate_path) = body.certificate_path {
+        active.certificate_path = Set(certificate_path);
+    }
+    if let Some(auto_renew) = body.auto_renew {
+        active.auto_renew = Set(Some(auto_renew));
+    }
+    if let Some(server_id) = body.server_id {
+        active.server_id = Set(Some(server_id));
+    }
+    use sea_orm::ActiveModelTrait;
+    let updated = active.update(&state.db).await?;
+    Ok(Json(CertificateResponse::from(updated)))
 }
 
 #[instrument(skip_all)]
@@ -202,13 +285,12 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_all_fields() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "organization_id": "org-123",
-                "page": 2,
-                "per_page": 25
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "organization_id": "org-123",
+            "page": 2,
+            "per_page": 25
+        }))
+        .unwrap();
 
         assert_eq!(query.organization_id.as_deref(), Some("org-123"));
         assert_eq!(query.page, Some(2));
@@ -217,8 +299,7 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_all_none() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({})).unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({})).unwrap();
 
         assert!(query.organization_id.is_none());
         assert!(query.page.is_none());
@@ -227,13 +308,12 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_null_fields() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "organization_id": null,
-                "page": null,
-                "per_page": null
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "organization_id": null,
+            "page": null,
+            "per_page": null
+        }))
+        .unwrap();
 
         assert!(query.organization_id.is_none());
         assert!(query.page.is_none());
@@ -242,11 +322,10 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_empty_organization_id() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "organization_id": ""
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "organization_id": ""
+        }))
+        .unwrap();
 
         // Empty string is still Some("")
         assert_eq!(query.organization_id.as_deref(), Some(""));
@@ -254,26 +333,24 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_extra_fields_ignored() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "organization_id": "org-456",
-                "page": 1,
-                "per_page": 10,
-                "unknown_field": "should be ignored"
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "organization_id": "org-456",
+            "page": 1,
+            "per_page": 10,
+            "unknown_field": "should be ignored"
+        }))
+        .unwrap();
 
         assert_eq!(query.organization_id.as_deref(), Some("org-456"));
     }
 
     #[test]
     fn test_list_certificates_query_page_zero_clamped() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "page": 0,
-                "per_page": 10
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "page": 0,
+            "per_page": 10
+        }))
+        .unwrap();
 
         let params = query.pagination();
         // pagination() clamps page to at least 1
@@ -282,11 +359,10 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_per_page_exceeds_max() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "per_page": 500
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "per_page": 500
+        }))
+        .unwrap();
 
         let params = query.pagination();
         // pagination() clamps per_page to 200
@@ -295,8 +371,7 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_pagination_defaults() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({})).unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({})).unwrap();
 
         let params = query.pagination();
         assert_eq!(params.page, 1);

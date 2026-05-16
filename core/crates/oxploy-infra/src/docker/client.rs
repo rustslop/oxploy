@@ -54,6 +54,11 @@ impl DockerClient {
         Ok(Self { docker })
     }
 
+    /// Get a reference to the underlying bollard Docker client.
+    pub fn raw(&self) -> &Docker {
+        &self.docker
+    }
+
     /// Connect to a remote Docker daemon through an SSH tunnel.
     ///
     /// Establishes an SSH connection, then creates a local TCP listener

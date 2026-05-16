@@ -28,5 +28,5 @@
 	)}
 	{...restProps}
 >
-	{@render children?.({ value })}
+	{@render children?.()}
 </div>

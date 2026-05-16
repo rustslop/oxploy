@@ -217,6 +217,53 @@ pub async fn delete_schedule(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// Run a schedule manually (trigger immediate execution).
+#[instrument(skip_all)]
+pub async fn run_schedule_manually(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Schedule)?;
+    let schedule = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
+
+    if !schedule.enabled {
+        return Err(ApiError::BadRequest(format!(
+            "schedule {id} is disabled, enable it first"
+        )));
+    }
+
+    tracing::info!(
+        schedule_id = %id,
+        schedule_name = %schedule.name,
+        "triggering manual schedule run"
+    );
+
+    // Re-upsert the schedule to trigger an immediate run via the live scheduler.
+    if let Some(ref scheduler) = state.scheduler {
+        if let Err(e) = scheduler.upsert_schedule(&schedule).await {
+            tracing::warn!(
+                schedule_id = %id,
+                error = %e,
+                "failed to trigger schedule run via upsert"
+            );
+            return Err(ApiError::Internal(format!(
+                "Failed to trigger schedule: {e}"
+            )));
+        }
+    } else {
+        return Err(ApiError::Internal("Scheduler not available".into()));
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "Schedule triggered",
+        "schedule_id": id,
+    })))
+}
+
 /// Notify the live scheduler that a schedule was created or updated.
 async fn notify_scheduler_upsert(
     state: &AppState,

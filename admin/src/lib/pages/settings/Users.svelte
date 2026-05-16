@@ -5,10 +5,12 @@
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
-	import { Plus, Search, Shield, ShieldCheck, Trash2, X } from "lucide-svelte";
+	import { Plus, Shield, ShieldCheck, Trash2, X } from "lucide-svelte";
 	import { usersApi, type User } from "$lib/api/client";
+	import DataTable from "$lib/components/DataTable.svelte";
+	import type { ColumnDef } from "@tanstack/svelte-table";
+	import { renderSnippet } from "@tanstack/svelte-table";
 
-	let search = $state("");
 	let showInvite = $state(false);
 	let inviteEmail = $state("");
 	let invitePassword = $state("");
@@ -18,13 +20,6 @@
 	let deleteError = $state("");
 
 	const users = useQuery(() => usersApi.list());
-
-	let filtered = $derived(
-		(users.data ?? []).filter((u: User) =>
-			u.email.toLowerCase().includes(search.toLowerCase()) ||
-			(u.first_name + " " + u.last_name).toLowerCase().includes(search.toLowerCase()),
-		),
-	);
 
 	const inviteMut = useMutation(
 		(body: { email: string; password: string; first_name?: string; last_name?: string }) =>
@@ -76,7 +71,43 @@
 			return iso;
 		}
 	}
+
+	const columns = $derived<ColumnDef<any, User>[]>([
+		{
+			accessorKey: "first_name",
+			header: "User",
+			cell: ({ row }: any) => `${row.original.first_name} ${row.original.last_name} <${row.original.email}>`,
+		},
+		{
+			accessorKey: "is_admin",
+			header: "Role",
+			cell: ({ row }: any) => row.original.is_admin ? "Admin" : "Member",
+		},
+		{
+			accessorKey: "two_factor_enabled",
+			header: "2FA",
+			cell: ({ row }: any) => row.original.two_factor_enabled ? "Enabled" : "Disabled",
+		},
+		{
+			accessorKey: "created_at",
+			header: "Joined",
+			cell: ({ row }: any) => formatDate(row.original.created_at),
+		},
+		{
+			id: "actions",
+			header: "Actions",
+			cell: ({ row }: any) => renderSnippet(userActionsSnippet, { user: row.original }),
+		},
+	]);
 </script>
+
+{#snippet userActionsSnippet({ user }: { user: User })}
+	<div class="flex justify-end">
+		<Button variant="ghost" size="sm" class="text-red-500 hover:text-red-600" onclick={() => { deletingUser = user; deleteError = ""; }}>
+			<Trash2 class="size-4" />
+		</Button>
+	</div>
+{/snippet}
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
@@ -84,7 +115,6 @@
 			<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 				<h1 class="text-2xl font-semibold tracking-tight">Users</h1>
 				<div class="flex items-center gap-3">
-					<Input class="w-56" placeholder="Search users..." bind:value={search} />
 					<Button onclick={() => (showInvite = true)}>
 						<Plus class="size-4" />
 						Invite User
@@ -154,67 +184,16 @@
 						<div class="h-14 bg-muted rounded-lg"></div>
 					{/each}
 				</div>
-			{:else if filtered.length === 0}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<Shield class="size-10 text-muted-foreground/40" />
-					<p class="text-sm text-muted-foreground">
-						{search ? "No users match your search" : "No users found"}
-					</p>
-				</div>
 			{:else}
-				<div class="rounded-xl border">
-					<table class="w-full text-sm">
-						<thead>
-							<tr class="border-b bg-muted/50">
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">User</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Role</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">2FA</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Joined</th>
-								<th class="text-right px-5 py-3 font-medium text-muted-foreground">Actions</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y">
-							{#each filtered as user (user.id)}
-								<tr class="hover:bg-muted/40 transition-colors">
-									<td class="px-5 py-3">
-										<div class="flex items-center gap-3">
-											<div class="size-8 rounded-full bg-muted flex items-center justify-center text-xs font-medium">
-												{(user.first_name?.[0] ?? "").toUpperCase()}{(user.last_name?.[0] ?? "").toUpperCase()}
-											</div>
-											<div class="flex flex-col min-w-0">
-												<span class="font-medium truncate">{user.first_name} {user.last_name}</span>
-												<span class="text-xs text-muted-foreground">{user.email}</span>
-											</div>
-										</div>
-									</td>
-									<td class="px-5 py-3">
-										<span class="inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full {user.is_admin ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}">
-											{#if user.is_admin}
-												<ShieldCheck class="size-3" />
-											{:else}
-												<Shield class="size-3" />
-											{/if}
-											{user.is_admin ? 'Admin' : 'Member'}
-										</span>
-									</td>
-									<td class="px-5 py-3">
-										{#if user.two_factor_enabled}
-											<span class="text-xs text-emerald-600">Enabled</span>
-										{:else}
-											<span class="text-xs text-muted-foreground">Disabled</span>
-										{/if}
-									</td>
-									<td class="px-5 py-3 text-muted-foreground">{formatDate(user.created_at)}</td>
-									<td class="px-5 py-3 text-right">
-										<Button variant="ghost" size="sm" class="text-red-500 hover:text-red-600" onclick={() => { deletingUser = user; deleteError = ""; }}>
-											<Trash2 class="size-4" />
-										</Button>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
+				<DataTable
+					{columns}
+					data={users.data ?? []}
+					searchKeys={["email", "first_name", "last_name"]}
+					pageSize={10}
+					searchable
+					searchPlaceholder="Search users..."
+					emptyMessage="No users found"
+				/>
 			{/if}
 		</div>
 	</Card>

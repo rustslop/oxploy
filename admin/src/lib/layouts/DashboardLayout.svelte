@@ -70,6 +70,7 @@
 		{ title: "Schedules", url: "/dashboard/schedules" },
 		{ title: "Swarm", url: "/dashboard/swarm" },
 		{ title: "Access Logs", url: "/dashboard/access-logs" },
+		{ title: "AI Generator", url: "/dashboard/ai-generator" },
 		{ title: "Web Server", url: "/dashboard/settings/server" },
 		{ title: "Profile", url: "/dashboard/settings/profile" },
 		{ title: "Servers", url: "/dashboard/settings/servers" },

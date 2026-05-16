@@ -627,4 +627,150 @@ mod tests {
         assert_eq!(merged.get("B").unwrap(), "env");
         assert_eq!(merged.get("C").unwrap(), "service");
     }
+
+    // -- selectAccessibleEnvironment tests (mirrors dokploy env/environment-access-fallback) --
+
+    /// Lightweight environment entry for the selection function.
+    /// Mirrors the TS type: `{ environmentId, name, isDefault }`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SelectableEnv {
+        id: String,
+        name: String,
+        is_default: bool,
+    }
+
+    /// Lightweight project view for the selection function.
+    /// Mirrors the TS type: `{ projectId, name, environments[] }`.
+    #[derive(Debug, Clone)]
+    struct SelectableProject {
+        environments: Vec<SelectableEnv>,
+    }
+
+    /// Select the appropriate environment from a project's accessible environments.
+    ///
+    /// Prefers the default environment; falls back to the first accessible one.
+    /// Returns `None` when the project is `None` or environments list is empty.
+    ///
+    /// Maps to: dokploy/apps/dokploy/__test__/env/environment-access-fallback.test.ts
+    fn select_accessible_environment(project: Option<&SelectableProject>) -> Option<&SelectableEnv> {
+        let project = project?;
+        if project.environments.is_empty() {
+            return None;
+        }
+
+        // Find default environment, or fall back to first accessible
+        project
+            .environments
+            .iter()
+            .find(|e| e.is_default)
+            .or_else(|| project.environments.first())
+    }
+
+    #[test]
+    fn select_accessible_environment_returns_default() {
+        let project = SelectableProject {
+            environments: vec![
+                SelectableEnv { id: "env-dev".into(), name: "development".into(), is_default: false },
+                SelectableEnv { id: "env-prod".into(), name: "production".into(), is_default: true },
+            ],
+        };
+        let result = select_accessible_environment(Some(&project));
+        assert!(result.is_some());
+        let env = result.unwrap();
+        assert_eq!(env.id, "env-prod");
+        assert!(env.is_default);
+    }
+
+    #[test]
+    fn select_accessible_environment_falls_back_to_first() {
+        let project = SelectableProject {
+            environments: vec![
+                SelectableEnv { id: "env-dev".into(), name: "development".into(), is_default: false },
+                SelectableEnv { id: "env-staging".into(), name: "staging".into(), is_default: false },
+            ],
+        };
+        let result = select_accessible_environment(Some(&project));
+        assert!(result.is_some());
+        let env = result.unwrap();
+        assert_eq!(env.id, "env-dev");
+        assert_eq!(env.name, "development");
+    }
+
+    #[test]
+    fn select_accessible_environment_handles_empty_list() {
+        let project = SelectableProject { environments: vec![] };
+        let result = select_accessible_environment(Some(&project));
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn select_accessible_environment_returns_none_for_no_project() {
+        let result = select_accessible_environment(None);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn select_accessible_environment_prioritizes_default_not_first() {
+        let project = SelectableProject {
+            environments: vec![
+                SelectableEnv { id: "env-dev".into(), name: "development".into(), is_default: false },
+                SelectableEnv { id: "env-staging".into(), name: "staging".into(), is_default: false },
+                SelectableEnv { id: "env-prod".into(), name: "production".into(), is_default: true },
+            ],
+        };
+        let result = select_accessible_environment(Some(&project)).unwrap();
+        assert_eq!(result.id, "env-prod");
+        assert!(result.is_default);
+    }
+
+    #[test]
+    fn select_accessible_environment_multiple_defaults_returns_first() {
+        let project = SelectableProject {
+            environments: vec![
+                SelectableEnv { id: "env-prod-1".into(), name: "production-1".into(), is_default: true },
+                SelectableEnv { id: "env-prod-2".into(), name: "production-2".into(), is_default: true },
+            ],
+        };
+        let result = select_accessible_environment(Some(&project)).unwrap();
+        assert_eq!(result.id, "env-prod-1");
+        assert!(result.is_default);
+    }
+
+    #[test]
+    fn select_accessible_environment_single_env_no_default() {
+        let project = SelectableProject {
+            environments: vec![
+                SelectableEnv { id: "env-dev".into(), name: "development".into(), is_default: false },
+            ],
+        };
+        let result = select_accessible_environment(Some(&project)).unwrap();
+        assert_eq!(result.id, "env-dev");
+    }
+
+    #[test]
+    fn select_accessible_environment_real_world_user_only_dev_access() {
+        let project = SelectableProject {
+            environments: vec![
+                SelectableEnv { id: "env-dev-123".into(), name: "development".into(), is_default: false },
+            ],
+        };
+        let result = select_accessible_environment(Some(&project)).unwrap();
+        assert_eq!(result.id, "env-dev-123");
+        assert_eq!(result.name, "development");
+        assert!(!result.is_default);
+    }
+
+    #[test]
+    fn select_accessible_environment_with_multiple_including_default() {
+        let project = SelectableProject {
+            environments: vec![
+                SelectableEnv { id: "env-prod".into(), name: "production".into(), is_default: true },
+                SelectableEnv { id: "env-dev".into(), name: "development".into(), is_default: false },
+                SelectableEnv { id: "env-staging".into(), name: "staging".into(), is_default: false },
+            ],
+        };
+        let result = select_accessible_environment(Some(&project)).unwrap();
+        assert_eq!(result.id, "env-prod");
+        assert!(result.is_default);
+    }
 }

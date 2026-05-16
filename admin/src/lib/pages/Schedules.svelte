@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { Clock, Plus, Search, Trash2 } from "lucide-svelte";
+	import { Clock, Plus, Trash2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -15,8 +15,10 @@
 		DialogDescription,
 	} from "$lib/components/ui/dialog";
 	import { schedulesApi } from "$lib/api/client";
+	import DataTable from "$lib/components/DataTable.svelte";
+	import type { ColumnDef } from "@tanstack/svelte-table";
+	import { renderSnippet } from "@tanstack/svelte-table";
 
-	let search = $state("");
 	const schedules = useQuery(() => schedulesApi.list());
 
 	// ── Create schedule state ──
@@ -52,13 +54,45 @@
 		{ onSuccess: () => schedules.refetch() },
 	);
 
-	let filtered = $derived(
-		(schedules.data ?? []).filter((s: { name: string; cron_expression: string }) =>
-			s.name.toLowerCase().includes(search.toLowerCase()) ||
-			s.cron_expression.toLowerCase().includes(search.toLowerCase()),
-		),
-	);
+	// ── Snippets for cell renderers ──
+	function cronSnippet(props: { value: string }) {
+		return `<code class="text-xs bg-muted px-1.5 py-0.5 rounded">${props.value}</code>`;
+	}
+
+	function actionsSnippet(props: { id: string }) {
+		// Return a renderable value - we'll use renderSnippet with a real Svelte snippet
+		return props.id;
+	}
+
+	const columns = $derived<ColumnDef<any, any>[]>([
+		{
+			accessorKey: "name",
+			header: "Name",
+		},
+		{
+			accessorKey: "cron_expression",
+			header: "Cron",
+		},
+		{
+			accessorKey: "schedule_type",
+			header: "Service",
+			cell: ({ row }: any) => row.original.schedule_type ?? "—",
+		},
+		{
+			id: "actions",
+			header: "Actions",
+			cell: ({ row }: any) => renderSnippet(actionsCellSnippet, { schedule: row.original }),
+		},
+	]);
 </script>
+
+{#snippet actionsCellSnippet({ schedule }: { schedule: any })}
+	<div class="flex justify-end">
+		<Button variant="ghost" size="sm" onclick={() => deleteMut.mutate(schedule.id)}>
+			<Trash2 class="size-4 text-destructive" />
+		</Button>
+	</div>
+{/snippet}
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
@@ -66,7 +100,6 @@
 			<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 				<h1 class="text-2xl font-semibold tracking-tight">Schedules</h1>
 				<div class="flex items-center gap-3">
-					<Input class="w-56" placeholder="Search schedules..." bind:value={search} />
 					<Button onclick={() => (showCreate = true)}>
 						<Plus class="size-4" />
 						Create Schedule
@@ -80,40 +113,16 @@
 						<div class="h-14 bg-muted rounded-lg"></div>
 					{/each}
 				</div>
-			{:else if filtered.length === 0}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<Clock class="size-10 text-muted-foreground/40" />
-					<p class="text-sm text-muted-foreground">
-						{search ? "No schedules match your search" : "No schedules found"}
-					</p>
-				</div>
 			{:else}
-				<div class="rounded-xl border">
-					<table class="w-full text-sm">
-						<thead>
-							<tr class="border-b bg-muted/50">
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Name</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Cron</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Service</th>
-								<th class="text-right px-5 py-3 font-medium text-muted-foreground">Actions</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y">
-							{#each filtered as schedule (schedule.id)}
-								<tr class="hover:bg-muted/40 transition-colors">
-									<td class="px-5 py-3 font-medium">{schedule.name}</td>
-									<td class="px-5 py-3"><code class="text-xs bg-muted px-1.5 py-0.5 rounded">{schedule.cron_expression}</code></td>
-									<td class="px-5 py-3 text-muted-foreground">{schedule.service_type ?? "—"}</td>
-									<td class="px-5 py-3 text-right">
-										<Button variant="ghost" size="sm" onclick={() => deleteMut.mutate(schedule.id)}>
-											<Trash2 class="size-4 text-destructive" />
-										</Button>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
+				<DataTable
+					{columns}
+					data={schedules.data ?? []}
+					searchKeys={["name", "cron_expression"]}
+					pageSize={10}
+					searchable
+					searchPlaceholder="Search schedules..."
+					emptyMessage="No schedules found"
+				/>
 			{/if}
 		</div>
 	</Card>

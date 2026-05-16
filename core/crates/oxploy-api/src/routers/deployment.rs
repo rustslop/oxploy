@@ -91,9 +91,10 @@ pub async fn list_deployments(
                 }
             }
             if let Some(ref status) = query.status {
-                let matches = d.status.as_ref().is_some_and(|s| {
-                    format!("{s:?}").to_lowercase() == status.to_lowercase()
-                });
+                let matches = d
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| format!("{s:?}").to_lowercase() == status.to_lowercase());
                 if !matches {
                     return false;
                 }
@@ -275,6 +276,57 @@ pub async fn read_logs(
         "logs": logs,
         "logPath": dep.log_path
     })))
+}
+
+/// List deployments filtered by deployment type.
+///
+/// The `type` path parameter accepts: `application`, `compose`, or `preview`.
+#[instrument(skip_all)]
+pub async fn list_by_type(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(deployment_type): Path<String>,
+) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
+
+    let filtered: Vec<DeploymentResponse> = deps
+        .into_iter()
+        .filter(|d| match deployment_type.as_str() {
+            "application" => d.application_id.is_some() && d.compose_id.is_none(),
+            "compose" => d.compose_id.is_some(),
+            "preview" => d.is_preview_deployment.is_some_and(|v| v),
+            _ => false,
+        })
+        .map(DeploymentResponse::from)
+        .collect();
+
+    Ok(Json(filtered))
+}
+
+/// List deployments that are currently in the queue (running or pending).
+#[instrument(skip_all)]
+pub async fn queue_list(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
+
+    let queued: Vec<DeploymentResponse> = deps
+        .into_iter()
+        .filter(|d| {
+            d.status.is_some_and(|s| {
+                matches!(
+                    s,
+                    oxploy_infra::db::entities::enums::DeploymentStatus::Running
+                )
+            })
+        })
+        .map(DeploymentResponse::from)
+        .collect();
+
+    Ok(Json(queued))
 }
 
 #[cfg(test)]

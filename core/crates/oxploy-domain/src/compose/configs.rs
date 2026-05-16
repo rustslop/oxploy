@@ -192,4 +192,174 @@ configs:
         apply_suffix_to_all_configs(&mut spec, "a1b2c3d4");
         assert!(spec.configs.is_none());
     }
+
+    // -----------------------------------------------------------------------
+    // Config definition property preservation (mirrors Dokploy config.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn config_external_property_preserved() {
+        let yaml = r#"
+services:
+  web:
+    image: nginx
+    configs:
+      - source: web_config
+        target: /etc/nginx/nginx.conf
+configs:
+  web_config:
+    external: true
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_configs(&mut spec, "testhash");
+        let configs = spec.configs.as_ref().unwrap();
+        let def = configs.get("web_config-testhash").unwrap();
+        assert_eq!(def.external, Some(serde_yaml::Value::Bool(true)));
+    }
+
+    #[test]
+    fn config_environment_property_preserved() {
+        let yaml = r#"
+services:
+  db:
+    image: postgres
+    configs:
+      - source: db_config
+        target: /etc/postgresql/postgresql.conf
+configs:
+  db_config:
+    environment: dev
+    file: ./db-config.yml
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_configs(&mut spec, "testhash");
+        let configs = spec.configs.as_ref().unwrap();
+        let def = configs.get("db_config-testhash").unwrap();
+        assert_eq!(def.environment, Some("dev".to_owned()));
+        assert_eq!(def.file, Some("./db-config.yml".to_owned()));
+    }
+
+    #[test]
+    fn config_template_driver_property_preserved() {
+        let yaml = r#"
+services:
+  web:
+    image: nginx
+    configs:
+      - source: web_config
+        target: /etc/nginx/nginx.conf
+configs:
+  web_config:
+    file: ./web-config.yml
+    template_driver: golang
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_configs(&mut spec, "testhash");
+        let configs = spec.configs.as_ref().unwrap();
+        let def = configs.get("web_config-testhash").unwrap();
+        assert_eq!(def.template_driver, Some("golang".to_owned()));
+    }
+
+    #[test]
+    fn config_labels_property_preserved_via_extra() {
+        let yaml = r#"
+services:
+  app:
+    image: node
+    configs:
+      - source: app_config
+        target: /usr/src/app/config.json
+configs:
+  app_config:
+    file: ./app-config.json
+    labels:
+      - app=frontend
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_configs(&mut spec, "testhash");
+        let configs = spec.configs.as_ref().unwrap();
+        let def = configs.get("app_config-testhash").unwrap();
+        // Labels go into extra via #[serde(flatten)]
+        assert!(def.extra.contains_key("labels"));
+    }
+
+    #[test]
+    fn multiple_configs_with_mixed_properties_all_preserved() {
+        let yaml = r#"
+services:
+  web:
+    image: nginx
+    configs:
+      - source: web_config
+        target: /etc/nginx/nginx.conf
+  app:
+    image: node
+    configs:
+      - source: app_config
+        target: /usr/src/app/config.json
+  db:
+    image: postgres
+    configs:
+      - source: db_config
+        target: /etc/postgresql/postgresql.conf
+configs:
+  web_config:
+    external: true
+  app_config:
+    file: ./app-config.json
+  db_config:
+    environment: dev
+    file: ./db-config.yml
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_configs(&mut spec, "testhash");
+        let configs = spec.configs.as_ref().unwrap();
+
+        // web_config should have external: true
+        let web = configs.get("web_config-testhash").unwrap();
+        assert_eq!(web.external, Some(serde_yaml::Value::Bool(true)));
+
+        // app_config should have file
+        let app = configs.get("app_config-testhash").unwrap();
+        assert_eq!(app.file, Some("./app-config.json".to_owned()));
+
+        // db_config should have both environment and file
+        let db = configs.get("db_config-testhash").unwrap();
+        assert_eq!(db.environment, Some("dev".to_owned()));
+        assert_eq!(db.file, Some("./db-config.yml".to_owned()));
+    }
+
+    #[test]
+    fn config_template_driver_and_labels_together() {
+        let yaml = r#"
+services:
+  web:
+    image: nginx
+    configs:
+      - source: web_config
+        target: /etc/nginx/nginx.conf
+  app:
+    image: node
+    configs:
+      - source: app_config
+        target: /usr/src/app/config.json
+configs:
+  web_config:
+    file: ./web-config.yml
+    template_driver: golang
+  app_config:
+    file: ./app-config.json
+    labels:
+      - app=frontend
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_configs(&mut spec, "testhash");
+        let configs = spec.configs.as_ref().unwrap();
+
+        let web = configs.get("web_config-testhash").unwrap();
+        assert_eq!(web.template_driver, Some("golang".to_owned()));
+
+        let app = configs.get("app_config-testhash").unwrap();
+        assert!(app.extra.contains_key("labels"));
+    }
 }

@@ -103,8 +103,8 @@ russh = "0.60"
 russh-sftp = "2"
 
 # Job queue
-apalis = "0.7"
-apalis-postgres = "0.7"
+apalis = { version = "0.7", features = ["retry", "tracing"] }
+apalis-core = "0.7"
 
 # Auth & crypto
 argon2 = "0.5"
@@ -169,6 +169,9 @@ sysinfo = "0.33"
 
 # Bytes
 bytes = "1"
+
+# Async stream macros
+async-stream = "0.3"
 
 # PTY
 portable-pty = "0.9"

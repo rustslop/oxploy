@@ -37,6 +37,15 @@
 	import Notifications from "./lib/pages/settings/Notifications.svelte";
 	import TwoFactor from "./lib/pages/settings/TwoFactor.svelte";
 	import AuditLogs from "./lib/pages/settings/AuditLogs.svelte";
+	import ServerSettings from "./lib/pages/settings/ServerSettings.svelte";
+	import Billing from "./lib/pages/settings/Billing.svelte";
+	import Invoices from "./lib/pages/settings/Invoices.svelte";
+	import License from "./lib/pages/settings/License.svelte";
+	import SSO from "./lib/pages/settings/SSO.svelte";
+	import Whitelabeling from "./lib/pages/settings/Whitelabeling.svelte";
+	import Tools from "./lib/pages/settings/Tools.svelte";
+	import Swagger from "./lib/pages/Swagger.svelte";
+	import AiGenerator from "./lib/pages/AiGenerator.svelte";
 	import Environment from "./lib/pages/project/Environment.svelte";
 	import ApplicationDetail from "./lib/pages/project/ApplicationDetail.svelte";
 	import ComposeDetail from "./lib/pages/project/ComposeDetail.svelte";
@@ -75,6 +84,7 @@
 		"/dashboard/access-logs": AccessLogs,
 		"/dashboard/requests": Requests,
 		"/dashboard/traefik": Traefik,
+		"/dashboard/ai-generator": AiGenerator,
 		"/dashboard/settings/server": WebServer,
 		"/dashboard/settings/profile": Profile,
 		"/dashboard/settings/servers": Servers,
@@ -90,6 +100,14 @@
 		"/dashboard/settings/notifications": Notifications,
 		"/dashboard/settings/2fa": TwoFactor,
 		"/dashboard/settings/audit-logs": AuditLogs,
+		"/dashboard/settings/server-settings": ServerSettings,
+		"/dashboard/settings/billing": Billing,
+		"/dashboard/settings/invoices": Invoices,
+		"/dashboard/settings/license": License,
+		"/dashboard/settings/sso": SSO,
+		"/dashboard/settings/whitelabeling": Whitelabeling,
+		"/dashboard/settings/tools": Tools,
+		"/dashboard/settings/api-docs": Swagger,
 		"/accept-invitation": AcceptInvitation,
 		"*": Login,
 	};

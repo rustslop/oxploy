@@ -8,6 +8,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
+use garde::Validate;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 
@@ -261,20 +262,92 @@ pub async fn list_branches(
 ///
 /// Bitbucket Cloud uses OAuth 2.0 authorization code grant:
 /// `POST https://bitbucket.org/site/oauth2/access_token`.
+///
+/// Looks up the first Bitbucket provider that has `client_id` and `client_secret`
+/// configured, exchanges the code, and stores the resulting tokens.
 #[instrument(skip_all)]
 pub async fn get_access_token(
     auth: AuthUser,
-    State(_state): State<AppState>,
-    Json(_body): Json<BitbucketTokenExchangeRequest>,
+    State(state): State<AppState>,
+    Json(body): Json<BitbucketTokenExchangeRequest>,
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    // Bitbucket integration uses app password authentication, not OAuth.
-    // The bitbucket entity stores username + app_password/api_token, not OAuth credentials.
-    Ok(Json(BitbucketTokenResponse {
-        status: "not_applicable".to_owned(),
-        message: "Bitbucket integration uses app password authentication, not OAuth. Configure your Bitbucket provider with a username and app password instead.".to_owned(),
-    }))
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let bitbucket_providers: Vec<_> = providers
+        .into_iter()
+        .filter(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Bitbucket)
+        })
+        .collect();
+
+    if bitbucket_providers.is_empty() {
+        return Err(ApiError::NotFound("No Bitbucket providers configured".to_owned()));
+    }
+
+    let http = reqwest::Client::new();
+
+    for prov in &bitbucket_providers {
+        let bb_config = match oxploy_infra::db::entities::bitbucket::Entity::find()
+            .filter(
+                oxploy_infra::db::entities::bitbucket::Column::GitProviderId
+                    .eq(&prov.git_provider_id),
+            )
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+        {
+            Some(c) => c,
+            None => continue,
+        };
+
+        let client_id = match &bb_config.client_id {
+            Some(id) => id.clone(),
+            None => continue,
+        };
+        let client_secret = match &bb_config.client_secret {
+            Some(s) => s.clone(),
+            None => continue,
+        };
+
+        match oxploy_providers::bitbucket::BitbucketClient::exchange_code(
+            &http,
+            &client_id,
+            &client_secret,
+            &body.code,
+            &body.redirect_uri,
+        )
+        .await
+        {
+            Ok(token_resp) => {
+                let mut active: oxploy_infra::db::entities::bitbucket::ActiveModel =
+                    bb_config.into();
+                active.access_token = sea_orm::Set(Some(token_resp.access_token));
+                if let Some(refresh) = token_resp.refresh_token {
+                    active.refresh_token = sea_orm::Set(Some(refresh));
+                }
+                use sea_orm::ActiveModelTrait;
+                active.update(&state.db).await.map_err(|e| {
+                    ApiError::Internal(format!("Failed to save Bitbucket OAuth token: {e}"))
+                })?;
+
+                tracing::info!(provider = %prov.name, "Bitbucket OAuth token obtained and stored");
+                return Ok(Json(BitbucketTokenResponse {
+                    status: "ok".to_owned(),
+                    message: "Bitbucket access token obtained and stored".to_owned(),
+                }));
+            }
+            Err(e) => {
+                tracing::warn!(provider = %prov.name, error = %e, "Bitbucket OAuth token exchange failed");
+                continue;
+            }
+        }
+    }
+
+    Err(ApiError::Internal(
+        "Could not complete Bitbucket OAuth exchange -- no provider with OAuth credentials found"
+            .to_owned(),
+    ))
 }
 
 /// Refresh an expired Bitbucket access token.
@@ -284,16 +357,84 @@ pub async fn get_access_token(
 #[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
-    State(_state): State<AppState>,
-    Json(_body): Json<BitbucketTokenRefreshRequest>,
+    State(state): State<AppState>,
+    Json(body): Json<BitbucketTokenRefreshRequest>,
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
 
-    // Bitbucket uses app password auth — no OAuth tokens to refresh.
-    Ok(Json(BitbucketTokenResponse {
-        status: "not_applicable".to_owned(),
-        message: "Bitbucket integration uses app password authentication. App passwords do not expire — reconfigure with a new app password if needed.".to_owned(),
-    }))
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let bitbucket_providers: Vec<_> = providers
+        .into_iter()
+        .filter(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Bitbucket)
+        })
+        .collect();
+
+    if bitbucket_providers.is_empty() {
+        return Err(ApiError::NotFound("No Bitbucket providers configured".to_owned()));
+    }
+
+    let http = reqwest::Client::new();
+
+    for prov in &bitbucket_providers {
+        let bb_config = match oxploy_infra::db::entities::bitbucket::Entity::find()
+            .filter(
+                oxploy_infra::db::entities::bitbucket::Column::GitProviderId
+                    .eq(&prov.git_provider_id),
+            )
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+        {
+            Some(c) => c,
+            None => continue,
+        };
+
+        let client_id = match &bb_config.client_id {
+            Some(id) => id.clone(),
+            None => continue,
+        };
+        let client_secret = match &bb_config.client_secret {
+            Some(s) => s.clone(),
+            None => continue,
+        };
+
+        match oxploy_providers::bitbucket::BitbucketClient::refresh_access_token(
+            &http,
+            &client_id,
+            &client_secret,
+            &body.refresh_token,
+        )
+        .await
+        {
+            Ok(token_resp) => {
+                let mut active: oxploy_infra::db::entities::bitbucket::ActiveModel =
+                    bb_config.into();
+                active.access_token = sea_orm::Set(Some(token_resp.access_token));
+                if let Some(refresh) = token_resp.refresh_token {
+                    active.refresh_token = sea_orm::Set(Some(refresh));
+                }
+                use sea_orm::ActiveModelTrait;
+                active.update(&state.db).await.map_err(|e| {
+                    ApiError::Internal(format!("Failed to save Bitbucket refreshed token: {e}"))
+                })?;
+
+                tracing::info!(provider = %prov.name, "Bitbucket OAuth token refreshed");
+                return Ok(Json(BitbucketTokenResponse {
+                    status: "ok".to_owned(),
+                    message: "Bitbucket access token refreshed".to_owned(),
+                }));
+            }
+            Err(e) => {
+                tracing::warn!(provider = %prov.name, error = %e, "Bitbucket token refresh failed");
+                continue;
+            }
+        }
+    }
+
+    Err(ApiError::Internal(
+        "Could not refresh Bitbucket token -- no provider with OAuth credentials found".to_owned(),
+    ))
 }
 
 /// Handle incoming Bitbucket webhooks.
@@ -412,6 +553,17 @@ pub async fn bitbucket_webhook(
                 ssh_key_path: None,
                 git_token: None,
                 gitea_url: None,
+                stop_grace_period_swarm: None,
+                ulimits_swarm: None,
+                    mounts: None,
+                    health_check: None,
+                    networks: None,
+                    placement_constraints: None,
+                    ports: None,
+                    memory_limit: None,
+                    cpu_limit: None,
+                    memory_reservation: None,
+                    cpu_reservation: None,
             };
 
             let db = state.db.clone();
@@ -445,6 +597,187 @@ pub async fn bitbucket_webhook(
         "triggered_applications": triggered,
         "count": triggered.len(),
     })))
+}
+
+/// Test Bitbucket provider connection.
+///
+/// Maps to: `dokploy/server/api/routers/bitbucket.ts` -> `testConnection`
+#[instrument(skip_all)]
+pub async fn test_bitbucket_connection(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
+
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let bitbucket_provider = providers
+        .into_iter()
+        .find(|p| {
+            matches!(
+                p.provider_type,
+                oxploy_infra::db::entities::enums::GitProviderType::Bitbucket
+            )
+        });
+
+    match bitbucket_provider {
+        Some(prov) => {
+            use oxploy_infra::db::entities::bitbucket::Entity;
+            let bitbucket_config = Entity::find()
+                .filter(
+                    oxploy_infra::db::entities::bitbucket::Column::GitProviderId
+                        .eq(&prov.git_provider_id),
+                )
+                .one(&state.db)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+            let has_token = bitbucket_config
+                .as_ref()
+                .and_then(|c| c.access_token.as_ref())
+                .is_some();
+
+            Ok(Json(serde_json::json!({
+                "status": if has_token { "ok" } else { "error" },
+                "provider": prov.name,
+                "has_token": has_token,
+            })))
+        }
+        None => Err(ApiError::NotFound("No Bitbucket provider configured".to_string())),
+    }
+}
+
+/// Request body for creating a Bitbucket provider.
+#[derive(Debug, Deserialize, Validate)]
+pub struct CreateBitbucketProviderRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: String,
+    #[garde(length(min = 1, max = 255))]
+    pub bitbucket_username: String,
+    #[garde(length(min = 1, max = 255))]
+    pub app_password: String,
+    #[garde(skip)]
+    pub bitbucket_workspace_name: Option<String>,
+    #[garde(skip)]
+    pub organization_id: Option<String>,
+    #[garde(skip)]
+    pub user_id: Option<String>,
+}
+
+/// Bitbucket provider response item.
+#[derive(Debug, Serialize)]
+pub struct BitbucketProviderResponse {
+    pub id: String,
+    pub name: String,
+    pub provider_type: String,
+    pub created_at: String,
+}
+
+/// Create a new Bitbucket provider.
+#[instrument(skip_all)]
+pub async fn create_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateBitbucketProviderRequest>,
+) -> Result<Json<BitbucketProviderResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::GitProvider)?;
+    body.validate()?;
+
+    let org_id = body.organization_id.clone().unwrap_or_default();
+    let user_id = body.user_id.clone().unwrap_or_default();
+
+    let provider = oxploy_infra::db::services::infra::create_git_provider(
+        &state.db,
+        body.name.clone(),
+        oxploy_infra::db::entities::enums::GitProviderType::Bitbucket,
+        org_id,
+        user_id,
+    )
+    .await?;
+
+    // Create the Bitbucket sub-table record.
+    let bb_record = oxploy_infra::db::entities::bitbucket::ActiveModel {
+        git_provider_id: sea_orm::Set(provider.git_provider_id.clone()),
+        bitbucket_username: sea_orm::Set(Some(body.bitbucket_username)),
+        app_password: sea_orm::Set(Some(body.app_password)),
+        bitbucket_workspace_name: sea_orm::Set(body.bitbucket_workspace_name),
+        ..Default::default()
+    };
+    use sea_orm::ActiveModelTrait;
+    bb_record.insert(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(BitbucketProviderResponse {
+        id: provider.git_provider_id,
+        name: provider.name,
+        provider_type: serde_json::to_string(&provider.provider_type).unwrap_or_default(),
+        created_at: provider.created_at,
+    }))
+}
+
+/// List all Bitbucket providers.
+#[instrument(skip_all)]
+pub async fn list_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<BitbucketProviderResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let bb_providers: Vec<BitbucketProviderResponse> = providers
+        .into_iter()
+        .filter(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Bitbucket)
+        })
+        .map(|p| BitbucketProviderResponse {
+            id: p.git_provider_id,
+            name: p.name,
+            provider_type: serde_json::to_string(&p.provider_type).unwrap_or_default(),
+            created_at: p.created_at,
+        })
+        .collect();
+    Ok(Json(bb_providers))
+}
+
+/// Request body for updating a Bitbucket provider.
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct UpdateBitbucketProviderRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: Option<String>,
+}
+
+/// Update a Bitbucket provider by ID.
+#[instrument(skip_all)]
+pub async fn update_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateBitbucketProviderRequest>,
+) -> Result<Json<BitbucketProviderResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::GitProvider)?;
+    body.validate()?;
+
+    let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("Bitbucket provider {id} not found")))?;
+
+    if !matches!(
+        provider.provider_type,
+        oxploy_infra::db::entities::enums::GitProviderType::Bitbucket
+    ) {
+        return Err(ApiError::BadRequest("Provider is not a Bitbucket provider".to_owned()));
+    }
+
+    use sea_orm::{ActiveModelTrait, Set};
+    let mut active: oxploy_infra::db::entities::git_provider::ActiveModel = provider.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    let updated = active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(BitbucketProviderResponse {
+        id: updated.git_provider_id,
+        name: updated.name,
+        provider_type: serde_json::to_string(&updated.provider_type).unwrap_or_default(),
+        created_at: updated.created_at,
+    }))
 }
 
 #[cfg(test)]
@@ -499,10 +832,7 @@ mod tests {
         let req: BitbucketTokenExchangeRequest =
             serde_json::from_str(json).expect("deserialize BitbucketTokenExchangeRequest");
         assert_eq!(req.code, "bb_auth_code_999");
-        assert_eq!(
-            req.redirect_uri,
-            "https://myapp.example.com/bitbucket/callback"
-        );
+        assert_eq!(req.redirect_uri, "https://myapp.example.com/bitbucket/callback");
     }
 
     // -----------------------------------------------------------------------
@@ -535,10 +865,7 @@ mod tests {
         assert_eq!(val["private"], true);
         assert_eq!(val["main_branch"], "main");
         assert_eq!(val["description"], "A Bitbucket repository");
-        assert_eq!(
-            val["clone_url"],
-            "https://bitbucket.org/myworkspace/myrepo.git"
-        );
+        assert_eq!(val["clone_url"], "https://bitbucket.org/myworkspace/myrepo.git");
     }
 
     #[test]
@@ -579,7 +906,8 @@ mod tests {
     fn bitbucket_token_response_serialize_not_applicable() {
         let resp = BitbucketTokenResponse {
             status: "not_applicable".to_string(),
-            message: "Bitbucket integration uses app password authentication, not OAuth.".to_string(),
+            message: "Bitbucket integration uses app password authentication, not OAuth."
+                .to_string(),
         };
         let val = serde_json::to_value(&resp).expect("serialize BitbucketTokenResponse");
         assert_eq!(val["status"], "not_applicable");
@@ -591,10 +919,7 @@ mod tests {
 
     #[test]
     fn bitbucket_token_response_serialize_empty() {
-        let resp = BitbucketTokenResponse {
-            status: String::new(),
-            message: String::new(),
-        };
+        let resp = BitbucketTokenResponse { status: String::new(), message: String::new() };
         let val = serde_json::to_value(&resp).expect("serialize empty BitbucketTokenResponse");
         assert_eq!(val["status"], "");
         assert_eq!(val["message"], "");

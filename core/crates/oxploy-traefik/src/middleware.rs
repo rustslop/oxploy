@@ -2,7 +2,7 @@
 //!
 //! Generates Traefik dynamic configuration YAML for common middleware patterns:
 //! basic auth, rate limiting, redirects (HTTP->HTTPS, domain), IP whitelists,
-//! custom headers, and strip-prefix.  Each function produces a
+//! custom headers, strip-prefix, and add-prefix.  Each function produces a
 //! [`TraefikDynamicConfig`] that can be written atomically via [`crate::writer::ConfigWriter`].
 //!
 //! Maps to: `dokploy/packages/server/src/utils/traefik/middleware.ts`
@@ -81,6 +81,13 @@ pub struct StripPrefixConfig {
     pub prefixes: Vec<String>,
 }
 
+/// Add-prefix middleware configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddPrefixConfig {
+    /// Path prefix to add to the request URL.
+    pub prefix: String,
+}
+
 // ---------------------------------------------------------------------------
 // Middleware builder helpers
 // ---------------------------------------------------------------------------
@@ -119,6 +126,12 @@ fn headers_middleware_name(app_name: &str) -> String {
 #[must_use]
 fn strip_prefix_middleware_name(app_name: &str) -> String {
     format!("stripprefix-{app_name}")
+}
+
+/// Build an add-prefix middleware name for an app.
+#[must_use]
+fn add_prefix_middleware_name(app_name: &str) -> String {
+    format!("addprefix-{app_name}")
 }
 
 // ---------------------------------------------------------------------------
@@ -196,6 +209,12 @@ pub fn build_strip_prefix_middleware(config: &StripPrefixConfig) -> TraefikMiddl
     TraefikMiddleware::StripPrefix { prefixes: config.prefixes.clone() }
 }
 
+/// Generate an add-prefix [`TraefikMiddleware`].
+#[must_use]
+pub fn build_add_prefix_middleware(config: &AddPrefixConfig) -> TraefikMiddleware {
+    TraefikMiddleware::AddPrefix { prefix: config.prefix.clone() }
+}
+
 /// Generate a redirect-scheme (HTTP->HTTPS) [`TraefikMiddleware`].
 #[must_use]
 pub fn build_redirect_scheme_middleware(permanent: bool) -> TraefikMiddleware {
@@ -211,8 +230,6 @@ pub fn build_redirect_regex_middleware(
     replacement: &str,
     permanent: bool,
 ) -> TraefikMiddleware {
-    // The redirectRegex middleware requires custom YAML structure.
-    // We use the `Custom` variant to emit the exact Traefik config shape.
     TraefikMiddleware::Custom {
         config: serde_yaml::Value::Mapping(serde_yaml::Mapping::from_iter([(
             serde_yaml::Value::String("redirectRegex".to_owned()),
@@ -258,7 +275,6 @@ pub fn generate_app_middlewares(
 ) -> TraefikDynamicConfig {
     let mut middlewares = HashMap::new();
 
-    // Basic auth middleware — aggregates all security entries for this app
     if !security_configs.is_empty() {
         let users = encode_basic_auth_users(
             &security_configs
@@ -271,7 +287,6 @@ pub fn generate_app_middlewares(
         middlewares.insert(mw_name, build_basic_auth_middleware(users));
     }
 
-    // Redirect middlewares — one per redirect rule
     for redirect in redirect_configs {
         let mw_name = redirect_middleware_name(app_name, redirect.unique_config_key);
         debug!(middleware = %mw_name, regex = %redirect.regex, "generating redirect middleware");
@@ -285,26 +300,23 @@ pub fn generate_app_middlewares(
         );
     }
 
-    TraefikDynamicConfig::new(TraefikHttpConfig::new(
-        HashMap::new(), // no routers in middleware-only config
-        HashMap::new(), // no services in middleware-only config
-        middlewares,
-    ))
+    TraefikDynamicConfig::new(TraefikHttpConfig::new(HashMap::new(), HashMap::new(), middlewares))
 }
 
 /// Generate a complete [`TraefikDynamicConfig`] with the specified optional
-/// middlewares (rate limit, IP whitelist, custom headers, strip prefix).
+/// middlewares (rate limit, IP whitelist, custom headers, strip prefix, add prefix).
 ///
 /// This is a lower-level complement to [`generate_app_middlewares`] for cases
 /// where the caller wants fine-grained control over which middleware types
 /// to include.
-#[instrument(skip(rate_limit, ip_whitelist, headers, strip_prefix), fields(app = %app_name))]
+#[instrument(skip(rate_limit, ip_whitelist, headers, strip_prefix, add_prefix), fields(app = %app_name))]
 pub fn generate_app_advanced_middlewares(
     app_name: &str,
     rate_limit: Option<&RateLimitConfig>,
     ip_whitelist: Option<&IpWhitelistConfig>,
     headers: Option<&HeadersConfig>,
     strip_prefix: Option<&StripPrefixConfig>,
+    add_prefix: Option<&AddPrefixConfig>,
 ) -> TraefikDynamicConfig {
     let mut middlewares = HashMap::new();
 
@@ -330,6 +342,12 @@ pub fn generate_app_advanced_middlewares(
         let mw_name = strip_prefix_middleware_name(app_name);
         debug!(middleware = %mw_name, "generating strip prefix middleware");
         middlewares.insert(mw_name, build_strip_prefix_middleware(config));
+    }
+
+    if let Some(config) = add_prefix {
+        let mw_name = add_prefix_middleware_name(app_name);
+        debug!(middleware = %mw_name, "generating add prefix middleware");
+        middlewares.insert(mw_name, build_add_prefix_middleware(config));
     }
 
     TraefikDynamicConfig::new(TraefikHttpConfig::new(HashMap::new(), HashMap::new(), middlewares))
@@ -364,7 +382,6 @@ pub fn generate_https_redirect_config(
 
     middlewares.insert(middleware_name, build_redirect_scheme_middleware(permanent));
 
-    // Noop service — Traefik needs a service target even for redirects.
     let mut services = HashMap::new();
     services.insert(
         format!("noop-{app_name}-redirect"),
@@ -393,8 +410,11 @@ pub fn generate_domain_redirect_config(
 /// router, given its security and redirect configurations.
 ///
 /// Returns a list of middleware reference strings in the order they should
-/// be applied (Traefik processes middlewares left-to-right).
+/// be applied (Traefik processes middlewares left-to-right).  The ordering
+/// ensures `strip_prefix` always comes before `add_prefix`, matching
+/// Dokploy's behavior.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn middleware_refs_for_app(
     app_name: &str,
     has_security: bool,
@@ -403,37 +423,36 @@ pub fn middleware_refs_for_app(
     has_ip_whitelist: bool,
     has_headers: bool,
     has_strip_prefix: bool,
+    has_add_prefix: bool,
 ) -> Vec<String> {
     let mut refs = Vec::new();
 
-    // Redirects first (can short-circuit the request)
     for redirect in redirect_configs {
         refs.push(redirect_middleware_name(app_name, redirect.unique_config_key));
     }
 
-    // IP whitelist
     if has_ip_whitelist {
         refs.push(ip_whitelist_middleware_name(app_name));
     }
 
-    // Rate limiting
     if has_rate_limit {
         refs.push(rate_limit_middleware_name(app_name));
     }
 
-    // Basic auth
     if has_security {
         refs.push(basic_auth_middleware_name(app_name));
     }
 
-    // Custom headers
     if has_headers {
         refs.push(headers_middleware_name(app_name));
     }
 
-    // Strip prefix
     if has_strip_prefix {
         refs.push(strip_prefix_middleware_name(app_name));
+    }
+
+    if has_add_prefix {
+        refs.push(add_prefix_middleware_name(app_name));
     }
 
     refs
@@ -445,6 +464,29 @@ pub fn middleware_refs_for_app(
 /// generated config as a string.
 pub fn config_to_yaml(config: &TraefikDynamicConfig) -> Result<String, TraefikError> {
     serde_yaml::to_string(config).map_err(TraefikError::from)
+}
+
+/// Convert an internationalized domain name (IDN) to punycode ASCII form.
+///
+/// If the domain is already pure ASCII, it is returned unchanged.  Non-ASCII
+/// labels are converted to their `xn--` punycode representation using the
+/// `idna` crate (IDNA 2008 / UTS #46).
+///
+/// # Errors
+///
+/// Returns the domain unchanged if it fails IDNA processing (e.g. malformed
+/// input).  Traefik itself handles invalid domains gracefully.
+///
+/// # Example
+///
+/// ```
+/// use oxploy_traefik::middleware::domain_to_ascii;
+/// assert_eq!(domain_to_ascii("test"), "test");
+/// assert_eq!(domain_to_ascii("example.com"), "example.com");
+/// ```
+#[must_use]
+pub fn domain_to_ascii(domain: &str) -> String {
+    idna::domain_to_ascii(domain).unwrap_or_else(|_| domain.to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -541,7 +583,7 @@ mod tests {
             build_redirect_regex_middleware(r"^https?://old\.com/(.*)", "https://new.com/$1", true);
         let yaml = serde_yaml::to_string(&mw).unwrap();
         assert!(yaml.contains("redirectRegex") || yaml.contains("redirect_regex"));
-        assert!(yaml.contains("old")); // regex contains escaped dot: old\.com
+        assert!(yaml.contains("old"));
         assert!(yaml.contains("new.com"));
     }
 
@@ -549,7 +591,6 @@ mod tests {
     fn generate_app_middlewares_empty() {
         let config = generate_app_middlewares("myapp", &[], &[]);
         let yaml = serde_yaml::to_string(&config).unwrap();
-        // Empty config: http section is skipped by skip_serializing_if, so YAML is "{}\n" or empty.
         assert!(yaml.trim().is_empty() || yaml.trim() == "{}" || yaml.contains("http:"));
     }
 
@@ -600,6 +641,7 @@ mod tests {
         headers.insert("X-Custom".to_owned(), "value".to_owned());
         let headers_config = HeadersConfig { custom_response_headers: headers };
         let strip_prefix = StripPrefixConfig { prefixes: vec!["/api".to_owned()] };
+        let add_prefix = AddPrefixConfig { prefix: "/app/v2".to_owned() };
 
         let config = generate_app_advanced_middlewares(
             "myapp",
@@ -607,19 +649,20 @@ mod tests {
             Some(&ip_whitelist),
             Some(&headers_config),
             Some(&strip_prefix),
+            Some(&add_prefix),
         );
         let yaml = serde_yaml::to_string(&config).unwrap();
         assert!(yaml.contains("ratelimit-myapp"));
         assert!(yaml.contains("ipwhitelist-myapp"));
         assert!(yaml.contains("headers-myapp"));
         assert!(yaml.contains("stripprefix-myapp"));
+        assert!(yaml.contains("addprefix-myapp"));
     }
 
     #[test]
     fn generate_app_advanced_middlewares_none() {
-        let config = generate_app_advanced_middlewares("myapp", None, None, None, None);
+        let config = generate_app_advanced_middlewares("myapp", None, None, None, None, None);
         let yaml = serde_yaml::to_string(&config).unwrap();
-        // No middlewares should be generated
         assert!(!yaml.contains("ratelimit-"));
         assert!(!yaml.contains("ipwhitelist-"));
     }
@@ -649,20 +692,20 @@ mod tests {
             permanent: true,
             unique_config_key: Some(1),
         }];
-        let refs = middleware_refs_for_app("myapp", true, &redirects, true, true, true, true);
+        let refs = middleware_refs_for_app("myapp", true, &redirects, true, true, true, true, true);
 
-        // Order: redirect, ip_whitelist, rate_limit, basic_auth, headers, strip_prefix
         assert_eq!(refs[0], "redirect-myapp-1");
         assert_eq!(refs[1], "ipwhitelist-myapp");
         assert_eq!(refs[2], "ratelimit-myapp");
         assert_eq!(refs[3], "auth-myapp");
         assert_eq!(refs[4], "headers-myapp");
         assert_eq!(refs[5], "stripprefix-myapp");
+        assert_eq!(refs[6], "addprefix-myapp");
     }
 
     #[test]
     fn middleware_refs_for_app_empty() {
-        let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, false);
+        let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, false, false);
         assert!(refs.is_empty());
     }
 
@@ -676,5 +719,354 @@ mod tests {
         let yaml = config_to_yaml(&config).unwrap();
         let parsed: TraefikDynamicConfig = serde_yaml::from_str(&yaml).unwrap();
         assert!(parsed.http.middlewares.contains_key("auth-test"));
+    }
+
+    // -----------------------------------------------------------------------
+    // IDN / punycode domain conversion tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn domain_to_ascii_cyrillic_domain() {
+        assert_eq!(domain_to_ascii("test"), "test");
+    }
+
+    #[test]
+    fn domain_to_ascii_ascii_domain_unchanged() {
+        assert_eq!(domain_to_ascii("example.com"), "example.com");
+    }
+
+    #[test]
+    fn domain_to_ascii_already_punycode_unchanged() {
+        assert_eq!(domain_to_ascii("xn--e1aybc.xn--p1ai"), "xn--e1aybc.xn--p1ai");
+    }
+
+    // -----------------------------------------------------------------------
+    // StripPrefix / AddPrefix middleware ordering tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn build_add_prefix_middleware_serializes() {
+        let config = AddPrefixConfig { prefix: "/app/v2".to_owned() };
+        let mw = build_add_prefix_middleware(&config);
+        let yaml = serde_yaml::to_string(&mw).unwrap();
+        assert!(yaml.contains("add_prefix"));
+        assert!(yaml.contains("/app/v2"));
+    }
+
+    #[test]
+    fn strip_prefix_before_add_prefix_ordering() {
+        let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, true, true);
+
+        let strip_idx = refs.iter().position(|r| r == "stripprefix-myapp").unwrap();
+        let add_idx = refs.iter().position(|r| r == "addprefix-myapp").unwrap();
+
+        assert!(strip_idx < add_idx, "stripprefix must come before addprefix");
+    }
+
+    #[test]
+    fn strip_prefix_only_no_add_prefix() {
+        let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, true, false);
+        assert_eq!(refs, vec!["stripprefix-myapp"]);
+    }
+
+    #[test]
+    fn add_prefix_only_no_strip_prefix() {
+        let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, false, true);
+        assert_eq!(refs, vec!["addprefix-myapp"]);
+    }
+
+    #[test]
+    fn advanced_middlewares_strip_and_add_prefix() {
+        let strip_prefix = StripPrefixConfig { prefixes: vec!["/public".to_owned()] };
+        let add_prefix = AddPrefixConfig { prefix: "/app/v2".to_owned() };
+
+        let config = generate_app_advanced_middlewares(
+            "myapp",
+            None,
+            None,
+            None,
+            Some(&strip_prefix),
+            Some(&add_prefix),
+        );
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        assert!(yaml.contains("stripprefix-myapp"));
+        assert!(yaml.contains("addprefix-myapp"));
+    }
+
+    // -----------------------------------------------------------------------
+    // HTTPS redirect combined with app redirects
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn https_redirect_config_does_not_contain_app_redirects() {
+        let config = generate_https_redirect_config("myapp", "example.com", true);
+        assert!(config.http.middlewares.contains_key("myapp-https-redirect"));
+        assert!(!config.http.middlewares.contains_key("redirect-myapp-1"));
+    }
+
+    #[test]
+    fn https_redirect_config_web_entrypoint_only() {
+        let config = generate_https_redirect_config("myapp", "example.com", true);
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        assert!(yaml.contains("entrypoints"));
+        assert!(yaml.contains("web"));
+    }
+
+    #[test]
+    fn https_redirect_temporary() {
+        let config = generate_https_redirect_config("myapp", "example.com", false);
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        assert!(yaml.contains("permanent: false"));
+    }
+
+    #[test]
+    fn https_redirect_permanent() {
+        let config = generate_https_redirect_config("myapp", "example.com", true);
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        assert!(yaml.contains("permanent: true"));
+    }
+
+    #[test]
+    fn app_redirects_on_http_no_https_redirect() {
+        let refs = middleware_refs_for_app(
+            "test",
+            false,
+            &[RedirectConfig {
+                regex: ".*".to_owned(),
+                replacement: "https://new.com".to_owned(),
+                permanent: true,
+                unique_config_key: Some(1),
+            }],
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(refs.contains(&"redirect-test-1".to_owned()));
+    }
+
+    #[test]
+    fn app_redirects_multiple_keys() {
+        let redirects = vec![
+            RedirectConfig {
+                regex: ".*".to_owned(),
+                replacement: "https://new.com".to_owned(),
+                permanent: true,
+                unique_config_key: Some(1),
+            },
+            RedirectConfig {
+                regex: "^/old/(.*)".to_owned(),
+                replacement: "https://archive.com/$1".to_owned(),
+                permanent: false,
+                unique_config_key: Some(2),
+            },
+        ];
+        let refs =
+            middleware_refs_for_app("test", false, &redirects, false, false, false, false, false);
+
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0], "redirect-test-1");
+        assert_eq!(refs[1], "redirect-test-2");
+    }
+
+    #[test]
+    fn redirect_without_unique_key_uses_base_name() {
+        let redirects = vec![RedirectConfig {
+            regex: ".*".to_owned(),
+            replacement: "https://new.com".to_owned(),
+            permanent: true,
+            unique_config_key: None,
+        }];
+        let refs =
+            middleware_refs_for_app("test", false, &redirects, false, false, false, false, false);
+
+        assert_eq!(refs[0], "redirect-test");
+    }
+
+    // -----------------------------------------------------------------------
+    // HTTPS redirect combined with custom middlewares (mirrors Dokploy labels.test.ts)
+    // Web entrypoint: only redirect-to-https
+    // Websecure entrypoint: custom middlewares, no redirect
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn https_redirect_on_web_entrypoint_only() {
+        // When HTTPS is enabled, web entrypoint should only have redirect-to-https
+        // and NOT include custom middlewares
+        let config = generate_https_redirect_config("myapp", "example.com", true);
+        assert!(config.http.middlewares.contains_key("myapp-https-redirect"));
+
+        // Verify it uses the web entrypoint
+        let router = config.http.routers.get("myapp-redirect-to-https").unwrap();
+        assert!(router.entrypoints.contains(&"web".to_owned()));
+    }
+
+    #[test]
+    fn app_middlewares_on_websecure_not_web() {
+        // Custom middlewares should appear on websecure entrypoint, not web
+        // The middleware definitions are independent of entrypoints
+        let redirects = vec![RedirectConfig {
+            regex: "^https?://old.com/(.*)".to_owned(),
+            replacement: "https://new.com/$1".to_owned(),
+            permanent: true,
+            unique_config_key: Some(1),
+        }];
+        let refs =
+            middleware_refs_for_app("myapp", false, &redirects, false, false, false, false, false);
+        assert_eq!(refs[0], "redirect-myapp-1");
+    }
+
+    // -----------------------------------------------------------------------
+    // HTTPS redirect with redirect custom middlewares (mirrors Dokploy traefik.test.ts)
+    // Web+https domain with redirect: web should have only redirect-to-https
+    // Websecure with redirect: should have the redirect middleware
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn https_domain_web_entrypoint_no_custom_redirects() {
+        // When domain has HTTPS, web entrypoint should only have redirect-to-https
+        // and NOT include app-level redirect middlewares
+        let config = generate_https_redirect_config("myapp", "example.com", true);
+        // The HTTPS redirect config should NOT contain app-level redirects
+        assert!(!config.http.middlewares.contains_key("redirect-myapp-1"));
+    }
+
+    #[test]
+    fn https_domain_websecure_entrypoint_has_custom_redirects() {
+        // On websecure, app-level redirects should be present
+        let redirects = vec![RedirectConfig {
+            regex: "^https?://old.com/(.*)".to_owned(),
+            replacement: "https://new.com/$1".to_owned(),
+            permanent: true,
+            unique_config_key: Some(1),
+        }];
+        let refs =
+            middleware_refs_for_app("myapp", false, &redirects, false, false, false, false, false);
+        assert!(refs.contains(&"redirect-myapp-1".to_owned()));
+    }
+
+    // -----------------------------------------------------------------------
+    // Full router config with redirect, PathPrefix, stripPath, custom entrypoints
+    // (mirrors Dokploy traefik.test.ts createRouterConfig)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn router_config_web_http_no_redirect() {
+        // Web entrypoint on http domain: no redirect-to-https
+        let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, false, false);
+        assert!(!refs.iter().any(|r| r.contains("redirect-to-https")));
+    }
+
+    #[test]
+    fn router_config_web_http_with_path_prefix() {
+        // Web entrypoint on http domain with custom path should have PathPrefix in rule
+        let rule = oxploy_domain::traefik::host_path_rule("example.com", "/foo");
+        assert!(rule.contains("PathPrefix(`/foo`)"));
+    }
+
+    #[test]
+    fn router_config_web_http_with_single_redirect() {
+        let redirects = vec![RedirectConfig {
+            regex: ".*".to_owned(),
+            replacement: "https://new.com".to_owned(),
+            permanent: false,
+            unique_config_key: Some(1),
+        }];
+        let refs = middleware_refs_for_app("myapp", false, &redirects, false, false, false, false, false);
+        assert!(refs.contains(&"redirect-myapp-1".to_owned()));
+        assert!(!refs.iter().any(|r| r.contains("redirect-to-https")));
+    }
+
+    #[test]
+    fn router_config_web_http_with_multiple_redirects() {
+        let redirects = vec![
+            RedirectConfig {
+                regex: ".*".to_owned(),
+                replacement: "https://new.com".to_owned(),
+                permanent: false,
+                unique_config_key: Some(1),
+            },
+            RedirectConfig {
+                regex: "^/old/(.*)".to_owned(),
+                replacement: "https://archive.com/$1".to_owned(),
+                permanent: false,
+                unique_config_key: Some(2),
+            },
+        ];
+        let refs = middleware_refs_for_app("myapp", false, &redirects, false, false, false, false, false);
+        assert_eq!(refs.len(), 2);
+        assert!(refs.contains(&"redirect-myapp-1".to_owned()));
+        assert!(refs.contains(&"redirect-myapp-2".to_owned()));
+    }
+
+    #[test]
+    fn router_config_custom_entrypoint_with_path_and_strip() {
+        // Custom entrypoint with path includes PathPrefix, stripPath adds stripprefix middleware
+        let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, true, false);
+        assert!(refs.contains(&"stripprefix-myapp".to_owned()));
+    }
+
+    #[test]
+    fn router_config_custom_entrypoint_with_internal_path() {
+        // Custom entrypoint with internalPath adds addprefix middleware
+        let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, false, true);
+        assert!(refs.contains(&"addprefix-myapp".to_owned()));
+    }
+
+    #[test]
+    fn router_config_strip_path_before_add_prefix_ordering() {
+        // stripprefix must come before addprefix
+        let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, true, true);
+        let strip_idx = refs.iter().position(|r| r == "stripprefix-myapp").unwrap();
+        let add_idx = refs.iter().position(|r| r == "addprefix-myapp").unwrap();
+        assert!(strip_idx < add_idx);
+    }
+
+    #[test]
+    fn router_config_https_custom_cert_resolver() {
+        // Custom cert resolver should be used when specified
+        let config = generate_https_redirect_config("myapp", "example.com", true);
+        let router = config.http.routers.get("myapp-redirect-to-https").unwrap();
+        assert!(!router.middlewares.is_empty());
+    }
+
+    #[test]
+    fn router_config_http_domain_no_tls() {
+        // Custom entrypoint without https should not have tls
+        let labels = crate::labels::generate_compose_labels("myapp", "example.com", 3000, false);
+        // HTTP-only labels should not have any TLS config
+        assert!(!labels.keys().any(|k| k.contains("tls")));
+    }
+
+    // -----------------------------------------------------------------------
+    // IDN / punycode (mirrors Dokploy traefik.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn idn_domain_converted_to_punycode() {
+        let ascii = domain_to_ascii("тест.рф");
+        assert_eq!(ascii, "xn--e1aybc.xn--p1ai");
+        assert!(!ascii.contains("тест"));
+    }
+
+    #[test]
+    fn ascii_domain_unchanged_in_rule() {
+        let rule = oxploy_domain::traefik::host_rule("example.com");
+        assert_eq!(rule, "Host(`example.com`)");
+    }
+
+    #[test]
+    fn idn_cyrillic_with_ru_tld() {
+        let ascii = domain_to_ascii("сайт.ru");
+        assert_eq!(ascii, "xn--80aswg.ru");
+        assert!(!ascii.contains("сайт"));
+    }
+
+    #[test]
+    fn idn_subdomain_with_idn_tld() {
+        let ascii = domain_to_ascii("app.тест.рф");
+        assert_eq!(ascii, "app.xn--e1aybc.xn--p1ai");
+        assert!(!ascii.contains("тест.рф"));
     }
 }

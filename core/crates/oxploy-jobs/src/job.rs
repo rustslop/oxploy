@@ -81,6 +81,28 @@ pub struct DeployJob {
     pub git_token: Option<String>,
     /// Gitea instance URL (only used when source_type is "gitea").
     pub gitea_url: Option<String>,
+    /// Swarm stop grace period in nanoseconds. Some(0) preserves zero; None omits.
+    pub stop_grace_period_swarm: Option<i64>,
+    /// Swarm ulimits (JSON-encoded Vec<ResourcesUlimits>). None or empty omits.
+    pub ulimits_swarm: Option<String>,
+    /// Volume mounts (JSON-encoded Vec<MountSpec>). Docker volumes, bind mounts, file mounts.
+    pub mounts: Option<String>,
+    /// Health check configuration (JSON-encoded HealthCheck).
+    pub health_check: Option<String>,
+    /// Network attachments (JSON-encoded Vec<String> of network names).
+    pub networks: Option<String>,
+    /// Placement constraints (JSON-encoded Vec<String> e.g. `["node.role==manager"]`).
+    pub placement_constraints: Option<String>,
+    /// Published ports (JSON-encoded Vec<PortMapping>).
+    pub ports: Option<String>,
+    /// Resource limits: memory bytes limit.
+    pub memory_limit: Option<i64>,
+    /// Resource limits: nano CPUs limit (1 CPU = 1_000_000_000).
+    pub cpu_limit: Option<i64>,
+    /// Resource reservations: memory bytes.
+    pub memory_reservation: Option<i64>,
+    /// Resource reservations: nano CPUs.
+    pub cpu_reservation: Option<i64>,
 }
 
 /// Job payload for a Docker Compose deployment.
@@ -112,6 +134,10 @@ pub struct ComposeDeployJob {
     pub server_id: Option<String>,
     /// Log file path.
     pub log_path: String,
+    /// Environment variables (JSON or KEY=VALUE lines).
+    pub env: Option<String>,
+    /// Whether to pass `--build` to docker-compose.
+    pub enable_build: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -396,6 +422,17 @@ mod tests {
             ssh_key_path: None,
             git_token: None,
             gitea_url: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            mounts: None,
+            health_check: None,
+            networks: None,
+            placement_constraints: None,
+            ports: None,
+            memory_limit: None,
+            cpu_limit: None,
+            memory_reservation: None,
+            cpu_reservation: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: DeployJob = serde_json::from_str(&json).unwrap();
@@ -420,6 +457,8 @@ mod tests {
             isolated_deployments_volume: false,
             server_id: None,
             log_path: "/tmp/compose.log".to_string(),
+            env: None,
+            enable_build: false,
         };
         let json = serde_json::to_string(&job).unwrap();
         assert!(json.contains("\"my-compose\""));
@@ -590,6 +629,17 @@ mod tests {
             ssh_key_path: Some("/tmp/key".to_string()),
             git_token: None,
             gitea_url: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            mounts: None,
+            health_check: None,
+            networks: None,
+            placement_constraints: None,
+            ports: None,
+            memory_limit: None,
+            cpu_limit: None,
+            memory_reservation: None,
+            cpu_reservation: None,
         };
         assert!(job.is_preview);
         assert_eq!(job.preview_deployment_id.as_deref(), Some("preview_42"));

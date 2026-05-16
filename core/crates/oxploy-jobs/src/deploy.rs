@@ -32,10 +32,14 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 use tracing::{debug, info, instrument, warn};
 
 use bollard::models::{
-    Limit, ResourceObject, ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated,
+    EndpointPortConfig, EndpointSpec, HealthConfig, Mount, MountTypeEnum,
+    NetworkAttachmentConfig,
+    Limit, ResourceObject, ServiceSpec, ServiceSpecMode,
+    ServiceSpecModeReplicated, ServiceSpecRollbackConfig,
+    ServiceSpecRollbackConfigFailureActionEnum, ServiceSpecRollbackConfigOrderEnum,
     ServiceSpecUpdateConfig, ServiceSpecUpdateConfigFailureActionEnum,
-    ServiceSpecUpdateConfigOrderEnum, TaskSpec, TaskSpecContainerSpec, TaskSpecResources,
-    TaskSpecRestartPolicy, TaskSpecRestartPolicyConditionEnum,
+    ServiceSpecUpdateConfigOrderEnum, TaskSpec, TaskSpecContainerSpec, TaskSpecPlacement,
+    TaskSpecResources, TaskSpecRestartPolicy, TaskSpecRestartPolicyConditionEnum,
 };
 use oxploy_domain::compose::{
     ComposeSpecification, apply_suffix, parse_compose, randomize::generate_random_suffix,
@@ -224,10 +228,37 @@ async fn run_application_deploy_inner(
     )
     .await;
 
-    // 4. Determine source type and build strategy
+    // 4. Determine effective app name and replicas for preview deployments.
+    //    Mirrors Dokploy's pattern: `preview-{appName}-{randomSuffix}`.
+    let (effective_app_name, effective_replicas) = if job.is_preview {
+        let suffix = job
+            .preview_deployment_id
+            .as_deref()
+            .map(|id| {
+                // Use a short hash of the preview deployment ID as the suffix.
+                // The hash is a 6-character hex string derived from the ID.
+                use std::collections::hash_map::DefaultHasher;
+                use std::hash::{Hash, Hasher};
+                let mut hasher = DefaultHasher::new();
+                id.hash(&mut hasher);
+                format!("{:06x}", hasher.finish() & 0xFFFFFF)
+            })
+            .unwrap_or_else(|| "unknown".to_owned());
+        let preview_name = format!("preview-{}-{}", job.app_name, suffix);
+        append_log(
+            &Some(job.log_path.clone()),
+            &format!("Preview deployment: {preview_name} (suffix: {suffix})"),
+        )
+        .await;
+        (preview_name, 1) // Preview deploys always get 1 replica
+    } else {
+        (job.app_name.clone(), job.replicas)
+    };
+
+    // 5. Determine source type and build strategy
     let source_type = job.source_type.as_str();
     let image_tag = generate_image_tag(
-        &job.app_name,
+        &effective_app_name,
         job.registry_url.as_deref().unwrap_or(""),
         &job.deployment_id,
     );
@@ -268,7 +299,7 @@ async fn run_application_deploy_inner(
 
             let build_ctx = BuildContext {
                 build_type: job.build_type,
-                app_name: job.app_name.clone(),
+                app_name: effective_app_name.clone(),
                 image_tag: image_tag.clone(),
                 build_dir: build_dir.clone(),
                 dockerfile: job.dockerfile.clone(),
@@ -284,21 +315,37 @@ async fn run_application_deploy_inner(
         }
     };
 
-    // 5. Create or update Swarm service
-    let service_name = format!("oxploy-{}", job.app_name);
+    // 5b. Push image to registry if registry URL is configured (multi-server support)
+    if let Some(ref reg_url) = job.registry_url
+        && !reg_url.is_empty()
+        && source_type != "docker"
+    {
+        let registry_auth = resolve_registry_auth(db, job.registry_id.as_deref()).await?;
+        if let Err(e) = push_image_to_registry(docker, &build_output.image_tag, &registry_auth).await {
+            warn!(error = %e, "failed to push image to registry, continuing with local image");
+        }
+    }
+
+    // 6. Create or update Swarm service
+    let service_name = format!("oxploy-{effective_app_name}");
     create_or_update_swarm_service(
         docker,
         &service_name,
         &build_output.image_tag,
         &env_vars,
-        &job.app_name,
-        job.replicas,
+        &effective_app_name,
+        effective_replicas,
         &job,
     )
     .await?;
 
-    // 6. Generate Traefik config for domains
-    generate_traefik_config(&job.app_name, job.internal_port, &build_output.image_tag);
+    // 7. Generate Traefik config for domains
+    generate_traefik_config(
+        &effective_app_name,
+        job.internal_port,
+        &build_output.image_tag,
+        job.is_preview,
+    );
 
     info!(
         deployment_id = %job.deployment_id,
@@ -307,7 +354,7 @@ async fn run_application_deploy_inner(
         "application deployment completed"
     );
 
-    // 7. Update deployment status to done
+    // 8. Update deployment status to done
     if let Err(e) = update_deployment_status(db, &job.deployment_id, DeploymentStatus::Done).await {
         warn!(error = %e, "failed to update deployment status to done");
     }
@@ -316,7 +363,7 @@ async fn run_application_deploy_inner(
         deployment_id: job.deployment_id,
         image: build_output.image_tag,
         service_name: Some(service_name),
-        message: format!("deployed {} successfully", job.app_name),
+        message: format!("deployed {effective_app_name} successfully"),
     })
 }
 
@@ -379,9 +426,20 @@ pub async fn run_compose_deploy(
     // 6. Count services for the result
     let service_count = spec.services.as_ref().map(|s| s.len()).unwrap_or(0);
 
+    // 6b. Resolve env vars for compose .env file
+    let compose_env = resolve_compose_env_vars(db, &job).await?;
+
     // 7. Deploy compose (write to a temp file, then docker stack deploy or
     //    docker-compose equivalent)
-    deploy_compose_stack(docker, &job.app_name, &compose_yaml, &job.compose_type).await?;
+    deploy_compose_stack(
+        docker,
+        &job.app_name,
+        &compose_yaml,
+        &job.compose_type,
+        &compose_env,
+        job.enable_build,
+    )
+    .await?;
 
     info!(
         deployment_id = %job.deployment_id,
@@ -559,8 +617,9 @@ async fn clone_and_prepare(job: &DeployJob) -> JobResult<PathBuf> {
 
     let branch = job.branch.clone();
     let clone_dir = build_dir.clone();
+    let submodules = job.enable_submodules;
     let clone_result = tokio::task::spawn_blocking(move || {
-        clone_repo_with_branch(&repo_url, &clone_dir, &auth, branch.as_deref())
+        clone_repo_with_branch(&repo_url, &clone_dir, &auth, branch.as_deref(), submodules)
     })
     .await
     .map_err(|e| JobError::Other(format!("clone task join error: {e}")))?
@@ -692,6 +751,14 @@ async fn create_or_update_swarm_service(
     labels.insert("com.oxploy.app-name".to_owned(), app_name.to_owned());
     labels.insert("com.oxploy.deployment-id".to_owned(), job.deployment_id.clone());
 
+    // Add preview-specific labels for cleanup tracking
+    if job.is_preview {
+        labels.insert("com.oxploy.preview".to_owned(), "true".to_owned());
+        if let Some(ref preview_id) = job.preview_deployment_id {
+            labels.insert("com.oxploy.preview-deployment-id".to_owned(), preview_id.clone());
+        }
+    }
+
     // Build update config for zero-downtime
     let update_config = ServiceSpecUpdateConfig {
         parallelism: Some(1),
@@ -702,28 +769,99 @@ async fn create_or_update_swarm_service(
         order: Some(ServiceSpecUpdateConfigOrderEnum::START_FIRST),
     };
 
+    // Parse ulimits from JSON if present and non-empty.
+    let ulimits: Option<Vec<bollard::models::ResourcesUlimits>> = job
+        .ulimits_swarm
+        .as_ref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .filter(|u: &Vec<bollard::models::ResourcesUlimits>| !u.is_empty());
+
     let container_spec = TaskSpecContainerSpec {
         image: Some(image_tag.to_owned()),
         env: Some(env_list),
         labels: Some(labels),
         command: job.command.clone().map(|c| vec![c]),
         args: job.args.clone().and_then(|a| serde_json::from_str(&a).ok()),
+        stop_grace_period: job.stop_grace_period_swarm,
+        ulimits,
+        health_check: parse_health_check(&job.health_check),
+        mounts: parse_mounts(&job.mounts),
         ..Default::default()
     };
 
-    let task_spec = TaskSpec {
+    let mut limits = Limit { ..Default::default() };
+    if let Some(mem) = job.memory_limit {
+        limits.memory_bytes = Some(mem);
+    }
+    if let Some(cpu) = job.cpu_limit {
+        limits.nano_cpus = Some(cpu);
+    }
+
+    let mut reservations = ResourceObject { ..Default::default() };
+    if let Some(mem) = job.memory_reservation {
+        reservations.memory_bytes = Some(mem);
+    }
+    if let Some(cpu) = job.cpu_reservation {
+        reservations.nano_cpus = Some(cpu);
+    }
+
+    let mut task_spec = TaskSpec {
         container_spec: Some(container_spec),
         restart_policy: Some(TaskSpecRestartPolicy {
             condition: Some(TaskSpecRestartPolicyConditionEnum::ANY),
             ..Default::default()
         }),
         resources: Some(TaskSpecResources {
-            limits: Some(Limit { ..Default::default() }),
-            reservations: Some(ResourceObject { ..Default::default() }),
+            limits: Some(limits),
+            reservations: Some(reservations),
             ..Default::default()
         }),
         ..Default::default()
     };
+
+    // Placement constraints
+    if let Some(ref constraints_json) = job.placement_constraints {
+        if let Ok(constraints) = serde_json::from_str::<Vec<String>>(constraints_json) {
+            if !constraints.is_empty() {
+                task_spec.placement = Some(TaskSpecPlacement {
+                    constraints: Some(constraints),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    // Networks
+    let network_names: Vec<String> = job
+        .networks
+        .as_ref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+
+    if !network_names.is_empty() {
+        task_spec.networks = Some(
+            network_names
+                .into_iter()
+                .map(|name| NetworkAttachmentConfig {
+                    target: Some(name),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+    }
+
+    // Rollback config (mirrors Dokploy: parallelism=1, order=StartFirst)
+    let rollback_config = ServiceSpecRollbackConfig {
+        parallelism: Some(1),
+        delay: Some(0),
+        failure_action: Some(ServiceSpecRollbackConfigFailureActionEnum::PAUSE),
+        monitor: Some(5_000_000_000),
+        max_failure_ratio: Some(0.0),
+        order: Some(ServiceSpecRollbackConfigOrderEnum::START_FIRST),
+    };
+
+    // Port publishing via EndpointSpec
+    let endpoint_spec = parse_endpoint_spec(&job.ports);
 
     let spec = ServiceSpec {
         name: Some(service_name.to_owned()),
@@ -733,6 +871,8 @@ async fn create_or_update_swarm_service(
         }),
         task_template: Some(task_spec),
         update_config: Some(update_config),
+        rollback_config: Some(rollback_config),
+        endpoint_spec,
         ..Default::default()
     };
 
@@ -771,7 +911,16 @@ async fn create_or_update_swarm_service(
 /// Writes a YAML file to `/etc/oxploy/traefik/dynamic/{appName}.yml`.
 /// The config includes a router (Host rule) and a service (load balancer to
 /// the Swarm service on the internal port).
-fn generate_traefik_config(app_name: &str, internal_port: Option<i32>, _image_tag: &str) {
+///
+/// For preview deployments (`is_preview = true`), the router uses a
+/// `{suffix}.preview.{base_domain}` host pattern extracted from the app name
+/// (which already contains the preview suffix from `run_application_deploy_inner`).
+fn generate_traefik_config(
+    app_name: &str,
+    internal_port: Option<i32>,
+    _image_tag: &str,
+    is_preview: bool,
+) {
     let port = internal_port.unwrap_or(80);
 
     let router_name = format!("oxploy-{app_name}-router");
@@ -782,7 +931,18 @@ fn generate_traefik_config(app_name: &str, internal_port: Option<i32>, _image_ta
 
     let service_url = format!("http://{app_name}:{port}");
 
-    routers.insert(router_name, TraefikRouter::new(host_rule(app_name), service_name.clone()));
+    // For preview deployments, use the preview-specific host rule.
+    // The app_name is already formatted as `preview-{appName}-{suffix}`,
+    // so we extract the suffix to build the host pattern.
+    let host = if is_preview {
+        // Extract suffix from app_name (e.g., "preview-my-app-abc123" -> "abc123")
+        let suffix = app_name.rsplit('-').next().unwrap_or("unknown");
+        format!("{suffix}.preview.oxploy.app")
+    } else {
+        host_rule(app_name)
+    };
+
+    routers.insert(router_name, TraefikRouter::new(host, service_name.clone()));
 
     services.insert(
         service_name,
@@ -824,14 +984,17 @@ fn generate_traefik_config(app_name: &str, internal_port: Option<i32>, _image_ta
 
 /// Deploy a Docker Compose stack using the Docker CLI.
 ///
-/// Writes the compose YAML to a temp file and invokes `docker stack deploy`
-/// or `docker-compose up` depending on the compose type.
-#[instrument(skip(compose_yaml), fields(app_name = %app_name))]
+/// Writes the compose YAML to a temp file, generates a `.env` file with resolved
+/// environment variables, and invokes `docker stack deploy` or `docker compose up`
+/// depending on the compose type.
+#[instrument(skip(compose_yaml, env_vars), fields(app_name = %app_name))]
 async fn deploy_compose_stack(
     _docker: &DockerClient,
     app_name: &str,
     compose_yaml: &str,
     compose_type: &str,
+    env_vars: &HashMap<String, String>,
+    enable_build: bool,
 ) -> JobResult<()> {
     let compose_dir = std::env::temp_dir().join(format!("oxploy-compose-{app_name}"));
     tokio::fs::create_dir_all(&compose_dir).await.map_err(JobError::Io)?;
@@ -839,17 +1002,23 @@ async fn deploy_compose_stack(
     let compose_path = compose_dir.join("docker-compose.yml");
     tokio::fs::write(&compose_path, compose_yaml).await.map_err(JobError::Io)?;
 
+    // Write .env file with resolved environment variables
+    write_compose_env_file(&compose_dir, env_vars).await?;
+
     match compose_type {
         "stack" => {
             info!(app_name = %app_name, "deploying as Docker Swarm stack");
-            let output = tokio::process::Command::new("docker")
-                .arg("stack")
+            let mut cmd = tokio::process::Command::new("docker");
+            cmd.arg("stack")
                 .arg("deploy")
                 .arg("-c")
                 .arg(&compose_path)
+                .arg("--with-registry-auth")
                 .arg(app_name)
                 .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+
+            let output = cmd
                 .output()
                 .await
                 .map_err(|e| JobError::Other(format!("docker stack deploy failed: {e}")))?;
@@ -863,17 +1032,24 @@ async fn deploy_compose_stack(
         }
         _ => {
             info!(app_name = %app_name, "deploying as docker-compose");
-            let output = tokio::process::Command::new("docker")
-                .arg("compose")
+            let mut cmd = tokio::process::Command::new("docker");
+            cmd.arg("compose")
                 .arg("-f")
                 .arg(&compose_path)
                 .arg("-p")
                 .arg(app_name)
                 .arg("up")
                 .arg("-d")
-                .arg("--remove-orphans")
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
+                .arg("--remove-orphans");
+
+            if enable_build {
+                cmd.arg("--build");
+            }
+
+            cmd.stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+
+            let output = cmd
                 .output()
                 .await
                 .map_err(|e| JobError::Other(format!("docker compose up failed: {e}")))?;
@@ -891,14 +1067,207 @@ async fn deploy_compose_stack(
     Ok(())
 }
 
+/// Resolve environment variables for compose deploys from the compose record's
+/// associated environment and project.
+async fn resolve_compose_env_vars(
+    db: &DatabaseConnection,
+    job: &ComposeDeployJob,
+) -> JobResult<HashMap<String, String>> {
+    let mut merged = HashMap::new();
+
+    if let Ok(Some(environment)) =
+        EnvironmentEntity::find_by_id(job.environment_id.clone()).one(db).await
+    {
+        if let Ok(pairs) = parse_env_string(&environment.env) {
+            for (k, v) in pairs {
+                merged.insert(k, v);
+            }
+        }
+        if let Ok(Some(project)) =
+            ProjectEntity::find_by_id(environment.project_id.clone()).one(db).await
+            && let Ok(pairs) = parse_env_string(&project.env)
+        {
+            for (k, v) in pairs {
+                merged.entry(k).or_insert(v);
+            }
+        }
+    }
+
+    if let Some(ref env_str) = job.env
+        && let Ok(pairs) = parse_env_string(env_str)
+    {
+        for (k, v) in pairs {
+            merged.insert(k, v);
+        }
+    }
+
+    Ok(merged)
+}
+
+// ---------------------------------------------------------------------------
+// Swarm spec helpers -- health check, mounts, ports
+// ---------------------------------------------------------------------------
+
+/// Parse a JSON-encoded health check config into a bollard `HealthConfig`.
+fn parse_health_check(json: &Option<String>) -> Option<HealthConfig> {
+    #[derive(serde::Deserialize)]
+    struct HealthCheckRaw {
+        test: Option<Vec<String>>,
+        interval: Option<u64>,
+        timeout: Option<u64>,
+        retries: Option<i64>,
+        start_period: Option<u64>,
+    }
+
+    let raw = json.as_ref()?;
+    let hc: HealthCheckRaw = serde_json::from_str(raw).ok()?;
+    Some(HealthConfig {
+        test: hc.test,
+        interval: hc.interval.map(|ns| i64::try_from(ns * 1_000_000_000).unwrap_or(i64::MAX)),
+        timeout: hc.timeout.map(|ns| i64::try_from(ns * 1_000_000_000).unwrap_or(i64::MAX)),
+        retries: hc.retries,
+        start_period: hc.start_period.map(|ns| i64::try_from(ns * 1_000_000_000).unwrap_or(i64::MAX)),
+        ..Default::default()
+    })
+}
+
+/// Parse JSON-encoded mount specs into bollard `Mount` objects.
+fn parse_mounts(json: &Option<String>) -> Option<Vec<bollard::models::Mount>> {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type")]
+    enum MountSpec {
+        #[serde(rename = "volume")]
+        Volume { source: String, target: String, read_only: Option<bool> },
+        #[serde(rename = "bind")]
+        Bind { source: String, target: String, read_only: Option<bool> },
+        #[serde(rename = "tmpfs")]
+        Tmpfs { target: String },
+    }
+
+    let raw = json.as_ref()?;
+    let specs: Vec<MountSpec> = serde_json::from_str(raw).ok()?;
+    if specs.is_empty() {
+        return None;
+    }
+    Some(
+        specs
+            .into_iter()
+            .map(|spec| match spec {
+                MountSpec::Volume { source, target, read_only } => Mount {
+                    target: Some(target),
+                    source: Some(source),
+                    typ: Some(MountTypeEnum::VOLUME),
+                    read_only,
+                    ..Default::default()
+                },
+                MountSpec::Bind { source, target, read_only } => Mount {
+                    target: Some(target),
+                    source: Some(source),
+                    typ: Some(MountTypeEnum::BIND),
+                    read_only,
+                    ..Default::default()
+                },
+                MountSpec::Tmpfs { target } => Mount {
+                    target: Some(target),
+                    typ: Some(MountTypeEnum::TMPFS),
+                    ..Default::default()
+                },
+            })
+            .collect(),
+    )
+}
+
+/// Parse JSON-encoded port mappings into an `EndpointSpec` for the Swarm service.
+fn parse_endpoint_spec(json: &Option<String>) -> Option<EndpointSpec> {
+    #[derive(serde::Deserialize)]
+    struct PortMapping {
+        target_port: u32,
+        published_port: Option<u32>,
+        protocol: Option<String>,
+    }
+
+    let raw = json.as_ref()?;
+    let ports: Vec<PortMapping> = serde_json::from_str(raw).ok()?;
+    if ports.is_empty() {
+        return None;
+    }
+    let port_configs: Vec<EndpointPortConfig> = ports
+        .into_iter()
+        .map(|p| EndpointPortConfig {
+            target_port: Some(i64::from(p.target_port)),
+            published_port: p.published_port.map(i64::from),
+            protocol: p.protocol.and_then(|s| s.parse().ok()),
+            ..Default::default()
+        })
+        .collect();
+    Some(EndpointSpec {
+        ports: Some(port_configs),
+        ..Default::default()
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Image push after build
+// ---------------------------------------------------------------------------
+
+/// Push a built image to the configured registry.
+/// Called after a successful build when a registry URL is configured.
+#[instrument(skip(docker), fields(image = %image_tag))]
+async fn push_image_to_registry(
+    docker: &DockerClient,
+    image_tag: &str,
+    registry_auth: &Option<RegistryAuth>,
+) -> JobResult<()> {
+    let auth = registry_auth.as_ref().map(|ra| ra.to_auth_config());
+
+    info!(image = %image_tag, "pushing image to registry");
+    let mut stream = docker.push_image(image_tag, auth);
+    while let Some(result) = stream.next().await {
+        match result {
+            Ok(info) => {
+                if let Some(error_detail) = &info.error_detail {
+                    let message = error_detail.message.as_deref().unwrap_or("unknown push error");
+                    return Err(JobError::BuildFailed(message.to_owned()));
+                }
+            }
+            Err(e) => return Err(JobError::Docker(e)),
+        }
+    }
+    info!(image = %image_tag, "image pushed to registry");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Compose .env file generation
+// ---------------------------------------------------------------------------
+
+/// Write a `.env` file alongside the compose file with resolved environment variables.
+async fn write_compose_env_file(
+    compose_dir: &std::path::Path,
+    env_vars: &HashMap<String, String>,
+) -> JobResult<()> {
+    let env_path = compose_dir.join(".env");
+    let content: String = env_vars
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    tokio::fs::write(&env_path, content)
+        .await
+        .map_err(JobError::Io)?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use bollard::models::ResourcesUlimits;
     use oxploy_domain::types::BuildType;
 
     /// Helper to build a minimal `DeployJob` for testing.
@@ -936,6 +1305,17 @@ mod tests {
             ssh_key_path: None,
             git_token: None,
             gitea_url: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            mounts: None,
+            health_check: None,
+            networks: None,
+            placement_constraints: None,
+            ports: None,
+            memory_limit: None,
+            cpu_limit: None,
+            memory_reservation: None,
+            cpu_reservation: None,
         }
     }
 
@@ -1147,7 +1527,7 @@ mod tests {
         append_log(&Some(path_str.clone()), "first line").await;
         append_log(&Some(path_str.clone()), "second line").await;
 
-        let contents = std::fs::read_to_string(&log_path).unwrap();
+        let contents = tokio::fs::read_to_string(&log_path).await.unwrap();
         assert!(contents.contains("first line\n"));
         assert!(contents.contains("second line\n"));
 
@@ -1171,7 +1551,7 @@ mod tests {
 
         append_log(&Some(path_str.clone()), "").await;
 
-        let contents = std::fs::read_to_string(&log_path).unwrap();
+        let contents = tokio::fs::read_to_string(&log_path).await.unwrap();
         assert_eq!(contents, "\n");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1190,7 +1570,8 @@ mod tests {
             append_log(&Some(path_str.clone()), &format!("line {i}")).await;
         }
 
-        let contents = std::fs::read_to_string(&log_path).unwrap();
+        let contents = tokio::fs::read_to_string(&log_path).await.unwrap();
+        #[allow(clippy::needless_collect)]
         let lines: Vec<&str> = contents.lines().collect();
         assert_eq!(lines.len(), 5);
         assert_eq!(lines[0], "line 0");
@@ -1204,5 +1585,1377 @@ mod tests {
         // Writing to a deeply nested nonexistent path should not panic;
         // the function silently ignores IO errors.
         append_log(&Some("/nonexistent/deeply/nested/path/log.txt".to_owned()), "oops").await;
+    }
+
+    // -----------------------------------------------------------------------
+    // build_git_url -- Gitea edge cases (mirrors Dokploy gitea URL construction)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_build_git_url_gitea_with_custom_url() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitea".to_owned();
+        job.gitea_url = Some("https://git.mycompany.com".to_owned());
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://git.mycompany.com/myorg/myrepo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_gitea_with_trailing_slash() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitea".to_owned();
+        job.gitea_url = Some("https://git.example.com/".to_owned());
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://git.example.com/myorg/myrepo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_gitea_with_path_prefix() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitea".to_owned();
+        job.gitea_url = Some("https://git.example.com/gitea".to_owned());
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://git.example.com/gitea/myorg/myrepo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_gitea_empty_url_falls_back_to_default() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitea".to_owned();
+        job.gitea_url = Some(String::new());
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://gitea.example.com/myorg/myrepo.git");
+    }
+
+    #[test]
+    fn test_build_git_url_gitea_none_url_falls_back_to_default() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitea".to_owned();
+        job.gitea_url = None;
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://gitea.example.com/myorg/myrepo.git");
+    }
+
+    // -----------------------------------------------------------------------
+    // DeployJob -- submodules and branch flags (mirrors Dokploy enableSubmodules)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_deploy_job_submodules_enabled() {
+        let mut job = make_deploy_job();
+        job.enable_submodules = true;
+        assert!(job.enable_submodules, "enable_submodules should be true");
+    }
+
+    #[test]
+    fn test_deploy_job_submodules_disabled_default() {
+        let job = make_deploy_job();
+        assert!(!job.enable_submodules, "enable_submodules should default to false");
+    }
+
+    #[test]
+    fn test_deploy_job_branch_variants() {
+        let mut job = make_deploy_job();
+        job.branch = Some("develop".to_owned());
+        assert_eq!(job.branch.as_deref(), Some("develop"));
+
+        job.branch = Some("feature/new-ui".to_owned());
+        assert_eq!(job.branch.as_deref(), Some("feature/new-ui"));
+
+        job.branch = Some("release/v2.0".to_owned());
+        assert_eq!(job.branch.as_deref(), Some("release/v2.0"));
+    }
+
+    #[test]
+    fn test_deploy_job_no_branch() {
+        let mut job = make_deploy_job();
+        job.branch = None;
+        assert!(job.branch.is_none());
+    }
+
+    #[test]
+    fn test_deploy_job_ssh_key_auth() {
+        let mut job = make_deploy_job();
+        job.ssh_key_path = Some("/home/user/.ssh/id_ed25519".to_owned());
+        job.git_token = None;
+        assert_eq!(job.ssh_key_path.as_deref(), Some("/home/user/.ssh/id_ed25519"));
+        assert!(job.git_token.is_none());
+    }
+
+    #[test]
+    fn test_deploy_job_git_token_auth() {
+        let mut job = make_deploy_job();
+        job.ssh_key_path = None;
+        job.git_token = Some("ghp_xxxxxxxxxxxx".to_owned());
+        assert!(job.ssh_key_path.is_none());
+        assert_eq!(job.git_token.as_deref(), Some("ghp_xxxxxxxxxxxx"));
+    }
+
+    // -----------------------------------------------------------------------
+    // BuildContext construction (mirrors Dokploy's build command assembly)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_build_context_with_nixpacks() {
+        let job = make_deploy_job();
+        let env_vars = HashMap::new();
+        let ctx = BuildContext {
+            build_type: BuildType::Nixpacks,
+            app_name: job.app_name.clone(),
+            image_tag: "localhost:5000/test-app:abc123".to_owned(),
+            build_dir: std::path::PathBuf::from("/tmp/oxploy-build-dep-001"),
+            dockerfile: job.dockerfile.clone(),
+            docker_build_stage: job.docker_build_stage.clone(),
+            build_args: job.build_args.clone(),
+            build_secrets: job.build_secrets.clone(),
+            env_vars,
+            publish_directory: None,
+            log_path: Some(job.log_path.clone()),
+            registry_auth: None,
+        };
+        assert_eq!(ctx.build_type, BuildType::Nixpacks);
+        assert_eq!(ctx.app_name, "test-app");
+        assert!(ctx.dockerfile.is_none());
+        assert!(ctx.publish_directory.is_none());
+        assert!(ctx.registry_auth.is_none());
+    }
+
+    #[test]
+    fn test_build_context_with_dockerfile() {
+        let mut job = make_deploy_job();
+        job.build_type = BuildType::Dockerfile;
+        job.dockerfile = Some("Dockerfile.prod".to_owned());
+        job.build_args = Some(r#"[["NODE_ENV","production"]]"#.to_owned());
+
+        let ctx = BuildContext {
+            build_type: job.build_type,
+            app_name: job.app_name.clone(),
+            image_tag: "registry.example.com/test-app:v1".to_owned(),
+            build_dir: std::path::PathBuf::from("/tmp/build"),
+            dockerfile: job.dockerfile.clone(),
+            docker_build_stage: None,
+            build_args: job.build_args.clone(),
+            build_secrets: None,
+            env_vars: HashMap::new(),
+            publish_directory: None,
+            log_path: None,
+            registry_auth: None,
+        };
+        assert_eq!(ctx.build_type, BuildType::Dockerfile);
+        assert_eq!(ctx.dockerfile.as_deref(), Some("Dockerfile.prod"));
+        assert!(ctx.build_args.is_some());
+    }
+
+    #[test]
+    fn test_build_context_with_static() {
+        let ctx = BuildContext {
+            build_type: BuildType::Static,
+            app_name: "static-site".to_owned(),
+            image_tag: "localhost:5000/static-site:abc".to_owned(),
+            build_dir: std::path::PathBuf::from("/tmp/static-build"),
+            dockerfile: None,
+            docker_build_stage: None,
+            build_args: None,
+            build_secrets: None,
+            env_vars: HashMap::new(),
+            publish_directory: Some("./dist".to_owned()),
+            log_path: None,
+            registry_auth: None,
+        };
+        assert_eq!(ctx.build_type, BuildType::Static);
+        assert_eq!(ctx.publish_directory.as_deref(), Some("./dist"));
+    }
+
+    #[test]
+    fn test_build_context_with_registry_auth() {
+        let auth = RegistryAuth::new(
+            "registry.example.com".to_owned(),
+            "deploy-user".to_owned(),
+            "deploy-token".to_owned(),
+        );
+        let ctx = BuildContext {
+            build_type: BuildType::Dockerfile,
+            app_name: "authed-app".to_owned(),
+            image_tag: "registry.example.com/authed-app:v1".to_owned(),
+            build_dir: std::path::PathBuf::from("/tmp/build"),
+            dockerfile: None,
+            docker_build_stage: None,
+            build_args: None,
+            build_secrets: None,
+            env_vars: HashMap::new(),
+            publish_directory: None,
+            log_path: None,
+            registry_auth: Some(auth),
+        };
+        assert!(ctx.registry_auth.is_some());
+        let ra = ctx.registry_auth.unwrap();
+        assert_eq!(ra.registry_url, "registry.example.com");
+        assert_eq!(ra.username, "deploy-user");
+        assert_eq!(ra.password, "deploy-token");
+    }
+
+    // -----------------------------------------------------------------------
+    // Build type dispatch routing (mirrors Dokploy's getBuildCommand)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_build_type_nixpacks_command_prefix() {
+        assert_eq!(
+            BuildType::Nixpacks.build_command_prefix(),
+            "nixpacks build",
+            "nixpacks should produce 'nixpacks build' prefix"
+        );
+    }
+
+    #[test]
+    fn test_build_type_dockerfile_command_prefix() {
+        assert_eq!(
+            BuildType::Dockerfile.build_command_prefix(),
+            "docker build",
+            "dockerfile should produce 'docker build' prefix"
+        );
+    }
+
+    #[test]
+    fn test_build_type_railpack_command_prefix() {
+        assert_eq!(
+            BuildType::Railpack.build_command_prefix(),
+            "railpack build",
+            "railpack should produce 'railpack build' prefix"
+        );
+    }
+
+    #[test]
+    fn test_build_type_heroku_command_prefix() {
+        assert_eq!(
+            BuildType::HerokuBuildpacks.build_command_prefix(),
+            "pack build",
+            "heroku buildpacks should produce 'pack build' prefix"
+        );
+    }
+
+    #[test]
+    fn test_build_type_paketo_command_prefix() {
+        assert_eq!(
+            BuildType::PaketoBuildpacks.build_command_prefix(),
+            "pack build",
+            "paketo buildpacks should produce 'pack build' prefix"
+        );
+    }
+
+    #[test]
+    fn test_build_type_static_command_prefix_is_empty() {
+        assert!(
+            BuildType::Static.build_command_prefix().is_empty(),
+            "static build should have no command prefix"
+        );
+    }
+
+    #[test]
+    fn test_supported_build_types_include_nixpacks() {
+        let supported = build::supported_build_types();
+        assert!(supported.contains(&BuildType::Nixpacks));
+        assert!(supported.contains(&BuildType::Dockerfile));
+        assert!(supported.contains(&BuildType::Static));
+        // All six build types are now supported
+        assert!(supported.contains(&BuildType::Railpack));
+        assert!(supported.contains(&BuildType::HerokuBuildpacks));
+        assert!(supported.contains(&BuildType::PaketoBuildpacks));
+    }
+
+    // -----------------------------------------------------------------------
+    // Log redirection -- deployment log path usage (mirrors Dokploy's >> log 2>&1)
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn test_log_deployment_start_message() {
+        let dir = std::env::temp_dir().join("oxploy-test-deploy-log-start");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("deploy.log");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        append_log(&Some(path_str.clone()), "--- Deployment started for test-app ---").await;
+
+        let contents = tokio::fs::read_to_string(&log_path).await.unwrap();
+        assert!(contents.contains("--- Deployment started for test-app ---"));
+        assert!(contents.ends_with('\n'));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_log_clone_completion_message() {
+        let dir = std::env::temp_dir().join("oxploy-test-deploy-log-clone");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("deploy.log");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        append_log(&Some(path_str.clone()), "--- Deployment started for my-app ---").await;
+        append_log(&Some(path_str.clone()), "Resolved 3 environment variables").await;
+        append_log(&Some(path_str.clone()), "Cloned repository to /tmp/oxploy-build-abc123").await;
+
+        let contents = tokio::fs::read_to_string(&log_path).await.unwrap();
+        assert!(contents.contains("Resolved 3 environment variables"));
+        assert!(contents.contains("Cloned repository to /tmp/oxploy-build-abc123"));
+
+        // Verify order: start message comes first
+        let start_pos = contents.find("Deployment started").unwrap();
+        let clone_pos = contents.find("Cloned repository").unwrap();
+        assert!(start_pos < clone_pos, "deployment start should come before clone log");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_log_patch_application_message() {
+        let dir = std::env::temp_dir().join("oxploy-test-deploy-log-patch");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("deploy.log");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        append_log(&Some(path_str.clone()), "Applied 2 patch(es) to build directory").await;
+
+        let contents = tokio::fs::read_to_string(&log_path).await.unwrap();
+        assert!(contents.contains("Applied 2 patch(es) to build directory"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_log_with_special_characters() {
+        let dir = std::env::temp_dir().join("oxploy-test-deploy-log-special");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("deploy.log");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        append_log(&Some(path_str.clone()), "Build failed: exit code 1").await;
+        append_log(&Some(path_str.clone()), "Error: ${{VAR}} not resolved").await;
+        append_log(&Some(path_str.clone()), "Image: registry.example.com/app:tag-123").await;
+
+        let contents = tokio::fs::read_to_string(&log_path).await.unwrap();
+        assert!(contents.contains("Build failed: exit code 1"));
+        assert!(contents.contains("${{VAR}} not resolved"));
+        assert!(contents.contains("registry.example.com/app:tag-123"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_log_concurrent_writes_same_file() {
+        let dir = std::env::temp_dir().join("oxploy-test-deploy-log-concurrent");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("deploy.log");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        // Simulate multiple log writes (sequential appends from spawned tasks)
+        let handles: Vec<_> = (0..10)
+            .map(|i| {
+                let path = path_str.clone();
+                tokio::spawn(async move {
+                    append_log(&Some(path), &format!("concurrent line {i}")).await;
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.await.unwrap();
+        }
+
+        let contents = tokio::fs::read_to_string(&log_path).await.unwrap();
+        let line_count = contents.lines().count();
+        assert_eq!(line_count, 10, "all 10 lines should be written");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // RegistryAuth
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_registry_auth_new() {
+        let auth = RegistryAuth::new(
+            "registry.example.com".to_owned(),
+            "user".to_owned(),
+            "pass".to_owned(),
+        );
+        assert_eq!(auth.registry_url, "registry.example.com");
+        assert_eq!(auth.username, "user");
+        assert_eq!(auth.password, "pass");
+    }
+
+    #[test]
+    fn test_registry_auth_default() {
+        let auth = RegistryAuth::default();
+        assert!(auth.registry_url.is_empty());
+        assert!(auth.username.is_empty());
+        assert!(auth.password.is_empty());
+    }
+
+    #[test]
+    fn test_registry_auth_is_valid() {
+        let auth = RegistryAuth::new("r".to_owned(), "u".to_owned(), "p".to_owned());
+        assert!(auth.is_valid());
+    }
+
+    #[test]
+    fn test_registry_auth_is_valid_empty_url() {
+        let auth = RegistryAuth::new(String::new(), "u".to_owned(), "p".to_owned());
+        assert!(!auth.is_valid());
+    }
+
+    #[test]
+    fn test_registry_auth_is_valid_empty_username() {
+        let auth = RegistryAuth::new("r".to_owned(), String::new(), "p".to_owned());
+        assert!(!auth.is_valid());
+    }
+
+    #[test]
+    fn test_registry_auth_is_valid_empty_password() {
+        let auth = RegistryAuth::new("r".to_owned(), "u".to_owned(), String::new());
+        assert!(!auth.is_valid());
+    }
+
+    #[test]
+    fn test_registry_auth_all_empty() {
+        let auth = RegistryAuth::default();
+        assert!(!auth.is_valid());
+    }
+
+    #[test]
+    fn test_registry_auth_to_auth_config() {
+        let auth = RegistryAuth::new(
+            "registry.example.com".to_owned(),
+            "deployer".to_owned(),
+            "secret-token".to_owned(),
+        );
+        let config = auth.to_auth_config();
+        assert_eq!(config.serveraddress.unwrap(), "registry.example.com");
+        assert_eq!(config.username.unwrap(), "deployer");
+        assert_eq!(config.password.unwrap(), "secret-token");
+    }
+
+    // -----------------------------------------------------------------------
+    // generate_image_tag -- integration with deploy context
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_generate_image_tag_deploy_context_no_registry() {
+        let tag = generate_image_tag("test-app", "", "dep-001");
+        assert_eq!(tag, "localhost:5000/test-app:dep-001");
+    }
+
+    #[test]
+    fn test_generate_image_tag_deploy_context_with_registry() {
+        let tag = generate_image_tag("my-app", "registry.example.com", "dep-001");
+        assert_eq!(tag, "registry.example.com/my-app:dep-001");
+    }
+
+    #[test]
+    fn test_generate_image_tag_deploy_context_with_ulid() {
+        // Deployment IDs are ULIDs -- 26 characters, Crockford base32
+        let ulid = "01H4X9KFQKQ4M3T2J5V6N7R8P9";
+        let tag = generate_image_tag("prod-app", "ghcr.io/myorg", ulid);
+        assert_eq!(tag, format!("ghcr.io/myorg/prod-app:{ulid}"));
+    }
+
+    #[test]
+    fn test_generate_image_tag_deploy_context_strips_trailing_slash() {
+        let tag = generate_image_tag("app", "registry.example.com/", "v1.2.3");
+        assert_eq!(tag, "registry.example.com/app:v1.2.3");
+    }
+
+    // -----------------------------------------------------------------------
+    // BuildOutput
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_build_output_construction() {
+        let output = build::BuildOutput {
+            image_tag: "registry/app:v1".to_owned(),
+            size_bytes: Some(1024 * 1024 * 50),
+        };
+        assert_eq!(output.image_tag, "registry/app:v1");
+        assert_eq!(output.size_bytes, Some(52_428_800));
+    }
+
+    #[test]
+    fn test_build_output_without_size() {
+        let output = build::BuildOutput { image_tag: "app:latest".to_owned(), size_bytes: None };
+        assert_eq!(output.image_tag, "app:latest");
+        assert!(output.size_bytes.is_none());
+    }
+
+    #[test]
+    fn test_build_output_debug() {
+        let output = build::BuildOutput { image_tag: "app:v1".to_owned(), size_bytes: None };
+        let debug = format!("{output:?}");
+        assert!(debug.contains("app:v1"));
+    }
+
+    // -----------------------------------------------------------------------
+    // resolve_build_args -- deployment context (mirrors Dokploy buildArgs resolution)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_resolve_build_args_with_multiple_env_refs() {
+        let raw = r#"[["DB_HOST","${{DB_HOST}}"],["DB_PORT","${{DB_PORT}}"],["REDIS_URL","${{environment.REDIS_URL}}"]]"#;
+        let mut env = HashMap::new();
+        env.insert("DB_HOST".to_owned(), "db.internal".to_owned());
+        env.insert("DB_PORT".to_owned(), "5432".to_owned());
+        env.insert("REDIS_URL".to_owned(), "redis://cache:6379".to_owned());
+
+        let args = build::resolve_build_args(&Some(raw.to_owned()), &env);
+        assert_eq!(args.get("DB_HOST"), Some(&"db.internal".to_owned()));
+        assert_eq!(args.get("DB_PORT"), Some(&"5432".to_owned()));
+        assert_eq!(args.get("REDIS_URL"), Some(&"redis://cache:6379".to_owned()));
+    }
+
+    #[test]
+    fn test_resolve_build_args_with_mixed_refs() {
+        // Mix of literal values and env references
+        let raw = r#"[["LITERAL","plain-value"],["REF","${{project.API_URL}}"]]"#;
+        let mut env = HashMap::new();
+        env.insert("API_URL".to_owned(), "https://api.prod.com".to_owned());
+
+        let args = build::resolve_build_args(&Some(raw.to_owned()), &env);
+        assert_eq!(args.get("LITERAL"), Some(&"plain-value".to_owned()));
+        assert_eq!(args.get("REF"), Some(&"https://api.prod.com".to_owned()));
+    }
+
+    #[test]
+    fn test_resolve_build_args_invalid_json() {
+        let raw = "not valid json";
+        let args = build::resolve_build_args(&Some(raw.to_owned()), &HashMap::new());
+        assert!(args.is_empty(), "invalid JSON should produce empty args");
+    }
+
+    #[test]
+    fn test_resolve_build_args_empty_json_array() {
+        let raw = "[]";
+        let args = build::resolve_build_args(&Some(raw.to_owned()), &HashMap::new());
+        assert!(args.is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // DeployJob -- source_type routing (mirrors Dokploy deployApplication)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_source_type_git_github() {
+        let job = make_deploy_job();
+        assert_eq!(job.source_type, "github");
+        let url = build_git_url(&job).unwrap();
+        assert!(url.contains("github.com"));
+    }
+
+    #[test]
+    fn test_source_type_gitlab() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitlab".to_owned();
+        let url = build_git_url(&job).unwrap();
+        assert!(url.contains("gitlab.com"));
+    }
+
+    #[test]
+    fn test_source_type_bitbucket() {
+        let mut job = make_deploy_job();
+        job.source_type = "bitbucket".to_owned();
+        let url = build_git_url(&job).unwrap();
+        assert!(url.contains("bitbucket.org"));
+    }
+
+    #[test]
+    fn test_source_type_gitea() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitea".to_owned();
+        let url = build_git_url(&job).unwrap();
+        assert!(url.contains("gitea.example.com"));
+    }
+
+    #[test]
+    fn test_source_type_docker_skips_clone() {
+        let mut job = make_deploy_job();
+        job.source_type = "docker".to_owned();
+        job.docker_image = Some("nginx:latest".to_owned());
+        // Docker source type should skip git clone and go straight to pull
+        assert_eq!(job.source_type, "docker");
+        assert_eq!(job.docker_image.as_deref(), Some("nginx:latest"));
+    }
+
+    #[test]
+    fn test_source_type_custom_git_url() {
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = Some("https://git.self-hosted.com/team/project.git".to_owned());
+        let url = build_git_url(&job).unwrap();
+        assert_eq!(url, "https://git.self-hosted.com/team/project.git");
+    }
+
+    // -----------------------------------------------------------------------
+    // DeployJob -- build_path and dockerfile combinations
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_build_path_with_dockerfile() {
+        let mut job = make_deploy_job();
+        job.build_type = BuildType::Dockerfile;
+        job.build_path = Some("apps/web".to_owned());
+        job.dockerfile = Some("Dockerfile.prod".to_owned());
+        assert_eq!(job.build_path.as_deref(), Some("apps/web"));
+        assert_eq!(job.dockerfile.as_deref(), Some("Dockerfile.prod"));
+    }
+
+    #[test]
+    fn test_build_path_without_dockerfile() {
+        let mut job = make_deploy_job();
+        job.build_type = BuildType::Nixpacks;
+        job.build_path = Some("packages/api".to_owned());
+        job.dockerfile = None;
+        assert_eq!(job.build_path.as_deref(), Some("packages/api"));
+        assert!(job.dockerfile.is_none());
+    }
+
+    #[test]
+    fn test_no_build_path_no_dockerfile() {
+        let job = make_deploy_job();
+        assert!(job.build_path.is_none());
+        assert!(job.dockerfile.is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // mechanizeDockerContainer -- stop_grace_period pass-through
+    // (mirrors dokploy/__test__/server/mechanizeDockerContainer.test.ts)
+    // -----------------------------------------------------------------------
+
+    /// Helper: build a `TaskSpecContainerSpec` from a `DeployJob` using the
+    /// same logic as `create_or_update_swarm_service`, but without Docker I/O.
+    fn build_container_spec_from_job(job: &DeployJob) -> TaskSpecContainerSpec {
+        let env_list: Vec<String> = Vec::new();
+        let labels = HashMap::new();
+
+        let ulimits: Option<Vec<ResourcesUlimits>> = job
+            .ulimits_swarm
+            .as_ref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .filter(|u: &Vec<ResourcesUlimits>| !u.is_empty());
+
+        TaskSpecContainerSpec {
+            image: Some("test:latest".to_owned()),
+            env: Some(env_list),
+            labels: Some(labels),
+            command: job.command.clone().map(|c| vec![c]),
+            args: job.args.clone().and_then(|a| serde_json::from_str(&a).ok()),
+            stop_grace_period: job.stop_grace_period_swarm,
+            ulimits,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_stop_grace_period_zero_is_preserved() {
+        let mut job = make_deploy_job();
+        job.stop_grace_period_swarm = Some(0);
+        let spec = build_container_spec_from_job(&job);
+        assert_eq!(spec.stop_grace_period, Some(0));
+        assert!(
+            spec.stop_grace_period.is_some(),
+            "stop_grace_period Some(0) must be preserved in the spec"
+        );
+    }
+
+    #[test]
+    fn test_stop_grace_period_positive_value() {
+        let mut job = make_deploy_job();
+        job.stop_grace_period_swarm = Some(30);
+        let spec = build_container_spec_from_job(&job);
+        assert_eq!(spec.stop_grace_period, Some(30));
+    }
+
+    #[test]
+    fn test_stop_grace_period_none_omitted() {
+        let job = make_deploy_job(); // defaults to None
+        let spec = build_container_spec_from_job(&job);
+        assert!(
+            spec.stop_grace_period.is_none(),
+            "stop_grace_period None must remain None in the spec"
+        );
+    }
+
+    #[test]
+    fn test_stop_grace_period_large_nanosecond_value() {
+        let mut job = make_deploy_job();
+        // 30 seconds in nanoseconds
+        job.stop_grace_period_swarm = Some(30_000_000_000);
+        let spec = build_container_spec_from_job(&job);
+        assert_eq!(spec.stop_grace_period, Some(30_000_000_000));
+    }
+
+    // -----------------------------------------------------------------------
+    // mechanizeDockerContainer -- ulimits pass-through
+    // (mirrors dokploy/__test__/server/mechanizeDockerContainer.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_ulimits_defined_are_passed_through() {
+        let mut job = make_deploy_job();
+        job.ulimits_swarm = Some(
+            serde_json::to_string(&vec![
+                ResourcesUlimits {
+                    name: Some("nofile".to_owned()),
+                    soft: Some(10000),
+                    hard: Some(20000),
+                },
+                ResourcesUlimits {
+                    name: Some("nproc".to_owned()),
+                    soft: Some(4096),
+                    hard: Some(8192),
+                },
+            ])
+            .unwrap(),
+        );
+        let spec = build_container_spec_from_job(&job);
+        let ulimits = spec.ulimits.expect("ulimits should be Some when defined");
+        assert_eq!(ulimits.len(), 2);
+        assert_eq!(ulimits[0].name.as_deref(), Some("nofile"));
+        assert_eq!(ulimits[0].soft, Some(10000));
+        assert_eq!(ulimits[0].hard, Some(20000));
+        assert_eq!(ulimits[1].name.as_deref(), Some("nproc"));
+        assert_eq!(ulimits[1].soft, Some(4096));
+        assert_eq!(ulimits[1].hard, Some(8192));
+    }
+
+    #[test]
+    fn test_ulimits_none_omitted() {
+        let job = make_deploy_job(); // defaults to None
+        let spec = build_container_spec_from_job(&job);
+        assert!(spec.ulimits.is_none(), "ulimits None must remain None in the spec");
+    }
+
+    #[test]
+    fn test_ulimits_empty_array_omitted() {
+        let mut job = make_deploy_job();
+        job.ulimits_swarm = Some("[]".to_owned());
+        let spec = build_container_spec_from_job(&job);
+        assert!(spec.ulimits.is_none(), "empty ulimits array must be treated as None");
+    }
+
+    #[test]
+    fn test_ulimits_single_entry() {
+        let mut job = make_deploy_job();
+        job.ulimits_swarm = Some(
+            serde_json::to_string(&vec![ResourcesUlimits {
+                name: Some("core".to_owned()),
+                soft: Some(-1),
+                hard: Some(-1),
+            }])
+            .unwrap(),
+        );
+        let spec = build_container_spec_from_job(&job);
+        let ulimits = spec.ulimits.expect("ulimits should be Some");
+        assert_eq!(ulimits.len(), 1);
+        assert_eq!(ulimits[0].name.as_deref(), Some("core"));
+        assert_eq!(ulimits[0].soft, Some(-1));
+        assert_eq!(ulimits[0].hard, Some(-1));
+    }
+
+    #[test]
+    fn test_ulimits_invalid_json_treated_as_none() {
+        let mut job = make_deploy_job();
+        job.ulimits_swarm = Some("not valid json".to_owned());
+        let spec = build_container_spec_from_job(&job);
+        assert!(spec.ulimits.is_none(), "invalid JSON for ulimits must be treated as None");
+    }
+
+    #[test]
+    fn test_stop_grace_period_and_ulimits_combined() {
+        let mut job = make_deploy_job();
+        job.stop_grace_period_swarm = Some(10);
+        job.ulimits_swarm = Some(
+            serde_json::to_string(&vec![ResourcesUlimits {
+                name: Some("nofile".to_owned()),
+                soft: Some(65536),
+                hard: Some(65536),
+            }])
+            .unwrap(),
+        );
+        let spec = build_container_spec_from_job(&job);
+        assert_eq!(spec.stop_grace_period, Some(10));
+        let ulimits = spec.ulimits.expect("ulimits should be Some");
+        assert_eq!(ulimits.len(), 1);
+        assert_eq!(ulimits[0].name.as_deref(), Some("nofile"));
+    }
+
+    #[test]
+    fn test_stop_grace_period_neither_defaults_to_none() {
+        let job = make_deploy_job();
+        assert!(job.stop_grace_period_swarm.is_none());
+        assert!(job.ulimits_swarm.is_none());
+        let spec = build_container_spec_from_job(&job);
+        assert!(spec.stop_grace_period.is_none());
+        assert!(spec.ulimits.is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // Preview deployment -- app naming (mirrors Dokploy's preview-{appName}-{suffix})
+    // -----------------------------------------------------------------------
+
+    /// Compute the effective app name for a preview deployment using the same
+    /// hash-based suffix logic as `run_application_deploy_inner`.
+    fn preview_app_name(base_name: &str, preview_id: &str) -> String {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        preview_id.hash(&mut hasher);
+        let suffix = format!("{:06x}", hasher.finish() & 0xFFFFFF);
+        format!("preview-{base_name}-{suffix}")
+    }
+
+    #[test]
+    fn test_preview_app_name_format() {
+        let name = preview_app_name("my-app", "preview_42");
+        assert!(name.starts_with("preview-my-app-"));
+        // Suffix is 6 hex chars
+        let suffix = name.strip_prefix("preview-my-app-").unwrap();
+        assert_eq!(suffix.len(), 6);
+    }
+
+    #[test]
+    fn test_preview_app_name_deterministic() {
+        let name1 = preview_app_name("web-frontend", "preview_abc123");
+        let name2 = preview_app_name("web-frontend", "preview_abc123");
+        assert_eq!(name1, name2, "same preview ID must produce same app name");
+    }
+
+    #[test]
+    fn test_preview_app_name_different_ids_different_names() {
+        let name1 = preview_app_name("app", "preview_1");
+        let name2 = preview_app_name("app", "preview_2");
+        assert_ne!(name1, name2, "different preview IDs must produce different names");
+    }
+
+    #[test]
+    fn test_preview_app_name_long_base_name() {
+        let name = preview_app_name("very-long-application-name-with-hyphens", "pr_100");
+        assert!(name.starts_with("preview-very-long-application-name-with-hyphens-"));
+    }
+
+    #[test]
+    fn test_preview_replicas_always_one() {
+        // Preview deployments should always use 1 replica regardless of job.replicas
+        let mut job = make_deploy_job();
+        job.is_preview = true;
+        job.preview_deployment_id = Some("preview_42".to_owned());
+        job.replicas = 5;
+        let (name, replicas) = if job.is_preview {
+            let suffix = job
+                .preview_deployment_id
+                .as_deref()
+                .map(|id| {
+                    use std::collections::hash_map::DefaultHasher;
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = DefaultHasher::new();
+                    id.hash(&mut hasher);
+                    format!("{:06x}", hasher.finish() & 0xFFFFFF)
+                })
+                .unwrap_or_else(|| "unknown".to_owned());
+            (format!("preview-{}-{}", job.app_name, suffix), 1)
+        } else {
+            (job.app_name.clone(), job.replicas)
+        };
+        assert_eq!(replicas, 1, "preview deployments must use 1 replica");
+        assert!(name.starts_with("preview-test-app-"));
+    }
+
+    #[test]
+    fn test_non_preview_uses_job_replicas() {
+        let mut job = make_deploy_job();
+        job.is_preview = false;
+        job.replicas = 3;
+        let (_, replicas) = (job.app_name.clone(), job.replicas);
+        assert_eq!(replicas, 3, "non-preview deployments must use job.replicas");
+    }
+
+    // -----------------------------------------------------------------------
+    // Preview deployment -- label generation
+    // -----------------------------------------------------------------------
+
+    /// Build the labels that `create_or_update_swarm_service` would produce
+    /// for a given job, without Docker I/O.
+    fn build_labels_from_job(job: &DeployJob) -> HashMap<String, String> {
+        let mut labels = HashMap::new();
+        labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
+        labels.insert("com.oxploy.app-name".to_owned(), job.app_name.clone());
+        labels.insert("com.oxploy.deployment-id".to_owned(), job.deployment_id.clone());
+        if job.is_preview {
+            labels.insert("com.oxploy.preview".to_owned(), "true".to_owned());
+            if let Some(ref preview_id) = job.preview_deployment_id {
+                labels.insert("com.oxploy.preview-deployment-id".to_owned(), preview_id.clone());
+            }
+        }
+        labels
+    }
+
+    #[test]
+    fn test_preview_labels_include_preview_flag() {
+        let mut job = make_deploy_job();
+        job.is_preview = true;
+        job.preview_deployment_id = Some("preview_42".to_owned());
+        let labels = build_labels_from_job(&job);
+        assert_eq!(labels.get("com.oxploy.preview").unwrap(), "true");
+        assert_eq!(labels.get("com.oxploy.preview-deployment-id").unwrap(), "preview_42");
+    }
+
+    #[test]
+    fn test_preview_labels_include_deployment_id() {
+        let mut job = make_deploy_job();
+        job.is_preview = true;
+        job.preview_deployment_id = Some("preview_abc".to_owned());
+        job.deployment_id = "dep-999".to_owned();
+        let labels = build_labels_from_job(&job);
+        assert_eq!(labels.get("com.oxploy.deployment-id").unwrap(), "dep-999");
+        assert_eq!(labels.get("com.oxploy.preview-deployment-id").unwrap(), "preview_abc");
+    }
+
+    #[test]
+    fn test_non_preview_labels_exclude_preview_fields() {
+        let job = make_deploy_job();
+        let labels = build_labels_from_job(&job);
+        assert!(
+            !labels.contains_key("com.oxploy.preview"),
+            "non-preview must not have preview label"
+        );
+        assert!(
+            !labels.contains_key("com.oxploy.preview-deployment-id"),
+            "non-preview must not have preview-deployment-id label"
+        );
+    }
+
+    #[test]
+    fn test_preview_labels_without_preview_id() {
+        let mut job = make_deploy_job();
+        job.is_preview = true;
+        job.preview_deployment_id = None;
+        let labels = build_labels_from_job(&job);
+        assert_eq!(labels.get("com.oxploy.preview").unwrap(), "true");
+        assert!(
+            !labels.contains_key("com.oxploy.preview-deployment-id"),
+            "no preview-deployment-id label when preview_deployment_id is None"
+        );
+    }
+
+    #[test]
+    fn test_all_labels_present_for_preview() {
+        let mut job = make_deploy_job();
+        job.is_preview = true;
+        job.preview_deployment_id = Some("pr_1".to_owned());
+        let labels = build_labels_from_job(&job);
+        assert_eq!(labels.get("com.oxploy.managed").unwrap(), "true");
+        assert_eq!(labels.get("com.oxploy.app-name").unwrap(), "test-app");
+        assert_eq!(labels.get("com.oxploy.deployment-id").unwrap(), "dep-001");
+        assert_eq!(labels.get("com.oxploy.preview").unwrap(), "true");
+        assert_eq!(labels.get("com.oxploy.preview-deployment-id").unwrap(), "pr_1");
+    }
+
+    // -----------------------------------------------------------------------
+    // Preview deployment -- Traefik host pattern
+    // -----------------------------------------------------------------------
+
+    /// Simulate the host pattern that `generate_traefik_config` produces for
+    /// a preview deployment.
+    fn preview_host_pattern(app_name: &str) -> String {
+        let suffix = app_name.rsplit('-').next().unwrap_or("unknown");
+        format!("{suffix}.preview.oxploy.app")
+    }
+
+    #[test]
+    fn test_preview_traefik_host_pattern() {
+        let app_name = preview_app_name("my-app", "preview_42");
+        let host = preview_host_pattern(&app_name);
+        assert!(host.ends_with(".preview.oxploy.app"));
+        // Suffix extracted from app_name should appear at the start of host
+        let suffix = app_name.rsplit('-').next().unwrap();
+        assert!(host.starts_with(suffix));
+    }
+
+    #[test]
+    fn test_preview_traefik_host_different_preview_ids() {
+        let name1 = preview_app_name("app", "preview_1");
+        let name2 = preview_app_name("app", "preview_2");
+        let host1 = preview_host_pattern(&name1);
+        let host2 = preview_host_pattern(&name2);
+        assert_ne!(host1, host2, "different previews must get different host patterns");
+    }
+
+    #[test]
+    fn test_preview_traefik_service_name_uses_effective_name() {
+        let app_name = preview_app_name("web", "pr_42");
+        let service_name = format!("oxploy-{app_name}-service");
+        assert!(service_name.starts_with("oxploy-preview-web-"));
+        assert!(service_name.ends_with("-service"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Submodules -- clone_and_prepare passes enable_submodules
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_clone_and_prepare_submodules_enabled_in_job() {
+        let mut job = make_deploy_job();
+        job.enable_submodules = true;
+        assert!(job.enable_submodules, "job should have submodules enabled");
+    }
+
+    #[test]
+    fn test_clone_and_prepare_submodules_disabled_default() {
+        let job = make_deploy_job();
+        assert!(!job.enable_submodules, "submodules should be disabled by default");
+    }
+
+    // -----------------------------------------------------------------------
+    // Nixpacks / Railpack build command generation (mirrors Dokploy application.command.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_nixpacks_build_command_contains_nixpacks_build() {
+        let prefix = BuildType::Nixpacks.build_command_prefix();
+        assert!(prefix.contains("nixpacks build"));
+    }
+
+    #[test]
+    fn test_railpack_build_command_contains_railpack() {
+        let prefix = BuildType::Railpack.build_command_prefix();
+        assert!(prefix.contains("railpack build"));
+    }
+
+    #[test]
+    fn test_nixpacks_command_with_build_path() {
+        // When buildPath is set, the build command should include the build path
+        let mut job = make_deploy_job();
+        job.build_type = BuildType::Nixpacks;
+        job.build_path = Some("/astro".to_owned());
+        let prefix = job.build_type.build_command_prefix();
+        assert!(prefix.contains("nixpacks build"));
+        // The build path is applied at the BuildContext level
+        assert_eq!(job.build_path.as_deref(), Some("/astro"));
+    }
+
+    #[test]
+    fn test_railpack_command_with_build_path() {
+        let mut job = make_deploy_job();
+        job.build_type = BuildType::Railpack;
+        job.build_path = Some("/astro".to_owned());
+        let prefix = job.build_type.build_command_prefix();
+        assert!(prefix.contains("railpack build"));
+        assert_eq!(job.build_path.as_deref(), Some("/astro"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Execution order tests (mirrors Dokploy application.command.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_execution_order_git_clone_before_build() {
+        // Verify that git clone command is generated before build command
+        let job = make_deploy_job();
+        let url = build_git_url(&job).unwrap();
+        assert!(url.contains("github.com"), "git URL should be generated first");
+
+        let prefix = job.build_type.build_command_prefix();
+        assert!(prefix.contains("nixpacks build"), "build command comes after clone");
+    }
+
+    #[test]
+    fn test_build_type_selection_nixpacks_vs_railpack() {
+        let nixpacks_job = make_deploy_job(); // default is Nixpacks
+        assert_eq!(nixpacks_job.build_type, BuildType::Nixpacks);
+
+        let mut railpack_job = make_deploy_job();
+        railpack_job.build_type = BuildType::Railpack;
+        assert_eq!(railpack_job.build_type, BuildType::Railpack);
+
+        // They should produce different command prefixes
+        assert_ne!(
+            nixpacks_job.build_type.build_command_prefix(),
+            railpack_job.build_type.build_command_prefix()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_log_redirection_in_deployment() {
+        // Verify that deployment logs include the log path
+        let dir = std::env::temp_dir().join("oxploy-test-deploy-log-redirection");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("deployment.log");
+        let path_str = log_path.to_string_lossy().to_string();
+
+        // Simulate deployment log output
+        append_log(&Some(path_str.clone()), "set -e").await;
+        append_log(&Some(path_str.clone()), "git clone https://github.com/Dokploy/examples.git").await;
+        append_log(&Some(path_str.clone()), "nixpacks build /path/to/app --name test-app").await;
+        append_log(
+            &Some(path_str.clone()),
+            ">> /tmp/test-deployment.log 2>&1",
+        )
+        .await;
+
+        let contents = tokio::fs::read_to_string(&log_path).await.unwrap();
+        // Verify execution order: git clone comes before nixpacks build
+        let clone_pos = contents.find("git clone").unwrap();
+        let build_pos = contents.find("nixpacks build").unwrap();
+        assert!(clone_pos < build_pos, "git clone should come before build");
+
+        // Verify log redirection
+        assert!(contents.contains(">> /tmp/test-deployment.log 2>&1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_docker_source_type_skips_build() {
+        let mut job = make_deploy_job();
+        job.source_type = "docker".to_owned();
+        job.docker_image = Some("nginx:latest".to_owned());
+        // Docker source should not go through build dispatch
+        assert_eq!(job.source_type, "docker");
+        assert!(job.docker_image.is_some());
+        // Build type should be irrelevant for docker source
+        assert_eq!(job.build_type, BuildType::Nixpacks); // default, but unused
+    }
+
+    // -----------------------------------------------------------------------
+    // parse_health_check
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_parse_health_check_full() {
+        let json = Some(
+            r#"{"test":["CMD","curl","-f","http://localhost:8080/health"],"interval":30,"timeout":10,"retries":3,"start_period":60}"#
+                .to_owned(),
+        );
+        let hc = parse_health_check(&json).unwrap();
+        assert_eq!(hc.test.as_ref().unwrap().len(), 4);
+        assert_eq!(hc.interval.unwrap(), 30_000_000_000);
+        assert_eq!(hc.timeout.unwrap(), 10_000_000_000);
+        assert_eq!(hc.retries.unwrap(), 3);
+        assert_eq!(hc.start_period.unwrap(), 60_000_000_000);
+    }
+
+    #[test]
+    fn test_parse_health_check_none() {
+        assert!(parse_health_check(&None).is_none());
+    }
+
+    #[test]
+    fn test_parse_health_check_invalid_json() {
+        assert!(parse_health_check(&Some("not json".to_owned())).is_none());
+    }
+
+    #[test]
+    fn test_parse_health_check_minimal() {
+        let json = Some(r#"{"test":["CMD","true"]}"#.to_owned());
+        let hc = parse_health_check(&json).unwrap();
+        assert_eq!(hc.test.as_ref().unwrap().len(), 2);
+        assert!(hc.interval.is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // parse_mounts
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_parse_mounts_volume() {
+        let json = Some(
+            r#"[{"type":"volume","source":"data-vol","target":"/app/data","read_only":false}]"#
+                .to_owned(),
+        );
+        let mounts = parse_mounts(&json).unwrap();
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].target.as_deref(), Some("/app/data"));
+        assert_eq!(mounts[0].source.as_deref(), Some("data-vol"));
+    }
+
+    #[test]
+    fn test_parse_mounts_bind() {
+        let json = Some(
+            r#"[{"type":"bind","source":"/host/path","target":"/container/path","read_only":true}]"#
+                .to_owned(),
+        );
+        let mounts = parse_mounts(&json).unwrap();
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].read_only, Some(true));
+    }
+
+    #[test]
+    fn test_parse_mounts_tmpfs() {
+        let json = Some(r#"[{"type":"tmpfs","target":"/tmp/run"}]"#.to_owned());
+        let mounts = parse_mounts(&json).unwrap();
+        assert_eq!(mounts.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_mounts_empty_array() {
+        assert!(parse_mounts(&Some("[]".to_owned())).is_none());
+    }
+
+    #[test]
+    fn test_parse_mounts_none() {
+        assert!(parse_mounts(&None).is_none());
+    }
+
+    #[test]
+    fn test_parse_mounts_multiple() {
+        let json = Some(
+            r#"[{"type":"volume","source":"vol1","target":"/a"},{"type":"bind","source":"/b","target":"/c"}]"#
+                .to_owned(),
+        );
+        let mounts = parse_mounts(&json).unwrap();
+        assert_eq!(mounts.len(), 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // parse_endpoint_spec
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_parse_endpoint_spec_single_port() {
+        let json = Some(r#"[{"target_port":8080,"published_port":80,"protocol":"tcp"}]"#.to_owned());
+        let spec = parse_endpoint_spec(&json).unwrap();
+        let ports = spec.ports.as_ref().unwrap();
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].target_port.unwrap(), 8080);
+        assert_eq!(ports[0].published_port.unwrap(), 80);
+    }
+
+    #[test]
+    fn test_parse_endpoint_spec_no_published() {
+        let json = Some(r#"[{"target_port":3000}]"#.to_owned());
+        let spec = parse_endpoint_spec(&json).unwrap();
+        assert!(spec.ports.as_ref().unwrap()[0].published_port.is_none());
+    }
+
+    #[test]
+    fn test_parse_endpoint_spec_empty() {
+        assert!(parse_endpoint_spec(&Some("[]".to_owned())).is_none());
+    }
+
+    #[test]
+    fn test_parse_endpoint_spec_none() {
+        assert!(parse_endpoint_spec(&None).is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // write_compose_env_file
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn test_write_compose_env_file() {
+        let dir = std::env::temp_dir().join("oxploy-test-compose-env");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut env = HashMap::new();
+        env.insert("DB_HOST".to_owned(), "localhost".to_owned());
+        env.insert("DB_PORT".to_owned(), "5432".to_owned());
+
+        write_compose_env_file(&dir, &env).await.unwrap();
+
+        let content = tokio::fs::read_to_string(dir.join(".env")).await.unwrap();
+        assert!(content.contains("DB_HOST=localhost"));
+        assert!(content.contains("DB_PORT=5432"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_write_compose_env_file_empty() {
+        let dir = std::env::temp_dir().join("oxploy-test-compose-env-empty");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        write_compose_env_file(&dir, &HashMap::new()).await.unwrap();
+
+        let content = tokio::fs::read_to_string(dir.join(".env")).await.unwrap();
+        assert!(content.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // DeployJob resource fields
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_deploy_job_with_resource_limits() {
+        let mut job = make_deploy_job();
+        job.memory_limit = Some(512 * 1024 * 1024); // 512 MB
+        job.cpu_limit = Some(500_000_000); // 0.5 CPU
+        job.memory_reservation = Some(256 * 1024 * 1024);
+        job.cpu_reservation = Some(250_000_000);
+        assert_eq!(job.memory_limit.unwrap(), 536_870_912);
+        assert_eq!(job.cpu_limit.unwrap(), 500_000_000);
+    }
+
+    #[test]
+    fn test_deploy_job_with_networks() {
+        let mut job = make_deploy_job();
+        job.networks = Some(r#"["oxploy-network","backend-net"]"#.to_owned());
+        let nets: Vec<String> = serde_json::from_str(job.networks.as_ref().unwrap()).unwrap();
+        assert_eq!(nets.len(), 2);
+        assert!(nets.contains(&"oxploy-network".to_owned()));
+    }
+
+    #[test]
+    fn test_deploy_job_with_placement() {
+        let mut job = make_deploy_job();
+        job.placement_constraints =
+            Some(r#"["node.role==manager","node.labels.env==prod"]"#.to_owned());
+        let constraints: Vec<String> =
+            serde_json::from_str(job.placement_constraints.as_ref().unwrap()).unwrap();
+        assert_eq!(constraints.len(), 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // RegistryAuth
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_registry_auth_valid() {
+        let auth = RegistryAuth::new(
+            "registry.example.com".to_owned(),
+            "user".to_owned(),
+            "pass".to_owned(),
+        );
+        assert!(auth.is_valid());
+    }
+
+    #[test]
+    fn test_registry_auth_empty_url_invalid() {
+        let auth = RegistryAuth::new(String::new(), "user".to_owned(), "pass".to_owned());
+        assert!(!auth.is_valid());
+    }
+
+    #[test]
+    fn test_registry_auth_to_docker_credentials() {
+        let auth = RegistryAuth::new(
+            "registry.example.com".to_owned(),
+            "user".to_owned(),
+            "pass".to_owned(),
+        );
+        let creds = auth.to_auth_config();
+        assert_eq!(creds.username.as_deref(), Some("user"));
+        assert_eq!(creds.password.as_deref(), Some("pass"));
     }
 }

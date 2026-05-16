@@ -143,6 +143,17 @@ mod tests {
             ssh_key_path: None,
             git_token: None,
             gitea_url: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            mounts: None,
+            health_check: None,
+            networks: None,
+            placement_constraints: None,
+            ports: None,
+            memory_limit: None,
+            cpu_limit: None,
+            memory_reservation: None,
+            cpu_reservation: None,
         }
     }
 
@@ -159,6 +170,8 @@ mod tests {
             isolated_deployments_volume: false,
             server_id,
             log_path: "/tmp/test.log".to_string(),
+            env: None,
+            enable_build: false,
         }
     }
 

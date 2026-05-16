@@ -339,6 +339,11 @@ pub enum TraefikMiddleware {
         /// The prefix to strip.
         prefixes: Vec<String>,
     },
+    /// Add path prefix middleware.
+    AddPrefix {
+        /// The prefix to add.
+        prefix: String,
+    },
     /// Add response header middleware.
     Headers {
         /// Custom response headers to add.
@@ -529,5 +534,280 @@ mod tests {
 
         let yaml = serde_yaml::to_string(&config).unwrap();
         assert!(yaml.contains("test-router"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Custom entrypoint tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_custom_entrypoint_http() {
+        let labels = TraefikLabels::new("myapp".to_owned(), 3000)
+            .with_host("example.com".to_owned())
+            .with_entrypoint("custom".to_owned())
+            .generate();
+
+        assert_eq!(labels.get("traefik.http.routers.oxploy-myapp.entrypoints").unwrap(), "custom");
+    }
+
+    #[test]
+    fn test_custom_entrypoint_overrides_https_default() {
+        let labels = TraefikLabels::new("myapp".to_owned(), 3000)
+            .with_host("example.com".to_owned())
+            .with_https(true)
+            .with_entrypoint("custom".to_owned())
+            .generate();
+
+        assert_eq!(labels.get("traefik.http.routers.oxploy-myapp.entrypoints").unwrap(), "custom");
+    }
+
+    #[test]
+    fn test_custom_entrypoint_no_tls_when_not_https() {
+        let labels = TraefikLabels::new("myapp".to_owned(), 3000)
+            .with_host("example.com".to_owned())
+            .with_entrypoint("custom".to_owned())
+            .with_certificate_type(CertificateType::Letsencrypt)
+            .generate();
+
+        assert!(!labels.contains_key("traefik.http.routers.oxploy-myapp.tls"));
+    }
+
+    #[test]
+    fn test_custom_entrypoint_with_https_and_letsencrypt() {
+        let labels = TraefikLabels::new("myapp".to_owned(), 3000)
+            .with_host("example.com".to_owned())
+            .with_https(true)
+            .with_entrypoint("custom".to_owned())
+            .with_certificate_type(CertificateType::Letsencrypt)
+            .generate();
+
+        assert_eq!(labels.get("traefik.http.routers.oxploy-myapp.entrypoints").unwrap(), "custom");
+        assert_eq!(
+            labels.get("traefik.http.routers.oxploy-myapp.tls.certresolver").unwrap(),
+            "letsencrypt"
+        );
+    }
+
+    #[test]
+    fn test_custom_entrypoint_with_custom_cert_resolver() {
+        let labels = TraefikLabels::new("myapp".to_owned(), 3000)
+            .with_host("example.com".to_owned())
+            .with_https(true)
+            .with_entrypoint("custom".to_owned())
+            .with_certificate_type(CertificateType::Letsencrypt)
+            .with_custom_cert_resolver("myresolver".to_owned())
+            .generate();
+
+        // Custom cert resolver overrides the default "letsencrypt"
+        assert_eq!(
+            labels.get("traefik.http.routers.oxploy-myapp.tls.certresolver").unwrap(),
+            "myresolver"
+        );
+    }
+
+    #[test]
+    fn test_custom_entrypoint_with_strip_path() {
+        let labels = TraefikLabels::new("myapp".to_owned(), 3000)
+            .with_host("example.com".to_owned())
+            .with_entrypoint("custom".to_owned())
+            .with_strip_path(true)
+            .with_internal_path("/api".to_owned())
+            .generate();
+
+        let mw_key = "traefik.http.routers.oxploy-myapp.middlewares";
+        assert!(labels.contains_key(mw_key));
+        assert!(labels.get(mw_key).unwrap().contains("oxploy-myapp-strip"));
+    }
+
+    // -----------------------------------------------------------------------
+    // StripPath middleware in TraefikLabels
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_strip_path_generates_middleware() {
+        let labels = TraefikLabels::new("myapp".to_owned(), 3000)
+            .with_host("example.com".to_owned())
+            .with_strip_path(true)
+            .with_internal_path("/api".to_owned())
+            .generate();
+
+        let strip_key = "traefik.http.middlewares.oxploy-myapp-strip.stripPrefix.prefixes";
+        assert!(labels.contains_key(strip_key));
+        assert_eq!(labels.get(strip_key).unwrap(), "/api");
+    }
+
+    #[test]
+    fn test_no_strip_path_when_disabled() {
+        let labels = TraefikLabels::new("myapp".to_owned(), 3000)
+            .with_host("example.com".to_owned())
+            .with_strip_path(false)
+            .generate();
+
+        assert!(!labels.keys().any(|k| k.contains("stripPrefix")));
+    }
+
+    // -----------------------------------------------------------------------
+    // router_name helper tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_router_name_application() {
+        assert_eq!(router_name(DomainType::Application, "myapp", 0), "oxploy-app-myapp-0");
+    }
+
+    #[test]
+    fn test_router_name_compose() {
+        assert_eq!(router_name(DomainType::Compose, "myservice", 1), "oxploy-cmp-myservice-1");
+    }
+
+    #[test]
+    fn test_router_name_preview() {
+        assert_eq!(router_name(DomainType::Preview, "pr-123", 2), "oxploy-prv-pr-123-2");
+    }
+
+    // -----------------------------------------------------------------------
+    // middleware_name helper tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_middleware_name() {
+        assert_eq!(middleware_name("myapp", "auth"), "oxploy-myapp-auth");
+        assert_eq!(middleware_name("web", "ratelimit"), "oxploy-web-ratelimit");
+    }
+
+    // -----------------------------------------------------------------------
+    // Host rule format regression tests (mirrors Dokploy host-rule-format.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_host_rule_correct_parentheses_format() {
+        let rule = host_rule("example.com");
+        assert_eq!(rule, "Host(`example.com`)");
+        // Ensure opening parenthesis is present
+        assert!(rule.starts_with("Host("));
+        assert!(rule.ends_with("`)"));
+    }
+
+    #[test]
+    fn test_host_path_rule_correct_parentheses_format() {
+        let rule = host_path_rule("example.com", "/api");
+        assert_eq!(rule, "Host(`example.com`) && PathPrefix(`/api`)");
+        // Ensure both have correct parentheses
+        assert!(rule.contains("Host(`example.com`)"));
+        assert!(rule.contains("PathPrefix(`/api`)"));
+    }
+
+    #[test]
+    fn test_host_rule_yaml_roundtrip() {
+        let rule = host_rule("example.com");
+        let config = TraefikDynamicConfig::new(TraefikHttpConfig::new(
+            {
+                let mut routers = HashMap::new();
+                routers.insert("test-router".to_owned(), TraefikRouter::new(rule.clone(), "test-service".to_owned()));
+                routers
+            },
+            HashMap::new(),
+            HashMap::new(),
+        ));
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        let parsed: TraefikDynamicConfig = serde_yaml::from_str(&yaml).unwrap();
+        let parsed_rule = &parsed.http.routers.get("test-router").unwrap().rule;
+        assert_eq!(parsed_rule, &rule);
+        assert!(parsed_rule.contains("Host(`example.com`)"));
+    }
+
+    #[test]
+    fn test_host_path_rule_yaml_roundtrip() {
+        let rule = host_path_rule("example.com", "/api");
+        let config = TraefikDynamicConfig::new(TraefikHttpConfig::new(
+            {
+                let mut routers = HashMap::new();
+                routers.insert("test-router".to_owned(), TraefikRouter::new(rule.clone(), "test-service".to_owned()));
+                routers
+            },
+            HashMap::new(),
+            HashMap::new(),
+        ));
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        let parsed: TraefikDynamicConfig = serde_yaml::from_str(&yaml).unwrap();
+        let parsed_rule = &parsed.http.routers.get("test-router").unwrap().rule;
+        assert_eq!(parsed_rule, &rule);
+    }
+
+    // -----------------------------------------------------------------------
+    // Edge-case domain names (mirrors Dokploy host-rule-format.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_host_rule_subdomain() {
+        assert_eq!(host_rule("app.example.com"), "Host(`app.example.com`)");
+    }
+
+    #[test]
+    fn test_host_rule_deep_subdomain() {
+        assert_eq!(host_rule("api.v1.app.example.com"), "Host(`api.v1.app.example.com`)");
+    }
+
+    #[test]
+    fn test_host_rule_numeric_domain() {
+        assert_eq!(host_rule("123.example.com"), "Host(`123.example.com`)");
+    }
+
+    #[test]
+    fn test_host_rule_hyphenated_domain() {
+        assert_eq!(host_rule("my-app.example-host.com"), "Host(`my-app.example-host.com`)");
+    }
+
+    #[test]
+    fn test_host_rule_localhost() {
+        assert_eq!(host_rule("localhost"), "Host(`localhost`)");
+    }
+
+    #[test]
+    fn test_host_rule_ip_address() {
+        assert_eq!(host_rule("192.168.1.100"), "Host(`192.168.1.100`)");
+    }
+
+    // -----------------------------------------------------------------------
+    // Special characters in paths (mirrors Dokploy host-rule-format.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_path_prefix_simple() {
+        let rule = host_path_rule("example.com", "/api");
+        assert!(rule.contains("PathPrefix(`/api`)"));
+    }
+
+    #[test]
+    fn test_path_prefix_nested() {
+        let rule = host_path_rule("example.com", "/api/v1/users");
+        assert!(rule.contains("PathPrefix(`/api/v1/users`)"));
+    }
+
+    #[test]
+    fn test_path_prefix_with_hyphen() {
+        let rule = host_path_rule("example.com", "/api-v1");
+        assert!(rule.contains("PathPrefix(`/api-v1`)"));
+    }
+
+    #[test]
+    fn test_path_prefix_with_underscore() {
+        let rule = host_path_rule("example.com", "/api_v1");
+        assert!(rule.contains("PathPrefix(`/api_v1`)"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Multiple entrypoints produce correct format (mirrors Dokploy host-rule-format.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_web_and_websecure_both_correct_format() {
+        let web_rule = host_rule("example.com");
+        let websecure_rule = host_rule("example.com");
+        // Both should have correct format regardless of entrypoint
+        assert!(web_rule.contains("Host(`example.com`)"));
+        assert!(websecure_rule.contains("Host(`example.com`)"));
+        assert!(!web_rule.contains("Host`"));
+        assert!(!websecure_rule.contains("Host`"));
     }
 }

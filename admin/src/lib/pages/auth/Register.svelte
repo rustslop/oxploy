@@ -107,7 +107,8 @@
 			await authApi.register({
 				email: formValues.email,
 				password: formValues.password,
-				name: `${formValues.name} ${formValues.lastName}`.trim(),
+				first_name: formValues.name,
+					last_name: formValues.lastName,
 			});
 			success = true;
 			setTimeout(() => push("/"), 1500);

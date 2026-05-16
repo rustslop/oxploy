@@ -230,6 +230,124 @@ impl GitHubClient {
         Ok(())
     }
 
+    /// Exchange an OAuth authorization code for an access token.
+    ///
+    /// POSTs to `https://github.com/login/oauth/access_token` with the
+    /// `client_id`, `client_secret`, `code`, and `redirect_uri`.
+    /// The response is parsed for `access_token`, `refresh_token` (if present),
+    /// `token_type`, and `expires_in`.
+    pub async fn exchange_code(
+        client: &reqwest::Client,
+        client_id: &str,
+        client_secret: &str,
+        code: &str,
+        redirect_uri: &str,
+    ) -> Result<OAuthTokenResponse, ProviderError> {
+        let url = "https://github.com/login/oauth/access_token";
+        let body = serde_json::json!({
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "redirect_uri": redirect_uri,
+        });
+
+        let resp = client
+            .post(url)
+            .header("Accept", "application/json")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error("github", e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body_text = resp.text().await.unwrap_or_default();
+            return Err(classify_status("github", status, &body_text, "token exchange"));
+        }
+
+        let data: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: "github".to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let access_token =
+            data.get("access_token").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+
+        if access_token.is_empty() {
+            return Err(ProviderError::Auth {
+                provider: "github".to_owned(),
+                reason: "no access_token in OAuth response".to_owned(),
+            });
+        }
+
+        Ok(OAuthTokenResponse {
+            access_token,
+            token_type: data
+                .get("token_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("bearer")
+                .to_owned(),
+            expires_in: data.get("expires_in").and_then(|v| v.as_i64()),
+            refresh_token: data.get("refresh_token").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+            scope: data.get("scope").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+        })
+    }
+
+    /// List repositories accessible to the authenticated user.
+    ///
+    /// Uses a raw reqwest call to `GET /user/repos?per_page=100&sort=updated`
+    /// so that it works with any valid access_token (not just an Octocrab PAT).
+    pub async fn list_repositories(
+        client: &reqwest::Client,
+        token: &str,
+    ) -> Result<Vec<RepoInfo>, ProviderError> {
+        let url = "https://api.github.com/user/repos?per_page=100&sort=updated";
+
+        let resp = client
+            .get(url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error("github", e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body_text = resp.text().await.unwrap_or_default();
+            return Err(classify_status("github", status, &body_text, "user repos"));
+        }
+
+        let items: Vec<serde_json::Value> = resp.json().await.map_err(|e| {
+            ProviderError::Parse { provider: "github".to_owned(), reason: e.to_string() }
+        })?;
+
+        let repos = items
+            .into_iter()
+            .map(|v| RepoInfo {
+                full_name: v
+                    .get("full_name")
+                    .and_then(|f| f.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                private: v.get("private").and_then(|p| p.as_bool()).unwrap_or(false),
+                default_branch: v
+                    .get("default_branch")
+                    .and_then(|b| b.as_str())
+                    .unwrap_or("main")
+                    .to_owned(),
+                description: v.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned()),
+                clone_url: v
+                    .get("clone_url")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                ssh_url: v.get("ssh_url").and_then(|s| s.as_str()).unwrap_or_default().to_owned(),
+            })
+            .collect();
+
+        Ok(repos)
+    }
+
     /// Parse an incoming GitHub webhook payload.
     ///
     /// Verifies the `X-Hub-Signature-256` header when `secret` is `Some`.
@@ -318,9 +436,39 @@ impl GitHubClient {
     }
 }
 
+/// Response from an OAuth authorization code exchange.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthTokenResponse {
+    /// The access token.
+    pub access_token: String,
+    /// Token type (usually `bearer`).
+    pub token_type: String,
+    /// Seconds until the token expires (if provided by the provider).
+    pub expires_in: Option<i64>,
+    /// Refresh token (if provided by the provider).
+    pub refresh_token: Option<String>,
+    /// Granted scope(s).
+    pub scope: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn reqwest_to_provider_error(provider: &str, err: reqwest::Error) -> ProviderError {
+    crate::error::reqwest_to_provider_error(provider, err)
+}
+
+fn classify_status(provider: &str, status: u16, body: &str, resource: &str) -> ProviderError {
+    match status {
+        401 | 403 => ProviderError::Auth { provider: provider.to_owned(), reason: body.to_owned() },
+        404 => {
+            ProviderError::NotFound { provider: provider.to_owned(), resource: resource.to_owned() }
+        }
+        429 => ProviderError::RateLimit { provider: provider.to_owned(), details: body.to_owned() },
+        _ => ProviderError::Api { provider: provider.to_owned(), status, message: body.to_owned() },
+    }
+}
 
 fn map_octo_err(provider: &str, err: &octocrab::Error) -> ProviderError {
     let msg = err.to_string();
@@ -375,5 +523,85 @@ fn verify_github_signature(
             provider: "github".to_owned(),
             reason: "signature mismatch".to_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::uninlined_format_args)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // OAuthTokenResponse (Serialize / Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn oauth_token_response_roundtrip_full() {
+        let resp = OAuthTokenResponse {
+            access_token: "ghu_abc123".to_owned(),
+            token_type: "bearer".to_owned(),
+            expires_in: Some(28800),
+            refresh_token: Some("ghr_xyz789".to_owned()),
+            scope: Some("repo,user".to_owned()),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize OAuthTokenResponse");
+        assert_eq!(json["access_token"], "ghu_abc123");
+        assert_eq!(json["token_type"], "bearer");
+        assert_eq!(json["expires_in"], 28800);
+        assert_eq!(json["refresh_token"], "ghr_xyz789");
+        assert_eq!(json["scope"], "repo,user");
+
+        let deserialized: OAuthTokenResponse =
+            serde_json::from_value(json).expect("deserialize OAuthTokenResponse");
+        assert_eq!(deserialized.access_token, resp.access_token);
+        assert_eq!(deserialized.token_type, resp.token_type);
+        assert_eq!(deserialized.expires_in, resp.expires_in);
+        assert_eq!(deserialized.refresh_token, resp.refresh_token);
+        assert_eq!(deserialized.scope, resp.scope);
+    }
+
+    #[test]
+    fn oauth_token_response_minimal() {
+        let resp = OAuthTokenResponse {
+            access_token: "ghu_minimal".to_owned(),
+            token_type: "bearer".to_owned(),
+            expires_in: None,
+            refresh_token: None,
+            scope: None,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize minimal OAuthTokenResponse");
+        assert_eq!(json["access_token"], "ghu_minimal");
+        assert_eq!(json["expires_in"], serde_json::Value::Null);
+        assert_eq!(json["refresh_token"], serde_json::Value::Null);
+        assert_eq!(json["scope"], serde_json::Value::Null);
+    }
+
+    // -----------------------------------------------------------------------
+    // classify_status
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn classify_status_401() {
+        let err = classify_status("github", 401, "bad creds", "token exchange");
+        assert!(matches!(err, ProviderError::Auth { .. }));
+    }
+
+    #[test]
+    fn classify_status_404() {
+        let err = classify_status("github", 404, "not found", "repos");
+        assert!(matches!(err, ProviderError::NotFound { .. }));
+    }
+
+    #[test]
+    fn classify_status_429() {
+        let err = classify_status("github", 429, "rate limited", "repos");
+        assert!(matches!(err, ProviderError::RateLimit { .. }));
+    }
+
+    #[test]
+    fn classify_status_500() {
+        let err = classify_status("github", 500, "internal error", "repos");
+        assert!(matches!(err, ProviderError::Api { status: 500, .. }));
     }
 }

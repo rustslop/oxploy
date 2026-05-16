@@ -6,6 +6,8 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
 use serde::Deserialize;
 use tracing::instrument;
 
@@ -13,7 +15,6 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
-use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for tag resources.
 #[derive(Debug, serde::Serialize)]
@@ -149,6 +150,102 @@ pub async fn unassign_tag(
     })))
 }
 
+/// Get a tag by ID.
+#[instrument(skip(state))]
+pub async fn get_tag(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<TagResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let tag = oxploy_infra::db::services::infra::find_tag_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+    Ok(Json(TagResponse::from(tag)))
+}
+
+/// Request body for updating a tag.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateTagRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: Option<String>,
+    #[garde(length(max = 7))]
+    pub color: Option<String>,
+}
+
+/// Update a tag by ID.
+#[instrument(skip(state))]
+pub async fn update_tag(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateTagRequest>,
+) -> Result<Json<TagResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_tag_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+
+    use sea_orm::ActiveModelTrait;
+    let mut active: oxploy_infra::db::entities::tag::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    if let Some(color) = body.color {
+        active.color = Set(Some(color));
+    }
+    let updated = active.update(&state.db).await?;
+    Ok(Json(TagResponse::from(updated)))
+}
+
+/// Request body for bulk assigning tags to a project.
+#[derive(Debug, Deserialize)]
+pub struct BulkAssignTagsRequest {
+    /// The project ID to assign tags to.
+    pub project_id: String,
+    /// The tag IDs to assign.
+    pub tag_ids: Vec<String>,
+}
+
+/// Bulk assign tags to a project.
+#[instrument(skip(state))]
+pub async fn bulk_assign_tags(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<BulkAssignTagsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let mut assigned = Vec::new();
+    let mut failed = Vec::new();
+
+    for tag_id in &body.tag_ids {
+        match oxploy_infra::db::services::infra::assign_tag_to_project(
+            &state.db,
+            body.project_id.clone(),
+            tag_id.clone(),
+        )
+        .await
+        {
+            Ok(_) => assigned.push(tag_id.clone()),
+            Err(e) => {
+                tracing::warn!(tag_id = %tag_id, error = %e, "failed to assign tag");
+                failed.push(tag_id.clone());
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "assigned": assigned,
+        "failed": failed,
+        "project_id": body.project_id,
+        "total": body.tag_ids.len(),
+        "assigned_count": assigned.len(),
+        "failed_count": failed.len(),
+    })))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -241,11 +338,8 @@ mod tests {
 
     #[test]
     fn test_create_tag_request_validate_empty_name() {
-        let req = CreateTagRequest {
-            name: "".into(),
-            color: None,
-            organization_id: "org-1".into(),
-        };
+        let req =
+            CreateTagRequest { name: "".into(), color: None, organization_id: "org-1".into() };
         assert!(req.validate().is_err());
     }
 
@@ -301,7 +395,8 @@ mod tests {
 
     #[test]
     fn test_create_tag_request_deserialize_extra_fields_ignored() {
-        let raw = r##"{"name":"extra","color":"#000","organization_id":"org-1","unexpected":true}"##;
+        let raw =
+            r##"{"name":"extra","color":"#000","organization_id":"org-1","unexpected":true}"##;
         let req: CreateTagRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "extra");
     }

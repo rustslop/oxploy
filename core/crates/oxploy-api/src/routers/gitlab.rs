@@ -8,6 +8,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
+use garde::Validate;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 
@@ -558,6 +559,17 @@ pub async fn gitlab_webhook(
                 ssh_key_path: None,
                 git_token: None,
                 gitea_url: None,
+                stop_grace_period_swarm: None,
+                ulimits_swarm: None,
+                    mounts: None,
+                    health_check: None,
+                    networks: None,
+                    placement_constraints: None,
+                    ports: None,
+                    memory_limit: None,
+                    cpu_limit: None,
+                    memory_reservation: None,
+                    cpu_reservation: None,
             };
 
             let db = state.db.clone();
@@ -591,6 +603,154 @@ pub async fn gitlab_webhook(
         "triggered_applications": triggered,
         "count": triggered.len(),
     })))
+}
+
+/// Test GitLab provider connection.
+///
+/// Maps to: `dokploy/server/api/routers/gitlab.ts` -> `testConnection`
+#[instrument(skip_all)]
+pub async fn test_gitlab_connection(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
+
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let gitlab_provider = providers
+        .into_iter()
+        .find(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitlab)
+        });
+
+    match gitlab_provider {
+        Some(prov) => {
+            use oxploy_infra::db::entities::gitlab::Entity;
+            let gitlab_config = Entity::find()
+                .filter(oxploy_infra::db::entities::gitlab::Column::GitProviderId.eq(&prov.git_provider_id))
+                .one(&state.db)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+            let has_token = gitlab_config
+                .as_ref()
+                .and_then(|c| c.access_token.as_ref())
+                .is_some();
+
+            Ok(Json(serde_json::json!({
+                "status": if has_token { "ok" } else { "error" },
+                "provider": prov.name,
+                "has_token": has_token,
+            })))
+        }
+        None => Err(ApiError::NotFound("No GitLab provider configured".to_string())),
+    }
+}
+
+/// Request body for creating a GitLab provider.
+#[derive(Debug, Deserialize, Validate)]
+pub struct CreateGitlabProviderRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: String,
+    #[garde(url)]
+    pub gitlab_url: String,
+    #[garde(length(min = 1, max = 512))]
+    pub application_id: String,
+    #[garde(length(min = 1, max = 512))]
+    pub secret: String,
+    #[garde(skip)]
+    pub organization_id: Option<String>,
+    #[garde(skip)]
+    pub user_id: Option<String>,
+}
+
+/// GitLab provider response item.
+#[derive(Debug, Serialize)]
+pub struct GitlabProviderResponse {
+    pub id: String,
+    pub name: String,
+    pub provider_type: String,
+    pub gitlab_url: String,
+    pub created_at: String,
+}
+
+/// Create a new GitLab provider.
+#[instrument(skip_all)]
+pub async fn create_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateGitlabProviderRequest>,
+) -> Result<Json<GitlabProviderResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::GitProvider)?;
+    body.validate()?;
+
+    let org_id = body.organization_id.clone().unwrap_or_default();
+    let user_id = body.user_id.clone().unwrap_or_default();
+
+    let provider = oxploy_infra::db::services::infra::create_git_provider(
+        &state.db,
+        body.name.clone(),
+        oxploy_infra::db::entities::enums::GitProviderType::Gitlab,
+        org_id,
+        user_id,
+    )
+    .await?;
+
+    let gitlab_url = body.gitlab_url.clone();
+
+    // Create the GitLab sub-table record with OAuth credentials.
+    let gitlab_record = oxploy_infra::db::entities::gitlab::ActiveModel {
+        git_provider_id: sea_orm::Set(provider.git_provider_id.clone()),
+        gitlab_url: sea_orm::Set(body.gitlab_url),
+        application_id: sea_orm::Set(Some(body.application_id)),
+        secret: sea_orm::Set(Some(body.secret)),
+        ..Default::default()
+    };
+    use sea_orm::ActiveModelTrait;
+    gitlab_record.insert(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(GitlabProviderResponse {
+        id: provider.git_provider_id,
+        name: provider.name,
+        provider_type: serde_json::to_string(&provider.provider_type).unwrap_or_default(),
+        gitlab_url,
+        created_at: provider.created_at,
+    }))
+}
+
+/// List all GitLab providers.
+#[instrument(skip_all)]
+pub async fn list_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<GitlabProviderResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let gitlab_providers: Vec<_> = providers
+        .into_iter()
+        .filter(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitlab)
+        })
+        .collect();
+
+    let mut items = Vec::with_capacity(gitlab_providers.len());
+    for p in gitlab_providers {
+        let gitlab_url = oxploy_infra::db::entities::gitlab::Entity::find()
+            .filter(oxploy_infra::db::entities::gitlab::Column::GitProviderId.eq(&p.git_provider_id))
+            .one(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .map(|c| c.gitlab_url)
+            .unwrap_or_default();
+        items.push(GitlabProviderResponse {
+            id: p.git_provider_id,
+            name: p.name,
+            provider_type: serde_json::to_string(&p.provider_type).unwrap_or_default(),
+            gitlab_url,
+            created_at: p.created_at,
+        });
+    }
+    Ok(Json(items))
 }
 
 #[cfg(test)]
@@ -741,10 +901,7 @@ mod tests {
 
     #[test]
     fn gitlab_token_response_serialize_empty() {
-        let resp = GitlabTokenResponse {
-            status: String::new(),
-            message: String::new(),
-        };
+        let resp = GitlabTokenResponse { status: String::new(), message: String::new() };
         let val = serde_json::to_value(&resp).expect("serialize empty GitlabTokenResponse");
         assert_eq!(val["status"], "");
         assert_eq!(val["message"], "");

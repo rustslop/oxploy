@@ -77,7 +77,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     // Start the cron scheduler (loads enabled schedules from DB)
     let scheduler = oxploy_jobs::scheduler::JobScheduler::new(
         sea_orm::Database::connect(&args.database_url).await?,
-        docker,
+        docker.clone(),
     )
     .await
     .map_err(|e| anyhow::anyhow!("failed to create scheduler: {e}"))?;
@@ -97,6 +97,49 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     // Share the scheduler with the API layer for live schedule management
     let scheduler_arc = std::sync::Arc::new(scheduler);
     state.scheduler = Some(scheduler_arc.clone());
+
+    // Start apalis job queue workers
+    let worker_handle = oxploy_jobs::queue::setup_workers(
+        sea_orm::Database::connect(&args.database_url).await?,
+        docker,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("failed to setup job queue workers: {e}"))?;
+
+    let queue = worker_handle.queue.clone();
+    tracing::info!("apalis job queue workers configured");
+
+    // Share the job queue with the API layer for pushing jobs
+    state.job_queue = Some(std::sync::Arc::new(queue));
+
+    // Spawn the worker monitor in the background
+    tokio::spawn(async move {
+        if let Err(e) = worker_handle.monitor.run().await {
+            tracing::error!(error = %e, "apalis worker monitor exited with error");
+        }
+    });
+    tracing::info!("apalis worker monitor spawned");
+
+    // Start the monitoring collection loop and container watcher.
+    let monitoring_data_dir = std::path::PathBuf::from(&args.data_dir).join("monitoring");
+    let collector_config = oxploy_monitoring::collector::CollectorConfig {
+        data_dir: monitoring_data_dir,
+        interval_secs: 300,
+        max_points: 288,
+        alert_thresholds: oxploy_monitoring::alert::AlertThreshold::default(),
+        server_name: "local".to_string(),
+    };
+    let docker_raw = state.docker.raw().clone();
+    let _monitoring_handle = oxploy_monitoring::collector::start_collection_loop(
+        docker_raw.clone(),
+        collector_config,
+        None,
+    );
+    tracing::info!("monitoring collection loop started");
+
+    let container_watcher = oxploy_monitoring::container_watcher::ContainerWatcher::new();
+    container_watcher.start(&docker_raw);
+    tracing::info!("container watcher started");
 
     let app = oxploy_api::app(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
 
@@ -275,9 +318,7 @@ mod tests {
         let mut full = vec!["oxploy", "serve"];
         full.extend_from_slice(args);
         match crate::Cli::try_parse_from(full)? {
-            crate::Cli {
-                command: crate::Commands::Serve(a),
-            } => Ok(a),
+            crate::Cli { command: crate::Commands::Serve(a) } => Ok(a),
             _ => unreachable!("parsed serve but got a different command"),
         }
     }
@@ -297,12 +338,18 @@ mod tests {
     #[test]
     fn serve_args_all_flags_via_cli() {
         let args = parse_serve(&[
-            "--bind", "1.2.3.4:9000",
-            "--database-url", "postgres://a:b@c:5432/d",
-            "--secret", "my-secret",
-            "--data-dir", "/data",
-            "--admin-dir", "/admin",
-            "--admin-url", "https://oxploy.example.com",
+            "--bind",
+            "1.2.3.4:9000",
+            "--database-url",
+            "postgres://a:b@c:5432/d",
+            "--secret",
+            "my-secret",
+            "--data-dir",
+            "/data",
+            "--admin-dir",
+            "/admin",
+            "--admin-url",
+            "https://oxploy.example.com",
             "--no-setup",
         ])
         .expect("should parse");

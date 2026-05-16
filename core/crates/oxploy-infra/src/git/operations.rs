@@ -44,15 +44,20 @@ pub fn clone_repo(
     target_path: &Path,
     auth: &GitAuth,
 ) -> Result<CloneResult, InfraError> {
-    clone_repo_with_branch(url, target_path, auth, None)
+    clone_repo_with_branch(url, target_path, auth, None, false)
 }
 
-/// Clone a Git repository, optionally checking out a specific branch.
+/// Clone a Git repository, optionally checking out a specific branch and
+/// recursively initializing submodules.
+///
+/// When `submodules` is `true`, submodules are initialized and updated
+/// recursively after the clone completes (mirrors Dokploy's `--recurse-submodules`).
 pub fn clone_repo_with_branch(
     url: &str,
     target_path: &Path,
     auth: &GitAuth,
     branch: Option<&str>,
+    submodules: bool,
 ) -> Result<CloneResult, InfraError> {
     let mut builder = git2::build::RepoBuilder::new();
 
@@ -67,10 +72,30 @@ pub fn clone_repo_with_branch(
 
     let repo = builder.clone(url, target_path)?;
 
+    // Initialize and update submodules recursively if requested
+    if submodules {
+        update_submodules_recursive(&repo)?;
+    }
+
     let head = repo.head()?;
     let default_branch = head.shorthand().unwrap_or("unknown").to_owned();
 
     Ok(CloneResult { path: target_path.to_string_lossy().to_string(), default_branch })
+}
+
+/// Recursively initialize and update all submodules in a repository.
+///
+/// Uses the same authentication callbacks as the parent clone to authenticate
+/// submodule fetches (important for private submodule URLs).
+fn update_submodules_recursive(repo: &Repository) -> Result<(), InfraError> {
+    for mut submodule in repo.submodules()? {
+        // Initialize the submodule if needed and update (clone/fetch)
+        submodule.update(true, None)?;
+        // Open the submodule repository and recurse into its submodules
+        let sub_repo = submodule.open()?;
+        update_submodules_recursive(&sub_repo)?;
+    }
+    Ok(())
 }
 
 /// Open an existing Git repository.
@@ -381,8 +406,36 @@ mod tests {
             &target,
             &auth,
             Some("nonexistent-branch"),
+            false,
         );
         assert!(result.is_err(), "clone with nonexistent branch should fail");
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    // -----------------------------------------------------------------------
+    // Submodule parameter -- verification
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_clone_repo_with_branch_submodules_false_nonexistent() {
+        let auth =
+            GitAuth { ssh_key_path: None, ssh_key_content: None, username: None, password: None };
+        let target = std::env::temp_dir().join("oxploy-test-clone-no-sub");
+        let _ = std::fs::remove_dir_all(&target);
+        let result =
+            clone_repo_with_branch("file:///nonexistent/repo", &target, &auth, None, false);
+        assert!(result.is_err(), "clone to nonexistent repo should fail");
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn test_clone_repo_with_branch_submodules_true_nonexistent() {
+        let auth =
+            GitAuth { ssh_key_path: None, ssh_key_content: None, username: None, password: None };
+        let target = std::env::temp_dir().join("oxploy-test-clone-sub");
+        let _ = std::fs::remove_dir_all(&target);
+        let result = clone_repo_with_branch("file:///nonexistent/repo", &target, &auth, None, true);
+        assert!(result.is_err(), "clone to nonexistent repo should fail even with submodules");
         let _ = std::fs::remove_dir_all(&target);
     }
 }

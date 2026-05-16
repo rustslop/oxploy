@@ -142,6 +142,195 @@ pub async fn get_volume_backup(
     Ok(Json(VolumeBackupResponse::from(item)))
 }
 
+/// Request body for updating a volume backup.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateVolumeBackupRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub volume_name: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub prefix: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub service_type: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub app_name: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub cron_expression: Option<String>,
+    #[garde(skip)]
+    pub turn_off: Option<bool>,
+    #[garde(skip)]
+    pub enabled: Option<bool>,
+    #[garde(length(min = 1, max = 255))]
+    pub destination_id: Option<String>,
+}
+
+/// Update a volume backup by ID.
+#[instrument(skip_all)]
+pub async fn update_volume_backup(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateVolumeBackupRequest>,
+) -> Result<Json<VolumeBackupResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::VolumeBackup)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
+
+    use oxploy_infra::db::entities::enums::ServiceType;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let mut active: oxploy_infra::db::entities::volume_backup::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    if let Some(volume_name) = body.volume_name {
+        active.volume_name = Set(volume_name);
+    }
+    if let Some(prefix) = body.prefix {
+        active.prefix = Set(prefix);
+    }
+    if let Some(service_type) = body.service_type {
+        let st = match service_type.as_str() {
+            "application" => ServiceType::Application,
+            "postgres" => ServiceType::Postgres,
+            "mysql" => ServiceType::Mysql,
+            "mariadb" => ServiceType::Mariadb,
+            "mongo" => ServiceType::Mongo,
+            "redis" => ServiceType::Redis,
+            "compose" => ServiceType::Compose,
+            _ => ServiceType::Application,
+        };
+        active.service_type = Set(st);
+    }
+    if let Some(app_name) = body.app_name {
+        active.app_name = Set(app_name);
+    }
+    if let Some(cron_expression) = body.cron_expression {
+        active.cron_expression = Set(cron_expression);
+    }
+    if let Some(turn_off) = body.turn_off {
+        active.turn_off = Set(turn_off);
+    }
+    if let Some(enabled) = body.enabled {
+        active.enabled = Set(Some(enabled));
+    }
+    if let Some(destination_id) = body.destination_id {
+        active.destination_id = Set(destination_id);
+    }
+    let updated = active.update(&state.db).await?;
+    Ok(Json(VolumeBackupResponse::from(updated)))
+}
+
+/// Run a volume backup manually.
+#[instrument(skip_all)]
+pub async fn run_volume_backup_manually(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::VolumeBackup)?;
+    let backup = oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
+
+    tracing::info!(
+        volume_backup_id = %id,
+        volume_name = %backup.volume_name,
+        "triggering manual volume backup"
+    );
+
+    // Enqueue the backup job via the job queue if available.
+    if let Some(ref queue) = state.job_queue {
+        use oxploy_jobs::job::BackupJob;
+        let job = BackupJob {
+            backup_id: id.clone(),
+            destination_id: backup.destination_id.clone(),
+            app_name: backup.app_name.clone(),
+            database_type: "volume".into(),
+            service_name: backup.volume_name.clone(),
+            database: backup.volume_name.clone(),
+            prefix: backup.prefix.clone(),
+            keep_latest_count: None,
+            backup_type: "volume".into(),
+            data_dir: None,
+        };
+        queue
+            .push_backup(job)
+            .await
+            .map_err(|e| ApiError::Internal(format!("Failed to enqueue volume backup: {e}")))?;
+    } else {
+        tracing::warn!("job queue not available, volume backup will not run");
+        return Err(ApiError::Internal("Job queue not available".into()));
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "Volume backup triggered",
+        "volume_backup_id": id,
+    })))
+}
+
+/// Request body for restoring a volume backup with logs.
+#[derive(Debug, Deserialize)]
+pub struct RestoreVolumeBackupWithLogsRequest {
+    /// Optional backup file to restore (defaults to latest).
+    pub backup_file: Option<String>,
+}
+
+/// Restore a volume backup with streaming logs.
+#[instrument(skip_all)]
+pub async fn restore_volume_backup_with_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<RestoreVolumeBackupWithLogsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::VolumeBackup)?;
+    let backup = oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
+
+    tracing::info!(
+        volume_backup_id = %id,
+        backup_file = ?body.backup_file,
+        "restoring volume backup with logs"
+    );
+
+    // Enqueue the restore job via the job queue if available.
+    if let Some(ref queue) = state.job_queue {
+        use oxploy_jobs::job::VolumeRestoreJob;
+        let s3_key = body
+            .backup_file
+            .unwrap_or_else(|| format!("{}/{}/latest.tar.gz", backup.prefix, backup.volume_name));
+        let job = VolumeRestoreJob {
+            backup_id: id.clone(),
+            destination_id: backup.destination_id.clone(),
+            app_name: backup.app_name.clone(),
+            prefix: backup.prefix.clone(),
+            s3_key,
+            volume_name: backup.volume_name.clone(),
+            server_id: None,
+            log_path: None,
+        };
+        queue
+            .push_volume_restore(job)
+            .await
+            .map_err(|e| ApiError::Internal(format!("Failed to enqueue volume restore: {e}")))?;
+    } else {
+        tracing::warn!("job queue not available, volume restore will not run");
+        return Err(ApiError::Internal("Job queue not available".into()));
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "Volume backup restore triggered",
+        "volume_backup_id": id,
+    })))
+}
+
 /// Delete a volume backup by ID.
 #[instrument(skip_all)]
 pub async fn delete_volume_backup(

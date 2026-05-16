@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+idna = "1"
 oxploy-domain = { path = "../oxploy-domain" }
 oxploy-proxy = { path = "../oxploy-proxy" }
 serde = { workspace = true }

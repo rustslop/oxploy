@@ -266,4 +266,30 @@ mod tests {
         assert!(yaml.contains("redirect-test"));
         assert!(yaml.contains("old.com"));
     }
+
+    // -----------------------------------------------------------------------
+    // HTTPS redirect-to-https middleware (mirrors Dokploy labels.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn compose_labels_https_adds_redirect_middleware() {
+        let labels = generate_compose_labels("myapp", "example.com", 3000, true);
+        // Web router should have redirect-to-https middleware
+        assert_eq!(
+            labels.get("traefik.http.routers.oxploy-myapp-web.middlewares").unwrap(),
+            "redirect-to-https@file"
+        );
+    }
+
+    #[test]
+    fn compose_labels_http_no_redirect_middleware() {
+        let labels = generate_compose_labels("myapp", "example.com", 3000, false);
+        // HTTP-only should NOT have redirect-to-https
+        assert!(
+            !labels.contains_key("traefik.http.routers.oxploy-myapp-web.middlewares")
+                || labels
+                    .get("traefik.http.routers.oxploy-myapp-web.middlewares")
+                    .is_none_or(|v| v != "redirect-to-https@file")
+        );
+    }
 }

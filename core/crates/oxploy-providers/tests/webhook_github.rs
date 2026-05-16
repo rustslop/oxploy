@@ -5,6 +5,10 @@
 use oxploy_providers::ProviderError;
 use oxploy_providers::github::GitHubClient;
 use oxploy_providers::webhook::{GitProvider, WebhookEventKind};
+use oxploy_providers::webhook_utils::{
+    extract_commit_message, extract_image_name, extract_image_tag, extract_image_tag_from_request,
+    should_skip_ci,
+};
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -338,4 +342,467 @@ fn test_github_detected_from_delivery_header() {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-github-delivery", "1234".parse().expect("valid"));
     assert_eq!(GitProvider::from_headers(&headers).expect("detect"), GitProvider::Github);
+}
+
+// ===========================================================================
+// Skip-CI keyword detection
+// ===========================================================================
+
+#[test]
+fn test_skip_ci_keywords_all_detected() {
+    let keywords = ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"];
+    for kw in keywords {
+        let message = format!("feat: add new feature {kw}");
+        assert!(should_skip_ci(&message), "keyword {kw} should trigger skip");
+    }
+}
+
+#[test]
+fn test_skip_ci_normal_message_not_skipped() {
+    assert!(!should_skip_ci("feat: add new feature"));
+}
+
+#[test]
+fn test_skip_ci_case_sensitive() {
+    assert!(!should_skip_ci("feat: [Skip CI] feature"));
+    assert!(!should_skip_ci("feat: [SKIP CI] feature"));
+    assert!(!should_skip_ci("feat: [CI SKIP] feature"));
+}
+
+#[test]
+fn test_skip_ci_empty_message() {
+    assert!(!should_skip_ci(""));
+}
+
+#[test]
+fn test_skip_ci_keyword_at_start() {
+    assert!(should_skip_ci("[skip ci] initial commit"));
+}
+
+#[test]
+fn test_skip_ci_keyword_alone() {
+    assert!(should_skip_ci("[no ci]"));
+}
+
+#[test]
+fn test_skip_ci_keyword_in_middle_of_message() {
+    assert!(should_skip_ci("fix: resolved bug [ci skip] closes #123"));
+}
+
+#[test]
+fn test_skip_ci_keyword_near_match_not_triggered() {
+    assert!(!should_skip_ci("feat: [skipci]"));
+    assert!(!should_skip_ci("feat: [skip cii]"));
+    assert!(!should_skip_ci("feat: skip ci without brackets"));
+}
+
+// ===========================================================================
+// extract_commit_message — provider-specific extraction
+// ===========================================================================
+
+#[test]
+fn test_extract_commit_message_github_push() {
+    let body = serde_json::json!({ "head_commit": { "message": "fix: typo" } });
+    assert_eq!(extract_commit_message(Some("push"), None, None, None, None, &body), "fix: typo");
+}
+
+#[test]
+fn test_extract_commit_message_github_missing_head_commit() {
+    let body = serde_json::json!({});
+    assert_eq!(extract_commit_message(Some("push"), None, None, None, None, &body), "NEW COMMIT");
+}
+
+#[test]
+fn test_extract_commit_message_gitlab() {
+    let body = serde_json::json!({ "commits": [{ "message": "init" }] });
+    assert_eq!(extract_commit_message(None, Some("Push Hook"), None, None, None, &body), "init");
+}
+
+#[test]
+fn test_extract_commit_message_gitlab_missing_commits() {
+    let body = serde_json::json!({});
+    assert_eq!(extract_commit_message(None, Some("push"), None, None, None, &body), "NEW COMMIT");
+}
+
+#[test]
+fn test_extract_commit_message_bitbucket() {
+    let body = serde_json::json!({
+        "push": { "changes": [{ "new": { "target": { "message": "update" } } }] }
+    });
+    assert_eq!(extract_commit_message(None, None, Some("repo:push"), None, None, &body), "update");
+}
+
+#[test]
+fn test_extract_commit_message_bitbucket_empty_changes() {
+    let body = serde_json::json!({ "push": { "changes": [] } });
+    assert_eq!(
+        extract_commit_message(None, None, Some("repo:push"), None, None, &body),
+        "NEW COMMIT"
+    );
+}
+
+#[test]
+fn test_extract_commit_message_gitea() {
+    let body = serde_json::json!({ "commits": [{ "message": "feat" }] });
+    assert_eq!(extract_commit_message(None, None, None, Some("push"), None, &body), "feat");
+}
+
+#[test]
+fn test_extract_commit_message_soft_serve() {
+    let body = serde_json::json!({ "commits": [{ "message": "start" }] });
+    assert_eq!(extract_commit_message(None, None, None, None, Some("push"), &body), "start");
+}
+
+#[test]
+fn test_extract_commit_message_registry_package_with_url() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": {
+                "package_url": "ghcr.io/owner/repo:latest"
+            }
+        }
+    });
+    assert_eq!(
+        extract_commit_message(Some("registry_package"), None, None, None, None, &body),
+        "Docker GHCR image pushed: ghcr.io/owner/repo:latest"
+    );
+}
+
+#[test]
+fn test_extract_commit_message_registry_package_without_url() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": { "version": "sha256:abc" }
+        }
+    });
+    assert_eq!(
+        extract_commit_message(Some("registry_package"), None, None, None, None, &body),
+        "Docker GHCR image pushed"
+    );
+}
+
+#[test]
+fn test_extract_commit_message_registry_package_missing_version() {
+    let body = serde_json::json!({ "registry_package": {} });
+    assert_eq!(
+        extract_commit_message(Some("registry_package"), None, None, None, None, &body),
+        "Docker GHCR image pushed"
+    );
+}
+
+#[test]
+fn test_extract_commit_message_no_provider() {
+    let body = serde_json::json!({});
+    assert_eq!(extract_commit_message(None, None, None, None, None, &body), "NEW COMMIT");
+}
+
+#[test]
+fn test_extract_commit_message_github_skip_ci_keyword_present() {
+    let body = serde_json::json!({
+        "head_commit": { "message": "feat: add new feature [skip ci]" }
+    });
+    let msg = extract_commit_message(Some("push"), None, None, None, None, &body);
+    assert!(should_skip_ci(&msg));
+}
+
+#[test]
+fn test_extract_commit_message_github_no_skip_keyword() {
+    let body = serde_json::json!({
+        "head_commit": { "message": "feat: add new feature" }
+    });
+    let msg = extract_commit_message(Some("push"), None, None, None, None, &body);
+    assert!(!should_skip_ci(&msg));
+}
+
+// ===========================================================================
+// extractImageTagFromRequest — registry_package tag extraction
+// ===========================================================================
+
+#[test]
+fn test_extract_image_tag_from_request_container_metadata() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": {
+                "version": "sha256:abc123...",
+                "container_metadata": {
+                    "tag": { "name": "v1.0.0", "digest": "sha256:abc123..." }
+                },
+                "package_url": "ghcr.io/owner/repo:v1.0.0"
+            }
+        }
+    });
+    assert_eq!(
+        extract_image_tag_from_request(Some("registry_package"), &body),
+        Some("v1.0.0".to_owned())
+    );
+}
+
+#[test]
+fn test_extract_image_tag_from_request_metadata_digest_falls_to_url() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": {
+                "version": "sha256:abc123...",
+                "container_metadata": {
+                    "tag": { "name": "sha256:abc123...", "digest": "sha256:abc123..." }
+                },
+                "package_url": "ghcr.io/owner/repo:latest"
+            }
+        }
+    });
+    assert_eq!(
+        extract_image_tag_from_request(Some("registry_package"), &body),
+        Some("latest".to_owned())
+    );
+}
+
+#[test]
+fn test_extract_image_tag_from_request_no_metadata_uses_url() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": {
+                "version": "sha256:abc123...",
+                "package_url": "ghcr.io/owner/repo:1.2.3"
+            }
+        }
+    });
+    assert_eq!(
+        extract_image_tag_from_request(Some("registry_package"), &body),
+        Some("1.2.3".to_owned())
+    );
+}
+
+#[test]
+fn test_extract_image_tag_from_request_various_tag_formats() {
+    let cases = [
+        ("ghcr.io/owner/repo:latest", "latest"),
+        ("ghcr.io/owner/repo:v1.0.0", "v1.0.0"),
+        ("ghcr.io/owner/repo:1.2.3", "1.2.3"),
+        ("ghcr.io/owner/repo:dev", "dev"),
+    ];
+    for (url, expected) in cases {
+        let body = serde_json::json!({
+            "registry_package": {
+                "package_version": {
+                    "version": "sha256:abc123...",
+                    "package_url": url
+                }
+            }
+        });
+        assert_eq!(
+            extract_image_tag_from_request(Some("registry_package"), &body),
+            Some(expected.to_owned()),
+            "failed for {url}"
+        );
+    }
+}
+
+#[test]
+fn test_extract_image_tag_from_request_non_registry_event_is_none() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": { "package_url": "ghcr.io/owner/repo:latest" }
+        }
+    });
+    assert_eq!(extract_image_tag_from_request(Some("push"), &body), None);
+}
+
+#[test]
+fn test_extract_image_tag_from_request_missing_package_version() {
+    let body = serde_json::json!({ "registry_package": {} });
+    assert_eq!(extract_image_tag_from_request(Some("registry_package"), &body), None);
+}
+
+#[test]
+fn test_extract_image_tag_from_request_url_no_tag() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": {
+                "version": "sha256:abc123...",
+                "package_url": "ghcr.io/owner/repo"
+            }
+        }
+    });
+    assert_eq!(extract_image_tag_from_request(Some("registry_package"), &body), None);
+}
+
+#[test]
+fn test_extract_image_tag_from_request_url_ends_with_colon() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": {
+                "version": "sha256:abc123...",
+                "package_url": "ghcr.io/owner/repo:",
+                "container_metadata": {
+                    "tag": { "name": "", "digest": "sha256:abc123..." }
+                }
+            }
+        }
+    });
+    assert_eq!(extract_image_tag_from_request(Some("registry_package"), &body), None);
+}
+
+#[test]
+fn test_extract_image_tag_from_request_empty_tag_name() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": {
+                "version": "sha256:abc123...",
+                "container_metadata": {
+                    "tag": { "name": "", "digest": "sha256:abc123..." }
+                },
+                "package_url": "ghcr.io/owner/repo:"
+            }
+        }
+    });
+    assert_eq!(extract_image_tag_from_request(Some("registry_package"), &body), None);
+}
+
+#[test]
+fn test_extract_image_tag_from_request_metadata_matches_version_uses_url() {
+    let body = serde_json::json!({
+        "registry_package": {
+            "package_version": {
+                "version": "sha256:abc123...",
+                "container_metadata": {
+                    "tag": { "name": "sha256:abc123...", "digest": "sha256:abc123..." }
+                },
+                "package_url": "ghcr.io/owner/repo:latest"
+            }
+        }
+    });
+    assert_eq!(
+        extract_image_tag_from_request(Some("registry_package"), &body),
+        Some("latest".to_owned())
+    );
+}
+
+// ===========================================================================
+// extractImageName — Docker image name parsing
+// ===========================================================================
+
+#[test]
+fn test_extract_image_name_with_tag() {
+    assert_eq!(extract_image_name(Some("my-image:latest")), Some("my-image".to_owned()));
+    assert_eq!(extract_image_name(Some("my-image:1.0.0")), Some("my-image".to_owned()));
+    assert_eq!(
+        extract_image_name(Some("ghcr.io/owner/repo:latest")),
+        Some("ghcr.io/owner/repo".to_owned())
+    );
+}
+
+#[test]
+fn test_extract_image_name_without_tag() {
+    assert_eq!(extract_image_name(Some("my-image")), Some("my-image".to_owned()));
+    assert_eq!(
+        extract_image_name(Some("ghcr.io/owner/repo")),
+        Some("ghcr.io/owner/repo".to_owned())
+    );
+}
+
+#[test]
+fn test_extract_image_name_with_port() {
+    assert_eq!(
+        extract_image_name(Some("registry:5000/image:tag")),
+        Some("registry:5000/image".to_owned())
+    );
+    assert_eq!(
+        extract_image_name(Some("localhost:5000/my-app:latest")),
+        Some("localhost:5000/my-app".to_owned())
+    );
+}
+
+#[test]
+fn test_extract_image_name_complex_paths() {
+    assert_eq!(
+        extract_image_name(Some("myregistryhost:5000/fedora/httpd:version1.0")),
+        Some("myregistryhost:5000/fedora/httpd".to_owned())
+    );
+    assert_eq!(
+        extract_image_name(Some("registry.example.com:8080/ns/app:v1.2.3")),
+        Some("registry.example.com:8080/ns/app".to_owned())
+    );
+}
+
+#[test]
+fn test_extract_image_name_null_and_empty() {
+    assert_eq!(extract_image_name(None), None);
+    assert_eq!(extract_image_name(Some("")), None);
+}
+
+#[test]
+fn test_extract_image_name_multiple_colons() {
+    assert_eq!(extract_image_name(Some("image:tag:extra")), Some("image:tag".to_owned()));
+    assert_eq!(extract_image_name(Some("registry:5000:invalid")), Some("registry:5000".to_owned()));
+}
+
+// ===========================================================================
+// extractImageTag — Docker image tag parsing
+// ===========================================================================
+
+#[test]
+fn test_extract_image_tag_with_tag() {
+    assert_eq!(extract_image_tag(Some("my-image:latest")), Some("latest".to_owned()));
+    assert_eq!(extract_image_tag(Some("my-image:1.0.0")), Some("1.0.0".to_owned()));
+    assert_eq!(extract_image_tag(Some("ghcr.io/owner/repo:v1.2.3")), Some("v1.2.3".to_owned()));
+}
+
+#[test]
+fn test_extract_image_tag_without_tag_returns_latest() {
+    assert_eq!(extract_image_tag(Some("my-image")), Some("latest".to_owned()));
+    assert_eq!(extract_image_tag(Some("ghcr.io/owner/repo")), Some("latest".to_owned()));
+}
+
+#[test]
+fn test_extract_image_tag_complex_paths() {
+    assert_eq!(
+        extract_image_tag(Some("myregistryhost:5000/fedora/httpd:version1.0")),
+        Some("version1.0".to_owned())
+    );
+    assert_eq!(
+        extract_image_tag(Some("registry.example.com:8080/ns/app:v1.2.3")),
+        Some("v1.2.3".to_owned())
+    );
+}
+
+#[test]
+fn test_extract_image_tag_null_and_empty() {
+    assert_eq!(extract_image_tag(None), None);
+    assert_eq!(extract_image_tag(Some("")), None);
+}
+
+#[test]
+fn test_extract_image_tag_multiple_colons() {
+    assert_eq!(extract_image_tag(Some("image:tag:extra")), Some("extra".to_owned()));
+    assert_eq!(extract_image_tag(Some("registry:5000/image:tag")), Some("tag".to_owned()));
+}
+
+#[test]
+fn test_extract_image_tag_numeric() {
+    assert_eq!(extract_image_tag(Some("my-image:123")), Some("123".to_owned()));
+    assert_eq!(extract_image_tag(Some("my-image:1")), Some("1".to_owned()));
+}
+
+#[test]
+fn test_extract_image_tag_registry_port_no_tag() {
+    assert_eq!(
+        extract_image_tag(Some("registry.example.com:5000/myimage")),
+        Some("latest".to_owned())
+    );
+    assert_eq!(extract_image_tag(Some("registry:5000/fedora/httpd")), Some("latest".to_owned()));
+    assert_eq!(extract_image_tag(Some("localhost:5000/myapp")), Some("latest".to_owned()));
+    assert_eq!(extract_image_tag(Some("my-registry.io:443/org/app")), Some("latest".to_owned()));
+}
+
+#[test]
+fn test_extract_image_tag_registry_port_with_tag() {
+    assert_eq!(extract_image_tag(Some("registry:5000/image:tag")), Some("tag".to_owned()));
+    assert_eq!(
+        extract_image_tag(Some("registry.example.com:5000/myimage:v2.0")),
+        Some("v2.0".to_owned())
+    );
+    assert_eq!(
+        extract_image_tag(Some("localhost:5000/app:sha-abc123")),
+        Some("sha-abc123".to_owned())
+    );
 }

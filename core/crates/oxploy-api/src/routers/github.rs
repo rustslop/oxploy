@@ -1,16 +1,17 @@
 //! GitHub-specific webhook and token endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, clippy::cast_sign_loss)]
+#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, clippy::cast_sign_loss, unused_imports)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Path, Query, State},
 };
+use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// GitHub provider response item.
@@ -20,6 +21,24 @@ pub struct GithubProviderResponse {
     pub name: String,
     pub provider_type: String,
     pub created_at: String,
+}
+
+/// Request body for the GitHub OAuth callback.
+#[derive(Debug, serde::Deserialize)]
+pub struct GithubOAuthCallbackRequest {
+    /// The authorization code received from GitHub.
+    pub code: String,
+    /// The redirect URI used in the authorization request.
+    pub redirect_uri: String,
+}
+
+/// GitHub OAuth token exchange response.
+#[derive(Debug, Serialize)]
+pub struct GithubOAuthCallbackResponse {
+    /// Status of the operation.
+    pub status: String,
+    /// Human-readable message.
+    pub message: String,
 }
 
 /// List GitHub App installations.
@@ -181,6 +200,17 @@ pub async fn github_webhook(
                     ssh_key_path: None,
                     git_token: None,
                     gitea_url: None,
+                    stop_grace_period_swarm: None,
+                    ulimits_swarm: None,
+                    mounts: None,
+                    health_check: None,
+                    networks: None,
+                    placement_constraints: None,
+                    ports: None,
+                    memory_limit: None,
+                    cpu_limit: None,
+                    memory_reservation: None,
+                    cpu_reservation: None,
                 };
 
                 let db = state.db.clone();
@@ -227,6 +257,101 @@ pub struct GithubTokenRefreshResponse {
     pub message: String,
 }
 
+/// Exchange a GitHub OAuth authorization code for an access token.
+///
+/// Calls [`oxploy_providers::github::GitHubClient::exchange_code`] with the
+/// provided code and redirect_uri, then stores the token on the GitHub
+/// provider record.
+#[instrument(skip_all)]
+pub async fn github_oauth_callback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<GithubOAuthCallbackRequest>,
+) -> Result<Json<GithubOAuthCallbackResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::GitProvider)?;
+
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let github_providers: Vec<_> = providers
+        .into_iter()
+        .filter(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
+        })
+        .collect();
+
+    if github_providers.is_empty() {
+        return Err(ApiError::NotFound("No GitHub providers configured".to_owned()));
+    }
+
+    let http = reqwest::Client::new();
+
+    for prov in &github_providers {
+        // Look up the GitHub sub-table for OAuth credentials.
+        let res = {
+            use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+            oxploy_infra::db::entities::github::Entity::find()
+                .filter(
+                    oxploy_infra::db::entities::github::Column::GitProviderId
+                        .eq(&prov.git_provider_id),
+                )
+                .one(&state.db)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+        };
+        let github_config = match res {
+            Some(c) => c,
+            None => continue,
+        };
+
+        let client_id = match &github_config.github_client_id {
+            Some(id) => id.clone(),
+            None => continue,
+        };
+        let client_secret = match &github_config.github_client_secret {
+            Some(s) => s.clone(),
+            None => continue,
+        };
+
+        match oxploy_providers::github::GitHubClient::exchange_code(
+            &http,
+            &client_id,
+            &client_secret,
+            &body.code,
+            &body.redirect_uri,
+        )
+        .await
+        {
+            Ok(token_resp) => {
+                // Store the access token on the provider record.
+                let mut active: oxploy_infra::db::entities::github::ActiveModel =
+                    github_config.into();
+                active.access_token = sea_orm::Set(Some(token_resp.access_token));
+                if let Some(refresh) = token_resp.refresh_token {
+                    active.refresh_token = sea_orm::Set(Some(refresh));
+                }
+                use sea_orm::ActiveModelTrait;
+                active.update(&state.db).await.map_err(|e| {
+                    ApiError::Internal(format!("Failed to save GitHub OAuth token: {e}"))
+                })?;
+
+                tracing::info!(provider = %prov.name, "GitHub OAuth token obtained and stored");
+                return Ok(Json(GithubOAuthCallbackResponse {
+                    status: "ok".to_owned(),
+                    message: "GitHub access token obtained and stored".to_owned(),
+                }));
+            }
+            Err(e) => {
+                tracing::warn!(provider = %prov.name, error = %e, "GitHub OAuth token exchange failed");
+                continue;
+            }
+        }
+    }
+
+    Err(ApiError::Internal(
+        "Could not complete GitHub OAuth exchange -- no provider with valid OAuth credentials found"
+            .to_owned(),
+    ))
+}
+
 /// Refresh a GitHub installation token.
 ///
 /// Requires the provider to have a refresh_token stored. If the provider
@@ -268,6 +393,117 @@ pub async fn refresh_github_token(
             "Token refresh acknowledged for {} GitHub provider(s). Full OAuth token refresh requires provider sub-table wiring.",
             github_providers.len()
         ),
+    }))
+}
+
+/// Test GitHub provider connection.
+///
+/// Maps to: `dokploy/server/api/routers/github.ts` -> `testConnection`
+///
+/// Verifies that the stored GitHub OAuth credentials are valid by
+/// attempting to list the authenticated user's repositories.
+#[instrument(skip_all)]
+pub async fn test_github_connection(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
+
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let github_provider = providers
+        .into_iter()
+        .find(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
+        });
+
+    match github_provider {
+        Some(prov) => {
+            use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+            let github_config = oxploy_infra::db::entities::github::Entity::find()
+                .filter(
+                    oxploy_infra::db::entities::github::Column::GitProviderId
+                        .eq(&prov.git_provider_id),
+                )
+                .one(&state.db)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+            let has_token = github_config
+                .as_ref()
+                .and_then(|c| c.access_token.as_ref())
+                .is_some();
+
+            Ok(Json(serde_json::json!({
+                "status": if has_token { "ok" } else { "error" },
+                "provider": prov.name,
+                "has_token": has_token,
+            })))
+        }
+        None => Err(ApiError::NotFound("No GitHub provider configured".to_string())),
+    }
+}
+
+/// List all GitHub providers.
+#[instrument(skip_all)]
+pub async fn list_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<GithubProviderResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+    let github_providers: Vec<GithubProviderResponse> = providers
+        .into_iter()
+        .filter(|p| {
+            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
+        })
+        .map(|p| GithubProviderResponse {
+            id: p.git_provider_id,
+            name: p.name,
+            provider_type: serde_json::to_string(&p.provider_type).unwrap_or_default(),
+            created_at: p.created_at,
+        })
+        .collect();
+    Ok(Json(github_providers))
+}
+
+/// Request body for updating a GitHub provider.
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct UpdateGithubProviderRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: Option<String>,
+}
+
+/// Update a GitHub provider by ID.
+#[instrument(skip_all)]
+pub async fn update_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateGithubProviderRequest>,
+) -> Result<Json<GithubProviderResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::GitProvider)?;
+    body.validate()?;
+
+    let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("GitHub provider {id} not found")))?;
+
+    if !matches!(provider.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github) {
+        return Err(ApiError::BadRequest("Provider is not a GitHub provider".to_owned()));
+    }
+
+    use sea_orm::{ActiveModelTrait, Set};
+    let mut active: oxploy_infra::db::entities::git_provider::ActiveModel = provider.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    let updated = active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(GithubProviderResponse {
+        id: updated.git_provider_id,
+        name: updated.name,
+        provider_type: serde_json::to_string(&updated.provider_type).unwrap_or_default(),
+        created_at: updated.created_at,
     }))
 }
 
@@ -375,11 +611,47 @@ mod tests {
 
     #[test]
     fn github_token_refresh_response_serialize_empty() {
-        let resp = GithubTokenRefreshResponse {
-            status: String::new(),
-            message: String::new(),
-        };
+        let resp = GithubTokenRefreshResponse { status: String::new(), message: String::new() };
         let val = serde_json::to_value(&resp).expect("serialize empty GithubTokenRefreshResponse");
+        assert_eq!(val["status"], "");
+        assert_eq!(val["message"], "");
+    }
+
+    // -----------------------------------------------------------------------
+    // GithubOAuthCallbackRequest (Deserialize only)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn github_oauth_callback_request_deserialize() {
+        let json = r#"{
+            "code": "gh_oauth_code_abc123",
+            "redirect_uri": "https://myapp.example.com/github/callback"
+        }"#;
+        let req: GithubOAuthCallbackRequest =
+            serde_json::from_str(json).expect("deserialize GithubOAuthCallbackRequest");
+        assert_eq!(req.code, "gh_oauth_code_abc123");
+        assert_eq!(req.redirect_uri, "https://myapp.example.com/github/callback");
+    }
+
+    // -----------------------------------------------------------------------
+    // GithubOAuthCallbackResponse (Serialize only)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn github_oauth_callback_response_serialize() {
+        let resp = GithubOAuthCallbackResponse {
+            status: "ok".to_string(),
+            message: "GitHub access token obtained and stored".to_string(),
+        };
+        let val = serde_json::to_value(&resp).expect("serialize GithubOAuthCallbackResponse");
+        assert_eq!(val["status"], "ok");
+        assert_eq!(val["message"], "GitHub access token obtained and stored");
+    }
+
+    #[test]
+    fn github_oauth_callback_response_serialize_empty() {
+        let resp = GithubOAuthCallbackResponse { status: String::new(), message: String::new() };
+        let val = serde_json::to_value(&resp).expect("serialize empty GithubOAuthCallbackResponse");
         assert_eq!(val["status"], "");
         assert_eq!(val["message"], "");
     }

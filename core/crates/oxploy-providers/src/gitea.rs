@@ -57,6 +57,21 @@ pub struct Deployment {
     pub creator: String,
 }
 
+/// Response from an OAuth authorization code exchange or token refresh.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthTokenResponse {
+    /// The access token.
+    pub access_token: String,
+    /// Token type (usually `bearer`).
+    pub token_type: String,
+    /// Seconds until the token expires (if provided by the provider).
+    pub expires_in: Option<i64>,
+    /// Refresh token (if provided by the provider).
+    pub refresh_token: Option<String>,
+    /// Granted scope(s).
+    pub scope: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
@@ -341,6 +356,142 @@ impl GiteaClient {
         Ok(())
     }
 
+    /// Build the OAuth 2.0 authorization URL for a Gitea instance.
+    ///
+    /// Returns `{base_url}/login/oauth/authorize?client_id=...&redirect_uri=...&response_type=code`.
+    pub fn authorize_url(base_url: &str, client_id: &str, redirect_uri: &str) -> String {
+        let base = base_url.trim_end_matches('/');
+        format!(
+            "{base}/login/oauth/authorize?client_id={}&redirect_uri={}&response_type=code",
+            percent_encode(client_id),
+            percent_encode(redirect_uri),
+        )
+    }
+
+    /// Exchange an OAuth authorization code for an access token.
+    ///
+    /// POSTs to `{base_url}/login/oauth/access_token` with form parameters
+    /// `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, `client_secret`.
+    pub async fn exchange_code(
+        client: &reqwest::Client,
+        base_url: &str,
+        client_id: &str,
+        client_secret: &str,
+        code: &str,
+        redirect_uri: &str,
+    ) -> Result<OAuthTokenResponse, ProviderError> {
+        let base = base_url.trim_end_matches('/');
+        let url = format!("{base}/login/oauth/access_token");
+
+        let resp = client
+            .post(&url)
+            .header("Accept", "application/json")
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", client_id),
+                ("client_secret", client_secret),
+            ])
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body_text = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body_text, "token exchange"));
+        }
+
+        let data: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let access_token =
+            data.get("access_token").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+
+        if access_token.is_empty() {
+            return Err(ProviderError::Auth {
+                provider: PROVIDER.to_owned(),
+                reason: "no access_token in OAuth response".to_owned(),
+            });
+        }
+
+        Ok(OAuthTokenResponse {
+            access_token,
+            token_type: data
+                .get("token_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("bearer")
+                .to_owned(),
+            expires_in: data.get("expires_in").and_then(|v| v.as_i64()),
+            refresh_token: data.get("refresh_token").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+            scope: data.get("scope").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+        })
+    }
+
+    /// Refresh an expired Gitea access token.
+    ///
+    /// POSTs to `{base_url}/login/oauth/access_token` with
+    /// `grant_type=refresh_token` and the refresh token.
+    pub async fn refresh_access_token(
+        client: &reqwest::Client,
+        base_url: &str,
+        client_id: &str,
+        client_secret: &str,
+        refresh_token: &str,
+    ) -> Result<OAuthTokenResponse, ProviderError> {
+        let base = base_url.trim_end_matches('/');
+        let url = format!("{base}/login/oauth/access_token");
+
+        let resp = client
+            .post(&url)
+            .header("Accept", "application/json")
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+                ("client_id", client_id),
+                ("client_secret", client_secret),
+            ])
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body_text = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body_text, "token refresh"));
+        }
+
+        let data: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let access_token =
+            data.get("access_token").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+
+        if access_token.is_empty() {
+            return Err(ProviderError::Auth {
+                provider: PROVIDER.to_owned(),
+                reason: "no access_token in refresh response".to_owned(),
+            });
+        }
+
+        Ok(OAuthTokenResponse {
+            access_token,
+            token_type: data
+                .get("token_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("bearer")
+                .to_owned(),
+            expires_in: data.get("expires_in").and_then(|v| v.as_i64()),
+            refresh_token: data.get("refresh_token").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+            scope: data.get("scope").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+        })
+    }
+
     /// Parse an incoming Gitea webhook payload.
     pub fn parse_webhook_payload(
         headers: &reqwest::header::HeaderMap,
@@ -435,5 +586,95 @@ fn classify_status(provider: &str, status: u16, body: &str, resource: &str) -> P
         }
         429 => ProviderError::RateLimit { provider: provider.to_owned(), details: body.to_owned() },
         _ => ProviderError::Api { provider: provider.to_owned(), status, message: body.to_owned() },
+    }
+}
+
+/// Minimal percent-encoding for URL query parameters.
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '~' {
+            out.push(c);
+        } else {
+            for byte in c.encode_utf8(&mut [0u8; 4]).as_bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::uninlined_format_args)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // authorize_url
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitea_authorize_url_basic() {
+        let url = GiteaClient::authorize_url(
+            "https://gitea.example.com",
+            "my_client_id",
+            "https://example.com/callback",
+        );
+        assert!(url.starts_with("https://gitea.example.com/login/oauth/authorize?"));
+        assert!(url.contains("client_id=my_client_id"));
+        assert!(url.contains("redirect_uri=https"));
+        assert!(url.contains("response_type=code"));
+    }
+
+    #[test]
+    fn gitea_authorize_url_trailing_slash() {
+        let url =
+            GiteaClient::authorize_url("https://gitea.example.com/", "id", "https://cb.com/cb");
+        assert!(url.starts_with("https://gitea.example.com/login/oauth/authorize?"));
+    }
+
+    #[test]
+    fn gitea_authorize_url_custom_port() {
+        let url =
+            GiteaClient::authorize_url("https://gitea.example.com:8443", "id", "https://cb.com/cb");
+        assert!(url.starts_with("https://gitea.example.com:8443/login/oauth/authorize?"));
+    }
+
+    // -----------------------------------------------------------------------
+    // OAuthTokenResponse (Serialize / Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gitea_oauth_token_response_roundtrip() {
+        let resp = OAuthTokenResponse {
+            access_token: "gtok_abc123".to_owned(),
+            token_type: "bearer".to_owned(),
+            expires_in: Some(7200),
+            refresh_token: Some("gref_xyz789".to_owned()),
+            scope: Some("repository".to_owned()),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize OAuthTokenResponse");
+        assert_eq!(json["access_token"], "gtok_abc123");
+        assert_eq!(json["expires_in"], 7200);
+        assert_eq!(json["refresh_token"], "gref_xyz789");
+
+        let deserialized: OAuthTokenResponse =
+            serde_json::from_value(json).expect("deserialize OAuthTokenResponse");
+        assert_eq!(deserialized.access_token, resp.access_token);
+        assert_eq!(deserialized.refresh_token, resp.refresh_token);
+    }
+
+    #[test]
+    fn gitea_oauth_token_response_minimal() {
+        let resp = OAuthTokenResponse {
+            access_token: "tok".to_owned(),
+            token_type: "bearer".to_owned(),
+            expires_in: None,
+            refresh_token: None,
+            scope: None,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize minimal OAuthTokenResponse");
+        assert_eq!(json["scope"], serde_json::Value::Null);
     }
 }

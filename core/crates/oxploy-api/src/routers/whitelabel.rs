@@ -182,3 +182,37 @@ pub async fn upload_logo(
         message: "Logo uploaded (stub -- file storage not yet implemented)".into(),
     }))
 }
+
+/// Reset whitelabel settings to defaults.
+///
+/// POST /api/v1/whitelabel/reset
+#[instrument(skip_all)]
+pub async fn reset_whitelabel(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<WhitelabelSettings>, ApiError> {
+    auth.require_admin()?;
+
+    let mut store = WHITELABEL_STORE.write().await;
+    *store = WhitelabelSettings::default();
+
+    Ok(Json(store.clone()))
+}
+
+/// Get public whitelabel settings (no auth required).
+///
+/// GET /api/v1/whitelabel/public
+///
+/// Returns only the fields safe for public display: app name, primary color.
+#[instrument(skip_all)]
+pub async fn get_public_whitelabel(
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let store = WHITELABEL_STORE.read().await;
+    Ok(Json(serde_json::json!({
+        "app_name": store.app_name,
+        "primary_color": store.primary_color,
+        "secondary_color": store.secondary_color,
+        "accent_color": store.accent_color,
+    })))
+}

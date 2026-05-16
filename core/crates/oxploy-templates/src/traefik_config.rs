@@ -131,4 +131,58 @@ mod tests {
         assert!(output.contains("insecure: false"));
         assert!(!output.contains("insecure: true"));
     }
+
+    // -----------------------------------------------------------------------
+    // Custom entrypoint / port tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn static_config_custom_http_port() {
+        let output = static_config(true, 8080, 443);
+        assert!(output.contains("address: \":8080\""));
+        assert!(output.contains("to: websecure"));
+    }
+
+    #[test]
+    fn static_config_custom_https_port() {
+        let output = static_config(true, 80, 8443);
+        assert!(output.contains("address: \":8443\""));
+    }
+
+    #[test]
+    fn static_config_nonstandard_ports() {
+        let output = static_config(false, 9080, 9443);
+        assert!(output.contains("address: \":9080\""));
+        assert!(output.contains("address: \":9443\""));
+    }
+
+    // -----------------------------------------------------------------------
+    // Redirect middleware combined with HTTPS redirect
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn dynamic_config_contains_permanent_redirect() {
+        let output = dynamic_config();
+        assert!(output.contains("permanent: true"));
+    }
+
+    #[test]
+    fn dynamic_config_scheme_is_https() {
+        let output = dynamic_config();
+        assert!(output.contains("scheme: https"));
+    }
+
+    #[test]
+    fn static_config_http_redirects_to_websecure() {
+        let output = static_config(true, 80, 443);
+        assert!(output.contains("to: websecure"));
+        assert!(output.contains("scheme: https"));
+    }
+
+    #[test]
+    fn static_config_http_redirection_section() {
+        let output = static_config(true, 80, 443);
+        assert!(output.contains("redirections:"));
+        assert!(output.contains("entryPoint:"));
+    }
 }

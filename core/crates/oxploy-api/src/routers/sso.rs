@@ -410,3 +410,164 @@ pub async fn sso_callback(
         session_token: "stub-session-token".into(),
     }))
 }
+
+// ---------------------------------------------------------------------------
+// Trusted origins
+// ---------------------------------------------------------------------------
+
+/// A trusted origin for SSO redirects.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrustedOriginResponse {
+    pub id: String,
+    pub origin: String,
+    pub created_at: String,
+}
+
+/// Placeholder for a persisted trusted origin.
+#[derive(Debug, Clone)]
+struct StubTrustedOrigin {
+    id: String,
+    origin: String,
+    created_at: String,
+}
+
+static TRUSTED_ORIGINS: LazyLock<RwLock<Vec<StubTrustedOrigin>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+/// List all SSO trusted origins.
+#[instrument(skip_all)]
+pub async fn get_trusted_origins(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<Vec<TrustedOriginResponse>>, ApiError> {
+    auth.require_admin()?;
+
+    let store = TRUSTED_ORIGINS.read().await;
+    let origins: Vec<TrustedOriginResponse> = store
+        .iter()
+        .map(|o| TrustedOriginResponse {
+            id: o.id.clone(),
+            origin: o.origin.clone(),
+            created_at: o.created_at.clone(),
+        })
+        .collect();
+
+    Ok(Json(origins))
+}
+
+/// Request body for adding a trusted origin.
+#[derive(Debug, Deserialize, Validate)]
+pub struct AddTrustedOriginRequest {
+    #[garde(length(min = 1, max = 512))]
+    pub origin: String,
+}
+
+/// Add a new SSO trusted origin.
+#[instrument(skip_all)]
+pub async fn add_trusted_origin(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<AddTrustedOriginRequest>,
+) -> Result<Json<TrustedOriginResponse>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    let id = ulid::Ulid::new().to_string();
+    let created_at = chrono::Utc::now().to_rfc3339();
+
+    let origin = StubTrustedOrigin {
+        id: id.clone(),
+        origin: body.origin.clone(),
+        created_at: created_at.clone(),
+    };
+
+    let mut store = TRUSTED_ORIGINS.write().await;
+    store.push(origin);
+
+    Ok(Json(TrustedOriginResponse {
+        id,
+        origin: body.origin,
+        created_at,
+    }))
+}
+
+/// Remove an SSO trusted origin by ID.
+#[instrument(skip_all)]
+pub async fn remove_trusted_origin(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+
+    let mut store = TRUSTED_ORIGINS.write().await;
+    let len_before = store.len();
+    store.retain(|o| o.id != id);
+
+    if store.len() == len_before {
+        return Err(ApiError::NotFound(format!("trusted origin {id} not found")));
+    }
+
+    Ok(Json(serde_json::json!({ "status": "ok", "deleted": id })))
+}
+
+/// Request body for updating a trusted origin.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateTrustedOriginRequest {
+    #[garde(length(min = 1, max = 512))]
+    pub origin: Option<String>,
+}
+
+/// Update an SSO trusted origin by ID.
+#[instrument(skip_all)]
+pub async fn update_trusted_origin(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateTrustedOriginRequest>,
+) -> Result<Json<TrustedOriginResponse>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    let mut store = TRUSTED_ORIGINS.write().await;
+    let origin = store
+        .iter_mut()
+        .find(|o| o.id == id)
+        .ok_or_else(|| ApiError::NotFound(format!("trusted origin {id} not found")))?;
+
+    if let Some(new_origin) = body.origin {
+        origin.origin = new_origin;
+    }
+
+    Ok(Json(TrustedOriginResponse {
+        id: origin.id.clone(),
+        origin: origin.origin.clone(),
+        created_at: origin.created_at.clone(),
+    }))
+}
+
+/// Check whether SSO sign-in is available.
+///
+/// Returns the list of enabled SSO providers and their login URLs.
+#[instrument(skip_all)]
+pub async fn show_sign_in_with_sso(
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let store = SSO_STORE.read().await;
+    let enabled: Vec<serde_json::Value> = store
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id,
+                "name": p.name,
+                "protocol": format!("{:?}", p.protocol).to_lowercase(),
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "enabled": !enabled.is_empty(),
+        "providers": enabled
+    })))
+}

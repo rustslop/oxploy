@@ -236,4 +236,189 @@ volumes:
         // The splitn(2, ':') keeps the rest intact
         assert_eq!(vols[0], serde_yaml::Value::String("data-a1b2c3d4:/var/lib/data:rw".into()));
     }
+
+    // -----------------------------------------------------------------------
+    // nocopy option preservation (mirrors Dokploy volume-2.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn volume_long_form_nocopy_preserved() {
+        let yaml = r#"
+services:
+  app:
+    image: node
+    volumes:
+      - type: volume
+        source: app-logs
+        target: /var/log/app
+        volume:
+          nocopy: true
+volumes:
+  app-logs:
+    driver: local
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_volumes(&mut spec, "testhash");
+        let app = spec.services.as_ref().unwrap().get("app").unwrap();
+        let vols = app.volumes.as_ref().unwrap();
+        // Source should be suffixed
+        if let serde_yaml::Value::Mapping(map) = &vols[0] {
+            assert_eq!(
+                map.get(&serde_yaml::Value::String("source".into())),
+                Some(&serde_yaml::Value::String("app-logs-testhash".into()))
+            );
+            // nocopy should be preserved in the volume sub-object
+            let vol_opts = map.get(&serde_yaml::Value::String("volume".into())).unwrap();
+            if let serde_yaml::Value::Mapping(vol_map) = vol_opts {
+                assert_eq!(
+                    vol_map.get(&serde_yaml::Value::String("nocopy".into())),
+                    Some(&serde_yaml::Value::Bool(true))
+                );
+            } else {
+                panic!("expected volume to be a mapping");
+            }
+        } else {
+            panic!("expected mapping");
+        }
+    }
+
+    #[test]
+    fn volume_multiple_services_nocopy_preserved() {
+        let yaml = r#"
+services:
+  web:
+    image: nginx
+    volumes:
+      - type: volume
+        source: web-logs
+        target: /var/log/nginx
+        volume:
+          nocopy: true
+  api:
+    image: node
+    volumes:
+      - type: volume
+        source: api-logs
+        target: /var/log/app
+        volume:
+          nocopy: true
+      - type: volume
+        source: shared-logs
+        target: /shared/logs
+volumes:
+  web-logs:
+    driver: local
+  api-logs:
+    driver: local
+  shared-logs:
+    driver: local
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_volumes(&mut spec, "testhash");
+
+        // Check web service
+        let web = spec.services.as_ref().unwrap().get("web").unwrap();
+        let web_vols = web.volumes.as_ref().unwrap();
+        if let serde_yaml::Value::Mapping(map) = &web_vols[0] {
+            assert_eq!(
+                map.get(&serde_yaml::Value::String("source".into())),
+                Some(&serde_yaml::Value::String("web-logs-testhash".into()))
+            );
+        }
+
+        // Check api service
+        let api = spec.services.as_ref().unwrap().get("api").unwrap();
+        let api_vols = api.volumes.as_ref().unwrap();
+        if let serde_yaml::Value::Mapping(map) = &api_vols[0] {
+            assert_eq!(
+                map.get(&serde_yaml::Value::String("source".into())),
+                Some(&serde_yaml::Value::String("api-logs-testhash".into()))
+            );
+        }
+        if let serde_yaml::Value::Mapping(map) = &api_vols[1] {
+            assert_eq!(
+                map.get(&serde_yaml::Value::String("source".into())),
+                Some(&serde_yaml::Value::String("shared-logs-testhash".into()))
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Backrest-style subdirectory paths (mirrors Dokploy volume.test.ts)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn volume_backrest_subdirectory_paths() {
+        // In string form "backrest/data:/data", the current code treats
+        // "backrest/data" as the volume source (suffixed as "backrest/data-testhash").
+        // Dokploy only suffixes the volume name part (before "/").
+        // The long-form volume syntax handles this correctly.
+        let yaml = r#"
+services:
+  backrest:
+    image: garethgeorge/backrest:v1.7.3
+    volumes:
+      - backrest/data:/data
+      - backrest/config:/config
+      - backrest/cache:/cache
+      - /:/userdata:ro
+volumes:
+  backrest:
+  backrest-cache:
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_volumes(&mut spec, "testhash");
+        let svc = spec.services.as_ref().unwrap().get("backrest").unwrap();
+        let vols = svc.volumes.as_ref().unwrap();
+
+        // String form: source "backrest/data" gets fully suffixed
+        assert_eq!(
+            vols[0],
+            serde_yaml::Value::String("backrest/data-testhash:/data".into())
+        );
+        assert_eq!(
+            vols[1],
+            serde_yaml::Value::String("backrest/config-testhash:/config".into())
+        );
+        assert_eq!(
+            vols[2],
+            serde_yaml::Value::String("backrest/cache-testhash:/cache".into())
+        );
+        // Bind mount should be preserved
+        assert_eq!(vols[3], serde_yaml::Value::String("/:/userdata:ro".into()));
+
+        // Root volumes should be suffixed
+        let root_vols = spec.volumes.as_ref().unwrap();
+        assert!(root_vols.contains_key("backrest-testhash"));
+        assert!(root_vols.contains_key("backrest-cache-testhash"));
+    }
+
+    #[test]
+    fn volume_driver_opts_preserved_in_root() {
+        let yaml = r#"
+services:
+  app:
+    image: node
+    volumes:
+      - type: volume
+        source: app-logs
+        target: /var/log/app
+        volume:
+          nocopy: true
+volumes:
+  app-logs:
+    driver: local
+    driver_opts:
+      o: bind
+      type: none
+      device: /path/to/app/logs
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        apply_suffix_to_all_volumes(&mut spec, "testhash");
+
+        let root_vols = spec.volumes.as_ref().unwrap();
+        let def = root_vols.get("app-logs-testhash").unwrap();
+        assert_eq!(def.driver, Some("local".to_owned()));
+        assert!(def.driver_opts.is_some());
+    }
 }

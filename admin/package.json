@@ -12,8 +12,10 @@
 		"test:watch": "vitest"
 	},
 	"dependencies": {
+		"@monaco-editor/loader": "^1.7.0",
 		"@tanstack/svelte-form": "^1",
 		"@tanstack/svelte-query": "^5",
+		"@tanstack/svelte-table": "9.0.0-alpha.46",
 		"@tanstack/zod-form-adapter": "^0.42.1",
 		"@xterm/addon-fit": "^0.11.0",
 		"@xterm/addon-web-links": "^0.12.0",
@@ -21,6 +23,7 @@
 		"chart.js": "^4.5.1",
 		"cmdk": "^1.1.1",
 		"lucide-svelte": "^1.0.1",
+		"monaco-editor": "^0.55.1",
 		"svelte-chartjs": "^4.0.1",
 		"svelte-spa-router": "^5",
 		"tailwind-merge": "^3.6.0"

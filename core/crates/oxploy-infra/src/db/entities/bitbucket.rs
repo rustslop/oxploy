@@ -23,6 +23,19 @@ pub struct Model {
     pub bitbucket_workspace_name: Option<String>,
     /// Associated git provider ID.
     pub git_provider_id: String,
+    /// OAuth client ID.
+    #[sea_orm(column_name = "client_id")]
+    pub client_id: Option<String>,
+    /// OAuth client secret.
+    #[sea_orm(column_name = "client_secret")]
+    pub client_secret: Option<String>,
+    /// OAuth access token.
+    pub access_token: Option<String>,
+    /// OAuth refresh token.
+    pub refresh_token: Option<String>,
+    /// OAuth redirect URI.
+    #[sea_orm(column_name = "redirect_uri")]
+    pub redirect_uri: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

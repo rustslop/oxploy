@@ -208,6 +208,112 @@ pub async fn duplicate_project(
     Ok(Json(ProjectResponse::from(new_project)))
 }
 
+/// Home dashboard statistics for the current organization.
+///
+/// Maps to: `dokploy/server/api/routers/project.ts` -> `homeStats`
+///
+/// Returns summary counts of projects, applications, compose stacks,
+/// databases, and other resources for the home dashboard.
+#[instrument(skip_all)]
+pub async fn home_stats(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Project)?;
+
+    let projects = oxploy_infra::db::services::core::find_all_projects(&state.db).await?;
+    let applications =
+        oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let composes = oxploy_infra::db::services::core::find_all_composes(&state.db).await?;
+
+    Ok(Json(serde_json::json!({
+        "projects": projects.len(),
+        "applications": applications.len(),
+        "composes": composes.len(),
+    })))
+}
+
+/// Search projects by name or description.
+///
+/// Maps to: `dokploy/server/api/routers/project.ts` -> `search`
+#[derive(Debug, Deserialize)]
+pub struct SearchProjectsQuery {
+    pub q: Option<String>,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+fn default_limit() -> usize {
+    20
+}
+
+#[instrument(skip_all)]
+pub async fn search_projects(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<SearchProjectsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Project)?;
+
+    let all_projects = oxploy_infra::db::services::core::find_all_projects(&state.db).await?;
+
+    let filtered: Vec<ProjectResponse> = all_projects
+        .into_iter()
+        .filter(|p| {
+            if let Some(ref q) = query.q {
+                let q_lower = q.to_lowercase();
+                p.name.to_lowercase().contains(&q_lower)
+                    || p
+                        .description
+                        .as_ref()
+                        .map_or(false, |d| d.to_lowercase().contains(&q_lower))
+            } else {
+                true
+            }
+        })
+        .skip(query.offset)
+        .take(query.limit)
+        .map(ProjectResponse::from)
+        .collect();
+
+    let total = filtered.len();
+
+    Ok(Json(serde_json::json!({
+        "items": filtered,
+        "total": total,
+    })))
+}
+
+/// List projects available for permission assignment.
+///
+/// Maps to: `dokploy/server/api/routers/project.ts` -> `allForPermissions`
+///
+/// Returns a lightweight list of projects for use in permission assignment UIs.
+#[instrument(skip_all)]
+pub async fn all_for_permissions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Member)?;
+
+    let projects = oxploy_infra::db::services::core::find_all_projects(&state.db).await?;
+
+    let result: Vec<serde_json::Value> = projects
+        .into_iter()
+        .map(|p| {
+            serde_json::json!({
+                "projectId": p.project_id,
+                "name": p.name,
+                "description": p.description,
+            })
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

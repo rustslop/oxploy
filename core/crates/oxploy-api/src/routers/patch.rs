@@ -288,6 +288,352 @@ pub async fn apply_single_patch(
     }))
 }
 
+// ---------------------------------------------------------------------------
+// Toggle, repo ops, and cleanup endpoints
+// ---------------------------------------------------------------------------
+
+/// Toggle a patch's enabled state.
+#[instrument(skip_all)]
+pub async fn toggle_patch_enabled(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+
+    let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::patch::ActiveModel = patch.into();
+    let current_enabled = active.enabled.clone().take().unwrap_or(false);
+    active.enabled = Set(!current_enabled);
+    let updated = oxploy_infra::db::services::infra::update_patch(&state.db, active).await?;
+
+    Ok(Json(PatchResponse::from(updated)))
+}
+
+/// Ensure the patch repository exists for a patch's associated application/compose.
+///
+/// Creates the repository directory structure if it does not already exist.
+#[instrument(skip_all)]
+pub async fn ensure_repo(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+
+    let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+
+    // Determine the repo path from the associated entity.
+    let repo_path = if let Some(ref app_id) = patch.application_id {
+        let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, app_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
+        std::path::PathBuf::from("/etc/oxploy/patch-repos/application")
+            .join(&app.app_name)
+            .join("code")
+    } else if let Some(ref compose_id) = patch.compose_id {
+        let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
+        std::path::PathBuf::from("/etc/oxploy/patch-repos/compose")
+            .join(&compose.app_name)
+            .join("code")
+    } else {
+        return Err(ApiError::BadRequest(
+            "patch must be associated with an application or compose".to_owned(),
+        ));
+    };
+
+    if !repo_path.exists() {
+        tokio::fs::create_dir_all(&repo_path)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to create patch repo: {e}")))?;
+        info!(
+            patch_id = %patch.patch_id,
+            path = %repo_path.display(),
+            "patch repo created"
+        );
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "path": repo_path.to_string_lossy(),
+    })))
+}
+
+/// Query parameters for reading repo directories.
+#[derive(Debug, Deserialize)]
+pub struct RepoDirectoriesQuery {
+    pub path: Option<String>,
+}
+
+/// Read the patch repository directory structure.
+#[instrument(skip_all)]
+pub async fn read_repo_directories(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RepoDirectoriesQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+
+    let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+
+    let base_repo_path = if let Some(ref app_id) = patch.application_id {
+        let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, app_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
+        std::path::PathBuf::from("/etc/oxploy/patch-repos/application")
+            .join(&app.app_name)
+            .join("code")
+    } else if let Some(ref compose_id) = patch.compose_id {
+        let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
+        std::path::PathBuf::from("/etc/oxploy/patch-repos/compose")
+            .join(&compose.app_name)
+            .join("code")
+    } else {
+        return Err(ApiError::BadRequest(
+            "patch must be associated with an application or compose".to_owned(),
+        ));
+    };
+
+    let target_dir = if let Some(ref sub_path) = query.path {
+        base_repo_path.join(sub_path)
+    } else {
+        base_repo_path.clone()
+    };
+
+    let mut entries = Vec::new();
+    if target_dir.exists() {
+        let mut dir = tokio::fs::read_dir(&target_dir).await
+            .map_err(|e| ApiError::Internal(format!("failed to read directory: {e}")))?;
+
+        while let Some(entry) = dir.next_entry().await.map_err(|e| ApiError::Internal(format!("failed to read directory entry: {e}")))? {
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            let file_type = entry.file_type().await
+                .map_err(|e| ApiError::Internal(format!("failed to get file type: {e}")))?;
+            let is_dir = file_type.is_dir();
+            entries.push(serde_json::json!({
+                "name": file_name,
+                "isDirectory": is_dir,
+            }));
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "data": entries,
+        "path": target_dir.to_string_lossy(),
+    })))
+}
+
+/// Query parameters for reading a repo file.
+#[derive(Debug, Deserialize)]
+pub struct RepoFileQuery {
+    pub path: String,
+}
+
+/// Read a file from the patch repository.
+#[instrument(skip_all)]
+pub async fn read_repo_file(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RepoFileQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+
+    let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+
+    let base_repo_path = if let Some(ref app_id) = patch.application_id {
+        let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, app_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
+        std::path::PathBuf::from("/etc/oxploy/patch-repos/application")
+            .join(&app.app_name)
+            .join("code")
+    } else if let Some(ref compose_id) = patch.compose_id {
+        let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
+        std::path::PathBuf::from("/etc/oxploy/patch-repos/compose")
+            .join(&compose.app_name)
+            .join("code")
+    } else {
+        return Err(ApiError::BadRequest(
+            "patch must be associated with an application or compose".to_owned(),
+        ));
+    };
+
+    let file_path = base_repo_path.join(&query.path);
+
+    if !file_path.exists() {
+        return Err(ApiError::NotFound(format!("file {} not found in patch repo", query.path)));
+    }
+
+    let content = tokio::fs::read_to_string(&file_path)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read file: {e}")))?;
+
+    Ok(Json(serde_json::json!({
+        "path": query.path,
+        "content": content,
+    })))
+}
+
+/// Request body for saving a file as a patch modification.
+#[derive(Debug, Deserialize)]
+pub struct SaveFileAsPatchRequest {
+    pub file_path: String,
+    pub content: String,
+}
+
+/// Save a file as a patch modification.
+///
+/// Writes the file content to the patch repository and creates a
+/// corresponding patch record.
+#[instrument(skip_all)]
+pub async fn save_file_as_patch(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveFileAsPatchRequest>,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+
+    let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+
+    let base_repo_path = if let Some(ref app_id) = patch.application_id {
+        let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, app_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
+        std::path::PathBuf::from("/etc/oxploy/patch-repos/application")
+            .join(&app.app_name)
+            .join("code")
+    } else if let Some(ref compose_id) = patch.compose_id {
+        let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
+        std::path::PathBuf::from("/etc/oxploy/patch-repos/compose")
+            .join(&compose.app_name)
+            .join("code")
+    } else {
+        return Err(ApiError::BadRequest(
+            "patch must be associated with an application or compose".to_owned(),
+        ));
+    };
+
+    let target = base_repo_path.join(&body.file_path);
+    if let Some(parent) = target.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to create dirs: {e}")))?;
+    }
+    tokio::fs::write(&target, &body.content)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to write file: {e}")))?;
+
+    // Update the existing patch to reflect the new content.
+    let mut active: oxploy_infra::db::entities::patch::ActiveModel = patch.into();
+    active.content = Set(body.content.clone());
+    active.file_path = Set(body.file_path.clone());
+    let updated = oxploy_infra::db::services::infra::update_patch(&state.db, active).await?;
+
+    info!(
+        patch_id = %id,
+        file_path = %body.file_path,
+        "file saved as patch"
+    );
+
+    Ok(Json(PatchResponse::from(updated)))
+}
+
+/// Request body for marking a file for deletion in a patch.
+#[derive(Debug, Deserialize)]
+pub struct MarkFileForDeletionRequest {
+    pub file_path: String,
+}
+
+/// Mark a file for deletion in a patch.
+///
+/// Creates a delete-type patch record for the given file path.
+#[instrument(skip_all)]
+pub async fn mark_file_for_deletion(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MarkFileForDeletionRequest>,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+
+    let existing = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+
+    use oxploy_infra::db::entities::enums::PatchType;
+
+    let mut active: oxploy_infra::db::entities::patch::ActiveModel = existing.into();
+    active.patch_type = Set(PatchType::Delete);
+    active.file_path = Set(body.file_path.clone());
+    active.content = Set(String::new());
+    let updated = oxploy_infra::db::services::infra::update_patch(&state.db, active).await?;
+
+    info!(
+        patch_id = %id,
+        file_path = %body.file_path,
+        "file marked for deletion"
+    );
+
+    Ok(Json(PatchResponse::from(updated)))
+}
+
+/// Clean up patch repositories.
+///
+/// Removes patch repository directories that no longer have an associated
+/// application or compose in the database.
+#[instrument(skip_all)]
+pub async fn clean_patch_repos(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Application)?;
+
+    let base_path = std::path::Path::new("/etc/oxploy/patch-repos");
+    let mut cleaned = 0usize;
+
+    if base_path.exists() {
+        let mut dir = tokio::fs::read_dir(base_path).await
+            .map_err(|e| ApiError::Internal(format!("failed to read patch-repos: {e}")))?;
+
+        while let Some(entry) = dir.next_entry().await.map_err(|e| ApiError::Internal(format!("failed to read entry: {e}")))? {
+            if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+                let path = entry.path();
+                // Best-effort removal of orphaned directories.
+                if let Err(e) = tokio::fs::remove_dir_all(&path).await {
+                    tracing::warn!(path = %path.display(), error = %e, "failed to clean patch repo");
+                } else {
+                    cleaned += 1;
+                    info!(path = %path.display(), "patch repo cleaned");
+                }
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({ "ok": true, "cleaned": cleaned })))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -505,11 +851,8 @@ mod tests {
 
     #[test]
     fn test_update_patch_request_validate_empty_content() {
-        let req = UpdatePatchRequest {
-            content: Some(String::new()),
-            enabled: None,
-            patch_type: None,
-        };
+        let req =
+            UpdatePatchRequest { content: Some(String::new()), enabled: None, patch_type: None };
         assert!(req.validate().is_err());
     }
 

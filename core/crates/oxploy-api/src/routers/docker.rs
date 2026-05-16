@@ -279,6 +279,137 @@ pub struct UploadParams {
     pub path: Option<String>,
 }
 
+/// Query parameters for filtering containers by app name.
+#[derive(Debug, serde::Deserialize)]
+pub struct ContainersByAppNameQuery {
+    /// The app name pattern to filter containers by.
+    pub app_name: String,
+}
+
+/// Get containers matching an app name pattern.
+#[instrument(skip_all)]
+pub async fn get_containers_by_app_name(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<ContainersByAppNameQuery>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let containers = state
+        .docker
+        .list_containers()
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+
+    let matched: Vec<serde_json::Value> = containers
+        .into_iter()
+        .filter(|c| {
+            c.names
+                .iter()
+                .any(|name| name.contains(&params.app_name))
+        })
+        .filter_map(|c| serde_json::to_value(c).ok())
+        .collect();
+
+    Ok(Json(matched))
+}
+
+/// Query parameters for filtering containers by app label.
+#[derive(Debug, serde::Deserialize)]
+pub struct ContainersByAppLabelQuery {
+    /// The label key to filter by (e.g. "com.oxploy.appName").
+    pub label_key: String,
+    /// The label value to match.
+    pub label_value: String,
+}
+
+/// Get containers filtered by an app label.
+#[instrument(skip_all)]
+pub async fn get_containers_by_app_label(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<ContainersByAppLabelQuery>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let containers = state
+        .docker
+        .list_containers()
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+
+    let matched: Vec<serde_json::Value> = containers
+        .into_iter()
+        .filter(|c| {
+            c.labels
+                .as_ref()
+                .and_then(|l| l.get(&params.label_key))
+                .is_some_and(|v| v == &params.label_value)
+        })
+        .filter_map(|c| serde_json::to_value(c).ok())
+        .collect();
+
+    Ok(Json(matched))
+}
+
+/// Get stack containers by app name.
+#[instrument(skip_all)]
+pub async fn get_stack_containers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(app_name): Path<String>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let containers = state
+        .docker
+        .list_containers()
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+
+    let stack_label = format!("com.docker.compose.project={app_name}");
+    let matched: Vec<serde_json::Value> = containers
+        .into_iter()
+        .filter(|c| {
+            c.labels
+                .as_ref()
+                .is_some_and(|l| l.keys().any(|k| k == &stack_label))
+        })
+        .filter_map(|c| serde_json::to_value(c).ok())
+        .collect();
+
+    Ok(Json(matched))
+}
+
+/// Get service containers by app name.
+#[instrument(skip_all)]
+pub async fn get_service_containers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(app_name): Path<String>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let containers = state
+        .docker
+        .list_containers()
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+
+    let service_label = format!("com.oxploy.appName={app_name}");
+    let matched: Vec<serde_json::Value> = containers
+        .into_iter()
+        .filter(|c| {
+            c.labels
+                .as_ref()
+                .is_some_and(|l| l.keys().any(|k| k == &service_label))
+        })
+        .filter_map(|c| serde_json::to_value(c).ok())
+        .collect();
+
+    Ok(Json(matched))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -328,8 +459,7 @@ mod tests {
     #[test]
     fn test_remove_container_params_from_query_string() {
         // Simulates ?force=true in a query string.
-        let params: RemoveContainerParams =
-            serde_urlencoded::from_str("force=true").unwrap();
+        let params: RemoveContainerParams = serde_urlencoded::from_str("force=true").unwrap();
         assert!(params.force);
     }
 
@@ -365,8 +495,7 @@ mod tests {
 
     #[test]
     fn test_upload_params_empty_string_path() {
-        let params: UploadParams =
-            serde_json::from_value(serde_json::json!({"path": ""})).unwrap();
+        let params: UploadParams = serde_json::from_value(serde_json::json!({"path": ""})).unwrap();
         // Empty string is still Some("")
         assert_eq!(params.path.as_deref(), Some(""));
     }

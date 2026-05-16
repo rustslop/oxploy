@@ -5,7 +5,7 @@ interface MutationState {
 	error: string | null;
 }
 
-export function useMutation<TVars, TData>(
+export function useMutation<TVars = void, TData = unknown>(
 	mutationFn: (vars: TVars) => Promise<TData>,
 	options?: {
 		onSuccess?: (data: TData, vars: TVars) => void;
@@ -19,15 +19,15 @@ export function useMutation<TVars, TData>(
 		error: null,
 	});
 
-	async function mutate(vars: TVars) {
+	async function mutate(vars?: TVars) {
 		state.isPending = true;
 		state.isSuccess = false;
 		state.isError = false;
 		state.error = null;
 		try {
-			const result = await mutationFn(vars);
+			const result = await mutationFn(vars as TVars);
 			state.isSuccess = true;
-			options?.onSuccess?.(result, vars);
+			options?.onSuccess?.(result, vars as TVars);
 		} catch (e: unknown) {
 			const msg = e instanceof Error ? e.message : String(e);
 			state.error = msg;
@@ -44,5 +44,11 @@ export function useMutation<TVars, TData>(
 		get isError() { return state.isError; },
 		get error() { return state.error; },
 		mutate,
+		reset() {
+			state.isPending = false;
+			state.isSuccess = false;
+			state.isError = false;
+			state.error = null;
+		},
 	};
 }

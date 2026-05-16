@@ -12,6 +12,9 @@
 	} from "$lib/components/ui/dropdown-menu";
 	import { Plus, MoreVertical, Trash2, KeyRound } from "lucide-svelte";
 	import { sshKeysApi, type SshKey } from "$lib/api/client";
+	import DataTable from "$lib/components/DataTable.svelte";
+	import type { ColumnDef } from "@tanstack/svelte-table";
+	import { renderSnippet } from "@tanstack/svelte-table";
 
 	let createOpen = $state(false);
 	let deleteOpen = $state(false);
@@ -71,7 +74,52 @@
 			return iso;
 		}
 	}
+
+	const columns = $derived<ColumnDef<any, SshKey>[]>([
+		{
+			accessorKey: "name",
+			header: "Name",
+		},
+		{
+			accessorKey: "description",
+			header: "Description",
+			cell: ({ row }: any) => row.original.description ?? "—",
+		},
+		{
+			accessorKey: "last_used_at",
+			header: "Last Used",
+			cell: ({ row }: any) => row.original.last_used_at ? formatDate(row.original.last_used_at) : "Never",
+		},
+		{
+			accessorKey: "created_at",
+			header: "Created",
+			cell: ({ row }: any) => formatDate(row.original.created_at),
+		},
+		{
+			id: "actions",
+			header: "Actions",
+			cell: ({ row }: any) => renderSnippet(sshKeyActionsSnippet, { key: row.original }),
+		},
+	]);
 </script>
+
+{#snippet sshKeyActionsSnippet({ key }: { key: SshKey })}
+	<div class="flex justify-end">
+		<DropdownMenu>
+			<DropdownMenuTrigger>
+				<Button variant="ghost" size="icon" class="size-8">
+					<MoreVertical class="size-4" />
+				</Button>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end">
+				<DropdownMenuItem class="text-red-600 focus:text-red-600" onclick={() => { deletingKey = key; deleteOpen = true; }}>
+					<Trash2 class="size-4 mr-2" />
+					Delete
+				</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	</div>
+{/snippet}
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
@@ -127,58 +175,16 @@
 						<div class="h-14 bg-muted rounded-lg"></div>
 					{/each}
 				</div>
-			{:else if !keys.data?.length}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<KeyRound class="size-10 text-muted-foreground/40" />
-					<div>
-						<p class="text-sm font-medium">No SSH keys</p>
-						<p class="text-xs text-muted-foreground mt-1">Add an SSH key to connect to remote servers.</p>
-					</div>
-				</div>
 			{:else}
-				<div class="rounded-xl border">
-					<table class="w-full text-sm">
-						<thead>
-							<tr class="border-b bg-muted/50">
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Name</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Description</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Last Used</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Created</th>
-								<th class="text-right px-5 py-3 font-medium text-muted-foreground"></th>
-							</tr>
-						</thead>
-						<tbody class="divide-y">
-							{#each keys.data as key (key.id)}
-								<tr class="hover:bg-muted/40 transition-colors">
-									<td class="px-5 py-3">
-										<div class="flex items-center gap-3">
-											<KeyRound class="size-4 text-muted-foreground" />
-											<span class="font-medium">{key.name}</span>
-										</div>
-									</td>
-									<td class="px-5 py-3 text-muted-foreground">{key.description ?? "—"}</td>
-									<td class="px-5 py-3 text-muted-foreground">{key.last_used_at ? formatDate(key.last_used_at) : "Never"}</td>
-									<td class="px-5 py-3 text-muted-foreground">{formatDate(key.created_at)}</td>
-									<td class="px-5 py-3 text-right">
-										<DropdownMenu>
-											<DropdownMenuTrigger>
-												<Button variant="ghost" size="icon" class="size-8">
-													<MoreVertical class="size-4" />
-												</Button>
-											</DropdownMenuTrigger>
-											<DropdownMenuContent align="end">
-												<DropdownMenuItem class="text-red-600 focus:text-red-600" onclick={() => { deletingKey = key; deleteOpen = true; }}>
-													<Trash2 class="size-4 mr-2" />
-													Delete
-												</DropdownMenuItem>
-											</DropdownMenuContent>
-										</DropdownMenu>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
+				<DataTable
+					{columns}
+					data={keys.data ?? []}
+					searchKeys={["name", "description"]}
+					pageSize={10}
+					searchable
+					searchPlaceholder="Search SSH keys..."
+					emptyMessage="No SSH keys found"
+				/>
 			{/if}
 		</div>
 	</Card>

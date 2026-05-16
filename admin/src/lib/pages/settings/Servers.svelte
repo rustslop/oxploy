@@ -17,12 +17,15 @@
 	import { serversApi, sshKeysApi, type Server as ServerType } from "$lib/api/client";
 
 	let createOpen = $state(false);
+	let createStep = $state(1);
 	let editOpen = $state(false);
 	let editingServer: ServerType | null = $state(null);
 	let deleteOpen = $state(false);
 	let deletingServer: ServerType | null = $state(null);
 	let testingServer: string | null = $state(null);
 	let testResult: { ok: boolean; docker_version: string | null } | null = $state(null);
+	let wizardTestResult: { ok: boolean; docker_version: string | null } | null = $state(null);
+	let wizardTesting = $state(false);
 	let formName = $state("");
 	let formIp = $state("");
 	let formPort = $state("22");
@@ -40,6 +43,9 @@
 			onSuccess: () => {
 				servers.refetch();
 				createOpen = false;
+				createStep = 1;
+				wizardTestResult = null;
+				wizardTesting = false;
 				formName = "";
 				formIp = "";
 				formPort = "22";
@@ -122,6 +128,31 @@
 		});
 	}
 
+	async function testWizardConnection() {
+		wizardTesting = true;
+		wizardTestResult = null;
+		try {
+			// First create the server temporarily, then test, then delete
+			const created = await serversApi.create({
+				name: formName.trim(),
+				ip_address: formIp.trim(),
+				port: parseInt(formPort) || 22,
+				username: formUsername.trim() || 'root',
+				app_name: formName.trim().toLowerCase().replace(/\s+/g, '-'),
+				organization_id: 'default',
+				ssh_key_id: formSshKeyId || null,
+				docker_path: formDockerPath || null,
+			});
+			wizardTestResult = await serversApi.testConnection(created.id);
+			// Clean up the test server
+			serversApi.delete(created.id).catch(() => {});
+			servers.refetch();
+		} catch {
+			wizardTestResult = { ok: false, docker_version: null };
+		}
+		wizardTesting = false;
+	}
+
 	const statusColor: Record<string, string> = {
 		active: "bg-emerald-500",
 		inactive: "bg-muted-foreground/40",
@@ -146,49 +177,115 @@
 							<DialogTitle>Add Server</DialogTitle>
 							<DialogDescription>Connect a remote server via SSH.</DialogDescription>
 						</DialogHeader>
+						<!-- Step indicator -->
+						<div class="flex items-center gap-2 py-2">
+							{#each [1, 2, 3] as step}
+								<div class="flex items-center gap-2">
+									<span class="flex items-center justify-center size-7 rounded-full text-xs font-medium {createStep >= step ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}">{step}</span>
+									{#if step < 3}
+										<span class="w-8 h-px {createStep > step ? 'bg-primary' : 'bg-muted'}"></span>
+									{/if}
+								</div>
+							{/each}
+						</div>
 						<div class="flex flex-col gap-4 py-4">
-							<div class="flex flex-col gap-2">
-								<Label for="srv-name">Name</Label>
-								<Input id="srv-name" placeholder="prod-server" bind:value={formName} />
-							</div>
-							<div class="grid grid-cols-3 gap-3">
-								<div class="col-span-2 flex flex-col gap-2">
-									<Label for="srv-ip">IP Address</Label>
-									<Input id="srv-ip" placeholder="10.0.0.1" bind:value={formIp} />
+							{#if createStep === 1}
+								<!-- Step 1: Basic info -->
+								<div class="flex flex-col gap-2">
+									<Label for="srv-name">Name</Label>
+									<Input id="srv-name" placeholder="prod-server" bind:value={formName} />
+								</div>
+								<div class="grid grid-cols-3 gap-3">
+									<div class="col-span-2 flex flex-col gap-2">
+										<Label for="srv-ip">IP Address</Label>
+										<Input id="srv-ip" placeholder="10.0.0.1" bind:value={formIp} />
+									</div>
+									<div class="flex flex-col gap-2">
+										<Label for="srv-port">Port</Label>
+										<Input id="srv-port" placeholder="22" bind:value={formPort} />
+									</div>
+								</div>
+							{:else if createStep === 2}
+								<!-- Step 2: SSH config -->
+								<div class="flex flex-col gap-2">
+									<Label for="srv-user">Username</Label>
+									<Input id="srv-user" placeholder="root" bind:value={formUsername} />
 								</div>
 								<div class="flex flex-col gap-2">
-									<Label for="srv-port">Port</Label>
-									<Input id="srv-port" placeholder="22" bind:value={formPort} />
+									<Label for="srv-ssh">SSH Key</Label>
+									<select id="srv-ssh" bind:value={formSshKeyId} class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+										<option value="">Default (password)</option>
+										{#if sshKeys.data}
+											{#each sshKeys.data as key (key.id)}
+												<option value={key.id}>{key.name}</option>
+											{/each}
+										{/if}
+									</select>
+									<p class="text-xs text-muted-foreground">Configure keys in <a href="/dashboard/settings/ssh-keys" class="text-primary hover:underline">SSH Keys settings</a></p>
 								</div>
-							</div>
-							<div class="flex flex-col gap-2">
-								<Label for="srv-user">Username</Label>
-								<Input id="srv-user" placeholder="root" bind:value={formUsername} />
-							</div>
-							<div class="flex flex-col gap-2">
-								<Label for="srv-ssh">SSH Key</Label>
-								<select id="srv-ssh" bind:value={formSshKeyId} class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-									<option value="">Default (password)</option>
-									{#if sshKeys.data}
-										{#each sshKeys.data as key (key.id)}
-											<option value={key.id}>{key.name}</option>
-										{/each}
-									{/if}
-								</select>
-								<p class="text-xs text-muted-foreground">Configure keys in <a href="/dashboard/settings/ssh-keys" class="text-primary hover:underline">SSH Keys settings</a></p>
-							</div>
-							<div class="flex flex-col gap-2">
-								<Label for="srv-docker">Docker Socket Path</Label>
-								<Input id="srv-docker" placeholder="/var/run/docker.sock" bind:value={formDockerPath} />
-							</div>
+								<div class="flex flex-col gap-2">
+									<Label for="srv-docker">Docker Socket Path</Label>
+									<Input id="srv-docker" placeholder="/var/run/docker.sock" bind:value={formDockerPath} />
+								</div>
+							{:else if createStep === 3}
+								<!-- Step 3: Verify & Test -->
+								<div class="rounded-lg border p-4 space-y-2">
+									<div class="flex justify-between text-sm">
+										<span class="text-muted-foreground">Name</span>
+										<span class="font-medium">{formName}</span>
+									</div>
+									<div class="flex justify-between text-sm">
+										<span class="text-muted-foreground">Address</span>
+										<span class="font-mono text-xs">{formUsername}@{formIp}:{formPort}</span>
+									</div>
+									<div class="flex justify-between text-sm">
+										<span class="text-muted-foreground">SSH Key</span>
+										<span class="text-xs">{formSshKeyId || "Default (password)"}</span>
+									</div>
+									<div class="flex justify-between text-sm">
+										<span class="text-muted-foreground">Docker Path</span>
+										<span class="font-mono text-xs">{formDockerPath}</span>
+									</div>
+								</div>
+								{#if wizardTestResult}
+									<div class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm {wizardTestResult.ok ? 'bg-emerald-50 border border-emerald-200 text-emerald-700' : 'bg-red-50 border border-red-200 text-red-700'}">
+										{#if wizardTestResult.ok}
+											<CheckCircle2 class="size-4" />
+											<span>Connected successfully</span>
+											{#if wizardTestResult.docker_version}
+												<span class="text-xs opacity-70 ml-1">Docker {wizardTestResult.docker_version}</span>
+											{/if}
+										{:else}
+											<XCircle class="size-4" />
+											<span>Connection failed</span>
+										{/if}
+									</div>
+								{/if}
+							{/if}
 						</div>
 						<DialogFooter>
-							<DialogClose>
-								<Button variant="outline">Cancel</Button>
-							</DialogClose>
-							<Button onclick={handleCreate} disabled={!formName.trim() || !formIp.trim() || createMut.isPending}>
-								{createMut.isPending ? "Adding..." : "Add Server"}
-							</Button>
+							{#if createStep === 1}
+								<DialogClose>
+									<Button variant="outline">Cancel</Button>
+								</DialogClose>
+								<Button onclick={() => { if (formName.trim() && formIp.trim()) createStep = 2; }} disabled={!formName.trim() || !formIp.trim()}>
+									Next
+								</Button>
+							{:else if createStep === 2}
+								<Button variant="outline" onclick={() => createStep = 1}>Back</Button>
+								<Button onclick={() => createStep = 3}>Next</Button>
+							{:else if createStep === 3}
+								<Button variant="outline" onclick={() => createStep = 2}>Back</Button>
+									<Button variant="outline" onclick={testWizardConnection} disabled={wizardTesting}>
+									{#if wizardTesting}
+										<Loader2 class="mr-1 size-3 animate-spin" />
+									{/if}
+									Test Connection
+								</Button>
+								<Button onclick={handleCreate} disabled={!formName.trim() || !formIp.trim() || createMut.isPending}>
+									{createMut.isPending ? "Adding..." : "Add Server"}
+								</Button>
+							{/if}
 						</DialogFooter>
 					</DialogContent>
 				</Dialog>

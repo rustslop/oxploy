@@ -23,19 +23,19 @@
 
 	function handleClick() {
 		if (!disabled) {
-			onclick?.(new MouseEvent("click"));
+			onclick?.(null as any);
 		}
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (!disabled) {
-			onkeydown?.(e);
+			onkeydown?.(e as any);
 		}
 	}
 
 	function handleMouseEnter() {
 		if (!disabled) {
-			onmouseenter?.(new MouseEvent("mouseenter"));
+			onmouseenter?.(null as any);
 		}
 	}
 </script>

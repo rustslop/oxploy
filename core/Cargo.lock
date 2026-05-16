@@ -200,6 +200,7 @@ dependencies = [
  "futures",
  "pin-project-lite",
  "serde",
+ "serde_json",
  "thiserror 2.0.18",
  "tower",
  "ulid",
@@ -4422,10 +4423,13 @@ name = "oxploy-jobs"
 version = "0.1.0"
 dependencies = [
  "apalis",
+ "apalis-core",
+ "async-stream",
  "bollard",
  "bytes",
  "chrono",
  "futures",
+ "hex",
  "insta",
  "oxploy-domain",
  "oxploy-infra",
@@ -4442,7 +4446,9 @@ dependencies = [
  "time",
  "tokio",
  "tokio-cron-scheduler",
+ "tower",
  "tracing",
+ "ulid",
  "uuid",
 ]
 
@@ -4565,6 +4571,7 @@ dependencies = [
 name = "oxploy-traefik"
 version = "0.1.0"
 dependencies = [
+ "idna",
  "insta",
  "oxploy-domain",
  "oxploy-proxy",

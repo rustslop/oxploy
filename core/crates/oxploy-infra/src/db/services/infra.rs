@@ -169,6 +169,24 @@ pub async fn delete_ssh_key(db: &DatabaseConnection, id: &str) -> Result<DeleteR
     ssh_key::Entity::delete_by_id(id).exec(db).await
 }
 
+#[instrument(skip(db), fields(ssh_key_id = %id))]
+pub async fn update_ssh_key(
+    db: &DatabaseConnection,
+    id: &str,
+    name: String,
+    description: Option<String>,
+) -> Result<ssh_key::Model, DbErr> {
+    ssh_key::Entity::update(ssh_key::ActiveModel {
+        ssh_key_id: sea_orm::Set(id.to_owned()),
+        name: sea_orm::Set(name),
+        description: sea_orm::Set(description),
+        ..Default::default()
+    })
+    .exec(db)
+    .await
+    .map_err(Into::into)
+}
+
 // ===========================================================================
 // Destination (S3 backup target)
 // ===========================================================================

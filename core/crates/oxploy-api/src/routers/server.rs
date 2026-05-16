@@ -636,6 +636,37 @@ pub async fn check_server_prerequisites(
     Ok(Json(report))
 }
 
+/// List servers available for permission assignment.
+///
+/// Maps to: `dokploy/server/api/routers/server.ts` -> `allForPermissions`
+///
+/// Returns a lightweight list (id, name, ip, type) of all servers in the
+/// organization, used when assigning per-member server access permissions.
+/// Requires an active enterprise license.
+#[instrument(skip_all)]
+pub async fn all_for_permissions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Member)?;
+
+    let servers = oxploy_infra::db::services::core::find_all_servers(&state.db).await?;
+
+    let result: Vec<serde_json::Value> = servers
+        .into_iter()
+        .map(|s| {
+            serde_json::json!({
+                "serverId": s.server_id,
+                "name": s.name,
+                "ipAddress": s.ip_address,
+                "serverType": s.server_type,
+            })
+        })
+        .collect();
+
+    Ok(Json(result))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

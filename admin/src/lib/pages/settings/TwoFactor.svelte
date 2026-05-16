@@ -318,7 +318,7 @@
 								<Button onclick={submitEnrollPassword} disabled={!enrollPassword || enrollMut.isPending}>
 									{enrollMut.isPending ? "Verifying..." : "Continue"}
 								</Button>
-								<Button variant="outline" onclick={() => { enrollStep = "idle"; enrollPassword = ""; enrollMut.reset?.(); }}>
+								<Button variant="outline" onclick={() => { enrollStep = "idle"; enrollPassword = ""; enrollMut.reset(); }}>
 									Cancel
 								</Button>
 							</div>

@@ -8,6 +8,8 @@
 		Folder,
 		CircuitBoard,
 		MoreVertical,
+		Link,
+		GitBranch,
 		Trash2,
 		Globe,
 		ChevronDown,
@@ -85,7 +87,7 @@
 	let selectedIds = $state<Set<string>>(new Set());
 
 	// Dialog state
-	type DialogKind = "create-app" | "create-compose" | "create-db" | "delete" | "delete-bulk" | null;
+	type DialogKind = "create-app" | "create-compose" | "create-db" | "delete" | "delete-bulk" | "dependencies" | null;
 	let activeDialog = $state<DialogKind>(null);
 	let deleteTarget = $state<{ id: string; type: ServiceType; name: string } | null>(null);
 	let deleteConfirmInput = $state("");
@@ -104,6 +106,97 @@
 	let newDbUser = $state("");
 	let newDbPassword = $state("");
 	let newDbRootPassword = $state("");
+
+	// Dependencies state
+	type ServiceDependency = {
+		id: string;
+		type: ServiceType;
+		name: string;
+		appName: string;
+		dependencies: string[];
+	};
+
+	let dependenciesMap = $state<Map<string, string[]>>(new Map());
+	let dependenciesSaving = $state(false);
+
+	function loadDependencies() {
+		const map = new Map<string, string[]>();
+		for (const svc of services) {
+			try {
+				let deps: string[] = [];
+				if (svc.type === "application") {
+					const app = (appsQuery.data as Application[] | null)?.find((a: Application) => a.id === svc.id);
+					if (app?.build_secrets) {
+						const parsed = JSON.parse(app.build_secrets);
+						if (parsed && Array.isArray(parsed._oxploy_dependencies)) {
+							deps = parsed._oxploy_dependencies;
+						}
+					}
+				} else if (svc.type === "compose") {
+					const cmp = (composeQuery.data as Compose[] | null)?.find((c: Compose) => c.id === svc.id);
+					if (cmp?.description) {
+						try {
+							const meta = JSON.parse(cmp.description);
+							if (meta && Array.isArray(meta._oxploy_dependencies)) {
+								deps = meta._oxploy_dependencies;
+							}
+						} catch { /* description is plain text */ }
+					}
+				}
+				map.set(svc.id, deps);
+			} catch {
+				map.set(svc.id, []);
+			}
+		}
+		dependenciesMap = map;
+	}
+
+	function toggleDependency(serviceId: string, depId: string) {
+		const current = dependenciesMap.get(serviceId) ?? [];
+		if (current.includes(depId)) {
+			dependenciesMap.set(serviceId, current.filter((d) => d !== depId));
+		} else {
+			dependenciesMap.set(serviceId, [...current, depId]);
+		}
+	}
+
+	async function saveDependencies() {
+		dependenciesSaving = true;
+		try {
+			for (const svc of services) {
+				const deps = dependenciesMap.get(svc.id) ?? [];
+				if (svc.type === "application") {
+					const app = (appsQuery.data as Application[] | null)?.find((a: Application) => a.id === svc.id);
+					let existing: Record<string, unknown> = {};
+					try { existing = JSON.parse(app?.build_secrets || "{}"); } catch { existing = {}; }
+					existing._oxploy_dependencies = deps;
+					await applicationsApi.update(svc.id, { build_secrets: JSON.stringify(existing) });
+				} else if (svc.type === "compose") {
+					const cmp = (composeQuery.data as Compose[] | null)?.find((c: Compose) => c.id === svc.id);
+					let meta: Record<string, unknown> = {};
+					try { meta = JSON.parse(cmp?.description || "{}"); } catch { meta = {}; }
+					meta._oxploy_dependencies = deps;
+					await composeApi.update(svc.id, { description: JSON.stringify(meta) });
+				}
+			}
+			appsQuery.refetch();
+			composeQuery.refetch();
+			activeDialog = null;
+		} catch (e) {
+			console.error("Failed to save dependencies:", e);
+		} finally {
+			dependenciesSaving = false;
+		}
+	}
+
+	function openDependenciesDialog() {
+		loadDependencies();
+		activeDialog = "dependencies";
+	}
+
+	function serviceNameForId(id: string): string {
+		return services.find((s) => s.id === id)?.name ?? id;
+	}
 
 	// ── Data queries ───────────────────────────────────────────────────
 	const projectQuery = useQuery(() => projectsApi.get(projectId));

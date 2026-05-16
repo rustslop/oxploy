@@ -1,13 +1,15 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { Tag, Plus, Search, Trash2 } from "lucide-svelte";
+	import { Tag, Plus, Trash2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
 	import { tagsApi } from "$lib/api/client";
+	import DataTable from "$lib/components/DataTable.svelte";
+	import type { ColumnDef } from "@tanstack/svelte-table";
+	import { renderSnippet } from "@tanstack/svelte-table";
 
-	let search = $state("");
 	let showCreate = $state(false);
 	let newName = $state("");
 	const tags = useQuery(() => tagsApi.list());
@@ -28,12 +30,26 @@
 		{ onSuccess: () => tags.refetch() },
 	);
 
-	let filtered = $derived(
-		(tags.data ?? []).filter((t: { name: string }) =>
-			t.name.toLowerCase().includes(search.toLowerCase()),
-		),
-	);
+	const columns = $derived<ColumnDef<any, any>[]>([
+		{
+			accessorKey: "name",
+			header: "Name",
+		},
+		{
+			id: "actions",
+			header: "Actions",
+			cell: ({ row }: any) => renderSnippet(tagActionsSnippet, { tag: row.original }),
+		},
+	]);
 </script>
+
+{#snippet tagActionsSnippet({ tag }: { tag: any })}
+	<div class="flex justify-end">
+		<Button variant="ghost" size="sm" class="text-red-500 hover:text-destructive" onclick={() => deleteMut.mutate(tag.id)}>
+			<Trash2 class="size-4" />
+		</Button>
+	</div>
+{/snippet}
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
@@ -41,7 +57,6 @@
 			<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 				<h1 class="text-2xl font-semibold tracking-tight">Tags</h1>
 				<div class="flex items-center gap-3">
-					<Input class="w-56" placeholder="Search tags..." bind:value={search} />
 					<Button onclick={() => (showCreate = !showCreate)}>
 						<Plus class="size-4" />
 						Create Tag
@@ -64,24 +79,16 @@
 						<div class="h-14 bg-muted rounded-lg"></div>
 					{/each}
 				</div>
-			{:else if filtered.length === 0}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<Tag class="size-10 text-muted-foreground/40" />
-					<p class="text-sm text-muted-foreground">
-						{search ? "No tags match your search" : "No tags found"}
-					</p>
-				</div>
 			{:else}
-				<div class="flex flex-wrap gap-3">
-					{#each filtered as tag (tag.id)}
-						<span class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-sm">
-							{tag.name}
-							<button onclick={() => deleteMut.mutate(tag.id)} class="text-muted-foreground hover:text-destructive">
-								<Trash2 class="size-3" />
-							</button>
-						</span>
-					{/each}
-				</div>
+				<DataTable
+					{columns}
+					data={tags.data ?? []}
+					searchKeys={["name"]}
+					pageSize={10}
+					searchable
+					searchPlaceholder="Search tags..."
+					emptyMessage="No tags found"
+				/>
 			{/if}
 		</div>
 	</Card>

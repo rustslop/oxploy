@@ -303,4 +303,212 @@ mod tests {
         assert!(validate_docker_image("").is_err());
         assert!(validate_docker_image("has space:v1").is_err());
     }
+
+    // -- WebSocket log parameter validation (mirrors dokploy wss/utils.ts) --
+
+    /// Validate the `tail` parameter for docker logs.
+    ///
+    /// Only allows non-negative integers up to 10000. Prevents command injection.
+    ///
+    /// Maps to: dokploy/apps/dokploy/server/wss/utils.ts `isValidTail`
+    #[must_use]
+    pub fn is_valid_tail(tail: &str) -> bool {
+        tail.parse::<u32>().is_ok_and(|n| n <= 10000)
+    }
+
+    /// Validate the `since` parameter for docker logs.
+    ///
+    /// Accepts `"all"` or a duration string like `5s`, `10m`, `1h`, `2d`.
+    /// Prevents command injection.
+    ///
+    /// Maps to: dokploy/apps/dokploy/server/wss/utils.ts `isValidSince`
+    #[must_use]
+    pub fn is_valid_since(since: &str) -> bool {
+        since == "all" || regex_pattern_duration(since)
+    }
+
+    fn regex_pattern_duration(s: &str) -> bool {
+        let bytes = s.as_bytes();
+        if bytes.len() < 2 {
+            return false;
+        }
+        let suffix = bytes[bytes.len() - 1];
+        if !matches!(suffix, b's' | b'm' | b'h' | b'd') {
+            return false;
+        }
+        bytes[..bytes.len() - 1].iter().all(|b| b.is_ascii_digit())
+    }
+
+    /// Validate the `search` parameter for log filtering.
+    ///
+    /// Only allows alphanumeric, space, dot, underscore, hyphen (max 500 chars).
+    /// Rejects shell metacharacters (`$`, `` ` ``, `'`, `"`, `;`, `|`, `&`).
+    ///
+    /// Maps to: dokploy/apps/dokploy/server/wss/utils.ts `isValidSearch`
+    #[must_use]
+    pub fn is_valid_search(search: &str) -> bool {
+        search.len() <= 500 && search.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || b == b' ' || b == b'.' || b == b'_' || b == b'-'
+        })
+    }
+
+    /// Validate a Docker container ID or name.
+    ///
+    /// Accepts hex strings (12-64 chars) or container names
+    /// (alphanumeric, underscore, hyphen, dot; max 128 chars).
+    ///
+    /// Maps to: dokploy/apps/dokploy/server/wss/utils.ts `isValidContainerId`
+    #[must_use]
+    pub fn is_valid_container_id(id: &str) -> bool {
+        if id.len() >= 12 && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return true;
+        }
+        if id.is_empty() || id.len() > 128 {
+            return false;
+        }
+        let mut chars = id.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !first.is_ascii_alphanumeric() {
+            return false;
+        }
+        chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+    }
+
+    // -- isValidTail tests --
+
+    #[test]
+    fn valid_tail_numeric() {
+        assert!(is_valid_tail("0"));
+        assert!(is_valid_tail("1"));
+        assert!(is_valid_tail("100"));
+        assert!(is_valid_tail("10000"));
+    }
+
+    #[test]
+    fn invalid_tail_above_max() {
+        assert!(!is_valid_tail("10001"));
+        assert!(!is_valid_tail("99999"));
+    }
+
+    #[test]
+    fn invalid_tail_non_numeric() {
+        assert!(!is_valid_tail(""));
+        assert!(!is_valid_tail("abc"));
+        assert!(!is_valid_tail("10a"));
+        assert!(!is_valid_tail("-1"));
+    }
+
+    #[test]
+    fn invalid_tail_command_injection() {
+        assert!(!is_valid_tail("10; whoami; #"));
+        assert!(!is_valid_tail("100 | cat /etc/passwd"));
+        assert!(!is_valid_tail("$(id)"));
+        assert!(!is_valid_tail("`id`"));
+        assert!(!is_valid_tail("100\nid"));
+        assert!(!is_valid_tail("100 && id"));
+        assert!(!is_valid_tail("100; env | grep DATABASE"));
+    }
+
+    // -- isValidSince tests --
+
+    #[test]
+    fn valid_since_all() {
+        assert!(is_valid_since("all"));
+    }
+
+    #[test]
+    fn valid_since_duration() {
+        assert!(is_valid_since("5s"));
+        assert!(is_valid_since("10m"));
+        assert!(is_valid_since("1h"));
+        assert!(is_valid_since("2d"));
+        assert!(is_valid_since("0s"));
+        assert!(is_valid_since("999d"));
+    }
+
+    #[test]
+    fn invalid_since_format() {
+        assert!(!is_valid_since(""));
+        assert!(!is_valid_since("5"));
+        assert!(!is_valid_since("s"));
+        assert!(!is_valid_since("5x"));
+        assert!(!is_valid_since("5sec"));
+        assert!(!is_valid_since("5 m"));
+    }
+
+    #[test]
+    fn invalid_since_command_injection() {
+        assert!(!is_valid_since("5s; whoami"));
+        assert!(!is_valid_since("all; id"));
+        assert!(!is_valid_since("1m$(id)"));
+        assert!(!is_valid_since("1m | cat /etc/passwd"));
+    }
+
+    // -- isValidSearch tests --
+
+    #[test]
+    fn valid_search_empty() {
+        assert!(is_valid_search(""));
+    }
+
+    #[test]
+    fn valid_search_alphanumeric_and_special() {
+        assert!(is_valid_search("error"));
+        assert!(is_valid_search("foo bar"));
+        assert!(is_valid_search("a-zA-Z0-9_.-"));
+    }
+
+    #[test]
+    fn invalid_search_too_long() {
+        assert!(!is_valid_search(&"a".repeat(501)));
+        assert!(is_valid_search(&"a".repeat(500)));
+    }
+
+    #[test]
+    fn invalid_search_control_characters() {
+        assert!(!is_valid_search("foo\nbar"));
+        assert!(!is_valid_search("foo\rbar"));
+        assert!(!is_valid_search("\x00"));
+        assert!(!is_valid_search("a\x19b"));
+    }
+
+    #[test]
+    fn invalid_search_command_injection() {
+        assert!(!is_valid_search("$(whoami)"));
+        assert!(!is_valid_search("`id`"));
+        assert!(!is_valid_search("'$(whoami)'"));
+        assert!(!is_valid_search("error'"));
+        assert!(!is_valid_search("'; whoami; #"));
+        assert!(!is_valid_search("error; id"));
+        assert!(!is_valid_search("a|b"));
+        assert!(!is_valid_search("error\""));
+        assert!(!is_valid_search("a&b"));
+    }
+
+    // -- isValidContainerId tests --
+
+    #[test]
+    fn valid_container_id_hex() {
+        assert!(is_valid_container_id(&"a".repeat(12)));
+        assert!(is_valid_container_id("abc123def456"));
+        assert!(is_valid_container_id(&"a".repeat(64)));
+    }
+
+    #[test]
+    fn valid_container_id_names() {
+        assert!(is_valid_container_id("my-container"));
+        assert!(is_valid_container_id("app_1"));
+        assert!(is_valid_container_id("service.name"));
+    }
+
+    #[test]
+    fn invalid_container_id_command_injection() {
+        assert!(!is_valid_container_id("dummy; whoami"));
+        assert!(!is_valid_container_id("$(id)"));
+        assert!(!is_valid_container_id("`id`"));
+        assert!(!is_valid_container_id("container|cat /etc/passwd"));
+        assert!(!is_valid_container_id("x; env | grep DATABASE"));
+    }
 }

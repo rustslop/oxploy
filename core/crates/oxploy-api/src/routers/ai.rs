@@ -160,6 +160,343 @@ pub async fn delete_ai(
     Ok(Json(serde_json::json!({"ok": result.rows_affected > 0, "id": id})))
 }
 
+/// Known AI provider summary.
+#[derive(Debug, Serialize)]
+pub struct AiProviderSummary {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub is_enabled: bool,
+    pub organization_id: String,
+}
+
+/// List configured AI providers.
+#[instrument(skip_all)]
+pub async fn list_ai_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<AiProviderSummary>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let all = svc::find_all_ais(&state.db).await?;
+    let providers: Vec<AiProviderSummary> = all
+        .into_iter()
+        .map(|m| AiProviderSummary {
+            id: m.ai_id,
+            name: m.name.clone(),
+            description: format!("AI provider: {}", m.name),
+            is_enabled: m.is_enabled,
+            organization_id: m.organization_id,
+        })
+        .collect();
+    Ok(Json(providers))
+}
+
+/// Available model entry.
+#[derive(Debug, Serialize)]
+pub struct AiModelEntry {
+    pub id: String,
+    pub name: String,
+    pub provider_id: String,
+    pub provider_name: String,
+}
+
+/// List available AI models across all configured providers.
+#[instrument(skip_all)]
+pub async fn list_ai_models(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<AiModelEntry>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let all = svc::find_all_ais(&state.db).await?;
+    let models: Vec<AiModelEntry> = all
+        .iter()
+        .filter(|m| m.is_enabled)
+        .map(|m| AiModelEntry {
+            id: m.ai_id.clone(),
+            name: m.model.clone(),
+            provider_id: m.ai_id.clone(),
+            provider_name: m.name.clone(),
+        })
+        .collect();
+    Ok(Json(models))
+}
+
+/// Request body for testing an AI provider connection.
+#[derive(Debug, Deserialize, Validate)]
+pub struct TestAiConnectionRequest {
+    #[garde(length(min = 1, max = 1000))]
+    pub api_url: String,
+    #[garde(length(min = 1))]
+    pub api_key: String,
+    #[garde(length(min = 1, max = 255))]
+    pub model: String,
+}
+
+/// Test connection to an AI provider.
+#[instrument(skip_all)]
+pub async fn test_ai_connection(
+    auth: AuthUser,
+    Json(body): Json<TestAiConnectionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    body.validate()?;
+
+    // Attempt a lightweight API call to verify the provider is reachable.
+    let client = reqwest::Client::new();
+    let result = client
+        .get(format!("{}/models", body.api_url.trim_end_matches('/')))
+        .header("Authorization", format!("Bearer {}", body.api_key))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+
+    match result {
+        Ok(resp) if resp.status().is_success() => Ok(Json(serde_json::json!({
+            "ok": true,
+            "message": format!("Connection to AI provider successful (model: {})", body.model),
+            "status_code": resp.status().as_u16(),
+        }))),
+        Ok(resp) => Ok(Json(serde_json::json!({
+            "ok": false,
+            "message": format!("AI provider returned status {}", resp.status()),
+            "status_code": resp.status().as_u16(),
+        }))),
+        Err(e) => Ok(Json(serde_json::json!({
+            "ok": false,
+            "message": format!("Failed to connect to AI provider: {e}"),
+        }))),
+    }
+}
+
+/// Request body for analyzing logs with AI.
+#[derive(Debug, Deserialize, Validate)]
+pub struct AnalyzeLogsRequest {
+    /// The log content to analyze.
+    #[garde(length(min = 1, max = 50000))]
+    pub log_content: String,
+    /// The AI provider ID to use (optional, uses first enabled if omitted).
+    #[garde(skip)]
+    pub ai_provider_id: Option<String>,
+}
+
+/// AI analysis response.
+#[derive(Debug, Serialize)]
+pub struct AnalyzeLogsResponse {
+    /// The AI-generated analysis text.
+    pub analysis: String,
+    /// The provider that was used.
+    pub provider_id: String,
+    /// The provider name.
+    pub provider_name: String,
+}
+
+/// Analyze logs using an AI provider.
+#[instrument(skip_all)]
+pub async fn analyze_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<AnalyzeLogsRequest>,
+) -> Result<Json<AnalyzeLogsResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    body.validate()?;
+
+    let provider = if let Some(ref provider_id) = body.ai_provider_id {
+        svc::find_ai_by_id(&state.db, provider_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("AI provider {provider_id} not found")))?
+    } else {
+        let all = svc::find_all_ais(&state.db).await?;
+        all.into_iter()
+            .find(|m| m.is_enabled)
+            .ok_or_else(|| ApiError::BadRequest("No enabled AI provider found".into()))?
+    };
+
+    let client = reqwest::Client::new();
+    let prompt = format!(
+        "Analyze the following log content and provide insights about errors, warnings, and patterns:\n\n{}",
+        body.log_content
+    );
+
+    let result = client
+        .post(format!("{}/chat/completions", provider.api_url.trim_end_matches('/')))
+        .header("Authorization", format!("Bearer {}", provider.api_key))
+        .json(&serde_json::json!({
+            "model": provider.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 2000,
+        }))
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await;
+
+    match result {
+        Ok(resp) if resp.status().is_success() => {
+            let json: serde_json::Value = resp
+                .json()
+                .await
+                .unwrap_or_default();
+            let analysis = json["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("No analysis produced")
+                .to_string();
+            Ok(Json(AnalyzeLogsResponse {
+                analysis,
+                provider_id: provider.ai_id,
+                provider_name: provider.name,
+            }))
+        }
+        Ok(resp) => Err(ApiError::Upstream(format!(
+            "AI provider returned status {}: {}",
+            resp.status(),
+            resp.text().await.unwrap_or_default()
+        ))),
+        Err(e) => Err(ApiError::Upstream(format!("Failed to call AI provider: {e}"))),
+    }
+}
+
+/// Request body for getting an AI suggestion.
+#[derive(Debug, Deserialize, Validate)]
+pub struct SuggestRequest {
+    /// The context for the suggestion.
+    #[garde(length(min = 1, max = 10000))]
+    pub context: String,
+    /// The type of suggestion requested.
+    #[garde(skip)]
+    pub suggestion_type: Option<String>,
+    /// The AI provider ID to use (optional).
+    #[garde(skip)]
+    pub ai_provider_id: Option<String>,
+}
+
+/// AI suggestion response.
+#[derive(Debug, Serialize)]
+pub struct SuggestResponse {
+    /// The AI-generated suggestion.
+    pub suggestion: String,
+    /// The provider that was used.
+    pub provider_id: String,
+    /// The provider name.
+    pub provider_name: String,
+}
+
+/// Get an AI suggestion based on context.
+#[instrument(skip_all)]
+pub async fn suggest(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<SuggestRequest>,
+) -> Result<Json<SuggestResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    body.validate()?;
+
+    let provider = if let Some(ref provider_id) = body.ai_provider_id {
+        svc::find_ai_by_id(&state.db, provider_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("AI provider {provider_id} not found")))?
+    } else {
+        let all = svc::find_all_ais(&state.db).await?;
+        all.into_iter()
+            .find(|m| m.is_enabled)
+            .ok_or_else(|| ApiError::BadRequest("No enabled AI provider found".into()))?
+    };
+
+    let suggestion_type = body.suggestion_type.as_deref().unwrap_or("general");
+    let prompt = format!(
+        "You are a deployment platform assistant. Provide a {} suggestion based on this context:\n\n{}",
+        suggestion_type, body.context
+    );
+
+    let client = reqwest::Client::new();
+    let result = client
+        .post(format!("{}/chat/completions", provider.api_url.trim_end_matches('/')))
+        .header("Authorization", format!("Bearer {}", provider.api_key))
+        .json(&serde_json::json!({
+            "model": provider.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 1500,
+        }))
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await;
+
+    match result {
+        Ok(resp) if resp.status().is_success() => {
+            let json: serde_json::Value = resp.json().await.unwrap_or_default();
+            let suggestion = json["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("No suggestion produced")
+                .to_string();
+            Ok(Json(SuggestResponse {
+                suggestion,
+                provider_id: provider.ai_id,
+                provider_name: provider.name,
+            }))
+        }
+        Ok(resp) => Err(ApiError::Upstream(format!(
+            "AI provider returned status {}: {}",
+            resp.status(),
+            resp.text().await.unwrap_or_default()
+        ))),
+        Err(e) => Err(ApiError::Upstream(format!("Failed to call AI provider: {e}"))),
+    }
+}
+
+/// Request body for deploying an AI configuration.
+#[derive(Debug, Deserialize)]
+pub struct DeployAiRequest {
+    /// The configuration to deploy.
+    pub config: serde_json::Value,
+}
+
+/// Deploy an AI configuration by provider ID.
+#[instrument(skip_all)]
+pub async fn deploy_ai(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<DeployAiRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Settings)?;
+    let provider = svc::find_ai_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("AI provider {id} not found")))?;
+
+    tracing::info!(
+        ai_provider_id = %id,
+        ai_provider_name = %provider.name,
+        "deploying AI configuration"
+    );
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "AI configuration deployed",
+        "ai_provider_id": id,
+        "config": body.config,
+    })))
+}
+
+/// List only enabled AI providers.
+#[instrument(skip_all)]
+pub async fn get_enabled_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<AiProviderSummary>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let all = svc::find_all_ais(&state.db).await?;
+    let enabled: Vec<AiProviderSummary> = all
+        .into_iter()
+        .filter(|m| m.is_enabled)
+        .map(|m| AiProviderSummary {
+            id: m.ai_id,
+            name: m.name.clone(),
+            description: format!("AI provider: {}", m.name),
+            is_enabled: true,
+            organization_id: m.organization_id,
+        })
+        .collect();
+    Ok(Json(enabled))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

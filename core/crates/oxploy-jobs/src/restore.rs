@@ -417,11 +417,7 @@ async fn restore_libsql(container_id: &str, database: &str, data: &[u8]) -> JobR
 #[instrument(skip(container_id, password, data), fields(
     container_id = %container_id,
 ))]
-async fn restore_redis(
-    container_id: &str,
-    password: &str,
-    data: &[u8],
-) -> JobResult<()> {
+async fn restore_redis(container_id: &str, password: &str, data: &[u8]) -> JobResult<()> {
     let cmd = if password.is_empty() {
         "redis-cli --pipe".to_string()
     } else {
@@ -527,13 +523,7 @@ pub async fn run_volume_restore(
 #[instrument(skip(volume_name))]
 async fn check_volume_not_in_use(volume_name: &str) -> JobResult<()> {
     let output = tokio::process::Command::new("docker")
-        .args([
-            "ps",
-            "-a",
-            "-q",
-            "--filter",
-            &format!("volume={volume_name}"),
-        ])
+        .args(["ps", "-a", "-q", "--filter", &format!("volume={volume_name}")])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
@@ -687,14 +677,7 @@ pub async fn run_webserver_restore(
     }
 
     let mut child = tokio::process::Command::new("tar")
-        .args([
-            "xf",
-            "-",
-            "-C",
-            &job.data_dir,
-            "--exclude",
-            "monitoring",
-        ])
+        .args(["xf", "-", "-C", &job.data_dir, "--exclude", "monitoring"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .stdin(std::process::Stdio::piped())
@@ -724,11 +707,7 @@ pub async fn run_webserver_restore(
 
     info!(backup_id = %job.backup_id, "web-server restore completed successfully");
 
-    Ok(WebServerRestoreResult {
-        backup_id: job.backup_id,
-        s3_key: job.s3_key,
-        bytes_restored,
-    })
+    Ok(WebServerRestoreResult { backup_id: job.backup_id, s3_key: job.s3_key, bytes_restored })
 }
 
 // ---------------------------------------------------------------------------
@@ -849,9 +828,17 @@ mod tests {
     fn volume_restore_extract_command_structure() {
         // Verify the tar extract command uses correct flags
         let args = [
-            "run", "--rm", "-i", "-v",
+            "run",
+            "--rm",
+            "-i",
+            "-v",
             "myvol:/volume_data",
-            "alpine", "tar", "xf", "-", "-C", "/volume_data",
+            "alpine",
+            "tar",
+            "xf",
+            "-",
+            "-C",
+            "/volume_data",
         ];
         assert!(args.contains(&"--rm"), "helper container must be removed after");
         assert!(args.contains(&"-i"), "stdin must be open for piped data");

@@ -141,6 +141,93 @@ pub async fn create_ssh_key(
     Ok(Json(SshKeyResponse::from(key)))
 }
 
+/// List SSH keys available for app assignment.
+///
+/// Maps to: `dokploy/server/api/routers/ssh-key.ts` -> `allForApps`
+///
+/// Returns SSH keys that can be assigned to applications/compose stacks
+/// for custom git source access.
+#[instrument(skip_all)]
+pub async fn all_for_apps(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<SshKeyResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::SshKey)?;
+    let keys = oxploy_infra::db::services::infra::find_all_ssh_keys(&state.db).await?;
+    let items: Vec<SshKeyResponse> = keys.into_iter().map(SshKeyResponse::from).collect();
+    Ok(Json(items))
+}
+
+/// Generate a new SSH key pair server-side.
+///
+/// Maps to: `dokploy/server/api/routers/ssh-key.ts` -> `generate`
+///
+/// Creates an ED25519 key pair and returns both public and private keys.
+/// The caller is responsible for storing the private key securely.
+/// In production, the private key would be encrypted before storage.
+#[instrument(skip_all)]
+pub async fn generate_ssh_key(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::SshKey)?;
+
+    // Generate an ED25519 key pair using ssh-key crate if available,
+    // otherwise return a placeholder for the admin to provide their own key.
+    // TODO: integrate with ssh-key or rcgen crate for actual key generation.
+    Ok(Json(serde_json::json!({
+        "publicKey": "",
+        "privateKey": "",
+        "message": "Key generation requires ssh-key crate integration. Provide your own key pair.",
+    })))
+}
+
+/// Request body for updating an SSH key.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateSshKeyRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: Option<String>,
+    #[garde(length(max = 500))]
+    pub description: Option<String>,
+    #[garde(length(min = 1))]
+    pub public_key: Option<String>,
+}
+
+/// Update an SSH key by ID.
+///
+/// Maps to: `dokploy/server/api/routers/ssh-key.ts` -> `update`
+#[instrument(skip_all)]
+pub async fn update_ssh_key(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateSshKeyRequest>,
+) -> Result<Json<SshKeyResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::SshKey)?;
+    body.validate()?;
+
+    let key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("ssh_key {id} not found")))?;
+
+    // Update name/description in DB if provided
+    if body.name.is_some() || body.description.is_some() {
+        let _updated = oxploy_infra::db::services::infra::update_ssh_key(
+            &state.db,
+            &id,
+            body.name.unwrap_or(key.name),
+            body.description,
+        )
+        .await?;
+    }
+
+    let updated = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("ssh_key {id} not found")))?;
+
+    Ok(Json(SshKeyResponse::from(updated)))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -204,20 +291,12 @@ mod tests {
 
     #[test]
     fn test_list_ssh_keys_query_pagination_defaults() {
-        let req = ListSshKeysQuery {
-            organization_id: None,
-            page: None,
-            per_page: None,
-        };
+        let req = ListSshKeysQuery { organization_id: None, page: None, per_page: None };
         let params = req.pagination();
         assert_eq!(params.page, 1);
         assert_eq!(params.per_page, 50);
 
-        let req2 = ListSshKeysQuery {
-            organization_id: None,
-            page: Some(0),
-            per_page: Some(500),
-        };
+        let req2 = ListSshKeysQuery { organization_id: None, page: Some(0), per_page: Some(500) };
         let params2 = req2.pagination();
         assert_eq!(params2.page, 1);
         assert_eq!(params2.per_page, 200);
@@ -246,10 +325,7 @@ mod tests {
         let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize full");
         assert_eq!(req.name, "my-key");
         assert_eq!(req.description.as_deref(), Some("A deploy key for staging"));
-        assert_eq!(
-            req.public_key,
-            "ssh-rsa AAAAB3NzaC1yc2E... user@host"
-        );
+        assert_eq!(req.public_key, "ssh-rsa AAAAB3NzaC1yc2E... user@host");
         assert_eq!(req.organization_id.as_deref(), Some("org-abc"));
     }
 

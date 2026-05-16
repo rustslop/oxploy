@@ -91,6 +91,91 @@ pub struct Model {
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+pub enum Relation {
+    #[sea_orm(
+        belongs_to = "super::account::Entity",
+        from = "Column::Id",
+        to = "super::account::Column::UserId"
+    )]
+    Account,
+    #[sea_orm(
+        belongs_to = "super::api_key::Entity",
+        from = "Column::Id",
+        to = "super::api_key::Column::ReferenceId"
+    )]
+    ApiKey,
+    #[sea_orm(
+        belongs_to = "super::session::Entity",
+        from = "Column::Id",
+        to = "super::session::Column::UserId"
+    )]
+    Session,
+    #[sea_orm(
+        belongs_to = "super::two_factor::Entity",
+        from = "Column::Id",
+        to = "super::two_factor::Column::UserId"
+    )]
+    TwoFactor,
+    #[sea_orm(
+        belongs_to = "super::sso_provider::Entity",
+        from = "Column::Id",
+        to = "super::sso_provider::Column::UserId"
+    )]
+    SsoProvider,
+    #[sea_orm(
+        belongs_to = "super::member::Entity",
+        from = "Column::Id",
+        to = "super::member::Column::UserId"
+    )]
+    Member,
+    #[sea_orm(
+        belongs_to = "super::git_provider::Entity",
+        from = "Column::Id",
+        to = "super::git_provider::Column::UserId"
+    )]
+    GitProvider,
+}
+
+impl Related<super::account::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Account.def()
+    }
+}
+
+impl Related<super::api_key::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::ApiKey.def()
+    }
+}
+
+impl Related<super::session::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Session.def()
+    }
+}
+
+impl Related<super::two_factor::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::TwoFactor.def()
+    }
+}
+
+impl Related<super::sso_provider::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::SsoProvider.def()
+    }
+}
+
+impl Related<super::member::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Member.def()
+    }
+}
+
+impl Related<super::git_provider::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::GitProvider.def()
+    }
+}
 
 impl ActiveModelBehavior for ActiveModel {}

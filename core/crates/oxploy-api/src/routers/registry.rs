@@ -12,6 +12,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -148,6 +149,158 @@ pub async fn delete_registry(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// Request body for updating a registry.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateRegistryRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub registry_name: Option<String>,
+    #[garde(skip)]
+    pub image_prefix: Option<String>,
+    #[garde(length(min = 1, max = 100))]
+    pub username: Option<String>,
+    #[garde(length(min = 1))]
+    pub password: Option<String>,
+    #[garde(url)]
+    pub registry_url: Option<String>,
+    #[garde(length(min = 1))]
+    pub registry_type: Option<String>,
+}
+
+/// Update a registry by ID.
+#[instrument(skip_all)]
+pub async fn update_registry(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateRegistryRequest>,
+) -> Result<Json<RegistryResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Registry)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::registry::ActiveModel = existing.into();
+    if let Some(registry_name) = body.registry_name {
+        active.registry_name = Set(registry_name);
+    }
+    if let Some(image_prefix) = body.image_prefix {
+        active.image_prefix = Set(Some(image_prefix));
+    }
+    if let Some(username) = body.username {
+        active.username = Set(username);
+    }
+    if let Some(password) = body.password {
+        active.password = Set(password);
+    }
+    if let Some(registry_url) = body.registry_url {
+        active.registry_url = Set(registry_url);
+    }
+    if let Some(registry_type) = body.registry_type {
+        use oxploy_infra::db::entities::enums::RegistryType;
+        let rt = match registry_type.to_lowercase().as_str() {
+            "cloud" => RegistryType::Cloud,
+            _ => RegistryType::SelfHosted,
+        };
+        active.registry_type = Set(rt);
+    }
+    use sea_orm::ActiveModelTrait;
+    let updated = active.update(&state.db).await?;
+    Ok(Json(RegistryResponse::from(updated)))
+}
+
+/// Test connection to a container registry.
+#[instrument(skip_all)]
+pub async fn test_registry(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Registry)?;
+    let reg = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
+
+    // Attempt a Docker registry API v2 ping to verify connectivity.
+    let url = format!("{}/v2/", reg.registry_url.trim_end_matches('/'));
+    let client = reqwest::Client::new();
+    let result = client
+        .get(&url)
+        .basic_auth(&reg.username, Some(&reg.password))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+
+    match result {
+        Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 401 => {
+            // 401 means the registry is reachable but auth is needed / accepted
+            Ok(Json(serde_json::json!({
+                "ok": true,
+                "message": "Registry connection successful",
+                "registry": reg.registry_name,
+                "url": reg.registry_url,
+            })))
+        }
+        Ok(resp) => Ok(Json(serde_json::json!({
+            "ok": false,
+            "message": format!("Registry returned status {}", resp.status()),
+            "registry": reg.registry_name,
+        }))),
+        Err(e) => Ok(Json(serde_json::json!({
+            "ok": false,
+            "message": format!("Failed to connect to registry: {e}"),
+            "registry": reg.registry_name,
+        }))),
+    }
+}
+
+/// Test registry connection by ID (alternative to test_registry that uses path param).
+#[instrument(skip_all)]
+pub async fn test_registry_by_id(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Registry)?;
+    let reg = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
+
+    // Attempt a Docker registry API v2 ping to verify connectivity.
+    let url = format!("{}/v2/", reg.registry_url.trim_end_matches('/'));
+    let client = reqwest::Client::new();
+    let result = client
+        .get(&url)
+        .basic_auth(&reg.username, Some(&reg.password))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+
+    match result {
+        Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 401 => {
+            Ok(Json(serde_json::json!({
+                "ok": true,
+                "message": "Registry connection successful",
+                "registry_id": id,
+                "registry_name": reg.registry_name,
+                "url": reg.registry_url,
+            })))
+        }
+        Ok(resp) => Ok(Json(serde_json::json!({
+            "ok": false,
+            "message": format!("Registry returned status {}", resp.status()),
+            "registry_id": id,
+            "registry_name": reg.registry_name,
+        }))),
+        Err(e) => Ok(Json(serde_json::json!({
+            "ok": false,
+            "message": format!("Failed to connect to registry: {e}"),
+            "registry_id": id,
+            "registry_name": reg.registry_name,
+        }))),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -247,7 +400,8 @@ mod tests {
             "registry_type":"cloud",
             "organization_id":"org-1"
         }"#;
-        let req: CreateRegistryRequest = serde_json::from_str(raw).expect("deserialize cloud registry");
+        let req: CreateRegistryRequest =
+            serde_json::from_str(raw).expect("deserialize cloud registry");
         assert_eq!(req.registry_name, "ghcr");
         assert!(req.image_prefix.is_none());
         assert_eq!(req.username, "octocat");

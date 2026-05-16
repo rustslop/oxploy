@@ -325,6 +325,17 @@ pub async fn deploy(
         ssh_key_path: None,
         git_token: None,
         gitea_url: None, // resolved below
+        stop_grace_period_swarm: None,
+        ulimits_swarm: None,
+                    mounts: None,
+                    health_check: None,
+                    networks: None,
+                    placement_constraints: None,
+                    ports: None,
+                    memory_limit: None,
+                    cpu_limit: None,
+                    memory_reservation: None,
+                    cpu_reservation: None,
     };
 
     // Resolve Gitea URL from the linked Gitea provider if applicable.
@@ -1190,6 +1201,17 @@ pub async fn drop_deployment(
         ssh_key_path: None,
         git_token: None,
         gitea_url: None,
+        stop_grace_period_swarm: None,
+        ulimits_swarm: None,
+                    mounts: None,
+                    health_check: None,
+                    networks: None,
+                    placement_constraints: None,
+                    ports: None,
+                    memory_limit: None,
+                    cpu_limit: None,
+                    memory_reservation: None,
+                    cpu_reservation: None,
     };
 
     let db = state.db.clone();
@@ -1945,10 +1967,7 @@ mod tests {
             "enable_submodules": true
         }"#;
         let req: SaveGitProviderRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(
-            req.custom_git_url,
-            Some("https://git.example.com/repo.git".to_string())
-        );
+        assert_eq!(req.custom_git_url, Some("https://git.example.com/repo.git".to_string()));
         assert_eq!(req.custom_git_branch, Some("main".to_string()));
         assert_eq!(req.custom_git_build_path, Some("/build".to_string()));
         assert_eq!(req.custom_git_ssh_key_id, Some("ssh_key_01".to_string()));
@@ -2202,10 +2221,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
         assert_eq!(parsed["name"], resp.name);
         assert_eq!(parsed["description"], "Line1\nLine2\tTabbed");
-        assert_eq!(
-            parsed["repo_url"],
-            "https://github.com/org/repo?query=1&other=2"
-        );
+        assert_eq!(parsed["repo_url"], "https://github.com/org/repo?query=1&other=2");
         assert_eq!(parsed["branch"], "feature/branch-name");
     }
 
@@ -2219,9 +2235,6 @@ mod tests {
         // Object variant
         let json = r#"{"watch_paths": {"include": ["src/"]}}"#;
         let req: SaveGithubProviderRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(
-            req.watch_paths,
-            Some(serde_json::json!({"include": ["src/"]}))
-        );
+        assert_eq!(req.watch_paths, Some(serde_json::json!({"include": ["src/"]})));
     }
 }

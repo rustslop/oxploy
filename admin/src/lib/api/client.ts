@@ -24,7 +24,7 @@ export async function apiFetch<T>(
 	return res.json();
 }
 
-async function apiFetchList<T>(path: string): Promise<T[]> {
+export async function apiFetchList<T>(path: string): Promise<T[]> {
 	const res = await apiFetch<PaginatedData<T> | T[]>(path);
 	if (Array.isArray(res)) return res;
 	return res.data;
@@ -681,6 +681,8 @@ export const backupApi = {
 	get: (id: string) => apiFetch<Backup>(`/backups/${id}`),
 	create: (body: CreateBackupBody) => apiFetch<Backup>("/backups", { method: "POST", body: JSON.stringify(body) }),
 	delete: (id: string) => apiFetch<{ ok: boolean }>(`/backups/${id}`, { method: "DELETE" }),
+	restore: (id: string) => apiFetch<{ ok: boolean }>(`/backups/${id}/restore`, { method: "POST" }),
+	manual: (id: string, dbType: string) => apiFetch<{ ok: boolean }>(`/backups/${id}/manual/${dbType}`, { method: "POST" }),
 };
 
 export interface VolumeBackup {
@@ -1327,4 +1329,42 @@ export const rollbackApi = {
 		apiFetch<{ ok: boolean }>(`/rollbacks/${id}`, {
 			method: "DELETE",
 		}),
+};
+
+// ── Tools ───────────────────────────────────────────────────────────────
+
+export interface ToolStatus {
+	running: boolean;
+	containerId?: string;
+}
+
+export const toolsApi = {
+	droneCi: {
+		deploy: () =>
+			apiFetch<ToolStatus>("/tools/drone-ci/deploy", { method: "POST" }),
+		stop: () =>
+			apiFetch<ToolStatus>("/tools/drone-ci/stop", { method: "POST" }),
+		status: () => apiFetch<ToolStatus>("/tools/drone-ci/status"),
+	},
+	redisCommander: {
+		deploy: () =>
+			apiFetch<ToolStatus>("/tools/redis-commander/deploy", { method: "POST" }),
+		stop: () =>
+			apiFetch<ToolStatus>("/tools/redis-commander/stop", { method: "POST" }),
+		status: () => apiFetch<ToolStatus>("/tools/redis-commander/status"),
+	},
+	adminer: {
+		deploy: () =>
+			apiFetch<ToolStatus>("/tools/adminer/deploy", { method: "POST" }),
+		stop: () =>
+			apiFetch<ToolStatus>("/tools/adminer/stop", { method: "POST" }),
+		status: () => apiFetch<ToolStatus>("/tools/adminer/status"),
+	},
+	museum: {
+		deploy: () =>
+			apiFetch<ToolStatus>("/tools/museum/deploy", { method: "POST" }),
+		stop: () =>
+			apiFetch<ToolStatus>("/tools/museum/stop", { method: "POST" }),
+		status: () => apiFetch<ToolStatus>("/tools/museum/status"),
+	},
 };

@@ -8,9 +8,10 @@ use crate::extractors::AuthUser;
 use crate::state::AppState;
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Path, Query, State},
 };
 use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::{ConnectionTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -1246,6 +1247,343 @@ pub async fn get_server_ip(
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     let ip = settings.and_then(|s| s.server_ip);
     Ok(Json(serde_json::json!({"server_ip": ip})))
+}
+
+// ---------------------------------------------------------------------------
+// Redis management endpoints
+// ---------------------------------------------------------------------------
+
+/// Flush all data from the Redis container.
+///
+/// Finds the running `oxploy-redis` container and executes `redis-cli flushall`.
+#[instrument(skip_all)]
+pub async fn clean_redis(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // Find the redis container
+    let containers = state
+        .docker
+        .list_containers()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("Failed to list containers: {e}")))?;
+
+    let redis_container = containers
+        .iter()
+        .find(|c| {
+            c.names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|n| n.contains("redis")))
+        })
+        .and_then(|c| c.id.clone());
+
+    let container_id = redis_container
+        .ok_or_else(|| ApiError::NotFound("Redis container not found".into()))?;
+
+    state
+        .docker
+        .exec_in_container(&container_id, "/bin/sh", "redis-cli flushall")
+        .await
+        .map_err(|e| ApiError::Upstream(format!("Failed to flush redis: {e}")))?;
+
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+/// Reload the Redis container by restarting it.
+#[instrument(skip_all)]
+pub async fn reload_redis(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // Find the redis container
+    let containers = state
+        .docker
+        .list_containers()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("Failed to list containers: {e}")))?;
+
+    let redis_container = containers
+        .iter()
+        .find(|c| {
+            c.names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|n| n.contains("redis")))
+        })
+        .and_then(|c| c.id.clone());
+
+    let container_id = redis_container
+        .ok_or_else(|| ApiError::NotFound("Redis container not found".into()))?;
+
+    state
+        .docker
+        .restart_container(&container_id, Some(10))
+        .await
+        .map_err(|e| ApiError::Upstream(format!("Failed to restart redis: {e}")))?;
+
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+// ---------------------------------------------------------------------------
+// Subscription & cloud endpoints
+// ---------------------------------------------------------------------------
+
+/// Check if the current user has any servers or projects (subscription indicator).
+#[instrument(skip_all)]
+pub async fn is_user_subscribed(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let org_id = auth.resolve_organization_id(&state.db).await;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let servers = oxploy_infra::db::entities::server::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::server::Column::OrganizationId.eq(org_id.clone()),
+        )
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to query servers: {e}")))?;
+
+    let projects = oxploy_infra::db::entities::project::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::project::Column::OrganizationId.eq(org_id),
+        )
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to query projects: {e}")))?;
+
+    Ok(Json(serde_json::json!({
+        "isSubscribed": !servers.is_empty() || !projects.is_empty()
+    })))
+}
+
+/// Get the list of Oxploy Cloud IP addresses (from environment variable).
+///
+/// Returns an empty array when not running in cloud mode.
+#[instrument(skip_all)]
+pub async fn get_dokploy_cloud_ips(
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let ips = std::env::var("OXPLOY_CLOUD_IPS")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect::<Vec<_>>();
+    Ok(Json(serde_json::json!(ips)))
+}
+
+// ---------------------------------------------------------------------------
+// Release tag endpoint
+// ---------------------------------------------------------------------------
+
+/// Get the Docker image release tag for the current Oxploy instance.
+///
+/// Returns the value of the `RELEASE_TAG` environment variable, or `"latest"` if not set.
+#[instrument(skip_all)]
+pub async fn get_release_tag(
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use oxploy_domain::permissions::{Action, ResourceType};
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let tag = std::env::var("RELEASE_TAG").unwrap_or_else(|_| "latest".to_string());
+    Ok(Json(serde_json::json!({ "releaseTag": tag })))
+}
+
+// ---------------------------------------------------------------------------
+// License management (non-cloud stubs)
+// ---------------------------------------------------------------------------
+
+/// Request body for validating a license key.
+#[derive(Debug, Deserialize)]
+pub struct ValidateLicenseRequest {
+    pub license_key: String,
+}
+
+/// Validate a license key without activating it.
+///
+/// Returns whether the key is valid and, if so, the associated tier and expiration.
+#[instrument(skip_all)]
+pub async fn validate_license(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<ValidateLicenseRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    // Stub: in production, validate against a remote license server.
+    let valid = !body.license_key.is_empty() && body.license_key.len() >= 8;
+    Ok(Json(serde_json::json!({
+        "valid": valid,
+        "tier": if valid { "enterprise" } else { "free" },
+        "message": if valid { "License key is valid" } else { "Invalid license key" }
+    })))
+}
+
+/// Check whether a valid license is currently active.
+#[instrument(skip_all)]
+pub async fn have_valid_license(
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(serde_json::json!({
+        "valid": false,
+        "licensed": false
+    })))
+}
+
+/// Get enterprise settings.
+#[instrument(skip_all)]
+pub async fn get_enterprise_settings(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({
+        "enabled": false,
+        "settings": {}
+    })))
+}
+
+/// Request body for updating enterprise settings.
+#[derive(Debug, Deserialize)]
+pub struct UpdateEnterpriseSettingsRequest {
+    pub settings: serde_json::Value,
+}
+
+/// Update enterprise settings.
+#[instrument(skip_all)]
+pub async fn update_enterprise_settings(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(_body): Json<UpdateEnterpriseSettingsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Enterprise settings require a valid license"
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Whitelabeling (non-cloud stubs)
+// ---------------------------------------------------------------------------
+
+/// Reset whitelabel settings to defaults.
+#[instrument(skip_all)]
+pub async fn reset_whitelabel(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Whitelabel settings reset to defaults"
+    })))
+}
+
+/// Get public whitelabel settings (no auth required).
+///
+/// Returns only the fields safe for public display: app name, primary color.
+#[instrument(skip_all)]
+pub async fn get_public_whitelabel(
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(serde_json::json!({
+        "app_name": "Oxploy",
+        "primary_color": "#6366f1",
+        "secondary_color": "#0f172a",
+        "accent_color": "#06b6d4"
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Git provider sharing
+// ---------------------------------------------------------------------------
+
+/// Toggle the shared_with_organization flag on a git provider.
+#[instrument(skip_all)]
+pub async fn toggle_share(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::GitProvider)?;
+
+    let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("git provider {id} not found")))?;
+
+    let new_shared = !provider.shared_with_organization;
+    use sea_orm::{ActiveModelTrait, Set};
+    let mut active: oxploy_infra::db::entities::git_provider::ActiveModel = provider.into();
+    active.shared_with_organization = Set(new_shared);
+    let updated = active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(serde_json::json!({
+        "id": updated.git_provider_id,
+        "shared_with_organization": updated.shared_with_organization
+    })))
+}
+
+/// List all git providers for permission assignment.
+///
+/// Returns providers with their sharing status for use in permission forms.
+#[instrument(skip_all)]
+pub async fn all_for_permissions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+
+    let items: Vec<serde_json::Value> = providers
+        .into_iter()
+        .map(|p| {
+            serde_json::json!({
+                "id": p.git_provider_id,
+                "name": p.name,
+                "provider_type": serde_json::to_string(&p.provider_type).unwrap_or_default(),
+                "shared_with_organization": p.shared_with_organization,
+                "organization_id": p.organization_id,
+                "user_id": p.user_id,
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({ "providers": items })))
+}
+
+// ---------------------------------------------------------------------------
+// Cluster manager
+// ---------------------------------------------------------------------------
+
+/// Request body for adding a manager to the Swarm cluster.
+#[derive(Debug, Deserialize)]
+pub struct AddManagerRequest {
+    pub remote_address: String,
+    pub join_token: String,
+}
+
+/// Promote a node to manager role in the Docker Swarm cluster.
+#[instrument(skip_all)]
+pub async fn add_manager(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<AddManagerRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+
+    // First join the cluster as a worker, then promote to manager.
+    // In practice, Docker join tokens are role-specific; the manager join token
+    // already joins as a manager. This endpoint accepts the manager join token.
+    match state.docker.join_swarm(&body.remote_address, &body.join_token).await {
+        Ok(()) => Ok(Json(serde_json::json!({
+            "status": "ok",
+            "message": format!("Node joined cluster as manager at {}", body.remote_address),
+        }))),
+        Err(e) => Err(ApiError::Upstream(format!("Failed to add manager: {e}"))),
+    }
 }
 
 #[cfg(test)]

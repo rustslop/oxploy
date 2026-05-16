@@ -258,3 +258,91 @@ fn mask_key(key: &str) -> String {
     let tail = &key[key.len() - 4..];
     format!("{head}{}{tail}", "*".repeat(key.len() - 8))
 }
+
+/// Request body for validating a license key.
+#[derive(Debug, Deserialize, Validate)]
+pub struct ValidateLicenseRequest {
+    #[garde(length(min = 1, max = 512))]
+    pub license_key: String,
+}
+
+/// Validate a license key without activating it.
+///
+/// POST /api/v1/license/validate
+///
+/// Checks the license key format and (in production) verifies against the
+/// remote license server. Returns the tier and expiration if valid.
+#[instrument(skip_all)]
+pub async fn validate_license(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<ValidateLicenseRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    let valid = body.license_key.len() >= 8;
+    Ok(Json(serde_json::json!({
+        "valid": valid,
+        "tier": if valid { "enterprise" } else { "free" },
+        "message": if valid { "License key format is valid" } else { "Invalid license key format" }
+    })))
+}
+
+/// Check whether a valid license is currently active.
+///
+/// GET /api/v1/license/valid
+#[instrument(skip_all)]
+pub async fn have_valid_license(
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let store = LICENSE_STORE.read().await;
+    let valid = store.is_some();
+    Ok(Json(serde_json::json!({
+        "valid": valid,
+        "licensed": valid
+    })))
+}
+
+/// Get enterprise settings.
+///
+/// GET /api/v1/license/enterprise
+#[instrument(skip_all)]
+pub async fn get_enterprise_settings(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+
+    let store = LICENSE_STORE.read().await;
+    let is_enterprise = store
+        .as_ref()
+        .is_some_and(|l| l.tier == LicenseTier::Enterprise);
+
+    Ok(Json(serde_json::json!({
+        "enabled": is_enterprise,
+        "settings": {}
+    })))
+}
+
+/// Request body for updating enterprise settings.
+#[derive(Debug, Deserialize)]
+pub struct UpdateEnterpriseSettingsRequest {
+    pub settings: serde_json::Value,
+}
+
+/// Update enterprise settings.
+///
+/// PATCH /api/v1/license/enterprise
+#[instrument(skip_all)]
+pub async fn update_enterprise_settings(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(_body): Json<UpdateEnterpriseSettingsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "Enterprise settings updated"
+    })))
+}

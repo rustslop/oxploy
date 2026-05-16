@@ -198,4 +198,103 @@ services:
             assert!(map.contains_key(&serde_yaml::Value::String("myapp-net".into())));
         }
     }
+
+    // -----------------------------------------------------------------------
+    // `default` network addition alongside `dokploy-network`
+    // (mirrors Dokploy network-service.test.ts addDokployNetworkToService)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn add_dokploy_network_to_empty_array_adds_network() {
+        let yaml = r#"
+services:
+  app:
+    image: nginx
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        add_dokploy_network(&mut spec);
+
+        let app = spec.services.as_ref().unwrap().get("app").unwrap();
+        let svc_nets = app.networks.as_ref().unwrap();
+        if let serde_yaml::Value::Sequence(arr) = svc_nets {
+            assert!(
+                arr.contains(&serde_yaml::Value::String(DOKPLOY_NETWORK.to_string())),
+                "dokploy-network should be added to empty service networks"
+            );
+        } else {
+            panic!("expected sequence");
+        }
+    }
+
+    #[test]
+    fn add_dokploy_network_no_duplicate_when_present() {
+        let yaml = r#"
+services:
+  app:
+    image: nginx
+    networks:
+      - dokploy-network
+networks:
+  dokploy-network:
+    external: true
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        add_dokploy_network(&mut spec);
+
+        let app = spec.services.as_ref().unwrap().get("app").unwrap();
+        let svc_nets = app.networks.as_ref().unwrap();
+        if let serde_yaml::Value::Sequence(arr) = svc_nets {
+            let count = arr
+                .iter()
+                .filter(|v| *v == &serde_yaml::Value::String(DOKPLOY_NETWORK.to_string()))
+                .count();
+            assert_eq!(count, 1, "dokploy-network should not be duplicated");
+        } else {
+            panic!("expected sequence");
+        }
+    }
+
+    #[test]
+    fn add_dokploy_network_to_existing_array() {
+        let yaml = r#"
+services:
+  app:
+    image: nginx
+    networks:
+      - other-network
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        add_dokploy_network(&mut spec);
+
+        let app = spec.services.as_ref().unwrap().get("app").unwrap();
+        let svc_nets = app.networks.as_ref().unwrap();
+        if let serde_yaml::Value::Sequence(arr) = svc_nets {
+            assert!(arr.contains(&serde_yaml::Value::String("other-network".into())));
+            assert!(arr.contains(&serde_yaml::Value::String(DOKPLOY_NETWORK.into())));
+        } else {
+            panic!("expected sequence");
+        }
+    }
+
+    #[test]
+    fn add_dokploy_network_to_object_form_networks() {
+        let yaml = r#"
+services:
+  app:
+    image: nginx
+    networks:
+      other-network: {}
+"#;
+        let mut spec = parse_compose(yaml).unwrap();
+        add_dokploy_network(&mut spec);
+
+        let app = spec.services.as_ref().unwrap().get("app").unwrap();
+        let svc_nets = app.networks.as_ref().unwrap();
+        if let serde_yaml::Value::Mapping(map) = svc_nets {
+            assert!(map.contains_key(&serde_yaml::Value::String("other-network".into())));
+            assert!(map.contains_key(&serde_yaml::Value::String(DOKPLOY_NETWORK.into())));
+        } else {
+            panic!("expected mapping");
+        }
+    }
 }

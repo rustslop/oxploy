@@ -8,6 +8,7 @@ pub mod cleanup;
 pub mod deploy;
 pub mod job;
 pub mod layer;
+pub mod queue;
 pub mod restore;
 pub mod scheduler;
 

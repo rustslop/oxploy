@@ -27,6 +27,13 @@ pub struct Model {
     pub github_webhook_secret: Option<String>,
     /// Associated git provider ID.
     pub git_provider_id: String,
+    /// OAuth access token.
+    pub access_token: Option<String>,
+    /// OAuth refresh token.
+    pub refresh_token: Option<String>,
+    /// OAuth redirect URI.
+    #[sea_orm(column_name = "redirect_uri")]
+    pub redirect_uri: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

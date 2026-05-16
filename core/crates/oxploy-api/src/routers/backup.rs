@@ -402,14 +402,12 @@ async fn resolve_latest_s3_key(
         format!("{}/{}/{}/", backup.prefix, backup.app_name, db_type_str)
     };
 
-    let endpoint = if destination.endpoint.is_empty() {
-        None
-    } else {
-        Some(destination.endpoint.as_str())
-    };
+    let endpoint =
+        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
 
-    let access_key = crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
-        .map_err(|e| ApiError::Internal(format!("failed to decrypt access key: {e}")))?;
+    let access_key =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
+            .map_err(|e| ApiError::Internal(format!("failed to decrypt access key: {e}")))?;
     let secret_key =
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
             .map_err(|e| ApiError::Internal(format!("failed to decrypt secret key: {e}")))?;
@@ -429,15 +427,14 @@ async fn resolve_latest_s3_key(
     })?;
 
     if keys.is_empty() {
-        return Err(ApiError::NotFound(format!(
-            "no backup files found under S3 prefix {prefix}"
-        )));
+        return Err(ApiError::NotFound(format!("no backup files found under S3 prefix {prefix}")));
     }
 
     keys.sort();
-    let latest = keys.into_iter().next_back().unwrap_or_else(|| {
-        unreachable!("keys is non-empty after sort")
-    });
+    let latest = keys
+        .into_iter()
+        .next_back()
+        .unwrap_or_else(|| unreachable!("keys is non-empty after sort"));
     tracing::info!(%latest, "resolved latest S3 backup key");
     Ok(latest)
 }
@@ -1164,6 +1161,69 @@ fn spawn_backup_job(
     });
 }
 
+// ---------------------------------------------------------------------------
+// Update backup
+// ---------------------------------------------------------------------------
+
+/// Request body for updating a backup configuration.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateBackupRequest {
+    #[garde(length(max = 255))]
+    pub schedule: Option<String>,
+    #[garde(length(max = 255))]
+    pub database: Option<String>,
+    #[garde(length(max = 255))]
+    pub prefix: Option<String>,
+    #[garde(skip)]
+    pub enabled: Option<bool>,
+    #[garde(skip)]
+    pub keep_latest_count: Option<i32>,
+}
+
+/// Update a backup configuration by ID.
+///
+/// PATCH /api/v1/backups/{id}
+#[instrument(skip_all)]
+pub async fn update_backup(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateBackupRequest>,
+) -> Result<Json<BackupResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Backup)?;
+    body.validate()?;
+
+    let backup = find_backup_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {id} not found")))?;
+
+    use sea_orm::{ActiveModelTrait, Set};
+    let mut active: oxploy_infra::db::entities::backup::ActiveModel = backup.into();
+
+    if let Some(schedule) = body.schedule {
+        active.schedule = Set(schedule);
+    }
+    if let Some(database) = body.database {
+        active.database = Set(database);
+    }
+    if let Some(prefix) = body.prefix {
+        active.prefix = Set(prefix);
+    }
+    if let Some(enabled) = body.enabled {
+        active.enabled = Set(Some(enabled));
+    }
+    if let Some(keep_latest_count) = body.keep_latest_count {
+        active.keep_latest_count = Set(Some(keep_latest_count));
+    }
+
+    let updated = active
+        .update(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to update backup: {e}")))?;
+
+    Ok(Json(BackupResponse::from(updated)))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -1622,10 +1682,8 @@ mod tests {
 
     #[test]
     fn manual_backup_response_serialize_success() {
-        let resp = ManualBackupResponse {
-            ok: true,
-            message: "postgres backup job started".to_string(),
-        };
+        let resp =
+            ManualBackupResponse { ok: true, message: "postgres backup job started".to_string() };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["ok"], true);
         assert_eq!(json["message"], "postgres backup job started");
@@ -1633,10 +1691,7 @@ mod tests {
 
     #[test]
     fn manual_backup_response_serialize_only_has_ok_and_message() {
-        let resp = ManualBackupResponse {
-            ok: false,
-            message: "error".to_string(),
-        };
+        let resp = ManualBackupResponse { ok: false, message: "error".to_string() };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json.as_object().unwrap().len(), 2);
         assert!(json.get("ok").is_some());
@@ -1645,20 +1700,15 @@ mod tests {
 
     #[test]
     fn manual_backup_response_serialize_empty_message() {
-        let resp = ManualBackupResponse {
-            ok: true,
-            message: String::new(),
-        };
+        let resp = ManualBackupResponse { ok: true, message: String::new() };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["message"], "");
     }
 
     #[test]
     fn manual_backup_response_serialize_roundtrip() {
-        let resp = ManualBackupResponse {
-            ok: true,
-            message: "mongo backup job started".to_string(),
-        };
+        let resp =
+            ManualBackupResponse { ok: true, message: "mongo backup job started".to_string() };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["ok"], true);
         assert_eq!(json["message"], "mongo backup job started");
@@ -1754,12 +1804,8 @@ mod tests {
 
     #[test]
     fn backup_file_entry_serialize_empty_strings() {
-        let entry = BackupFileEntry {
-            path: String::new(),
-            name: String::new(),
-            size: 0,
-            is_dir: false,
-        };
+        let entry =
+            BackupFileEntry { path: String::new(), name: String::new(), size: 0, is_dir: false };
         let json = serde_json::to_value(&entry).unwrap();
         assert_eq!(json["path"], "");
         assert_eq!(json["name"], "");
@@ -1824,10 +1870,7 @@ mod tests {
 
     #[test]
     fn list_backup_files_response_serialize_empty_files() {
-        let resp = ListBackupFilesResponse {
-            files: vec![],
-            total: 0,
-        };
+        let resp = ListBackupFilesResponse { files: vec![], total: 0 };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["files"].as_array().unwrap().len(), 0);
         assert_eq!(json["total"], 0);
@@ -1837,14 +1880,12 @@ mod tests {
     fn list_backup_files_response_serialize_truncated() {
         // total > files.len() indicates truncation
         let resp = ListBackupFilesResponse {
-            files: vec![
-                BackupFileEntry {
-                    path: "a".to_string(),
-                    name: "a".to_string(),
-                    size: 1,
-                    is_dir: false,
-                },
-            ],
+            files: vec![BackupFileEntry {
+                path: "a".to_string(),
+                name: "a".to_string(),
+                size: 1,
+                is_dir: false,
+            }],
             total: 500,
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -2037,11 +2078,8 @@ mod tests {
         .unwrap();
         assert!(restore.is_object());
 
-        let manual = serde_json::to_value(ManualBackupResponse {
-            ok: true,
-            message: "m".into(),
-        })
-        .unwrap();
+        let manual =
+            serde_json::to_value(ManualBackupResponse { ok: true, message: "m".into() }).unwrap();
         assert!(manual.is_object());
 
         let file_entry = serde_json::to_value(BackupFileEntry {
@@ -2053,11 +2091,8 @@ mod tests {
         .unwrap();
         assert!(file_entry.is_object());
 
-        let list_resp = serde_json::to_value(ListBackupFilesResponse {
-            files: vec![],
-            total: 0,
-        })
-        .unwrap();
+        let list_resp =
+            serde_json::to_value(ListBackupFilesResponse { files: vec![], total: 0 }).unwrap();
         assert!(list_resp.is_object());
 
         let restore_logs = serde_json::to_value(RestoreWithLogsResponse {
@@ -2075,7 +2110,8 @@ mod tests {
 
     #[test]
     fn compose_restore_request_deserialize_full() {
-        let raw = r#"{"volume_name":"my-compose_data","s3_key":"backups/app/compose/20250101.tar"}"#;
+        let raw =
+            r#"{"volume_name":"my-compose_data","s3_key":"backups/app/compose/20250101.tar"}"#;
         let req: ComposeRestoreRequest = serde_json::from_str(raw).unwrap();
         assert_eq!(req.volume_name, "my-compose_data");
         assert_eq!(req.s3_key.as_deref(), Some("backups/app/compose/20250101.tar"));

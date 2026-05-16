@@ -437,15 +437,7 @@ async fn dump_webserver(data_dir: Option<&str>) -> JobResult<Vec<u8>> {
     info!(path = %base, "archiving web-server data directory");
 
     let output = tokio::process::Command::new("tar")
-        .args([
-            "cf",
-            "-",
-            "-C",
-            base,
-            "--exclude",
-            "monitoring",
-            ".",
-        ])
+        .args(["cf", "-", "-C", base, "--exclude", "monitoring", "."])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
@@ -590,5 +582,88 @@ mod tests {
         assert!(args.contains(&"tar"));
         assert!(args.contains(&"/volume_data"));
         assert_eq!(image, "alpine");
+    }
+
+    // -- normalize_s3_path (mirrors dokploy utils/backups/utils.ts normalizeS3Path) --
+
+    /// Normalize an S3 path prefix.
+    ///
+    /// Trims whitespace, removes leading and trailing slashes, and appends a
+    /// single trailing slash. Returns an empty string for blank input.
+    ///
+    /// Maps to: dokploy/packages/server/src/utils/backups/utils.ts `normalizeS3Path`
+    #[must_use]
+    pub fn normalize_s3_path(prefix: &str) -> String {
+        let trimmed = prefix.trim();
+        let normalized = trimmed.trim_start_matches('/').trim_end_matches('/');
+        if normalized.is_empty() {
+            String::new()
+        } else {
+            format!("{normalized}/")
+        }
+    }
+
+    #[test]
+    fn normalize_s3_path_empty_and_whitespace() {
+        assert_eq!(normalize_s3_path(""), "");
+        assert_eq!(normalize_s3_path("/"), "");
+        assert_eq!(normalize_s3_path("  "), "");
+        assert_eq!(normalize_s3_path("\t"), "");
+        assert_eq!(normalize_s3_path("\n"), "");
+        assert_eq!(normalize_s3_path(" \n \t "), "");
+    }
+
+    #[test]
+    fn normalize_s3_path_trims_whitespace() {
+        assert_eq!(normalize_s3_path(" prefix"), "prefix/");
+        assert_eq!(normalize_s3_path("prefix "), "prefix/");
+        assert_eq!(normalize_s3_path(" prefix "), "prefix/");
+        assert_eq!(normalize_s3_path("\tprefix\t"), "prefix/");
+        assert_eq!(normalize_s3_path(" prefix/nested "), "prefix/nested/");
+    }
+
+    #[test]
+    fn normalize_s3_path_removes_leading_slashes() {
+        assert_eq!(normalize_s3_path("/prefix"), "prefix/");
+        assert_eq!(normalize_s3_path("///prefix"), "prefix/");
+    }
+
+    #[test]
+    fn normalize_s3_path_removes_trailing_slashes() {
+        assert_eq!(normalize_s3_path("prefix/"), "prefix/");
+        assert_eq!(normalize_s3_path("prefix///"), "prefix/");
+    }
+
+    #[test]
+    fn normalize_s3_path_removes_both_leading_and_trailing_slashes() {
+        assert_eq!(normalize_s3_path("/prefix/"), "prefix/");
+        assert_eq!(normalize_s3_path("///prefix///"), "prefix/");
+    }
+
+    #[test]
+    fn normalize_s3_path_nested_paths() {
+        assert_eq!(normalize_s3_path("prefix/nested"), "prefix/nested/");
+        assert_eq!(normalize_s3_path("/prefix/nested/"), "prefix/nested/");
+        assert_eq!(normalize_s3_path("///prefix/nested///"), "prefix/nested/");
+    }
+
+    #[test]
+    fn normalize_s3_path_preserves_middle_slashes() {
+        assert_eq!(normalize_s3_path("prefix/nested/deep"), "prefix/nested/deep/");
+        assert_eq!(normalize_s3_path("/prefix/nested/deep/"), "prefix/nested/deep/");
+    }
+
+    #[test]
+    fn normalize_s3_path_special_characters() {
+        assert_eq!(normalize_s3_path("prefix-with-dashes"), "prefix-with-dashes/");
+        assert_eq!(normalize_s3_path("prefix_with_underscores"), "prefix_with_underscores/");
+        assert_eq!(normalize_s3_path("prefix.with.dots"), "prefix.with.dots/");
+    }
+
+    #[test]
+    fn normalize_s3_path_bug_report_cases() {
+        assert_eq!(normalize_s3_path("instance-backups/"), "instance-backups/");
+        assert_eq!(normalize_s3_path("/instance-backups/"), "instance-backups/");
+        assert_eq!(normalize_s3_path("instance-backups"), "instance-backups/");
     }
 }

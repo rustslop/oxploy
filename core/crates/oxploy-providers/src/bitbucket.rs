@@ -70,6 +70,21 @@ pub struct Deployment {
     pub creator: String,
 }
 
+/// Response from an OAuth authorization code exchange or token refresh.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthTokenResponse {
+    /// The access token.
+    pub access_token: String,
+    /// Token type (usually `bearer`).
+    pub token_type: String,
+    /// Seconds until the token expires (if provided by the provider).
+    pub expires_in: Option<i64>,
+    /// Refresh token (if provided by the provider).
+    pub refresh_token: Option<String>,
+    /// Granted scope(s).
+    pub scope: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
@@ -382,6 +397,145 @@ impl BitbucketClient {
         Ok(())
     }
 
+    /// Build the OAuth 2.0 authorization URL for Bitbucket.
+    ///
+    /// Returns the full URL the user should be redirected to:
+    /// `https://bitbucket.org/site/oauth2/authorize?client_id=...&redirect_uri=...&response_type=code&scope=...`
+    pub fn authorize_url(client_id: &str, redirect_uri: &str, scopes: &[&str]) -> String {
+        let scope = scopes.join(" ");
+        format!(
+            "https://bitbucket.org/site/oauth2/authorize?client_id={}&redirect_uri={}&response_type=code&scope={}",
+            percent_encode(client_id),
+            percent_encode(redirect_uri),
+            percent_encode(&scope),
+        )
+    }
+
+    /// Exchange an OAuth authorization code for an access token.
+    ///
+    /// POSTs to `https://bitbucket.org/site/oauth2/access_token` using HTTP
+    /// Basic authentication with `client_id:client_secret`.
+    pub async fn exchange_code(
+        client: &reqwest::Client,
+        client_id: &str,
+        client_secret: &str,
+        code: &str,
+        redirect_uri: &str,
+    ) -> Result<OAuthTokenResponse, ProviderError> {
+        let url = "https://bitbucket.org/site/oauth2/access_token";
+
+        let credentials = format!("{client_id}:{client_secret}");
+        let encoded =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, credentials);
+        let auth_header = format!("Basic {encoded}");
+
+        let resp = client
+            .post(url)
+            .header("Authorization", auth_header)
+            .header("Accept", "application/json")
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+            ])
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body_text = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body_text, "token exchange"));
+        }
+
+        let data: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let access_token =
+            data.get("access_token").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+
+        if access_token.is_empty() {
+            return Err(ProviderError::Auth {
+                provider: PROVIDER.to_owned(),
+                reason: "no access_token in OAuth response".to_owned(),
+            });
+        }
+
+        Ok(OAuthTokenResponse {
+            access_token,
+            token_type: data
+                .get("token_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("bearer")
+                .to_owned(),
+            expires_in: data.get("expires_in").and_then(|v| v.as_i64()),
+            refresh_token: data.get("refresh_token").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+            scope: data.get("scope").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+        })
+    }
+
+    /// Refresh an expired Bitbucket access token.
+    ///
+    /// POSTs to `https://bitbucket.org/site/oauth2/access_token` with
+    /// `grant_type=refresh_token` and Basic auth.
+    pub async fn refresh_access_token(
+        client: &reqwest::Client,
+        client_id: &str,
+        client_secret: &str,
+        refresh_token: &str,
+    ) -> Result<OAuthTokenResponse, ProviderError> {
+        let url = "https://bitbucket.org/site/oauth2/access_token";
+
+        let credentials = format!("{client_id}:{client_secret}");
+        let encoded =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, credentials);
+        let auth_header = format!("Basic {encoded}");
+
+        let resp = client
+            .post(url)
+            .header("Authorization", auth_header)
+            .header("Accept", "application/json")
+            .form(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token)])
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body_text = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body_text, "token refresh"));
+        }
+
+        let data: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+
+        let access_token =
+            data.get("access_token").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+
+        if access_token.is_empty() {
+            return Err(ProviderError::Auth {
+                provider: PROVIDER.to_owned(),
+                reason: "no access_token in refresh response".to_owned(),
+            });
+        }
+
+        Ok(OAuthTokenResponse {
+            access_token,
+            token_type: data
+                .get("token_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("bearer")
+                .to_owned(),
+            expires_in: data.get("expires_in").and_then(|v| v.as_i64()),
+            refresh_token: data.get("refresh_token").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+            scope: data.get("scope").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+        })
+    }
+
     /// Parse an incoming Bitbucket webhook payload.
     pub fn parse_webhook_payload(
         headers: &reqwest::header::HeaderMap,
@@ -501,5 +655,110 @@ fn classify_status(provider: &str, status: u16, body: &str, resource: &str) -> P
         }
         429 => ProviderError::RateLimit { provider: provider.to_owned(), details: body.to_owned() },
         _ => ProviderError::Api { provider: provider.to_owned(), status, message: body.to_owned() },
+    }
+}
+
+/// Minimal percent-encoding for URL query parameters.
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '~' {
+            out.push(c);
+        } else {
+            for byte in c.encode_utf8(&mut [0u8; 4]).as_bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::uninlined_format_args)]
+mod tests {
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // authorize_url
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn bitbucket_authorize_url_basic() {
+        let url = BitbucketClient::authorize_url(
+            "my_client_id",
+            "https://example.com/callback",
+            &["repository", "webhook"],
+        );
+        assert!(url.starts_with("https://bitbucket.org/site/oauth2/authorize?"));
+        assert!(url.contains("client_id=my_client_id"));
+        assert!(url.contains("redirect_uri=https"));
+        assert!(url.contains("response_type=code"));
+        assert!(url.contains("scope=repository"));
+    }
+
+    #[test]
+    fn bitbucket_authorize_url_no_scopes() {
+        let url = BitbucketClient::authorize_url("id", "https://cb.com/cb", &[]);
+        assert!(url.contains("client_id=id"));
+        assert!(url.contains("scope="));
+    }
+
+    #[test]
+    fn bitbucket_authorize_url_single_scope() {
+        let url = BitbucketClient::authorize_url("id", "https://cb.com/cb", &["repo"]);
+        assert!(url.contains("scope=repo"));
+    }
+
+    // -----------------------------------------------------------------------
+    // OAuthTokenResponse (Serialize / Deserialize)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn bitbucket_oauth_token_response_roundtrip() {
+        let resp = OAuthTokenResponse {
+            access_token: "bb_token_123".to_owned(),
+            token_type: "bearer".to_owned(),
+            expires_in: Some(3600),
+            refresh_token: Some("bb_refresh_456".to_owned()),
+            scope: Some("repository webhook".to_owned()),
+        };
+        let json = serde_json::to_value(&resp).expect("serialize OAuthTokenResponse");
+        assert_eq!(json["access_token"], "bb_token_123");
+        assert_eq!(json["expires_in"], 3600);
+        assert_eq!(json["refresh_token"], "bb_refresh_456");
+
+        let deserialized: OAuthTokenResponse =
+            serde_json::from_value(json).expect("deserialize OAuthTokenResponse");
+        assert_eq!(deserialized.access_token, resp.access_token);
+        assert_eq!(deserialized.refresh_token, resp.refresh_token);
+    }
+
+    #[test]
+    fn bitbucket_oauth_token_response_minimal() {
+        let resp = OAuthTokenResponse {
+            access_token: "tok".to_owned(),
+            token_type: "bearer".to_owned(),
+            expires_in: None,
+            refresh_token: None,
+            scope: None,
+        };
+        let json = serde_json::to_value(&resp).expect("serialize minimal OAuthTokenResponse");
+        assert_eq!(json["refresh_token"], serde_json::Value::Null);
+    }
+
+    // -----------------------------------------------------------------------
+    // percent_encode
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn percent_encode_safe_chars() {
+        assert_eq!(percent_encode("abc123-_.~"), "abc123-_.~");
+    }
+
+    #[test]
+    fn percent_encode_space() {
+        let encoded = percent_encode("hello world");
+        assert_eq!(encoded, "hello%20world");
     }
 }

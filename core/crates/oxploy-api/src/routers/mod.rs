@@ -51,6 +51,7 @@ pub mod ssh_key;
 pub mod swarm;
 pub mod tag;
 pub mod templates;
+pub mod tools;
 pub mod user;
 pub mod volume_backups;
 
@@ -125,6 +126,24 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/users/{id}",
             get(user::get_user).patch(user::update_user).delete(user::delete_user),
         )
+        .route("/users/invite", post(user::invite_user))
+        .route("/users/invitations", get(user::list_invitations))
+        .route("/users/{id}/metrics-token", get(user::get_metrics_token))
+        .route("/users/{id}/permissions", post(user::assign_permissions))
+        .route("/users/session", get(user::get_session))
+        .route("/users/root-access", get(user::have_root_access))
+        .route("/users/{id}/backups", get(user::get_user_backups))
+        .route("/users/{id}/container-metrics", get(user::get_container_metrics))
+        .route("/users/{id}/token", post(user::generate_token))
+        .route("/users/{id}/api-keys", get(user::list_api_keys).post(user::create_api_key))
+        .route("/users/{id}/api-keys/{key_id}", delete(user::delete_api_key))
+        .route("/users/{id}/organizations", get(user::check_user_organizations))
+        .route("/users/{id}/bookmarked-templates", get(user::get_bookmarked_templates))
+        .route("/users/{id}/bookmark-template", post(user::toggle_template_bookmark))
+        .route("/users/with-credentials", post(user::create_user_with_credentials))
+        .route("/users/by-token", post(user::get_user_by_token))
+        .route("/users/server-metrics", get(user::get_server_metrics))
+        .route("/users/send-invitation", post(user::send_invitation))
         // Organizations
         .route(
             "/organizations",
@@ -132,8 +151,16 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/organizations/{id}",
-            get(organization::get_organization).patch(organization::update_organization),
+            get(organization::get_organization)
+                .patch(organization::update_organization)
+                .delete(organization::delete_organization),
         )
+        .route("/organizations/{id}/default", put(organization::set_default_organization))
+        .route("/organizations/{id}/invite", post(organization::invite_member))
+        .route("/organizations/{id}/invitations", get(organization::list_invitations))
+        .route("/organizations/{id}/invitations/{inv_id}", delete(organization::remove_invitation))
+        .route("/organizations/{id}/members/{member_id}/role", patch(organization::update_member_role))
+        .route("/organizations/active", get(organization::get_active_organization))
         // Projects
         .route("/projects", get(project::list_projects).post(project::create_project))
         .route(
@@ -143,12 +170,17 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(project::delete_project),
         )
         .route("/projects/{id}/duplicate", post(project::duplicate_project))
+        .route("/projects/search", get(project::search_projects))
+        .route("/projects/home-stats", get(project::home_stats))
+        .route("/projects/for-permissions", get(project::all_for_permissions))
         // Environments
         .route(
             "/projects/{projectId}/environments",
             get(environment::list_environments).post(environment::create_environment),
         )
         .route("/environments/{id}/duplicate", post(environment::duplicate_environment))
+        .route("/environments/{id}", get(environment::get_environment).patch(environment::update_environment).delete(environment::remove_environment))
+        .route("/environments/search", get(environment::search_environments))
         // Servers
         .route("/servers", get(server::list_servers).post(server::create_server))
         .route("/servers/count", get(server::count))
@@ -170,6 +202,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/build", post(server::build_servers))
         .route("/servers/{id}/setup-server", post(server::setup_server))
         .route("/servers/{id}/prerequisites", get(server::check_server_prerequisites))
+        .route("/servers/for-permissions", get(server::all_for_permissions))
         // Applications
         .route(
             "/applications",
@@ -259,6 +292,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Deployments
         .route("/deployments", get(deployment::list_deployments))
         .route("/deployments/centralized", get(deployment::list_centralized))
+        .route("/deployments/type/{type}", get(deployment::list_by_type))
+        .route("/deployments/queue", get(deployment::queue_list))
         .route("/deployments/application/{id}", get(deployment::list_by_application))
         .route("/deployments/compose/{id}", get(deployment::list_by_compose))
         .route("/deployments/server/{id}", get(deployment::list_by_server))
@@ -279,22 +314,47 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/images", get(docker::list_images))
         .route("/docker/networks", get(docker::list_networks))
         .route("/docker/volumes", get(docker::list_volumes))
+        .route("/docker/containers/by-app-name", get(docker::get_containers_by_app_name))
+        .route("/docker/containers/by-app-label", get(docker::get_containers_by_app_label))
+        .route("/docker/containers/stack/{app_name}", get(docker::get_stack_containers))
+        .route("/docker/containers/service/{app_name}", get(docker::get_service_containers))
         // Domains
         .route("/domains", get(domain::list_domains).post(domain::create_domain))
         .route("/domains/detect-cdn", get(domain::detect_cdn_provider))
-        .route("/domains/{id}", get(domain::get_domain).delete(domain::delete_domain))
+        .route(
+            "/domains/{id}",
+            get(domain::get_domain).patch(domain::update_domain).delete(domain::delete_domain),
+        )
+        .route("/domains/generate", get(domain::generate_domain))
+        .route("/domains/traefik-me", get(domain::can_generate_traefik_me_domains))
+        .route("/domains/validate", get(domain::validate_domain))
         // Certificates
-        .route("/certificates", get(certificate::list_certificates))
+        .route(
+            "/certificates",
+            get(certificate::list_certificates).post(certificate::create_certificate),
+        )
         .route(
             "/certificates/{id}",
-            get(certificate::get_certificate).delete(certificate::delete_certificate),
+            get(certificate::get_certificate)
+                .patch(certificate::update_certificate)
+                .delete(certificate::delete_certificate),
         )
         // Registry
         .route("/registry", get(registry::list_registries).post(registry::create_registry))
-        .route("/registry/{id}", get(registry::get_registry).delete(registry::delete_registry))
+        .route(
+            "/registry/{id}",
+            get(registry::get_registry)
+                .patch(registry::update_registry)
+                .delete(registry::delete_registry),
+        )
+        .route("/registry/{id}/test", post(registry::test_registry))
+        .route("/registry/{id}/test-by-id", post(registry::test_registry_by_id))
         // SSH Keys
         .route("/ssh-keys", get(ssh_key::list_ssh_keys).post(ssh_key::create_ssh_key))
         .route("/ssh-keys/{id}", get(ssh_key::get_ssh_key).delete(ssh_key::delete_ssh_key))
+        .route("/ssh-keys/{id}/update", patch(ssh_key::update_ssh_key))
+        .route("/ssh-keys/generate", post(ssh_key::generate_ssh_key))
+        .route("/ssh-keys/for-apps", get(ssh_key::all_for_apps))
         // API Keys
         .route("/api-keys", get(api_key::list_api_keys).post(api_key::create_api_key))
         .route(
@@ -355,9 +415,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/notifications/teams", post(notification::create_teams))
         .route("/notifications/teams/{id}", patch(notification::update_teams))
         .route("/notifications/teams/test", post(notification::test_teams))
+        .route("/notifications/receive", post(notification::receive_notification))
+        .route("/notifications/email-providers", get(notification::get_email_providers))
         // Backups
         .route("/backups", get(backup::list_backups).post(backup::create_backup))
-        .route("/backups/{id}", get(backup::get_backup).delete(backup::delete_backup))
+        .route("/backups/{id}", get(backup::get_backup).patch(backup::update_backup).delete(backup::delete_backup))
         .route("/backups/{id}/restore", post(backup::restore_backup))
         .route("/backups/{id}/restore-with-logs", post(backup::restore_with_logs))
         .route("/backups/{id}/files", get(backup::list_backup_files))
@@ -378,6 +440,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .patch(schedule::update_schedule)
                 .delete(schedule::delete_schedule),
         )
+        .route("/schedules/{id}/run", post(schedule::run_schedule_manually))
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
         .route("/settings/enterprise", get(settings::get_enterprise_status))
@@ -447,10 +510,25 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(settings::get_log_cleanup_status).post(settings::update_log_cleanup),
         )
         .route("/settings/openapi", get(settings::get_open_api_document))
+        .route("/settings/clean-redis", post(settings::clean_redis))
+        .route("/settings/reload-redis", post(settings::reload_redis))
+        .route("/settings/is-user-subscribed", get(settings::is_user_subscribed))
+        .route("/settings/cloud-ips", get(settings::get_dokploy_cloud_ips))
+        .route("/settings/release-tag", get(settings::get_release_tag))
+        // License management (non-cloud)
+        .route("/settings/license/validate", post(settings::validate_license))
+        .route("/settings/license/valid", get(settings::have_valid_license))
+        // Whitelabeling (non-cloud)
+        .route("/settings/whitelabeling/reset", post(settings::reset_whitelabel))
+        .route("/settings/whitelabeling/public", get(settings::get_public_whitelabel))
+        // Git provider sharing
+        .route("/settings/git-providers/{id}/toggle-share", post(settings::toggle_share))
+        .route("/settings/git-providers/permissions", get(settings::all_for_permissions))
+        // Cluster manager
+        .route("/cluster/add-manager", post(settings::add_manager))
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))
-        .route("/monitoring/alert-thresholds", get(monitoring::get_alert_thresholds))
-        .route("/monitoring/alert-thresholds", put(monitoring::update_alert_thresholds))
+        .route("/monitoring/alert-thresholds", get(monitoring::get_alert_thresholds).put(monitoring::update_alert_thresholds))
         .route("/monitoring/test-alert", post(monitoring::test_alert))
         .route("/monitoring/access-logs", get(monitoring::get_access_logs))
         .route("/monitoring/access-logs/summary", get(monitoring::get_access_logs_summary))
@@ -459,6 +537,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // AI
         .route("/ai", get(ai::list_ai).post(ai::create_ai))
         .route("/ai/{id}", get(ai::get_ai).patch(ai::update_ai).delete(ai::delete_ai))
+        .route("/ai/providers", get(ai::list_ai_providers))
+        .route("/ai/models", get(ai::list_ai_models))
+        .route("/ai/test-connection", post(ai::test_ai_connection))
+        .route("/ai/analyze-logs", post(ai::analyze_logs))
+        .route("/ai/suggest", post(ai::suggest))
+        .route("/ai/{id}/deploy", post(ai::deploy_ai))
+        .route("/ai/enabled-providers", get(ai::get_enabled_providers))
         // Cluster
         .route("/cluster/status", get(cluster::cluster_status))
         .route("/cluster/join", post(cluster::join_cluster))
@@ -467,11 +552,17 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/swarm/services", get(swarm::list_swarm_services))
         .route("/swarm/nodes", get(swarm::list_swarm_nodes))
         .route("/swarm/deploy", post(swarm::deploy_swarm_service))
+        .route("/swarm/nodes/{id}", get(swarm::get_swarm_node))
+        .route("/swarm/nodes/{id}/apps", get(swarm::get_node_apps))
+        .route("/swarm/services/{name}/containers", get(swarm::get_service_containers))
+        .route("/swarm/app-infos", get(swarm::get_app_infos))
+        .route("/swarm/{service}/stats", get(swarm::get_container_stats))
         // Tags
         .route("/tags", get(tag::list_tags).post(tag::create_tag))
-        .route("/tags/{id}", delete(tag::delete_tag))
+        .route("/tags/{id}", get(tag::get_tag).patch(tag::update_tag).delete(tag::delete_tag))
         .route("/tags/{id}/assign", post(tag::assign_tag))
         .route("/tags/{id}/unassign", post(tag::unassign_tag))
+        .route("/tags/bulk-assign", post(tag::bulk_assign_tags))
         // Git Providers
         .route(
             "/git-providers",
@@ -483,23 +574,40 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         // GitHub
         .route("/github/installations", get(github::list_github_installations))
+        .route("/github/providers", get(github::list_providers))
+        .route("/github/{id}", patch(github::update_provider))
         .route("/github/webhook", post(github::github_webhook))
+        .route("/github/oauth/callback", post(github::github_oauth_callback))
         .route("/github/refresh-token", post(github::refresh_github_token))
+        .route("/github/test-connection", post(github::test_github_connection))
         // GitLab
+        .route("/gitlab", post(gitlab::create_provider))
+        .route("/gitlab/providers", get(gitlab::list_providers))
         .route("/gitlab/repositories", get(gitlab::list_repositories))
         .route("/gitlab/{id}/branches", get(gitlab::list_branches))
         .route("/gitlab/access-token", post(gitlab::get_access_token))
         .route("/gitlab/refresh-token", post(gitlab::refresh_token))
         .route("/gitlab/webhook", post(gitlab::gitlab_webhook))
+        .route("/gitlab/test-connection", post(gitlab::test_gitlab_connection))
         // Bitbucket
+        .route("/bitbucket", post(bitbucket::create_provider))
+        .route("/bitbucket/providers", get(bitbucket::list_providers))
+        .route("/bitbucket/{id}", patch(bitbucket::update_provider))
         .route("/bitbucket/repositories", get(bitbucket::list_repositories))
         .route("/bitbucket/{id}/branches", get(bitbucket::list_branches))
+        .route("/bitbucket/oauth/callback", post(bitbucket::get_access_token))
         .route("/bitbucket/access-token", post(bitbucket::get_access_token))
         .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
         .route("/bitbucket/webhook", post(bitbucket::bitbucket_webhook))
+        .route("/bitbucket/test-connection", post(bitbucket::test_bitbucket_connection))
         // Gitea
+        .route("/gitea", post(gitea::create_provider))
+        .route("/gitea/providers", get(gitea::list_providers))
+        .route("/gitea/{id}", patch(gitea::update_provider))
+        .route("/gitea/url", get(gitea::get_gitea_url))
         .route("/gitea/repositories", get(gitea::list_repositories))
         .route("/gitea/{id}/branches", get(gitea::list_branches))
+        .route("/gitea/oauth/callback", post(gitea::get_access_token))
         .route("/gitea/access-token", post(gitea::get_access_token))
         .route("/gitea/refresh-token", post(gitea::refresh_token))
         .route("/gitea/webhook", post(gitea::gitea_webhook))
@@ -510,7 +618,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/destinations/{id}",
-            get(destination::get_destination).delete(destination::delete_destination),
+            get(destination::get_destination).patch(destination::update_destination).delete(destination::delete_destination),
         )
         .route("/destinations/{id}/test", post(destination::test_destination))
         // Patches
@@ -520,6 +628,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(patch::get_patch).patch(patch::update_patch).delete(patch::delete_patch),
         )
         .route("/patches/{id}/apply", post(patch::apply_single_patch))
+        .route("/patches/{id}/toggle", post(patch::toggle_patch_enabled))
+        .route("/patches/{id}/ensure-repo", post(patch::ensure_repo))
+        .route("/patches/{id}/repo-directories", get(patch::read_repo_directories))
+        .route("/patches/{id}/repo-file", get(patch::read_repo_file))
+        .route("/patches/{id}/save-file", post(patch::save_file_as_patch))
+        .route("/patches/{id}/mark-deletion", post(patch::mark_file_for_deletion))
+        .route("/patches/clean-repos", post(patch::clean_patch_repos))
         // Rollbacks
         .route("/rollbacks", get(rollbacks::list_rollbacks).post(rollbacks::create_rollback))
         .route("/rollbacks/{id}", get(rollbacks::get_rollback).delete(rollbacks::delete_rollback))
@@ -638,8 +753,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/libsql/{id}/logs", get(libsql::read_logs))
         .route("/libsql/{id}/move", post(libsql::move_database))
         // Mounts
-        .route("/mounts", get(mount::list_mounts).post(mount::create_mount))
-        .route("/mounts/{id}", get(mount::get_mount).delete(mount::delete_mount))
+        .route("/mounts", get(mount::list_mounts_filtered).post(mount::create_mount))
+        .route(
+            "/mounts/{id}",
+            get(mount::get_mount).patch(mount::update_mount).delete(mount::delete_mount),
+        )
+        .route("/mounts/application/{id}/named", get(mount::list_named_by_app))
+        .route("/mounts/service/{id}", get(mount::list_by_service))
         // Ports
         .route("/ports", get(port::list_ports).post(port::create_port))
         .route("/ports/{id}", get(port::get_port).delete(port::delete_port))
@@ -658,7 +778,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/volume-backups/{id}",
-            get(volume_backups::get_volume_backup).delete(volume_backups::delete_volume_backup),
+            get(volume_backups::get_volume_backup)
+                .patch(volume_backups::update_volume_backup)
+                .delete(volume_backups::delete_volume_backup),
+        )
+        .route("/volume-backups/{id}/run", post(volume_backups::run_volume_backup_manually))
+        .route(
+            "/volume-backups/{id}/restore-with-logs",
+            post(volume_backups::restore_volume_backup_with_logs),
         )
         // Custom Roles
         .route("/custom-roles", get(custom_role::list_roles).post(custom_role::create_role))
@@ -681,6 +808,19 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/templates/{name}", get(templates::get_template))
         .route("/templates/{name}/preview", post(templates::preview_template))
         .route("/templates/{name}/deploy", post(templates::deploy_template))
+        // Tools
+        .route("/tools/drone-ci/deploy", post(tools::deploy_drone_ci))
+        .route("/tools/drone-ci/stop", post(tools::stop_drone_ci))
+        .route("/tools/drone-ci/status", get(tools::status_drone_ci))
+        .route("/tools/redis-commander/deploy", post(tools::deploy_redis_commander))
+        .route("/tools/redis-commander/stop", post(tools::stop_redis_commander))
+        .route("/tools/redis-commander/status", get(tools::status_redis_commander))
+        .route("/tools/adminer/deploy", post(tools::deploy_adminer))
+        .route("/tools/adminer/stop", post(tools::stop_adminer))
+        .route("/tools/adminer/status", get(tools::status_adminer))
+        .route("/tools/museum/deploy", post(tools::deploy_museum))
+        .route("/tools/museum/stop", post(tools::stop_museum))
+        .route("/tools/museum/status", get(tools::status_museum))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
         // Enterprise (cloud) feature routes
@@ -709,14 +849,22 @@ fn build_cloud_routes(state: &AppState) -> Router<AppState> {
         )
         .route("/sso/{provider_id}/login", get(sso::sso_login))
         .route("/sso/{provider_id}/callback", get(sso::sso_callback))
+        // SSO Trusted origins
+        .route("/settings/sso/trusted-origins", get(sso::get_trusted_origins).post(sso::add_trusted_origin))
+        .route("/settings/sso/trusted-origins/{id}", patch(sso::update_trusted_origin).delete(sso::remove_trusted_origin))
+        .route("/settings/sso/sign-in", get(sso::show_sign_in_with_sso))
         // License
-        .route("/license", get(license::get_license))
+        .route("/license", get(license::get_license).delete(license::deactivate_license))
         .route("/license/activate", post(license::activate_license))
-        .route("/license", delete(license::deactivate_license))
         .route("/license/features", get(license::get_license_features))
+        .route("/license/validate", post(license::validate_license))
+        .route("/license/valid", get(license::have_valid_license))
+        .route("/license/enterprise", get(license::get_enterprise_settings).patch(license::update_enterprise_settings))
         // Whitelabel
         .route("/whitelabel", get(whitelabel::get_whitelabel).put(whitelabel::update_whitelabel))
         .route("/whitelabel/logo", post(whitelabel::upload_logo))
+        .route("/whitelabel/reset", post(whitelabel::reset_whitelabel))
+        .route("/whitelabel/public", get(whitelabel::get_public_whitelabel))
         // Billing (no auth on webhook endpoint)
         .route("/billing/subscription", get(billing::get_subscription))
         .route("/billing/plans", get(billing::list_plans))
@@ -724,6 +872,8 @@ fn build_cloud_routes(state: &AppState) -> Router<AppState> {
         .route("/billing/portal", post(billing::create_portal))
         .route("/billing/invoices", get(billing::list_invoices))
         .route("/billing/webhook", post(billing::handle_webhook))
+        .route("/billing/can-create-servers", get(billing::can_create_more_servers))
+        .route("/billing/invoice-notifications", post(billing::update_invoice_notifications))
         .with_state(state.clone())
 }
 

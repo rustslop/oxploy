@@ -7,6 +7,9 @@
 	} from "$lib/components/ui/dialog";
 	import { ShieldCheck } from "lucide-svelte";
 	import { certificatesApi, type Certificate } from "$lib/api/client";
+	import DataTable from "$lib/components/DataTable.svelte";
+	import type { ColumnDef } from "@tanstack/svelte-table";
+	import { renderSnippet } from "@tanstack/svelte-table";
 
 	let deleteOpen = $state(false);
 	let deletingCert: Certificate | null = $state(null);
@@ -50,12 +53,46 @@
 		}
 	}
 
-	const typeBadge: Record<string, string> = {
-		letsencrypt: "bg-emerald-100 text-emerald-700",
-		custom: "bg-amber-100 text-amber-700",
-		none: "bg-muted text-muted-foreground",
-	};
+	const columns = $derived<ColumnDef<any, Certificate>[]>([
+		{
+			accessorKey: "name",
+			header: "Name",
+		},
+		{
+			accessorKey: "certificate_type",
+			header: "Type",
+			cell: ({ row }: any) => row.original.certificate_type,
+		},
+		{
+			accessorKey: "expires_at",
+			header: "Expires",
+			cell: ({ row }: any) => formatExpiry(row.original.expires_at),
+		},
+		{
+			accessorKey: "created_at",
+			header: "Created",
+			cell: ({ row }: any) => formatDate(row.original.created_at),
+		},
+		{
+			id: "actions",
+			header: "Actions",
+			cell: ({ row }: any) => renderSnippet(certActionsSnippet, { cert: row.original }),
+		},
+	]);
 </script>
+
+{#snippet certActionsSnippet({ cert }: { cert: Certificate })}
+	<div class="flex justify-end">
+		<Button
+			variant="ghost"
+			size="sm"
+			class="text-red-600 hover:text-red-600"
+			onclick={() => { deletingCert = cert; deleteOpen = true; }}
+		>
+			Delete
+		</Button>
+	</div>
+{/snippet}
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
@@ -70,59 +107,16 @@
 						<div class="h-14 bg-muted rounded-lg"></div>
 					{/each}
 				</div>
-			{:else if !certificates.data?.length}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<ShieldCheck class="size-10 text-muted-foreground/40" />
-					<div>
-						<p class="text-sm font-medium">No certificates</p>
-						<p class="text-xs text-muted-foreground mt-1">
-							TLS certificates are auto-generated when you enable HTTPS on an application.
-						</p>
-					</div>
-				</div>
 			{:else}
-				<div class="rounded-xl border">
-					<table class="w-full text-sm">
-						<thead>
-							<tr class="border-b bg-muted/50">
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Name</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Type</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Expires</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Created</th>
-								<th class="text-right px-5 py-3 font-medium text-muted-foreground"></th>
-							</tr>
-						</thead>
-						<tbody class="divide-y">
-							{#each certificates.data as cert (cert.id)}
-								<tr class="hover:bg-muted/40 transition-colors">
-									<td class="px-5 py-3">
-										<div class="flex items-center gap-3">
-											<ShieldCheck class="size-4 text-muted-foreground" />
-											<span class="font-medium">{cert.name}</span>
-										</div>
-									</td>
-									<td class="px-5 py-3">
-										<span class="text-xs px-2 py-0.5 rounded-full {typeBadge[cert.certificate_type] ?? typeBadge.none}">
-											{cert.certificate_type}
-										</span>
-									</td>
-									<td class="px-5 py-3 text-muted-foreground">{formatExpiry(cert.expires_at)}</td>
-									<td class="px-5 py-3 text-muted-foreground">{formatDate(cert.created_at)}</td>
-									<td class="px-5 py-3 text-right">
-										<Button
-											variant="ghost"
-											size="sm"
-											class="text-red-600 hover:text-red-600"
-											onclick={() => { deletingCert = cert; deleteOpen = true; }}
-										>
-											Delete
-										</Button>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
+				<DataTable
+					{columns}
+					data={certificates.data ?? []}
+					searchKeys={["name"]}
+					pageSize={10}
+					searchable
+					searchPlaceholder="Search certificates..."
+					emptyMessage="No certificates found"
+				/>
 			{/if}
 		</div>
 	</Card>

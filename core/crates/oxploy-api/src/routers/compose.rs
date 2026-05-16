@@ -245,6 +245,8 @@ pub async fn deploy(
         isolated_deployments_volume: compose.isolated_deployments_volume,
         server_id: compose.server_id.clone(),
         log_path: deployment.log_path.clone(),
+        env: None,
+        enable_build: false,
     };
 
     let db = state.db.clone();
@@ -1101,6 +1103,8 @@ pub async fn deploy_template(
         isolated_deployments_volume: compose.isolated_deployments_volume,
         server_id: compose.server_id.clone(),
         log_path: deployment.log_path.clone(),
+        env: None,
+        enable_build: false,
     };
 
     let db = state.db.clone();
@@ -1205,6 +1209,8 @@ pub async fn import_compose(
         isolated_deployments_volume: compose.isolated_deployments_volume,
         server_id: compose.server_id.clone(),
         log_path: deployment.log_path.clone(),
+        env: None,
+        enable_build: false,
     };
 
     let db = state.db.clone();

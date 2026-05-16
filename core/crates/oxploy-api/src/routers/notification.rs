@@ -2005,6 +2005,111 @@ pub async fn test_pushover(
     }
 }
 
+/// Receive a server threshold notification (webhook receiver).
+///
+/// Maps to: `dokploy/server/api/routers/notification.ts` -> `receiveNotification`
+///
+/// This is a **public** endpoint (no auth required) called by the monitoring
+/// agent when CPU or memory thresholds are breached on a server.
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+pub struct ReceiveNotificationRequest {
+    pub server_type: Option<String>,
+    #[serde(rename = "Type")]
+    pub threshold_type: String,
+    #[serde(rename = "Value")]
+    pub value: f64,
+    #[serde(rename = "Threshold")]
+    pub threshold: f64,
+    #[serde(rename = "Message")]
+    pub message: String,
+    #[serde(rename = "Timestamp")]
+    pub timestamp: String,
+    #[serde(rename = "Token")]
+    pub token: String,
+}
+
+#[instrument(skip_all)]
+pub async fn receive_notification(
+    State(state): State<AppState>,
+    Json(body): Json<ReceiveNotificationRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // Validate the token against web server settings or server metrics config.
+    // In self-hosted mode, check the global settings token.
+    // In remote mode, look up the server by its metrics token.
+    let valid = if body.server_type.as_deref() == Some("Remote") {
+        // Look up server by metrics token in the database
+        let servers = oxploy_infra::db::services::core::find_all_servers(&state.db).await?;
+        servers.iter().any(|s| {
+            s.metrics_config
+                .get("server")
+                .and_then(|srv| srv.get("token"))
+                .and_then(|t| t.as_str())
+                .map_or(false, |t| t == body.token.as_str())
+        })
+    } else {
+        // Check against web server settings token
+        let settings =
+            oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+                .await?;
+        settings
+            .as_ref()
+            .and_then(|s| s.metrics_config.as_ref())
+            .and_then(|mc| mc.get("server"))
+            .and_then(|srv| srv.get("token"))
+            .and_then(|t| t.as_str())
+            .map_or(false, |t| t == body.token.as_str())
+    };
+
+    if !valid {
+        return Err(ApiError::Unauthorized);
+    }
+
+    // Dispatch threshold notification to all configured channels
+    // TODO: integrate with oxploy_notifications dispatcher
+    tracing::warn!(
+        threshold_type = %body.threshold_type,
+        value = body.value,
+        threshold = body.threshold,
+        server_type = ?body.server_type,
+        "Server threshold notification received"
+    );
+
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+/// List email-type notification providers for the current organization.
+///
+/// Maps to: `dokploy/server/api/routers/notification.ts` -> `getEmailProviders`
+///
+/// Returns all notifications that have email or resend channels configured,
+/// which are the providers usable for sending system emails (invitations, etc.).
+#[instrument(skip_all)]
+pub async fn get_email_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Notification)?;
+
+    let notifications =
+        oxploy_infra::db::services::infra::find_all_notifications(&state.db).await?;
+
+    let email_providers: Vec<serde_json::Value> = notifications
+        .into_iter()
+        .filter(|n| n.email_id.is_some() || n.resend_id.is_some())
+        .map(|n| {
+            serde_json::json!({
+                "id": n.notification_id,
+                "name": n.name,
+                "has_email": n.email_id.is_some(),
+                "has_resend": n.resend_id.is_some(),
+            })
+        })
+        .collect();
+
+    Ok(Json(email_providers))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -2118,10 +2223,21 @@ mod tests {
     #[test]
     fn test_create_notification_request_deserialize_all_notification_types() {
         for ntype in &[
-            "slack", "discord", "telegram", "email", "resend", "gotify", "ntfy",
-            "mattermost", "pushover", "custom", "lark", "teams",
+            "slack",
+            "discord",
+            "telegram",
+            "email",
+            "resend",
+            "gotify",
+            "ntfy",
+            "mattermost",
+            "pushover",
+            "custom",
+            "lark",
+            "teams",
         ] {
-            let raw = serde_json::json!({"name": format!("Test {ntype}"), "notification_type": ntype});
+            let raw =
+                serde_json::json!({"name": format!("Test {ntype}"), "notification_type": ntype});
             let req: CreateNotificationRequest =
                 serde_json::from_value(raw).unwrap_or_else(|e| panic!("failed for {ntype}: {e}"));
             assert_eq!(req.notification_type, *ntype);
@@ -2213,7 +2329,8 @@ mod tests {
 
     #[test]
     fn test_slack_channel_request_deserialize_with_optional() {
-        let raw = r##"{"name":"Slack","webhook_url":"https://hooks.slack.com/xxx","channel":"#alerts"}"##;
+        let raw =
+            r##"{"name":"Slack","webhook_url":"https://hooks.slack.com/xxx","channel":"#alerts"}"##;
         let req: SlackChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.channel.as_deref(), Some("#alerts"));
     }
@@ -2250,7 +2367,8 @@ mod tests {
 
     #[test]
     fn test_telegram_channel_request_deserialize_with_thread() {
-        let raw = r#"{"name":"TG","bot_token":"123:abc","chat_id":"-100","message_thread_id":"42"}"#;
+        let raw =
+            r#"{"name":"TG","bot_token":"123:abc","chat_id":"-100","message_thread_id":"42"}"#;
         let req: TelegramChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.message_thread_id.as_deref(), Some("42"));
     }
@@ -2307,7 +2425,8 @@ mod tests {
 
     #[test]
     fn test_gotify_channel_request_deserialize_required_only() {
-        let raw = r#"{"name":"Gotify","server_url":"https://gotify.example.com","app_token":"tok"}"#;
+        let raw =
+            r#"{"name":"Gotify","server_url":"https://gotify.example.com","app_token":"tok"}"#;
         let req: GotifyChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "Gotify");
         assert_eq!(req.server_url, "https://gotify.example.com");
@@ -2398,23 +2517,18 @@ mod tests {
         let raw = r#"{"name":"Lark","webhook_url":"https://open.larksuite.com/open-apis/bot/v2/hook/xxx"}"#;
         let req: LarkChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "Lark");
-        assert_eq!(
-            req.webhook_url,
-            "https://open.larksuite.com/open-apis/bot/v2/hook/xxx"
-        );
+        assert_eq!(req.webhook_url, "https://open.larksuite.com/open-apis/bot/v2/hook/xxx");
     }
 
     // ---- TeamsChannelRequest (Deserialize) ----
 
     #[test]
     fn test_teams_channel_request_deserialize() {
-        let raw = r#"{"name":"Teams","webhook_url":"https://example.webhook.office.com/webhookb2/xxx"}"#;
+        let raw =
+            r#"{"name":"Teams","webhook_url":"https://example.webhook.office.com/webhookb2/xxx"}"#;
         let req: TeamsChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "Teams");
-        assert_eq!(
-            req.webhook_url,
-            "https://example.webhook.office.com/webhookb2/xxx"
-        );
+        assert_eq!(req.webhook_url, "https://example.webhook.office.com/webhookb2/xxx");
     }
 
     // ---- PushoverChannelRequest (Deserialize) ----

@@ -1,9 +1,8 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
-	import { Rocket, Filter, Clock, AlertCircle, CheckCircle2 } from "lucide-svelte";
+	import { Rocket, Filter, AlertCircle } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
-	import { Skeleton } from "$lib/components/ui/skeleton";
 	import {
 		DropdownMenu,
 		DropdownMenuTrigger,
@@ -11,6 +10,8 @@
 		DropdownMenuItem,
 	} from "$lib/components/ui/dropdown-menu";
 	import { deploymentsApi, type Deployment } from "$lib/api/client";
+	import DataTable from "$lib/components/DataTable.svelte";
+	import type { ColumnDef } from "@tanstack/svelte-table";
 
 	type StatusFilter = "all" | "running" | "done" | "error";
 
@@ -28,19 +29,6 @@
 		done: "bg-emerald-500",
 		error: "bg-red-500",
 		idle: "bg-muted-foreground/40",
-	};
-
-	const statusBadgeClass: Record<string, string> = {
-		running: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-		done: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-		error: "bg-red-500/10 text-red-600 dark:text-red-400",
-		idle: "bg-muted text-muted-foreground",
-	};
-
-	const statusIcon: Record<string, typeof Rocket> = {
-		running: Clock,
-		done: CheckCircle2,
-		error: AlertCircle,
 	};
 
 	const deployments = useQuery(() => deploymentsApi.list());
@@ -83,6 +71,36 @@
 	function setFilter(value: StatusFilter) {
 		statusFilter = value;
 	}
+
+	const columns = $derived<ColumnDef<any, Deployment>[]>([
+		{
+			accessorKey: "title",
+			header: "Name",
+		},
+		{
+			accessorKey: "application_id",
+			header: "Application",
+			cell: ({ row }: any) => row.original.application_id ?? row.original.compose_id ?? "-",
+		},
+		{
+			accessorKey: "status",
+			header: "Status",
+			cell: ({ row }: any) => {
+				const status = row.original.status ?? "idle";
+				return status.charAt(0).toUpperCase() + status.slice(1);
+			},
+		},
+		{
+			accessorKey: "started_at",
+			header: "Started",
+			cell: ({ row }: any) => formatTime(row.original.started_at),
+		},
+		{
+			id: "duration",
+			header: "Duration",
+			cell: ({ row }: any) => formatDuration(row.original.started_at, row.original.finished_at),
+		},
+	]);
 </script>
 
 <div class="w-full">
@@ -121,100 +139,24 @@
 				</DropdownMenu>
 			</div>
 
-			<!-- Table -->
-			{#if deployments.isLoading}
-				<div class="rounded-xl border bg-background flex flex-col">
-					<div class="grid grid-cols-[auto_1fr_1fr_120px_140px_100px] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium">
-						<span></span>
-						<span>Name</span>
-						<span class="hidden sm:block">Application</span>
-						<span>Status</span>
-						<span class="hidden md:block">Started</span>
-						<span class="hidden lg:block text-right">Duration</span>
-					</div>
-					{#each Array(6) as _}
-						<div class="grid grid-cols-[auto_1fr_1fr_120px_140px_100px] gap-4 px-5 py-4 items-center">
-							<Skeleton class="size-3 rounded-full" />
-							<Skeleton class="h-4 w-40 rounded" />
-							<Skeleton class="h-4 w-28 rounded hidden sm:block" />
-							<Skeleton class="h-5 w-16 rounded-full" />
-							<Skeleton class="h-4 w-24 rounded hidden md:block" />
-							<Skeleton class="h-4 w-14 rounded hidden lg:block ml-auto" />
-						</div>
-					{/each}
-				</div>
-			{:else if deployments.isError}
+			{#if deployments.error}
 				<div class="min-h-[400px] flex flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground p-10">
 					<AlertCircle class="size-8 text-red-500 opacity-60" />
 					<span>Failed to load deployments.</span>
 				</div>
-			{:else if filteredDeployments.length === 0}
-				<div class="min-h-[400px] flex flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground p-10">
-					<Rocket class="size-8 opacity-40" />
-					<span>
-						{statusFilter === "all"
-							? "No deployments yet."
-							: `No ${statusFilter} deployments found.`}
-					</span>
-				</div>
 			{:else}
-				<div class="rounded-xl border bg-background overflow-hidden">
-					<!-- Table header -->
-					<div class="grid grid-cols-[auto_1fr_1fr_120px_140px_100px] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider">
-						<span class="w-3"></span>
-						<span>Name</span>
-						<span class="hidden sm:block">Application</span>
-						<span>Status</span>
-						<span class="hidden md:block">Started</span>
-						<span class="hidden lg:block text-right">Duration</span>
-					</div>
-
-					<!-- Table rows -->
-					{#each filteredDeployments as deployment (deployment.id)}
-						{@const status = deployment.status ?? "idle"}
-						{@const StatusIcon = statusIcon[status]}
-						<div class="grid grid-cols-[auto_1fr_1fr_120px_140px_100px] gap-4 px-5 py-3.5 items-center border-b last:border-b-0 hover:bg-muted/40 transition-colors">
-							<!-- Status dot -->
-							<span
-								class="size-2.5 rounded-full shrink-0 {statusDotClass[status] ?? statusDotClass.idle}"
-								aria-hidden="true"
-							></span>
-
-							<!-- Name -->
-							<div class="flex flex-col min-w-0">
-								<span class="text-sm font-medium truncate">{deployment.title}</span>
-								{#if deployment.isPreviewDeployment}
-									<span class="text-[10px] text-muted-foreground uppercase tracking-wider">Preview</span>
-								{/if}
-							</div>
-
-							<!-- Application (compose or app id) -->
-							<span class="text-sm text-muted-foreground truncate hidden sm:block">
-								{deployment.application_id ?? deployment.compose_id ?? "-"}
-							</span>
-
-							<!-- Status badge -->
-							<span>
-								<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium {statusBadgeClass[status] ?? statusBadgeClass.idle}">
-									{#if StatusIcon}
-										<StatusIcon class="size-3" />
-									{/if}
-									{status}
-								</span>
-							</span>
-
-							<!-- Started -->
-							<span class="text-xs text-muted-foreground hidden md:block">
-								{formatTime(deployment.started_at)}
-							</span>
-
-							<!-- Duration -->
-							<span class="text-xs text-muted-foreground tabular-nums hidden lg:block text-right">
-								{formatDuration(deployment.started_at, deployment.finished_at)}
-							</span>
-						</div>
-					{/each}
-				</div>
+				<DataTable
+					{columns}
+					data={filteredDeployments}
+					searchKeys={["title"]}
+					pageSize={10}
+					searchable
+					searchPlaceholder="Search deployments..."
+					loading={deployments.isLoading}
+					emptyMessage={statusFilter === "all"
+						? "No deployments yet."
+						: `No ${statusFilter} deployments found.`}
+				/>
 			{/if}
 
 		</div>

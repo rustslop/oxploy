@@ -73,6 +73,7 @@ fn default_certificate_type() -> String {
 #[derive(Debug, Deserialize)]
 pub struct ListDomainsQuery {
     pub application_id: Option<String>,
+    pub compose_id: Option<String>,
     pub page: Option<usize>,
     pub per_page: Option<usize>,
 }
@@ -98,6 +99,18 @@ pub async fn list_domains(
         let domains =
             oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id)
                 .await?;
+        let items: Vec<DomainResponse> = domains.into_iter().map(DomainResponse::from).collect();
+        let total = items.len();
+        Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    } else if let Some(compose_id) = query.compose_id {
+        use oxploy_infra::db::entities::domain::{Column, Entity};
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+
+        let domains = Entity::find()
+            .filter(Column::ComposeId.eq(&compose_id))
+            .order_by_asc(Column::Host)
+            .all(&state.db)
+            .await?;
         let items: Vec<DomainResponse> = domains.into_iter().map(DomainResponse::from).collect();
         let total = items.len();
         Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -134,6 +147,61 @@ pub async fn delete_domain(
     auth.require_permission(Action::Delete, ResourceType::Domain)?;
     oxploy_infra::db::services::infra::delete_domain(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Request body for updating a domain.
+#[derive(Debug, Deserialize)]
+pub struct UpdateDomainRequest {
+    pub host: Option<String>,
+    pub https: Option<bool>,
+    pub port: Option<i32>,
+    pub path: Option<String>,
+    pub service_name: Option<String>,
+    pub certificate_type: Option<String>,
+}
+
+/// Update a domain by ID.
+#[instrument(skip_all)]
+pub async fn update_domain(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateDomainRequest>,
+) -> Result<Json<DomainResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Domain)?;
+    let existing = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::domain::ActiveModel = existing.into();
+    if let Some(host) = body.host {
+        if host.is_empty() {
+            return Err(ApiError::BadRequest("host cannot be empty".into()));
+        }
+        active.host = Set(host);
+    }
+    if let Some(https) = body.https {
+        active.https = Set(https);
+    }
+    if let Some(port) = body.port {
+        active.port = Set(Some(port));
+    }
+    if let Some(path) = body.path {
+        active.path = Set(Some(path));
+    }
+    if let Some(service_name) = body.service_name {
+        active.service_name = Set(Some(service_name));
+    }
+    if let Some(cert_type) = body.certificate_type {
+        let ct = match cert_type.as_str() {
+            "letsencrypt" => oxploy_infra::db::entities::enums::CertificateType::Letsencrypt,
+            "custom" => oxploy_infra::db::entities::enums::CertificateType::Custom,
+            _ => oxploy_infra::db::entities::enums::CertificateType::None,
+        };
+        active.certificate_type = Set(ct);
+    }
+    let updated = active.update(&state.db).await?;
+    Ok(Json(DomainResponse::from(updated)))
 }
 
 /// Create a new domain.
@@ -226,6 +294,158 @@ pub async fn detect_cdn_provider(
     };
 
     Ok(Json(response))
+}
+
+/// Query parameters for domain generation.
+#[derive(Debug, Deserialize)]
+pub struct GenerateDomainQuery {
+    /// Base name to generate domain from (e.g. "myapp").
+    pub name: String,
+}
+
+/// Response for domain generation.
+#[derive(Debug, Serialize)]
+pub struct GenerateDomainResponse {
+    /// The generated domain name.
+    pub domain: String,
+}
+
+/// Generate a suggested domain name.
+#[instrument(skip_all)]
+pub async fn generate_domain(
+    _auth: AuthUser,
+    Query(query): Query<GenerateDomainQuery>,
+) -> Result<Json<GenerateDomainResponse>, ApiError> {
+    if query.name.trim().is_empty() {
+        return Err(ApiError::BadRequest("name query parameter is required".into()));
+    }
+
+    let slug = query
+        .name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+
+    let suffix = rand_suffix(6);
+    let domain = format!("{slug}-{suffix}.traefik.me");
+
+    Ok(Json(GenerateDomainResponse { domain }))
+}
+
+/// Response for traefik.me availability check.
+#[derive(Debug, Serialize)]
+pub struct TraefikMeAvailabilityResponse {
+    /// Whether traefik.me domains are available.
+    pub available: bool,
+    /// Count of existing traefik.me domains.
+    pub count: usize,
+}
+
+/// Check if traefik.me domains are available.
+#[instrument(skip_all)]
+pub async fn can_generate_traefik_me_domains(
+    _auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<TraefikMeAvailabilityResponse>, ApiError> {
+    use oxploy_infra::db::entities::domain::{Column, Entity};
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+
+    let count = Entity::find()
+        .filter(Column::Host.ends_with(".traefik.me"))
+        .count(&state.db)
+        .await?;
+
+    Ok(Json(TraefikMeAvailabilityResponse {
+        available: count < 100,
+        count: count as usize,
+    }))
+}
+
+/// Query parameters for domain validation.
+#[derive(Debug, Deserialize)]
+pub struct ValidateDomainQuery {
+    /// The domain to validate.
+    pub domain: String,
+}
+
+/// Response for domain validation.
+#[derive(Debug, Serialize)]
+pub struct ValidateDomainResponse {
+    /// Whether the domain is valid.
+    pub valid: bool,
+    /// DNS resolution result (IP address or error message).
+    pub dns: String,
+    /// Whether the domain has a valid DNS record.
+    pub has_dns: bool,
+}
+
+/// Validate a domain (DNS check).
+#[instrument(skip_all)]
+pub async fn validate_domain(
+    _auth: AuthUser,
+    Query(query): Query<ValidateDomainQuery>,
+) -> Result<Json<ValidateDomainResponse>, ApiError> {
+    if query.domain.trim().is_empty() {
+        return Err(ApiError::BadRequest("domain query parameter is required".into()));
+    }
+
+    let domain = query.domain.trim();
+
+    // Basic format validation.
+    if !domain.contains('.') || domain.starts_with('.') || domain.ends_with('.') {
+        return Ok(Json(ValidateDomainResponse {
+            valid: false,
+            dns: "Invalid domain format".into(),
+            has_dns: false,
+        }));
+    }
+
+    // Attempt DNS resolution using std::net.
+    use std::net::ToSocketAddrs;
+    match (domain, 0).to_socket_addrs() {
+        Ok(mut addrs) => match addrs.next() {
+            Some(addr) => Ok(Json(ValidateDomainResponse {
+                valid: true,
+                dns: addr.ip().to_string(),
+                has_dns: true,
+            })),
+            None => Ok(Json(ValidateDomainResponse {
+                valid: true,
+                dns: "No DNS records found".into(),
+                has_dns: false,
+            })),
+        },
+        Err(_) => Ok(Json(ValidateDomainResponse {
+            valid: true,
+            dns: "DNS resolution failed".into(),
+            has_dns: false,
+        })),
+    }
+}
+
+/// Generate a random alphanumeric suffix of the given length.
+fn rand_suffix(len: usize) -> String {
+    use rand::Rng;
+    const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng = rand::rng();
+    (0..len)
+        .map(|_| {
+            let idx = rng.random_range(0..CHARSET.len());
+            CHARSET[idx] as char
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -366,17 +586,15 @@ mod tests {
 
     #[test]
     fn test_list_domains_query_pagination_defaults() {
-        let req = ListDomainsQuery {
-            application_id: None,
-            page: None,
-            per_page: None,
-        };
+        let req =
+            ListDomainsQuery { application_id: None, compose_id: None, page: None, per_page: None };
         let params = req.pagination();
         assert_eq!(params.page, 1);
         assert_eq!(params.per_page, 50);
 
         let req2 = ListDomainsQuery {
             application_id: None,
+            compose_id: None,
             page: Some(0),
             per_page: Some(300),
         };
@@ -408,8 +626,8 @@ mod tests {
         let resp = DetectCdnResponse {
             provider: CdnProvider::Cloudflare,
             display_name: "Cloudflare".into(),
-            warning_message: "Domain is behind Cloudflare - actual IP is masked by Cloudflare proxy"
-                .into(),
+            warning_message:
+                "Domain is behind Cloudflare - actual IP is masked by Cloudflare proxy".into(),
             is_cdn: true,
         };
         let json = serde_json::to_value(&resp).expect("serialize DetectCdnResponse");

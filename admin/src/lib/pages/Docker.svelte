@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { Container, Box, Network, HardDrive, AlertCircle, Terminal } from "lucide-svelte";
+	import { Container, Box, Network, HardDrive, AlertCircle, Terminal, Upload, CheckCircle2, XCircle, X, FolderOpen, File, ChevronRight } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
@@ -13,12 +13,23 @@
 	} from "$lib/components/ui/dialog";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
 	import { dockerApi } from "$lib/api/client";
+	import DataTable from "$lib/components/DataTable.svelte";
+	import type { ColumnDef } from "@tanstack/svelte-table";
+	import { renderSnippet } from "@tanstack/svelte-table";
+
+	// Toast state
+	let toast: { ok: boolean; message: string } | null = $state(null);
+	function showToast(ok: boolean, message: string) {
+		toast = { ok, message };
+		setTimeout(() => { toast = null; }, 4000);
+	}
 
 	const tabs = [
 		{ id: "containers", label: "Containers", icon: Container },
 		{ id: "images", label: "Images", icon: Box },
 		{ id: "networks", label: "Networks", icon: Network },
 		{ id: "volumes", label: "Volumes", icon: HardDrive },
+		{ id: "files", label: "Files", icon: FolderOpen },
 	] as const;
 
 	type TabId = (typeof tabs)[number]["id"];
@@ -53,6 +64,66 @@
 	let autoScroll = $state(true);
 	let terminalContainerId = $state<string | null>(null);
 	let terminalContainerName = $state("");
+	let uploadingContainer: string | null = $state(null);
+
+	// ── File browser state ───────────────────────────────────────────────
+	interface FileEntry {
+		path: string;
+		type: "file" | "dir";
+		size?: number;
+	}
+
+	let fileBrowserContainerId = $state<string | null>(null);
+	let fileBrowserContainerName = $state("");
+	let fileBrowserPath = $state("/");
+	let fileBrowserEntries = $state<FileEntry[]>([]);
+	let fileBrowserLoading = $state(false);
+	let fileBrowserError = $state<string | null>(null);
+
+	async function browseContainerFiles(containerId: string, containerName: string, path?: string) {
+		fileBrowserContainerId = containerId;
+		fileBrowserContainerName = containerName;
+		fileBrowserPath = path ?? "/";
+		fileBrowserLoading = true;
+		fileBrowserError = null;
+		fileBrowserEntries = [];
+
+		try {
+			const res = await fetch(
+				`/api/v1/docker/containers/${containerId}/files?path=${encodeURIComponent(fileBrowserPath)}`,
+				{ credentials: "include" },
+			);
+			if (!res.ok) {
+				const body = await res.json().catch(() => ({}));
+				throw new Error((body as Record<string, string>).detail || res.statusText);
+			}
+			const data = await res.json() as { entries: FileEntry[] };
+			fileBrowserEntries = data.entries ?? [];
+		} catch (e) {
+			fileBrowserError = e instanceof Error ? e.message : "Failed to list files";
+		} finally {
+			fileBrowserLoading = false;
+		}
+	}
+
+	function navigateToDir(dirName: string) {
+		const newPath = fileBrowserPath === "/"
+			? `/${dirName}`
+			: `${fileBrowserPath}/${dirName}`;
+		if (fileBrowserContainerId) {
+			browseContainerFiles(fileBrowserContainerId, fileBrowserContainerName, newPath);
+		}
+	}
+
+	function navigateUp() {
+		if (fileBrowserPath === "/") return;
+		const parts = fileBrowserPath.split("/").filter(Boolean);
+		parts.pop();
+		const parentPath = parts.length === 0 ? "/" : `/${parts.join("/")}`;
+		if (fileBrowserContainerId) {
+			browseContainerFiles(fileBrowserContainerId, fileBrowserContainerName, parentPath);
+		}
+	}
 
 	const startMut = useMutation((id: string) => dockerApi.startContainer(id), {
 		onSuccess: () => containers.refetch(),
@@ -63,6 +134,38 @@
 	const restartMut = useMutation((id: string) => dockerApi.restartContainer(id), {
 		onSuccess: () => containers.refetch(),
 	});
+
+	async function handleUpload(containerId: string, containerName: string) {
+		const input = document.createElement("input");
+		input.type = "file";
+		input.multiple = true;
+		input.onchange = async () => {
+			const files = input.files;
+			if (!files || files.length === 0) return;
+			uploadingContainer = containerId;
+			try {
+				const formData = new FormData();
+				for (let i = 0; i < files.length; i++) {
+					formData.append("files", files[i]);
+				}
+				const res = await fetch(`/api/v1/docker/containers/${containerId}/upload`, {
+					method: "POST",
+					credentials: "include",
+					body: formData,
+				});
+				if (!res.ok) {
+					const body = await res.json().catch(() => ({}));
+					throw new Error(body.detail || res.statusText);
+				}
+				showToast(true, `Uploaded ${files.length} file(s) to ${containerName}`);
+			} catch (err) {
+				showToast(false, `Upload failed: ${err instanceof Error ? err.message : "Unknown error"}`);
+			} finally {
+				uploadingContainer = null;
+			}
+		};
+		input.click();
+	}
 
 	function showLogs(containerId: string) {
 		selectedContainer = containerId;
@@ -130,7 +233,65 @@
 			logContainer.scrollHeight - logContainer.scrollTop - logContainer.clientHeight < 40;
 		autoScroll = atBottom;
 	}
+
+	// ── DataTable columns for containers ──
+	const containerColumns = $derived<ColumnDef<any, any>[]>([
+		{
+			accessorKey: "Names",
+			header: "Name",
+			cell: ({ row }: any) => row.original.Names?.[0]?.replace(/^\//, "") ?? "-",
+		},
+		{
+			accessorKey: "Image",
+			header: "Image",
+		},
+		{
+			accessorKey: "State",
+			header: "State",
+			cell: ({ row }: any) => row.original.State,
+		},
+		{
+			accessorKey: "Status",
+			header: "Status",
+		},
+		{
+			id: "Ports",
+			header: "Ports",
+			cell: ({ row }: any) => {
+				const ports = row.original.Ports?.filter((p: any) => p.PublicPort).map((p: any) => `${p.PublicPort}:${p.PrivatePort}`).join(", ");
+				return ports || "-";
+			},
+		},
+		{
+			id: "actions",
+			header: "Actions",
+			cell: ({ row }: any) => renderSnippet(containerActionsSnippet, { c: row.original }),
+		},
+	]);
 </script>
+
+{#snippet containerActionsSnippet({ c }: { c: any })}
+	<div class="flex items-center gap-1">
+		<Button variant="ghost" size="sm" onclick={() => showLogs(c.Id)} title="Logs">
+			📋
+		</Button>
+		{#if c.State === "running"}
+			<Button variant="ghost" size="sm" onclick={() => { terminalContainerId = c.Id; terminalContainerName = c.Names?.[0]?.replace(/^\//, "") ?? "Container"; }} title="Terminal">
+				<Terminal class="size-4" />
+			</Button>
+			<Button variant="ghost" size="sm" onclick={() => stopMut.mutate(c.Id)} title="Stop">⏹</Button>
+			<Button variant="ghost" size="sm" onclick={() => restartMut.mutate(c.Id)} title="Restart">🔄</Button>
+			<Button variant="ghost" size="sm" onclick={() => handleUpload(c.Id, c.Names?.[0]?.replace(/^\//, "") ?? "Container")} title="Upload" disabled={uploadingContainer === c.Id}>
+				<Upload class="size-4" />
+			</Button>
+			<Button variant="ghost" size="sm" onclick={() => { activeTab = "files"; browseContainerFiles(c.Id, c.Names?.[0]?.replace(/^\//, "") ?? "Container"); }} title="Browse Files">
+				<FolderOpen class="size-4" />
+			</Button>
+		{:else}
+			<Button variant="ghost" size="sm" onclick={() => startMut.mutate(c.Id)} title="Start">▶</Button>
+		{/if}
+	</div>
+{/snippet}
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
@@ -160,84 +321,23 @@
 			<!-- Tab content -->
 			<div class="flex-1 overflow-auto">
 				{#if activeTab === "containers"}
-					{#if containers.isLoading}
-						<div class="rounded-xl border">
-							<table class="w-full text-sm">
-								<thead>
-									<tr class="border-b bg-muted/30">
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Name</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Image</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">State</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Status</th>
-									</tr>
-								</thead>
-								<tbody class="divide-y">
-									{#each Array(5) as _}
-										<tr><td class="px-4 py-3"><Skeleton class="h-4 w-28 rounded" /></td><td class="px-4 py-3"><Skeleton class="h-4 w-36 rounded" /></td><td class="px-4 py-3"><Skeleton class="h-4 w-16 rounded" /></td><td class="px-4 py-3"><Skeleton class="h-4 w-20 rounded" /></td></tr>
-									{/each}
-								</tbody>
-							</table>
-						</div>
-					{:else if containers.error}
+					{#if containers.error}
 						<div class="flex flex-col items-center justify-center gap-3 py-20 text-center">
 							<AlertCircle class="size-8 text-red-500 opacity-60" />
 							<span class="text-sm text-muted-foreground">{containers.error}</span>
 							<Button variant="outline" size="sm" onclick={() => containers.refetch()}>Retry</Button>
 						</div>
-					{:else if (containers.data ?? []).length === 0}
-						<div class="flex flex-col items-center justify-center gap-3 py-20 text-center text-sm text-muted-foreground">
-							<Container class="size-8 opacity-40" />
-							<span>No containers found.</span>
-						</div>
 					{:else}
-						<div class="rounded-xl border">
-							<table class="w-full text-sm">
-								<thead>
-									<tr class="border-b bg-muted/30">
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Name</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Image</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">State</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Status</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground hidden xl:table-cell">Ports</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Actions</th>
-									</tr>
-								</thead>
-								<tbody class="divide-y">
-									{#each containers.data ?? [] as c (c.Id)}
-										<tr class="hover:bg-muted/40 transition-colors">
-											<td class="px-4 py-3 font-medium">{c.Names?.[0]?.replace(/^\//, "") ?? "-"}</td>
-											<td class="px-4 py-3 text-muted-foreground font-mono text-xs">{c.Image}</td>
-											<td class="px-4 py-3">
-												<span class="inline-flex items-center gap-1.5">
-													<span class="size-2 rounded-full {statusDot[c.State] ?? statusDot.created}" aria-hidden="true"></span>
-													{c.State}
-												</span>
-											</td>
-											<td class="px-4 py-3 text-muted-foreground text-xs">{c.Status}</td>
-											<td class="px-4 py-3 text-muted-foreground font-mono text-xs hidden xl:table-cell">
-												{c.Ports?.filter(p => p.PublicPort).map(p => `${p.PublicPort}:${p.PrivatePort}`).join(", ") || "-"}
-											</td>
-											<td class="px-4 py-3">
-												<div class="flex items-center gap-1">
-													<Button variant="ghost" size="sm" onclick={() => showLogs(c.Id)} title="Logs">
-														📋
-													</Button>
-													{#if c.State === "running"}
-														<Button variant="ghost" size="sm" onclick={() => { terminalContainerId = c.Id; terminalContainerName = c.Names?.[0]?.replace(/^\//, "") ?? "Container"; }} title="Terminal">
-															<Terminal class="size-4" />
-														</Button>
-														<Button variant="ghost" size="sm" onclick={() => stopMut.mutate(c.Id)} title="Stop">⏹</Button>
-														<Button variant="ghost" size="sm" onclick={() => restartMut.mutate(c.Id)} title="Restart">🔄</Button>
-													{:else}
-														<Button variant="ghost" size="sm" onclick={() => startMut.mutate(c.Id)} title="Start">▶</Button>
-													{/if}
-												</div>
-											</td>
-										</tr>
-									{/each}
-								</tbody>
-							</table>
-						</div>
+						<DataTable
+							columns={containerColumns}
+							data={containers.data ?? []}
+							searchKeys={["Names", "Image"]}
+							pageSize={10}
+							searchable
+							searchPlaceholder="Search containers..."
+							loading={containers.isLoading}
+							emptyMessage="No containers found."
+						/>
 					{/if}
 
 				{:else if activeTab === "images"}
@@ -355,8 +455,116 @@
 							</table>
 						</div>
 					{/if}
-				{/if}
-			</div>
+					{:else if activeTab === "files"}
+						{#if !fileBrowserContainerId}
+							<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
+								<FolderOpen class="size-8 opacity-40" />
+								<div>
+									<p class="text-sm font-medium">No container selected</p>
+									<p class="text-xs text-muted-foreground mt-1">
+										Select a running container from the Containers tab to browse its files.
+									</p>
+								</div>
+							</div>
+						{:else}
+							<div class="flex items-center gap-2 mb-4">
+								<button
+									class="inline-flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground hover:text-foreground rounded hover:bg-muted transition-colors"
+									onclick={() => (fileBrowserContainerId = null)}
+								>
+									All Containers
+								</button>
+								<ChevronRight class="size-3 text-muted-foreground" />
+								<span class="text-sm font-medium">{fileBrowserContainerName}</span>
+							</div>
+							<div class="flex items-center gap-1 mb-3 text-sm">
+								<button
+									class="px-2 py-1 text-xs font-mono text-muted-foreground hover:text-foreground rounded hover:bg-muted transition-colors"
+									onclick={() => navigateUp()}
+									disabled={fileBrowserPath === "/"}
+								>
+									..
+								</button>
+								<span class="text-xs font-mono text-muted-foreground">{fileBrowserPath}</span>
+							</div>
+							{#if fileBrowserLoading}
+								<div class="rounded-xl border">
+									<table class="w-full text-sm">
+										<thead><tr class="border-b bg-muted/30"><th class="text-left font-medium px-4 py-3 text-muted-foreground">Path</th><th class="text-left font-medium px-4 py-3 text-muted-foreground">Type</th></tr></thead>
+										<tbody class="divide-y">{#each Array(6) as _}<tr><td class="px-4 py-3"><Skeleton class="h-4 w-40 rounded" /></td><td class="px-4 py-3"><Skeleton class="h-4 w-12 rounded" /></td></tr>{/each}</tbody>
+									</table>
+								</div>
+							{:else if fileBrowserError}
+								<div class="flex flex-col items-center justify-center gap-3 py-16 text-center">
+									<AlertCircle class="size-8 text-red-500 opacity-60" />
+									<span class="text-sm text-muted-foreground">{fileBrowserError}</span>
+									<p class="text-xs text-muted-foreground max-w-md">
+										File browsing requires the container exec API (docker exec ls).
+										Ensure the container is running and the API endpoint is available.
+									</p>
+									<Button variant="outline" size="sm" onclick={() => browseContainerFiles(fileBrowserContainerId!, fileBrowserContainerName)}>
+										Retry
+									</Button>
+								</div>
+							{:else if fileBrowserEntries.length === 0}
+								<div class="flex flex-col items-center justify-center gap-3 py-16 text-center text-sm text-muted-foreground">
+									<FolderOpen class="size-8 opacity-40" />
+									<span>Empty directory or no files found.</span>
+								</div>
+							{:else}
+								<div class="rounded-xl border">
+									<table class="w-full text-sm">
+										<thead>
+											<tr class="border-b bg-muted/30">
+												<th class="text-left font-medium px-4 py-3 text-muted-foreground">Path</th>
+												<th class="text-left font-medium px-4 py-3 text-muted-foreground">Type</th>
+												<th class="text-right font-medium px-4 py-3 text-muted-foreground hidden sm:table-cell">Size</th>
+											</tr>
+										</thead>
+										<tbody class="divide-y">
+											{#each fileBrowserEntries as entry (entry.path)}
+												<tr class="hover:bg-muted/40 transition-colors">
+													<td class="px-4 py-3">
+														{#if entry.type === "dir"}
+															<button
+																class="inline-flex items-center gap-2 text-sm font-mono text-blue-600 dark:text-blue-400 hover:underline"
+																onclick={() => navigateToDir(entry.path.split("/").pop()!)}
+															>
+																<FolderOpen class="size-4 shrink-0" />
+																{entry.path.split("/").pop() ?? entry.path}
+															</button>
+														{:else}
+															<span class="inline-flex items-center gap-2 text-sm font-mono text-muted-foreground">
+																<File class="size-4 shrink-0" />
+																{entry.path.split("/").pop() ?? entry.path}
+															</span>
+														{/if}
+													</td>
+													<td class="px-4 py-3">
+														{#if entry.type === "dir"}
+															<span class="inline-flex items-center gap-1 text-xs text-muted-foreground">
+																<FolderOpen class="size-3" />
+																Directory
+															</span>
+														{:else}
+															<span class="inline-flex items-center gap-1 text-xs text-muted-foreground">
+																<File class="size-3" />
+																File
+															</span>
+														{/if}
+													</td>
+													<td class="px-4 py-3 text-right text-xs text-muted-foreground font-mono hidden sm:table-cell">
+														{entry.size != null ? (entry.size < 1024 ? `${entry.size} B` : entry.size < 1024 * 1024 ? `${(entry.size / 1024).toFixed(1)} KB` : `${(entry.size / (1024 * 1024)).toFixed(1)} MB`) : "-"}
+													</td>
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+								</div>
+							{/if}
+						{/if}
+					{/if}
+				</div>
 		</div>
 	</Card>
 </div>
@@ -428,3 +636,18 @@
 		{/if}
 	</DialogContent>
 </Dialog>
+
+<!-- Toast Notification -->
+{#if toast}
+	<div class="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg border {toast.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950 dark:border-emerald-800 dark:text-emerald-300' : 'bg-red-50 border-red-200 text-red-700 dark:bg-red-950 dark:border-red-800 dark:text-red-300'}">
+		{#if toast.ok}
+			<CheckCircle2 class="size-4" />
+		{:else}
+			<XCircle class="size-4" />
+		{/if}
+		<span class="text-sm font-medium">{toast.message}</span>
+		<Button variant="ghost" size="icon" class="size-6 ml-2" onclick={() => toast = null}>
+			<X class="size-3" />
+		</Button>
+	</div>
+{/if}

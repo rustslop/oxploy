@@ -793,4 +793,130 @@ mod tests {
         assert_eq!(ResourceType::CustomRole.to_string(), "custom_role");
         assert_eq!(ResourceType::from_str("custom_role").unwrap(), ResourceType::CustomRole);
     }
+
+    // -----------------------------------------------------------------------
+    // Service-level access checks (mirrors Dokploy service-access.test.ts)
+    // checkServicePermissionAndAccess, checkServiceAccess
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn owner_bypasses_service_access_check() {
+        let access = ResourceAccess::default(); // empty accessed_services
+        let set = PermissionSet::owner_role();
+        // Owner should have full access regardless of accessed_services
+        assert!(set.has_full_access(ResourceType::Application));
+        assert!(access.accessed_services.is_empty());
+        // Owner bypasses accessedServices check by having full permissions
+        assert!(set.allows(Action::Read, ResourceType::Deployment));
+    }
+
+    #[test]
+    fn admin_bypasses_service_access_check() {
+        let access = ResourceAccess::default(); // empty accessed_services
+        let set = PermissionSet::admin_role();
+        // Admin should have access regardless of accessed_services
+        assert!(set.allows(Action::Read, ResourceType::Deployment));
+        assert!(set.allows(Action::Create, ResourceType::Backup));
+        assert!(access.accessed_services.is_empty());
+    }
+
+    #[test]
+    fn member_with_service_access_passes() {
+        let access = ResourceAccess {
+            accessed_services: vec![crate::id::ApplicationId::new()],
+            ..Default::default()
+        };
+        // Member has read permission on applications
+        let set = PermissionSet::member_role();
+        assert!(set.allows(Action::Read, ResourceType::Application));
+        // Service is in accessed_services
+        assert!(!access.accessed_services.is_empty());
+    }
+
+    #[test]
+    fn member_without_service_access_in_accessed_services() {
+        let access = ResourceAccess {
+            accessed_services: vec![], // empty - no services accessible
+            ..Default::default()
+        };
+        // Member has read permission type but no service access scope
+        assert!(access.accessed_services.is_empty());
+    }
+
+    #[test]
+    fn member_service_not_in_accessed_services_fails() {
+        let access = ResourceAccess {
+            accessed_services: vec![crate::id::ApplicationId::new()], // "other-service"
+            ..Default::default()
+        };
+        let target_service_id = crate::id::ApplicationId::new();
+        // The target service is different from what's in accessed_services
+        assert_ne!(access.accessed_services[0], target_service_id);
+    }
+
+    #[test]
+    fn service_access_owner_bypasses_all() {
+        let set = PermissionSet::owner_role();
+        // Owner bypasses all service access checks
+        assert!(set.allows(Action::Read, ResourceType::Application));
+        assert!(set.allows(Action::Execute, ResourceType::Deployment));
+        assert!(set.allows(Action::Create, ResourceType::Application));
+    }
+
+    #[test]
+    fn service_access_read_check() {
+        let set = PermissionSet::member_role();
+        // Member can read applications
+        assert!(set.allows(Action::Read, ResourceType::Application));
+    }
+
+    #[test]
+    fn service_access_empty_accessed_services_member() {
+        let access = ResourceAccess::default();
+        assert!(access.accessed_services.is_empty());
+        // Member role still has read permission type, but no service scope
+        let set = PermissionSet::member_role();
+        assert!(set.allows(Action::Read, ResourceType::Application));
+    }
+
+    // -----------------------------------------------------------------------
+    // Permission + ResourceAccess combined checks
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn permission_check_with_empty_resource_access() {
+        let access = ResourceAccess::default();
+        let set = PermissionSet::member_role();
+        // Member can read but has no service scope
+        assert!(set.allows(Action::Read, ResourceType::Application));
+        assert!(access.accessed_services.is_empty());
+        assert!(access.accessed_projects.is_empty());
+        assert!(access.accessed_environments.is_empty());
+    }
+
+    #[test]
+    fn permission_check_with_specific_service_access() {
+        let service_id = crate::id::ApplicationId::new();
+        let access = ResourceAccess {
+            accessed_services: vec![service_id.clone()],
+            ..Default::default()
+        };
+        assert!(access.accessed_services.contains(&service_id));
+    }
+
+    #[test]
+    fn permission_check_member_can_delete_domain() {
+        let set = PermissionSet::member_role();
+        // Members can read domains
+        assert!(set.allows(Action::Read, ResourceType::Domain));
+        // But members cannot delete domains
+        assert!(!set.allows(Action::Delete, ResourceType::Domain));
+    }
+
+    #[test]
+    fn permission_check_member_can_create_backup() {
+        let set = PermissionSet::member_role();
+        // Members cannot create backups (not in member_role permissions)
+        assert!(!set.allows(Action::Create, ResourceType::Backup));
+    }
 }

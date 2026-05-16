@@ -10,6 +10,12 @@ export default defineConfig({
 			$lib: resolve(__dirname, "src/lib"),
 		},
 	},
+	worker: {
+		format: "es",
+	},
+	optimizeDeps: {
+		include: ["monaco-editor"],
+	},
 	build: {
 		outDir: "dist",
 		emptyOutDir: true,

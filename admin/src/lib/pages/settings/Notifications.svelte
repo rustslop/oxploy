@@ -12,6 +12,9 @@
 	} from "$lib/components/ui/dropdown-menu";
 	import { Plus, MoreVertical, Trash2, Bell, MessageSquare, Send, Megaphone, Webhook, Radio, Mail } from "lucide-svelte";
 	import { notificationsApi, type Notification } from "$lib/api/client";
+	import DataTable from "$lib/components/DataTable.svelte";
+	import type { ColumnDef } from "@tanstack/svelte-table";
+	import { renderSnippet } from "@tanstack/svelte-table";
 
 	let createOpen = $state(false);
 	let deleteOpen = $state(false);
@@ -34,26 +37,6 @@
 	let formNtfyTopic = $state("");
 
 	const notifications = useQuery(() => notificationsApi.list());
-
-	const typeIcon: Record<string, typeof Bell> = {
-		slack: MessageSquare,
-		telegram: Send,
-		discord: Megaphone,
-		email: Mail,
-		webhook: Webhook,
-		gotify: Radio,
-		ntfy: Bell,
-	};
-
-	const typeBadge: Record<string, string> = {
-		slack: "bg-purple-100 text-purple-700",
-		telegram: "bg-blue-100 text-blue-700",
-		discord: "bg-indigo-100 text-indigo-700",
-		email: "bg-amber-100 text-amber-700",
-		webhook: "bg-gray-100 text-gray-700",
-		gotify: "bg-emerald-100 text-emerald-700",
-		ntfy: "bg-orange-100 text-orange-700",
-	};
 
 	function resetCreateForm() {
 		formName = "";
@@ -162,7 +145,58 @@
 			}, 3000);
 		}
 	}
+
+	const columns = $derived<ColumnDef<any, Notification>[]>([
+		{
+			accessorKey: "name",
+			header: "Name",
+		},
+		{
+			accessorKey: "notification_type",
+			header: "Type",
+			cell: ({ row }: any) => row.original.notification_type,
+		},
+		{
+			id: "active",
+			header: "Active",
+			cell: ({ row }: any) => {
+				const n = row.original;
+				const events: string[] = [];
+				if (n.app_deploy) events.push("Deploy");
+				if (n.app_build_error) events.push("Build Error");
+				if (n.database_backup) events.push("DB Backup");
+				return events.length > 0 ? events.join(", ") : "—";
+			},
+		},
+		{
+			id: "actions",
+			header: "Actions",
+			cell: ({ row }: any) => renderSnippet(notifActionsSnippet, { notif: row.original }),
+		},
+	]);
 </script>
+
+{#snippet notifActionsSnippet({ notif }: { notif: Notification })}
+	<div class="flex justify-end">
+		<DropdownMenu>
+			<DropdownMenuTrigger>
+				<Button variant="ghost" size="icon" class="size-8">
+					<MoreVertical class="size-4" />
+				</Button>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end">
+				<DropdownMenuItem onclick={() => handleTest(notif)} disabled={isTesting}>
+					<Send class="size-4 mr-2" />
+					{isTesting && testingNotif?.id === notif.id ? "Sending..." : "Test"}
+				</DropdownMenuItem>
+				<DropdownMenuItem class="text-red-600 focus:text-red-600" onclick={() => { deletingNotif = notif; deleteOpen = true; }}>
+					<Trash2 class="size-4 mr-2" />
+					Delete
+				</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	</div>
+{/snippet}
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
@@ -282,67 +316,16 @@
 						<div class="h-20 bg-muted rounded-lg"></div>
 					{/each}
 				</div>
-			{:else if !notifications.data?.length}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<Bell class="size-10 text-muted-foreground/40" />
-					<div>
-						<p class="text-sm font-medium">No notification channels</p>
-						<p class="text-xs text-muted-foreground mt-1">Add a Slack, Discord, Telegram, or email channel for alerts.</p>
-					</div>
-				</div>
 			{:else}
-				<div class="flex flex-col gap-3">
-					{#each notifications.data as notif (notif.id)}
-						<div class="rounded-xl border bg-transparent hover:bg-border/50 transition-colors p-5 flex items-center justify-between">
-							<div class="flex items-center gap-4">
-								<div class="size-10 rounded-lg bg-muted flex items-center justify-center">
-									{#if typeIcon[notif.notification_type]}
-										{@const Icon = typeIcon[notif.notification_type]}
-										<Icon class="size-5 text-muted-foreground" />
-									{:else}
-										<Bell class="size-5 text-muted-foreground" />
-									{/if}
-								</div>
-								<div class="flex flex-col">
-									<span class="text-sm font-medium">{notif.name}</span>
-									<span class="text-xs px-1.5 py-0.5 rounded-full w-fit mt-1 {typeBadge[notif.notification_type] ?? 'bg-muted text-muted-foreground'}">
-										{notif.notification_type}
-									</span>
-								</div>
-							</div>
-							<div class="flex items-center gap-3">
-								<div class="flex items-center gap-2 text-xs text-muted-foreground">
-									{#if notif.app_deploy}
-										<span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">Deploy</span>
-									{/if}
-									{#if notif.app_build_error}
-										<span class="px-2 py-0.5 rounded bg-red-50 text-red-700">Build Error</span>
-									{/if}
-									{#if notif.database_backup}
-										<span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700">DB Backup</span>
-									{/if}
-								</div>
-								<DropdownMenu>
-									<DropdownMenuTrigger>
-										<Button variant="ghost" size="icon" class="size-8">
-											<MoreVertical class="size-4" />
-										</Button>
-									</DropdownMenuTrigger>
-									<DropdownMenuContent align="end">
-										<DropdownMenuItem onclick={() => handleTest(notif)} disabled={isTesting}>
-											<Send class="size-4 mr-2" />
-											{isTesting && testingNotif?.id === notif.id ? "Sending..." : "Test"}
-										</DropdownMenuItem>
-										<DropdownMenuItem class="text-red-600 focus:text-red-600" onclick={() => { deletingNotif = notif; deleteOpen = true; }}>
-											<Trash2 class="size-4 mr-2" />
-											Delete
-										</DropdownMenuItem>
-									</DropdownMenuContent>
-								</DropdownMenu>
-							</div>
-						</div>
-					{/each}
-				</div>
+				<DataTable
+					{columns}
+					data={notifications.data ?? []}
+					searchKeys={["name"]}
+					pageSize={10}
+					searchable
+					searchPlaceholder="Search notification channels..."
+					emptyMessage="No notification channels found"
+				/>
 			{/if}
 		</div>
 	</Card>

@@ -16,6 +16,13 @@ pub struct Model {
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+pub enum Relation {
+    #[sea_orm(
+        belongs_to = "super::notification::Entity",
+        from = "Column::TelegramId",
+        to = "super::notification::Column::TelegramId"
+    )]
+    Notification,
+}
 
 impl ActiveModelBehavior for ActiveModel {}

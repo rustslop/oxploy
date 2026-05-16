@@ -25,6 +25,8 @@
 		FileText,
 		Globe,
 		FileCode2,
+		Sparkles,
+		Wrench,
 	} from "lucide-svelte";
 	import {
 		SidebarGroup,
@@ -54,6 +56,7 @@
 		{ title: "Access Logs", url: "/dashboard/access-logs", icon: FileText },
 		{ title: "Requests", url: "/dashboard/requests", icon: Globe },
 		{ title: "Traefik", url: "/dashboard/traefik", icon: FileCode2 },
+		{ title: "AI Generator", url: "/dashboard/ai-generator", icon: Sparkles },
 	];
 
 	const settingsItems: NavItem[] = [
@@ -71,6 +74,7 @@
 		{ title: "Cluster", url: "/dashboard/settings/cluster", icon: Boxes },
 		{ title: "Notifications", url: "/dashboard/settings/notifications", icon: Bell },
 		{ title: "Two-Factor Auth", url: "/dashboard/settings/2fa", icon: Shield },
+		{ title: "Tools", url: "/dashboard/settings/tools", icon: Wrench },
 	];
 
 	function isActive(itemUrl: string): boolean {

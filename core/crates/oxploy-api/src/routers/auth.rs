@@ -516,9 +516,7 @@ pub async fn send_verification(
             auth_service::update_credentials_account(&state.db, update).await?;
         }
 
-        if let Err(e) =
-            send_verification_email_helper(&state, &body.email, &verify_url).await
-        {
+        if let Err(e) = send_verification_email_helper(&state, &body.email, &verify_url).await {
             tracing::warn!(error = %e, "failed to send verification email");
         }
     }
@@ -567,15 +565,12 @@ pub async fn verify_email(
         }
     }
 
-    let user_id =
-        found_user_id.ok_or_else(|| ApiError::BadRequest("Invalid or expired verification token".into()))?;
+    let user_id = found_user_id
+        .ok_or_else(|| ApiError::BadRequest("Invalid or expired verification token".into()))?;
 
     let uid = user_id.clone();
-    let update = user::ActiveModel {
-        id: Set(user_id),
-        email_verified: Set(true),
-        ..Default::default()
-    };
+    let update =
+        user::ActiveModel { id: Set(user_id), email_verified: Set(true), ..Default::default() };
     auth_service::update_user(&state.db, &uid, update).await?;
 
     Ok(Json(serde_json::json!({"ok": true})))

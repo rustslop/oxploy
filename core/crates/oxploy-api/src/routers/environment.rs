@@ -12,6 +12,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -118,6 +119,130 @@ pub async fn duplicate_environment(
     .await?;
 
     Ok(Json(EnvironmentResponse::from(new_env)))
+}
+
+// ---------------------------------------------------------------------------
+// Single environment CRUD and search
+// ---------------------------------------------------------------------------
+
+/// Get a single environment by ID.
+#[instrument(skip_all)]
+pub async fn get_environment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<EnvironmentResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Environment)?;
+    let env = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
+    Ok(Json(EnvironmentResponse::from(env)))
+}
+
+/// Request body for updating an environment.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateEnvironmentRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: Option<String>,
+    #[garde(skip)]
+    pub description: Option<String>,
+}
+
+/// Update an environment.
+#[instrument(skip_all)]
+pub async fn update_environment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateEnvironmentRequest>,
+) -> Result<Json<EnvironmentResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Environment)?;
+    body.validate()?;
+
+    let existing = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
+
+    use oxploy_infra::db::entities::environment::ActiveModel;
+    use sea_orm::ActiveModelTrait;
+
+    let mut active: ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = Set(name);
+    }
+    if let Some(description) = body.description {
+        active.description = Set(Some(description));
+    }
+
+    let updated = active.update(&state.db).await?;
+    Ok(Json(EnvironmentResponse::from(updated)))
+}
+
+/// Remove an environment.
+#[instrument(skip_all)]
+pub async fn remove_environment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Environment)?;
+
+    use oxploy_infra::db::entities::environment::Entity;
+    use sea_orm::EntityTrait;
+
+    Entity::delete_by_id(id.clone())
+        .exec(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    tracing::info!(environment_id = %id, "environment deleted");
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Query parameters for searching environments.
+#[derive(Debug, Deserialize)]
+pub struct SearchEnvironmentsQuery {
+    pub q: Option<String>,
+    pub project_id: Option<String>,
+    pub page: Option<usize>,
+    pub per_page: Option<usize>,
+}
+
+/// Search environments with filters.
+#[instrument(skip_all)]
+pub async fn search_environments(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<SearchEnvironmentsQuery>,
+) -> Result<Json<PaginatedResponse<EnvironmentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Environment)?;
+
+    let params = PaginationParams {
+        page: query.page.unwrap_or(1).max(1),
+        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
+    };
+
+    use oxploy_infra::db::entities::environment::{Column, Entity};
+    use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
+
+    let mut condition = Condition::all();
+
+    if let Some(ref q) = query.q {
+        condition = condition.add(Column::Name.like(format!("%{q}%")));
+    }
+    if let Some(ref project_id) = query.project_id {
+        condition = condition.add(Column::ProjectId.eq(project_id));
+    }
+
+    let envs = Entity::find()
+        .filter(condition)
+        .order_by_asc(Column::Name)
+        .all(&state.db)
+        .await?;
+
+    let items: Vec<EnvironmentResponse> = envs.into_iter().map(EnvironmentResponse::from).collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 #[cfg(test)]

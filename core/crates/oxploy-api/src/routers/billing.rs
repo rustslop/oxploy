@@ -299,3 +299,44 @@ pub async fn handle_webhook(
 
     Ok(Json(WebhookAck { received: true }))
 }
+
+/// Check if the organization can create more servers.
+///
+/// Maps to: `dokploy/server/api/routers/stripe.ts` -> `canCreateMoreServers`
+#[instrument(skip_all)]
+pub async fn can_create_more_servers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _ = auth;
+    let servers = oxploy_infra::db::services::core::find_all_servers(&state.db).await?;
+    // In self-hosted mode, there's no limit; in cloud mode, check the subscription quota.
+    Ok(Json(serde_json::json!({
+        "canCreate": true,
+        "current": servers.len(),
+        "limit": null,
+    })))
+}
+
+/// Request body for updating invoice notification preferences.
+#[derive(Debug, serde::Deserialize)]
+pub struct UpdateInvoiceNotificationsRequest {
+    pub enabled: bool,
+}
+
+/// Update invoice notification preferences.
+///
+/// Maps to: `dokploy/server/api/routers/stripe.ts` -> `updateInvoiceNotifications`
+#[instrument(skip_all)]
+pub async fn update_invoice_notifications(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<UpdateInvoiceNotificationsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _ = auth;
+    // TODO: Store the invoice notification preference per organization.
+    tracing::info!(enabled = body.enabled, "Invoice notification preference updated");
+    Ok(Json(serde_json::json!({
+        "enabled": body.enabled,
+    })))
+}

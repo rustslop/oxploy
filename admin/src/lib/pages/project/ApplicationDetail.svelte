@@ -29,6 +29,10 @@
 		MemoryStick,
 		Activity,
 		ShieldAlert,
+		Upload,
+		CheckCircle2,
+		AlertCircle,
+		Loader2,
 	} from "lucide-svelte";
 	import {
 		Card,
@@ -156,6 +160,110 @@
 	let healthCheckPath = $state("");
 	let privileged = $state(false);
 	let resourcesInitialized = $state(false);
+
+	// Drop deployment state
+	let dropDragOver = $state(false);
+	let dropUploadProgress = $state(0);
+	let dropUploadState = $state<"idle" | "uploading" | "success" | "error">("idle");
+	let dropUploadError = $state<string | null>(null);
+	let dropFileName = $state<string | null>(null);
+	let dropInputRef = $state<HTMLInputElement | null>(null);
+
+	const dropDeployMut = useMutation(
+		(file: File) => {
+			const formData = new FormData();
+			formData.append("file", file);
+			dropUploadState = "uploading";
+			dropUploadProgress = 0;
+			dropFileName = file.name;
+			dropUploadError = null;
+
+			return new Promise<{ ok: boolean }>((resolve, reject) => {
+				const xhr = new XMLHttpRequest();
+				xhr.open("POST", `/api/v1/applications/${serviceId}/drop-deployment`);
+				xhr.withCredentials = true;
+
+				xhr.upload.onprogress = (e) => {
+					if (e.lengthComputable) {
+						dropUploadProgress = Math.round((e.loaded / e.total) * 100);
+					}
+				};
+
+				xhr.onload = () => {
+					if (xhr.status >= 200 && xhr.status < 300) {
+						resolve(JSON.parse(xhr.responseText));
+					} else {
+						try {
+							const body = JSON.parse(xhr.responseText);
+							reject(new Error(body.detail || `Upload failed: ${xhr.status}`));
+						} catch {
+							reject(new Error(`Upload failed: ${xhr.status}`));
+						}
+					}
+				};
+
+				xhr.onerror = () => reject(new Error("Network error during upload"));
+				xhr.send(formData);
+			});
+		},
+		{
+			onSuccess: () => {
+				dropUploadState = "success";
+				dropUploadProgress = 100;
+				appQuery.refetch();
+				deploymentsQuery.refetch();
+			},
+			onError: (err) => {
+				dropUploadState = "error";
+				dropUploadError = err;
+			},
+		},
+	);
+
+	function handleDropFile(file: File) {
+		if (!file.name.endsWith(".zip")) {
+			dropUploadState = "error";
+			dropUploadError = "Only .zip files are accepted";
+			return;
+		}
+		dropDeployMut.mutate(file);
+	}
+
+	function handleDragOver(e: DragEvent) {
+		e.preventDefault();
+		e.stopPropagation();
+		dropDragOver = true;
+	}
+
+	function handleDragLeave(e: DragEvent) {
+		e.preventDefault();
+		e.stopPropagation();
+		dropDragOver = false;
+	}
+
+	function handleDrop(e: DragEvent) {
+		e.preventDefault();
+		e.stopPropagation();
+		dropDragOver = false;
+		const files = e.dataTransfer?.files;
+		if (files && files.length > 0) {
+			handleDropFile(files[0]);
+		}
+	}
+
+	function handleDropInputChange(e: Event) {
+		const input = e.target as HTMLInputElement;
+		if (input.files && input.files.length > 0) {
+			handleDropFile(input.files[0]);
+		}
+	}
+
+	function resetDropState() {
+		dropUploadState = "idle";
+		dropUploadProgress = 0;
+		dropUploadError = null;
+		dropFileName = null;
+	}
 
 	// Initialize resources from app data
 	$effect(() => {
@@ -672,6 +780,85 @@
 			</div>
 		</TabsPrimitive.Content>
 
+			<!-- Drop Deploy -->
+			<div class="mt-6">
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Drop Deploy</CardTitle>
+						<CardDescription class="text-sm text-muted-foreground">
+							Deploy by uploading a zip file containing your application source.
+						</CardDescription>
+					</CardHeader>
+					<CardContent>
+						{#if dropUploadState === "idle" || dropUploadState === "error"}
+							<div
+								class="relative flex flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed p-8 text-center transition-colors cursor-pointer {dropDragOver ? 'border-primary bg-primary/5' : 'border-muted-foreground/25 hover:border-muted-foreground/50'}"
+								ondragover={handleDragOver}
+								ondragleave={handleDragLeave}
+								ondrop={handleDrop}
+								onclick={() => dropInputRef?.click()}
+								role="button"
+								tabindex="0"
+							>
+								<input
+									type="file"
+									accept=".zip"
+									class="hidden"
+									bind:this={dropInputRef}
+									onchange={handleDropInputChange}
+								/>
+								<Upload class="size-8 text-muted-foreground/60" />
+								<div>
+									<p class="text-sm font-medium">
+										{dropDragOver ? "Drop your zip file here" : "Drag & drop a zip file, or click to browse"}
+									</p>
+									<p class="text-xs text-muted-foreground mt-1">
+										Accepts .zip files only. The zip will be extracted and deployed.
+									</p>
+								</div>
+							</div>
+							{#if dropUploadState === "error"}
+								<div class="flex items-center gap-2 mt-3 rounded-md border border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-950 p-3">
+									<AlertCircle class="size-4 text-red-500 shrink-0" />
+									<div class="flex-1 min-w-0">
+										<p class="text-sm text-red-700 dark:text-red-300">Upload failed</p>
+										<p class="text-xs text-red-600 dark:text-red-400 mt-0.5">{dropUploadError}</p>
+									</div>
+									<Button variant="ghost" size="sm" onclick={resetDropState}>Try again</Button>
+								</div>
+							{/if}
+						{:else if dropUploadState === "uploading"}
+							<div class="flex flex-col items-center gap-3 rounded-lg border p-8 text-center">
+								<Loader2 class="size-8 text-primary animate-spin" />
+								<div class="w-full max-w-xs">
+									<div class="flex items-center justify-between text-sm mb-2">
+										<span class="font-medium truncate">{dropFileName}</span>
+										<span class="text-muted-foreground text-xs">{dropUploadProgress}%</span>
+									</div>
+									<div class="w-full bg-muted rounded-full h-2">
+										<div
+											class="bg-primary rounded-full h-2 transition-all duration-300"
+											style="width: {dropUploadProgress}%"
+										></div>
+									</div>
+									<p class="text-xs text-muted-foreground mt-1">Uploading and deploying...</p>
+								</div>
+							</div>
+						{:else if dropUploadState === "success"}
+							<div class="flex flex-col items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950 p-8 text-center">
+								<CheckCircle2 class="size-8 text-emerald-500" />
+								<div>
+									<p class="text-sm font-medium text-emerald-700 dark:text-emerald-300">Deployment uploaded successfully</p>
+									<p class="text-xs text-emerald-600 dark:text-emerald-400 mt-1">
+										{dropFileName} has been deployed. Check the Deployments tab for status.
+									</p>
+								</div>
+								<Button variant="outline" size="sm" onclick={resetDropState}>Upload another</Button>
+							</div>
+						{/if}
+					</CardContent>
+				</Card>
+			</div>
 
 		<!-- Domains Tab -->
 		<TabsPrimitive.Content value="domains" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
@@ -1048,6 +1235,27 @@
 					<CardContent class="space-y-6">
 						<div class="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
 							Remember to redeploy the application after changing resources for the changes to take effect.
+						</div>
+
+						<!-- Health Status -->
+						<div class="flex items-center justify-between rounded-lg border p-4">
+							<div class="flex items-center gap-3">
+								<span class="size-3 rounded-full {app?.application_status === 'running' ? 'bg-emerald-500' : app?.application_status === 'idle' || app?.application_status === 'building' ? 'bg-amber-500' : 'bg-red-500'}"></span>
+								<div>
+									<p class="text-sm font-medium">Container Health</p>
+									<p class="text-xs text-muted-foreground">
+										{app?.application_status === 'running' ? 'Running' : app?.application_status === 'idle' ? 'Idle' : app?.application_status === 'building' ? 'Building' : app?.application_status === 'error' ? 'Error' : app?.application_status || 'Unknown'}
+									</p>
+								</div>
+							</div>
+							{#if app?.health_check_path}
+								<div class="flex items-center gap-2">
+									<span class="text-xs text-muted-foreground">Health check:</span>
+									<code class="rounded bg-muted px-2 py-1 text-xs font-mono">{app.health_check_path}</code>
+								</div>
+							{:else}
+								<span class="text-xs text-muted-foreground">No health check configured</span>
+							{/if}
 						</div>
 
 						<div class="grid grid-cols-1 md:grid-cols-2 gap-6">

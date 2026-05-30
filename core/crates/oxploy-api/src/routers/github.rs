@@ -1,4 +1,6 @@
 //! GitHub-specific webhook and token endpoints.
+//!
+//! Maps to: `dokploy/apps/dokploy/server/api/routers/github.ts`
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, clippy::cast_sign_loss, unused_imports)]
 use crate::error::ApiError;
@@ -13,6 +15,38 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
+
+// ---------------------------------------------------------------------------
+// Query / body types
+// ---------------------------------------------------------------------------
+
+/// Query parameters for listing GitHub repositories.
+///
+/// Maps to: `dokploy/apps/dokploy/server/api/routers/github.ts` ->
+/// `getGithubRepositories` (input: `apiFindOneGithub`).
+#[derive(Debug, Deserialize, Validate)]
+pub struct ListGithubReposParams {
+    /// GitHub provider ID (maps to `githubId` in Dokploy).
+    #[garde(length(min = 1, max = 100))]
+    pub github_id: Option<String>,
+}
+
+/// A GitHub repository item returned in the list response.
+#[derive(Debug, Serialize)]
+pub struct GithubRepoItem {
+    /// Full name (e.g. `owner/repo`).
+    pub full_name: String,
+    /// Whether the repository is private.
+    pub private: bool,
+    /// Default branch name.
+    pub default_branch: String,
+    /// Repository description.
+    pub description: Option<String>,
+    /// URL to clone over HTTPS.
+    pub clone_url: String,
+    /// URL to clone over SSH.
+    pub ssh_url: String,
+}
 
 /// GitHub provider response item.
 #[derive(Debug, Serialize)]
@@ -464,6 +498,131 @@ pub async fn list_providers(
         })
         .collect();
     Ok(Json(github_providers))
+}
+
+/// Query parameters for listing GitHub branches.
+///
+/// Maps to: `dokploy/server/db/schema/github.ts` -> `apiFindGithubBranches`
+///
+/// The `repo` field uses the `"owner/repo"` format consistent with the
+/// Dokploy API. The optional `github_id` narrows the lookup to a specific
+/// GitHub provider configuration; when omitted the first available GitHub
+/// provider with credentials is used.
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct ListGithubBranchesParams {
+    /// Repository in `owner/repo` format.
+    #[garde(length(min = 1, max = 255))]
+    pub repo: String,
+    /// Optional GitHub provider ID to select a specific provider.
+    #[garde(skip)]
+    pub github_id: Option<String>,
+}
+
+/// A GitHub branch item returned in the list response.
+#[derive(Debug, Serialize)]
+pub struct GithubBranchItem {
+    /// Branch name.
+    pub name: String,
+    /// SHA of the tip commit.
+    pub commit_sha: String,
+}
+
+/// List branches for a GitHub repository.
+///
+/// Maps to: `dokploy/server/api/routers/github.ts` -> `getGithubBranches`
+///
+/// Takes the repository (`owner/repo`) via the `repo` query parameter and an
+/// optional `github_id` to identify a specific provider. When `github_id` is
+/// absent, the handler looks for a GitHub provider that has an OAuth
+/// `access_token` stored. If the provider uses GitHub App credentials
+/// (`github_app_id` + `github_private_key` + `github_installation_id`), those
+/// are used to create an installation-scoped client instead.
+#[instrument(skip_all)]
+pub async fn list_github_branches(
+    auth: AuthUser,
+    Query(params): Query<ListGithubBranchesParams>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    params.validate()?;
+
+    // Parse "owner/repo" from the query param.
+    let (owner, repo) = params
+        .repo
+        .split_once('/')
+        .ok_or_else(|| ApiError::BadRequest("repo must be in owner/repo format".to_owned()))?;
+
+    // Resolve the GitHub config to use.
+    let github_config = if let Some(ref gid) = params.github_id {
+        // Specific provider requested — look it up directly.
+        oxploy_infra::db::entities::github::Entity::find_by_id(gid)
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or_else(|| ApiError::NotFound(format!("GitHub config {gid} not found")))?
+    } else {
+        // No specific provider — find the first GitHub config with credentials.
+        let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
+        let github_provider_ids: Vec<String> = providers
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.provider_type,
+                    oxploy_infra::db::entities::enums::GitProviderType::Github,
+                )
+            })
+            .map(|p| p.git_provider_id.clone())
+            .collect();
+
+        if github_provider_ids.is_empty() {
+            return Ok(Json(serde_json::json!({
+                "branches": [],
+                "total": 0,
+                "message": "No GitHub providers configured",
+            })));
+        }
+
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        oxploy_infra::db::entities::github::Entity::find()
+            .filter(oxploy_infra::db::entities::github::Column::GitProviderId.is_in(github_provider_ids))
+            .filter(oxploy_infra::db::entities::github::Column::AccessToken.is_not_null())
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .ok_or_else(|| {
+                ApiError::NotFound("No GitHub provider with stored credentials found".to_owned())
+            })?
+    };
+
+    // Prefer the stored OAuth access_token.
+    let client = if let Some(ref token) = github_config.access_token {
+        oxploy_providers::github::GitHubClient::new(token)
+            .map_err(|e| ApiError::Internal(format!("Failed to create GitHub client: {e}")))?
+    } else {
+        return Err(ApiError::BadRequest(
+            "GitHub provider has no access token configured".to_owned(),
+        ));
+    };
+
+    match client.list_branches(owner, repo).await {
+        Ok(branches) => {
+            let items: Vec<GithubBranchItem> = branches
+                .into_iter()
+                .map(|b| GithubBranchItem { name: b.name, commit_sha: b.commit_sha })
+                .collect();
+            let total = items.len();
+            Ok(Json(serde_json::json!({
+                "branches": items,
+                "total": total,
+                "repo": params.repo,
+            })))
+        }
+        Err(e) => Ok(Json(serde_json::json!({
+            "branches": [],
+            "total": 0,
+            "error": e.to_string(),
+        }))),
+    }
 }
 
 /// Request body for updating a GitHub provider.

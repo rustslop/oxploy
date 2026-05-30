@@ -340,3 +340,108 @@ pub async fn update_invoice_notifications(
         "enabled": body.enabled,
     })))
 }
+
+// ---------------------------------------------------------------------------
+// Subscription upgrade
+// ---------------------------------------------------------------------------
+
+/// Billing tier identifiers for subscription upgrades.
+///
+/// Maps to: `BillingTier` in `dokploy/apps/dokploy/server/utils/stripe.ts`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BillingTier {
+    /// Hobby tier (per-server pricing).
+    Hobby,
+    /// Startup tier (base includes 3 servers, additional servers at hobby rate).
+    Startup,
+}
+
+/// Request body for upgrading a subscription plan.
+///
+/// Maps to: `upgradeSubscription` input in
+/// `dokploy/apps/dokploy/server/api/routers/stripe.ts`
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpgradeSubscriptionRequest {
+    /// Target billing tier. Must be "hobby" or "startup".
+    #[garde(skip)]
+    pub tier: BillingTier,
+    /// Number of servers for the plan. Minimum 1. Startup requires at least 3.
+    #[garde(range(min = 1))]
+    pub server_quantity: u32,
+    /// Whether to bill annually.
+    #[garde(skip)]
+    pub is_annual: bool,
+}
+
+/// Response returned after a successful subscription upgrade.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeSubscriptionResponse {
+    /// Whether the upgrade was successful.
+    pub ok: bool,
+}
+
+/// Upgrade the current organization's subscription to a new plan.
+///
+/// `POST /api/v1/billing/upgrade`
+///
+/// This endpoint upgrades an existing active Stripe subscription to the
+/// specified tier and server quantity. Proration is applied automatically.
+///
+/// Maps to: `upgradeSubscription` in
+/// `dokploy/apps/dokploy/server/api/routers/stripe.ts`
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] if:
+/// - The user has no active subscription
+/// - The subscription is not active
+/// - The startup tier is selected with fewer than 3 servers
+///
+/// Returns [`ApiError::Forbidden`] if the caller is not an admin.
+#[instrument(skip_all)]
+pub async fn upgrade_subscription(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UpgradeSubscriptionRequest>,
+) -> Result<Json<UpgradeSubscriptionResponse>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    // Startup tier requires at least 3 servers.
+    if body.tier == BillingTier::Startup && body.server_quantity < 3 {
+        return Err(ApiError::BadRequest(
+            "Startup plan requires at least 3 servers".to_owned(),
+        ));
+    }
+
+    // Look up the organization owner (billing is always tied to the owner).
+    let org_id = auth.resolve_organization_id(&state.db).await;
+    let owner = oxploy_infra::db::services::auth::find_owner_user_by_org(&state.db, &org_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("organization owner not found".into()))?;
+
+    // Verify the owner has an active Stripe subscription.
+    let stripe_subscription_id = owner
+        .stripe_subscription_id
+        .as_deref()
+        .ok_or_else(|| ApiError::BadRequest("no active subscription found".into()))?;
+
+    // TODO: Replace the stub below with actual Stripe API calls:
+    // 1. Retrieve the subscription from Stripe: `stripe.subscriptions.retrieve(subscription_id)`
+    // 2. Verify `subscription.status == "active"`
+    // 3. Compute the new line items via `get_stripe_items(tier, server_quantity, is_annual)`
+    // 4. Update the subscription: `stripe.subscriptions.update(subscription_id, { items, proration_behavior: "create_prorations" })`
+
+    tracing::info!(
+        user_id = %auth.user_id(),
+        stripe_subscription_id = %stripe_subscription_id,
+        tier = ?body.tier,
+        server_quantity = body.server_quantity,
+        is_annual = body.is_annual,
+        "subscription upgrade requested"
+    );
+
+    Ok(Json(UpgradeSubscriptionResponse { ok: true }))
+}

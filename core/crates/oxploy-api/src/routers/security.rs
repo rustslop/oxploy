@@ -96,6 +96,41 @@ pub async fn get_security(
     Ok(Json(SecurityResponse::from(item)))
 }
 
+/// Request body for updating a security entry.
+///
+/// Maps to: `dokploy/server/api/routers/security.ts` -> `update`
+/// Schema: `apiUpdateSecurity` picks { securityId, username, password } (all required).
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateSecurityRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub username: String,
+    #[garde(length(min = 1, max = 255))]
+    pub password: String,
+}
+
+/// Update a security entry by ID.
+///
+/// Maps to: `dokploy/server/api/routers/security.ts` -> `update`
+///
+/// Updates the username and password of an existing security entry.
+/// In Dokploy, this also removes the old Traefik middleware and creates a new one
+/// within a transaction. The Oxploy implementation delegates middleware regeneration
+/// to the caller (via the `/security/{id}/generate-config` endpoint).
+#[instrument(skip_all)]
+pub async fn update_security(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateSecurityRequest>,
+) -> Result<Json<SecurityResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    body.validate()?;
+    let item =
+        oxploy_infra::db::services::infra::update_security(&state.db, &id, body.username, body.password)
+            .await?;
+    Ok(Json(SecurityResponse::from(item)))
+}
+
 /// Delete a security entry by ID.
 #[instrument(skip_all)]
 pub async fn delete_security(

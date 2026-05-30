@@ -575,6 +575,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // GitHub
         .route("/github/installations", get(github::list_github_installations))
         .route("/github/providers", get(github::list_providers))
+        .route("/github/branches", get(github::list_github_branches))
         .route("/github/{id}", patch(github::update_provider))
         .route("/github/webhook", post(github::github_webhook))
         .route("/github/oauth/callback", post(github::github_oauth_callback))
@@ -765,7 +766,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/ports/{id}", get(port::get_port).delete(port::delete_port))
         // Security
         .route("/security", get(security::list_security).post(security::create_security))
-        .route("/security/{id}", get(security::get_security).delete(security::delete_security))
+        .route("/security/{id}", get(security::get_security).put(security::update_security).delete(security::delete_security))
         .route("/security/{id}/generate-config", post(security::generate_security_config))
         // Redirects
         .route("/redirects", get(redirects::list_redirects).post(redirects::create_redirect))

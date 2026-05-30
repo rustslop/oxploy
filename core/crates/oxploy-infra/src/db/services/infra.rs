@@ -708,6 +708,24 @@ pub async fn find_securities_by_application(
 }
 
 #[instrument(skip(db), fields(security_id = %id))]
+pub async fn update_security(
+    db: &DatabaseConnection,
+    id: &str,
+    username: String,
+    password: String,
+) -> Result<security::Model, DbErr> {
+    let existing = security::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::Custom(format!("security {id} not found")))?;
+
+    let mut active: security::ActiveModel = existing.into();
+    active.username = Set(username);
+    active.password = Set(password);
+    active.update(db).await
+}
+
+#[instrument(skip(db), fields(security_id = %id))]
 pub async fn delete_security(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     security::Entity::delete_by_id(id).exec(db).await
 }

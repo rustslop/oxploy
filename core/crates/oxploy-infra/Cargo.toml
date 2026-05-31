@@ -12,6 +12,7 @@ test-sqlite = ["sea-orm/sqlx-sqlite"]
 
 [dependencies]
 oxploy-domain = { path = "../oxploy-domain" }
+oxploy-auth = { path = "../oxploy-auth" }
 sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }
 bollard = { workspace = true }

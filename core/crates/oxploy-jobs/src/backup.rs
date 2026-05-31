@@ -87,7 +87,7 @@ pub async fn run_backup(
 
     info!(backup_id = %job.backup_id, "backup completed successfully");
 
-    Ok(BackupResult { backup_id: job.backup_id, s3_key, size_bytes })
+    Ok(BackupResult { backup_id: job.backup_id, s3_key, size_bytes, forced_full: false, base_full_s3_key: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -467,6 +467,7 @@ mod tests {
 
     #[cfg(test)]
     fn make_backup_job() -> BackupJob {
+        use oxploy_domain::types::BackupStrategy;
         BackupJob {
             backup_id: "bak_1".to_string(),
             destination_id: "dest_1".to_string(),
@@ -478,6 +479,9 @@ mod tests {
             keep_latest_count: Some(5),
             backup_type: "database".to_string(),
             data_dir: None,
+            backup_strategy: BackupStrategy::Full,
+            last_full_backup_s3_key: None,
+            incremental_max_chain: Some(6),
         }
     }
 
@@ -519,6 +523,8 @@ mod tests {
             backup_id: "bak_1".to_string(),
             s3_key: "backups/app/pg/20250101.dump".to_string(),
             size_bytes: 1024,
+            forced_full: false,
+            base_full_s3_key: None,
         };
         assert_eq!(result.backup_id, "bak_1");
         assert_eq!(result.size_bytes, 1024);

@@ -47,6 +47,7 @@ pub mod permission_resolver;
 pub mod permissions;
 pub mod preview;
 pub mod swarm;
+pub mod terminal;
 pub mod traefik;
 pub mod types;
 pub mod validate;
@@ -62,9 +63,12 @@ pub use entity::{
     Destination, Domain, Environment, GitProvider, Mount, Notification, Organization,
     OrganizationMember, Patch, Port, PreviewDeployment, Project, Redirect, RedisService, Registry,
     Rollback, Schedule, Security, Server, SshKey, SsoProvider, Tag, User, UserSession,
-    VolumeBackup, WebServerSettings,
+    VolumeBackup, WebServerSettings, WhitelabelingConfig,
 };
-pub use env::{EnvPair, EnvResolver, EnvScopes, EnvValue};
+pub use env::{
+    parse_env_string, prepare_environment_variables, prepare_environment_variables_as_map,
+    EnvPair, EnvResolver, EnvScopes, EnvValue,
+};
 pub use error::DomainError;
 pub use git_branch::{is_valid_branch_name, validate_branch_name};
 pub use id::*;
@@ -80,6 +84,6 @@ pub use preview::{
 pub use types::*;
 pub use validate::{
     validate_app_name, validate_cron, validate_docker_image, validate_email, validate_hostname,
-    validate_port,
+    validate_port, validate_safe_url,
 };
 pub use watch_paths::should_deploy;

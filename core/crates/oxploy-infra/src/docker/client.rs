@@ -784,17 +784,156 @@ impl DockerClient {
         self.docker.create_network(config).await.map_err(InfraError::Docker)
     }
 
-    /// Remove a Docker network by name.
+    /// Create a Docker overlay network suitable for Swarm services.
+    ///
+    /// Overlay networks are always marked as attachable so standalone
+    /// containers (not managed by Swarm) can also connect to them.
+    /// Optional driver-specific options (e.g. MTU) can be passed via
+    /// `driver_opts`.
+    ///
+    /// Maps to: `dokploy/packages/server/src/setup/setup.ts` -> `initializeNetwork`
+    #[instrument(skip(self, driver_opts, labels))]
+    pub async fn create_overlay_network(
+        &self,
+        name: &str,
+        driver_opts: Option<HashMap<String, String>>,
+        labels: Option<HashMap<String, String>>,
+    ) -> Result<bollard::models::NetworkCreateResponse, InfraError> {
+        let config = NetworkCreateRequest {
+            name: name.to_string(),
+            driver: Some("overlay".to_string()),
+            attachable: Some(true),
+            options: driver_opts,
+            labels,
+            ..Default::default()
+        };
+        self.docker.create_network(config).await.map_err(InfraError::Docker)
+    }
+
+    /// Remove a Docker network by name or ID.
     #[instrument(skip(self))]
     pub async fn remove_network(&self, name: &str) -> Result<(), InfraError> {
         self.docker.remove_network(name).await.map_err(InfraError::Docker)
     }
 
-    /// List Docker networks.
+    /// List Docker networks (no filters).
     #[instrument(skip(self))]
     pub async fn list_networks(&self) -> Result<Vec<bollard::models::Network>, InfraError> {
         self.docker
             .list_networks(None::<bollard::query_parameters::ListNetworksOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    /// List Docker networks filtered by the given filter map.
+    ///
+    /// Filter keys follow Docker API conventions:
+    /// - `"driver"` -- network driver (bridge, overlay, etc.)
+    /// - `"name"` -- network name (partial match)
+    /// - `"label"` -- label filter (`key` or `key=value`)
+    /// - `"scope"` -- `local` or `swarm`
+    /// - `"type"` -- `custom` or `builtin`
+    #[instrument(skip(self, filters))]
+    pub async fn list_networks_filtered(
+        &self,
+        filters: HashMap<String, Vec<String>>,
+    ) -> Result<Vec<bollard::models::Network>, InfraError> {
+        use bollard::query_parameters::ListNetworksOptionsBuilder;
+        let options = ListNetworksOptionsBuilder::default().filters(&filters).build();
+        self.docker.list_networks(Some(options)).await.map_err(InfraError::Docker)
+    }
+
+    /// Inspect a Docker network by name or ID.
+    #[instrument(skip(self))]
+    pub async fn inspect_network(
+        &self,
+        name: &str,
+    ) -> Result<bollard::models::NetworkInspect, InfraError> {
+        self.docker
+            .inspect_network(name, None::<bollard::query_parameters::InspectNetworkOptions>)
+            .await
+            .map_err(InfraError::Docker)
+    }
+
+    /// Check whether a Docker network exists.
+    #[instrument(skip(self))]
+    pub async fn network_exists(&self, name: &str) -> Result<bool, InfraError> {
+        match self.inspect_network(name).await {
+            Ok(_) => Ok(true),
+            Err(InfraError::Docker(e)) => {
+                // bollard returns a DockerResponseError with 404 status
+                let s = format!("{e}");
+                if s.contains("404") || s.contains("not found") || s.contains("No such network") {
+                    Ok(false)
+                } else {
+                    Err(InfraError::Docker(e))
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Connect a container to a network.
+    ///
+    /// Maps to: Docker API `POST /networks/{id}/connect`
+    #[instrument(skip(self))]
+    pub async fn connect_container_to_network(
+        &self,
+        network_name: &str,
+        container_id: &str,
+        aliases: Option<Vec<String>>,
+        ipv4_address: Option<String>,
+        ipv6_address: Option<String>,
+    ) -> Result<(), InfraError> {
+        let ipam_config = if ipv4_address.is_some() || ipv6_address.is_some() {
+            Some(bollard::models::EndpointIpamConfig {
+                ipv4_address,
+                ipv6_address,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
+
+        let endpoint_config = bollard::models::EndpointSettings {
+            ipam_config,
+            aliases,
+            ..Default::default()
+        };
+
+        let config = bollard::models::NetworkConnectRequest {
+            container: container_id.to_string(),
+            endpoint_config: Some(endpoint_config),
+        };
+
+        self.docker.connect_network(network_name, config).await.map_err(InfraError::Docker)
+    }
+
+    /// Disconnect a container from a network.
+    ///
+    /// Maps to: Docker API `POST /networks/{id}/disconnect`
+    #[instrument(skip(self))]
+    pub async fn disconnect_container_from_network(
+        &self,
+        network_name: &str,
+        container_id: &str,
+        force: bool,
+    ) -> Result<(), InfraError> {
+        let config = bollard::models::NetworkDisconnectRequest {
+            container: container_id.to_string(),
+            force: Some(force),
+        };
+
+        self.docker.disconnect_network(network_name, config).await.map_err(InfraError::Docker)
+    }
+
+    /// Prune unused Docker networks.
+    #[instrument(skip(self))]
+    pub async fn prune_networks(
+        &self,
+    ) -> Result<bollard::models::NetworkPruneResponse, InfraError> {
+        self.docker
+            .prune_networks(None::<bollard::query_parameters::PruneNetworksOptions>)
             .await
             .map_err(InfraError::Docker)
     }
@@ -954,8 +1093,313 @@ impl DockerClient {
             .await
             .map_err(InfraError::Docker)
     }
+
+    // ---------------------------------------------------------------------------
+    // Swarm node management (inspect, drain, activate, pause, remove, promote, demote)
+    //
+    // Maps to: dokploy/apps/dokploy/server/api/routers/cluster.ts -> removeWorker
+    // ---------------------------------------------------------------------------
+
+    /// Inspect a single Swarm node by ID or name.
+    #[instrument(skip(self))]
+    pub async fn inspect_node(
+        &self,
+        node_id: &str,
+    ) -> Result<bollard::models::Node, InfraError> {
+        self.docker.inspect_node(node_id).await.map_err(InfraError::Docker)
+    }
+
+    /// Inspect the Swarm cluster configuration (join tokens, etc.).
+    #[instrument(skip(self))]
+    pub async fn inspect_swarm(&self) -> Result<bollard::models::Swarm, InfraError> {
+        self.docker.inspect_swarm().await.map_err(InfraError::Docker)
+    }
+
+    /// Get the Docker engine version.
+    #[instrument(skip(self))]
+    pub async fn docker_version(&self) -> Result<bollard::models::SystemVersion, InfraError> {
+        self.docker.version().await.map_err(InfraError::Docker)
+    }
+
+    /// Generate the join command for adding a worker node to the cluster.
+    ///
+    /// Returns the full `docker swarm join` command and the Docker engine version
+    /// that should be installed on the joining node for compatibility.
+    ///
+    /// Maps to: `dokploy/apps/dokploy/server/api/routers/cluster.ts` -> `addWorker`
+    #[instrument(skip(self))]
+    pub async fn get_worker_join_command(
+        &self,
+        manager_ip: &str,
+    ) -> Result<JoinCommand, InfraError> {
+        let swarm = self.inspect_swarm().await?;
+        let version = self.docker_version().await?;
+
+        let token = swarm
+            .join_tokens
+            .as_ref()
+            .and_then(|t| t.worker.clone())
+            .ok_or_else(|| {
+                InfraError::OperationFailed("Worker join token not available".into())
+            })?;
+
+        let docker_version = version.version.unwrap_or_else(|| "latest".to_string());
+        let command = format!("docker swarm join --token {token} {manager_ip}:2377");
+
+        Ok(JoinCommand { command, version: docker_version })
+    }
+
+    /// Generate the join command for adding a manager node to the cluster.
+    ///
+    /// Returns the full `docker swarm join` command and the Docker engine version.
+    ///
+    /// Maps to: `dokploy/apps/dokploy/server/api/routers/cluster.ts` -> `addManager`
+    #[instrument(skip(self))]
+    pub async fn get_manager_join_command(
+        &self,
+        manager_ip: &str,
+    ) -> Result<JoinCommand, InfraError> {
+        let swarm = self.inspect_swarm().await?;
+        let version = self.docker_version().await?;
+
+        let token = swarm
+            .join_tokens
+            .as_ref()
+            .and_then(|t| t.manager.clone())
+            .ok_or_else(|| {
+                InfraError::OperationFailed("Manager join token not available".into())
+            })?;
+
+        let docker_version = version.version.unwrap_or_else(|| "latest".to_string());
+        let command = format!("docker swarm join --token {token} {manager_ip}:2377");
+
+        Ok(JoinCommand { command, version: docker_version })
+    }
+
+    /// Update a Swarm node spec (availability, role, labels).
+    #[instrument(skip(self))]
+    pub async fn update_node_spec(
+        &self,
+        node_id: &str,
+        spec: bollard::models::NodeSpec,
+        version: i64,
+    ) -> Result<(), InfraError> {
+        use bollard::query_parameters::UpdateNodeOptionsBuilder;
+        let options = UpdateNodeOptionsBuilder::default().version(version).build();
+        self.docker.update_node(node_id, spec, options).await.map_err(InfraError::Docker)?;
+        tracing::info!(node_id, version, "updated Swarm node spec");
+        Ok(())
+    }
+
+    /// Drain a Swarm node (set availability to drain).
+    /// Maps to: docker node update --availability drain <node_id>
+    #[instrument(skip(self))]
+    pub async fn drain_node(&self, node_id: &str) -> Result<(), InfraError> {
+        let node = self.inspect_node(node_id).await?;
+        let version = node_version_i64(node_id, &node)?;
+        let mut spec = node.spec.ok_or_else(|| {
+            InfraError::OperationFailed(format!("node {node_id} has no spec"))
+        })?;
+        spec.availability = Some(bollard::models::NodeSpecAvailabilityEnum::DRAIN);
+        self.update_node_spec(node_id, spec, version).await?;
+        tracing::info!(node_id, "drained Swarm node");
+        Ok(())
+    }
+
+    /// Activate a Swarm node (set availability to active).
+    #[instrument(skip(self))]
+    pub async fn activate_node(&self, node_id: &str) -> Result<(), InfraError> {
+        let node = self.inspect_node(node_id).await?;
+        let version = node_version_i64(node_id, &node)?;
+        let mut spec = node.spec.ok_or_else(|| {
+            InfraError::OperationFailed(format!("node {node_id} has no spec"))
+        })?;
+        spec.availability = Some(bollard::models::NodeSpecAvailabilityEnum::ACTIVE);
+        self.update_node_spec(node_id, spec, version).await?;
+        tracing::info!(node_id, "activated Swarm node");
+        Ok(())
+    }
+
+    /// Pause a Swarm node (set availability to pause).
+    #[instrument(skip(self))]
+    pub async fn pause_node(&self, node_id: &str) -> Result<(), InfraError> {
+        let node = self.inspect_node(node_id).await?;
+        let version = node_version_i64(node_id, &node)?;
+        let mut spec = node.spec.ok_or_else(|| {
+            InfraError::OperationFailed(format!("node {node_id} has no spec"))
+        })?;
+        spec.availability = Some(bollard::models::NodeSpecAvailabilityEnum::PAUSE);
+        self.update_node_spec(node_id, spec, version).await?;
+        tracing::info!(node_id, "paused Swarm node");
+        Ok(())
+    }
+
+    /// Remove a Swarm node from the cluster.
+    /// Maps to: docker node rm [--force] <node_id>
+    #[instrument(skip(self))]
+    pub async fn remove_node(&self, node_id: &str, force: bool) -> Result<(), InfraError> {
+        use bollard::query_parameters::DeleteNodeOptionsBuilder;
+        let options = DeleteNodeOptionsBuilder::default().force(force).build();
+        self.docker.delete_node(node_id, Some(options)).await.map_err(InfraError::Docker)?;
+        tracing::info!(node_id, force, "removed Swarm node from cluster");
+        Ok(())
+    }
+
+    /// Drain a node, then force-remove it (graceful removal).
+    /// Maps to: dokploy cluster.ts -> removeWorker
+    #[instrument(skip(self))]
+    pub async fn drain_and_remove_node(&self, node_id: &str) -> Result<(), InfraError> {
+        self.drain_node(node_id).await?;
+        self.remove_node(node_id, true).await?;
+        tracing::info!(node_id, "drained and removed Swarm node");
+        Ok(())
+    }
+
+    /// Promote a Swarm worker node to manager.
+    /// Maps to: docker node promote <node_id>
+    #[instrument(skip(self))]
+    pub async fn promote_node(&self, node_id: &str) -> Result<(), InfraError> {
+        let node = self.inspect_node(node_id).await?;
+        let version = node_version_i64(node_id, &node)?;
+        let mut spec = node.spec.ok_or_else(|| {
+            InfraError::OperationFailed(format!("node {node_id} has no spec"))
+        })?;
+        spec.role = Some(bollard::models::NodeSpecRoleEnum::MANAGER);
+        self.update_node_spec(node_id, spec, version).await?;
+        tracing::info!(node_id, "promoted Swarm node to manager");
+        Ok(())
+    }
+
+    /// Demote a Swarm manager node to worker.
+    /// Maps to: docker node demote <node_id>
+    #[instrument(skip(self))]
+    pub async fn demote_node(&self, node_id: &str) -> Result<(), InfraError> {
+        let node = self.inspect_node(node_id).await?;
+        let version = node_version_i64(node_id, &node)?;
+        let mut spec = node.spec.ok_or_else(|| {
+            InfraError::OperationFailed(format!("node {node_id} has no spec"))
+        })?;
+        spec.role = Some(bollard::models::NodeSpecRoleEnum::WORKER);
+        self.update_node_spec(node_id, spec, version).await?;
+        tracing::info!(node_id, "demoted Swarm node to worker");
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------------
+    // Swarm node label management
+    // ---------------------------------------------------------------------------
+
+    /// Get all labels currently set on a Swarm node.
+    ///
+    /// Returns a clone of the label map from the node spec. Returns an empty
+    /// map if the node has no labels configured.
+    ///
+    /// Maps to: `docker node inspect <node_id>` (extracting `.Spec.Labels`)
+    #[instrument(skip(self))]
+    pub async fn get_node_labels(
+        &self,
+        node_id: &str,
+    ) -> Result<HashMap<String, String>, InfraError> {
+        let node = self.inspect_node(node_id).await?;
+        let labels =
+            node.spec.and_then(|s| s.labels).unwrap_or_default();
+        Ok(labels)
+    }
+
+    /// Add or update a single label on a Swarm node.
+    ///
+    /// This is the equivalent of `docker node update --label-add <key>=<value> <node_id>`.
+    /// Existing labels are preserved; only the specified key is added or updated.
+    ///
+    /// Maps to: `dokploy/packages/server/src/utils/gpu-setup.ts` -> `addGpuLabel`
+    /// (which uses `docker node update --label-add gpu=true <nodeId>`)
+    #[instrument(skip(self))]
+    pub async fn add_node_label(
+        &self,
+        node_id: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), InfraError> {
+        let node = self.inspect_node(node_id).await?;
+        let version = node_version_i64(node_id, &node)?;
+        let mut spec = node.spec.ok_or_else(|| {
+            InfraError::OperationFailed(format!("node {node_id} has no spec"))
+        })?;
+
+        let labels = spec.labels.get_or_insert_with(HashMap::new);
+        labels.insert(key.to_string(), value.to_string());
+
+        self.update_node_spec(node_id, spec, version).await?;
+
+        tracing::info!(node_id, key, value, "added label to Swarm node");
+        Ok(())
+    }
+
+    /// Remove a single label from a Swarm node.
+    ///
+    /// This is the equivalent of `docker node update --label-rm <key> <node_id>`.
+    /// If the label does not exist, this is a no-op (the node spec is still
+    /// updated with the current version to maintain consistency).
+    #[instrument(skip(self))]
+    pub async fn remove_node_label(
+        &self,
+        node_id: &str,
+        key: &str,
+    ) -> Result<(), InfraError> {
+        let node = self.inspect_node(node_id).await?;
+        let version = node_version_i64(node_id, &node)?;
+        let mut spec = node.spec.ok_or_else(|| {
+            InfraError::OperationFailed(format!("node {node_id} has no spec"))
+        })?;
+
+        if let Some(labels) = &mut spec.labels {
+            let removed = labels.remove(key).is_some();
+            if !removed {
+                tracing::debug!(node_id, key, "label not found on node, no-op");
+            }
+        }
+
+        self.update_node_spec(node_id, spec, version).await?;
+
+        tracing::info!(node_id, key, "removed label from Swarm node");
+        Ok(())
+    }
+
+    /// Replace all labels on a Swarm node with the provided map.
+    ///
+    /// This fully replaces the existing label set. Pass an empty map to clear
+    /// all labels. This is the equivalent of editing the node spec's Labels
+    /// field directly.
+    #[instrument(skip(self, labels))]
+    pub async fn set_node_labels(
+        &self,
+        node_id: &str,
+        labels: HashMap<String, String>,
+    ) -> Result<(), InfraError> {
+        let node = self.inspect_node(node_id).await?;
+        let version = node_version_i64(node_id, &node)?;
+        let mut spec = node.spec.ok_or_else(|| {
+            InfraError::OperationFailed(format!("node {node_id} has no spec"))
+        })?;
+
+        let count = labels.len();
+        spec.labels = if labels.is_empty() { None } else { Some(labels) };
+
+        self.update_node_spec(node_id, spec, version).await?;
+
+        tracing::info!(node_id, count, "set labels on Swarm node");
+        Ok(())
+    }
 }
 
+/// Extract the version index from a node, converting u64 -> i64.
+fn node_version_i64(node_id: &str, node: &bollard::models::Node) -> Result<i64, InfraError> {
+    node.version
+        .as_ref()
+        .and_then(|v| v.index)
+        .map(|v| v as i64)
+        .ok_or_else(|| InfraError::OperationFailed(format!("node {node_id} has no version")))
+}
 /// Build a tar archive from a filesystem path for use as a Docker build context.
 ///
 /// Recursively archives the directory contents. If the path points to a file,
@@ -1002,6 +1446,18 @@ fn walk_dir_into_tar<W: std::io::Write>(
     Ok(())
 }
 
+/// A generated Docker Swarm join command.
+///
+/// Contains the full `docker swarm join` command string and the Docker engine
+/// version that should be installed on the joining node for compatibility.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct JoinCommand {
+    /// The full `docker swarm join --token <token> <ip>:2377` command.
+    pub command: String,
+    /// Docker engine version of the manager (for installing matching version on the new node).
+    pub version: String,
+}
+
 /// Result of executing a command inside a container.
 #[derive(Debug, Clone)]
 pub struct ExecResult {
@@ -1035,5 +1491,144 @@ mod tests {
         assert_eq!(result.stdout, "hello\n");
         assert_eq!(result.stderr, "warning\n");
         assert_eq!(result.exit_code, 1);
+    }
+
+    // ---- Swarm node management tests ----
+
+    #[test]
+    fn node_spec_drain_availability() {
+        let spec = bollard::models::NodeSpec {
+            availability: Some(bollard::models::NodeSpecAvailabilityEnum::DRAIN),
+            role: Some(bollard::models::NodeSpecRoleEnum::WORKER),
+            name: None,
+            labels: None,
+        };
+        assert_eq!(spec.availability, Some(bollard::models::NodeSpecAvailabilityEnum::DRAIN));
+    }
+
+    #[test]
+    fn node_spec_active_availability() {
+        let spec = bollard::models::NodeSpec {
+            availability: Some(bollard::models::NodeSpecAvailabilityEnum::ACTIVE),
+            role: Some(bollard::models::NodeSpecRoleEnum::WORKER),
+            name: None,
+            labels: None,
+        };
+        assert_eq!(spec.availability, Some(bollard::models::NodeSpecAvailabilityEnum::ACTIVE));
+    }
+
+    #[test]
+    fn node_spec_pause_availability() {
+        let spec = bollard::models::NodeSpec {
+            availability: Some(bollard::models::NodeSpecAvailabilityEnum::PAUSE),
+            role: Some(bollard::models::NodeSpecRoleEnum::WORKER),
+            name: None,
+            labels: None,
+        };
+        assert_eq!(spec.availability, Some(bollard::models::NodeSpecAvailabilityEnum::PAUSE));
+    }
+
+    #[test]
+    fn node_spec_promote_to_manager() {
+        let spec = bollard::models::NodeSpec {
+            availability: Some(bollard::models::NodeSpecAvailabilityEnum::ACTIVE),
+            role: Some(bollard::models::NodeSpecRoleEnum::MANAGER),
+            name: None,
+            labels: None,
+        };
+        assert_eq!(spec.role, Some(bollard::models::NodeSpecRoleEnum::MANAGER));
+    }
+
+    #[test]
+    fn node_spec_demote_to_worker() {
+        let spec = bollard::models::NodeSpec {
+            availability: Some(bollard::models::NodeSpecAvailabilityEnum::ACTIVE),
+            role: Some(bollard::models::NodeSpecRoleEnum::WORKER),
+            name: None,
+            labels: None,
+        };
+        assert_eq!(spec.role, Some(bollard::models::NodeSpecRoleEnum::WORKER));
+    }
+
+    #[test]
+    fn node_spec_serialization_drain() {
+        let spec = bollard::models::NodeSpec {
+            availability: Some(bollard::models::NodeSpecAvailabilityEnum::DRAIN),
+            role: Some(bollard::models::NodeSpecRoleEnum::WORKER),
+            name: Some("worker-01".to_string()),
+            labels: None,
+        };
+        let json = serde_json::to_string(&spec).expect("serialize");
+        assert!(json.contains("drain"), "expected drain: {json}");
+    }
+
+    #[test]
+    fn delete_node_options_default_not_force() {
+        use bollard::query_parameters::DeleteNodeOptionsBuilder;
+        let opts = DeleteNodeOptionsBuilder::default().build();
+        assert!(!opts.force);
+    }
+
+    #[test]
+    fn delete_node_options_force() {
+        use bollard::query_parameters::DeleteNodeOptionsBuilder;
+        let opts = DeleteNodeOptionsBuilder::default().force(true).build();
+        assert!(opts.force);
+    }
+
+    #[test]
+    fn update_node_options_version() {
+        use bollard::query_parameters::UpdateNodeOptionsBuilder;
+        let opts = UpdateNodeOptionsBuilder::default().version(42).build();
+        assert_eq!(opts.version, 42);
+    }
+
+    #[test]
+    fn node_version_i64_extracts_version() {
+        let node = bollard::models::Node {
+            id: Some("test-node".to_string()),
+            version: Some(bollard::models::ObjectVersion { index: Some(7) }),
+            ..Default::default()
+        };
+        let v = node_version_i64("test-node", &node).expect("version");
+        assert_eq!(v, 7);
+    }
+
+    #[test]
+    fn node_version_i64_returns_error_when_missing() {
+        let node = bollard::models::Node {
+            id: Some("test-node".to_string()),
+            version: None,
+            ..Default::default()
+        };
+        let result = node_version_i64("test-node", &node);
+        assert!(result.is_err());
+    }
+
+    // ---- JoinCommand ----
+
+    #[test]
+    fn join_command_worker_serialize() {
+        let cmd = JoinCommand {
+            command: "docker swarm join --token SWMTKN-1-abc 10.0.0.1:2377".to_string(),
+            version: "24.0.7".to_string(),
+        };
+        let json = serde_json::to_value(&cmd).expect("serialize");
+        assert_eq!(
+            json["command"],
+            "docker swarm join --token SWMTKN-1-abc 10.0.0.1:2377"
+        );
+        assert_eq!(json["version"], "24.0.7");
+    }
+
+    #[test]
+    fn join_command_manager_serialize() {
+        let cmd = JoinCommand {
+            command: "docker swarm join --token SWMTKN-1-mgr-xyz 192.168.1.10:2377".to_string(),
+            version: "25.0.0".to_string(),
+        };
+        let json = serde_json::to_value(&cmd).expect("serialize");
+        assert!(json["command"].as_str().unwrap().contains("SWMTKN-1-mgr-xyz"));
+        assert_eq!(json["version"], "25.0.0");
     }
 }

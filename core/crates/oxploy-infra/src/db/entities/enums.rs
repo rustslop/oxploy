@@ -316,6 +316,52 @@ pub enum BackupType {
     Compose,
 }
 
+/// Backup strategy enum — full or incremental.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "backup_strategy")]
+pub enum BackupStrategy {
+    #[sea_orm(string_value = "full")]
+    Full,
+    #[sea_orm(string_value = "incremental")]
+    Incremental,
+}
+
+impl Default for BackupStrategy {
+    fn default() -> Self {
+        Self::Full
+    }
+}
+
+impl From<BackupStrategy> for oxploy_domain::types::BackupStrategy {
+    fn from(bs: BackupStrategy) -> Self {
+        match bs {
+            BackupStrategy::Full => Self::Full,
+            BackupStrategy::Incremental => Self::Incremental,
+        }
+    }
+}
+
+impl From<oxploy_domain::types::BackupStrategy> for BackupStrategy {
+    fn from(bs: oxploy_domain::types::BackupStrategy) -> Self {
+        match bs {
+            oxploy_domain::types::BackupStrategy::Full => Self::Full,
+            oxploy_domain::types::BackupStrategy::Incremental => Self::Incremental,
+            _ => Self::Full,
+        }
+    }
+}
+
 /// Git provider type enum.
 #[derive(
     Debug,
@@ -395,6 +441,8 @@ pub enum MountType {
     Volume,
     #[sea_orm(string_value = "file")]
     File,
+    #[sea_orm(string_value = "tmpfs")]
+    Tmpfs,
 }
 
 /// Protocol type enum.

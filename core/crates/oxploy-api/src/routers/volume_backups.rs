@@ -256,6 +256,9 @@ pub async fn run_volume_backup_manually(
             keep_latest_count: None,
             backup_type: "volume".into(),
             data_dir: None,
+            backup_strategy: oxploy_domain::types::BackupStrategy::default(),
+            last_full_backup_s3_key: None,
+            incremental_max_chain: None,
         };
         queue
             .push_backup(job)

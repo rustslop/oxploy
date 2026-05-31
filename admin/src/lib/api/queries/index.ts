@@ -7,3 +7,6 @@ export * from "./monitoring";
 export * from "./projects";
 export * from "./docker";
 export * from "./settings";
+export * from "./dashboard";
+export * from "./preview-deployments";
+export * from "./composes";

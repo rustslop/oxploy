@@ -51,6 +51,10 @@ pub enum InfraError {
     /// Generic operation failure.
     #[error("Operation failed: {0}")]
     OperationFailed(String),
+
+    /// License validation / activation error.
+    #[error("License error: {0}")]
+    License(#[from] crate::db::services::license::LicenseError),
 }
 
 impl InfraError {

@@ -355,4 +355,93 @@ mod tests {
         assert_eq!(json["app_name"], "no-auth-app");
         assert_eq!(json["middleware_names"].as_array().unwrap().len(), 0);
     }
+
+    // ---- UpdateSecurityRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_update_security_request_deserialize() {
+        let raw = r#"{"username":"newadmin","password":"newpass123"}"#;
+        let req: UpdateSecurityRequest = serde_json::from_str(raw).expect("deserialize update");
+        assert_eq!(req.username, "newadmin");
+        assert_eq!(req.password, "newpass123");
+    }
+
+    #[test]
+    fn test_update_security_request_deserialize_with_special_chars() {
+        let raw = r#"{"username":"user+tag@example.com","password":"p@$$w0rd!#%&*()"}"#;
+        let req: UpdateSecurityRequest =
+            serde_json::from_str(raw).expect("deserialize update with special chars");
+        assert_eq!(req.username, "user+tag@example.com");
+        assert_eq!(req.password, "p@$$w0rd!#%&*()");
+    }
+
+    #[test]
+    fn test_update_security_request_validate_valid() {
+        let req =
+            UpdateSecurityRequest { username: "admin".into(), password: "password123".into() };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_update_security_request_validate_empty_username_fails() {
+        let req =
+            UpdateSecurityRequest { username: String::new(), password: "password123".into() };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_security_request_validate_empty_password_fails() {
+        let req = UpdateSecurityRequest { username: "admin".into(), password: String::new() };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_security_request_validate_long_username_fails() {
+        let req = UpdateSecurityRequest {
+            username: "u".repeat(256),
+            password: "password123".into(),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_security_request_validate_long_password_fails() {
+        let req = UpdateSecurityRequest {
+            username: "admin".into(),
+            password: "p".repeat(256),
+        };
+        assert!(req.validate().is_err());
+    }
+
+    #[test]
+    fn test_update_security_request_validate_max_length_ok() {
+        let req = UpdateSecurityRequest {
+            username: "u".repeat(255),
+            password: "p".repeat(255),
+        };
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_update_security_request_deserialize_missing_username_rejects() {
+        let raw = r#"{"password":"newpass123"}"#;
+        let result: Result<UpdateSecurityRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_update_security_request_deserialize_missing_password_rejects() {
+        let raw = r#"{"username":"admin"}"#;
+        let result: Result<UpdateSecurityRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_update_security_request_deserialize_extra_fields_ignored() {
+        let raw = r#"{"username":"admin","password":"pass123","application_id":"app-1"}"#;
+        let req: UpdateSecurityRequest =
+            serde_json::from_str(raw).expect("extra fields ignored on update");
+        assert_eq!(req.username, "admin");
+        assert_eq!(req.password, "pass123");
+    }
 }

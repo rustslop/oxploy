@@ -1143,6 +1143,9 @@ fn spawn_backup_job(
             keep_latest_count,
             backup_type: backup_type_str,
             data_dir,
+            backup_strategy: oxploy_domain::types::BackupStrategy::default(),
+            last_full_backup_s3_key: None,
+            incremental_max_chain: None,
         };
 
         match oxploy_jobs::backup::run_backup(&db, &s3, job).await {

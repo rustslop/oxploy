@@ -4,8 +4,10 @@
 
 pub mod backup;
 pub mod build;
+pub mod cancel;
 pub mod cleanup;
 pub mod deploy;
+pub mod incremental_backup;
 pub mod job;
 pub mod layer;
 pub mod queue;
@@ -74,6 +76,15 @@ pub enum JobError {
     /// Build type is not yet supported.
     #[error("unsupported build type: {0}")]
     UnsupportedBuildType(String),
+
+    /// Cannot cancel a deployment that is not in a running state.
+    #[error("cannot cancel deployment {deployment_id}: current status is {current_status}, expected Running")]
+    CancelNotRunning {
+        /// The deployment ID that was requested to be cancelled.
+        deployment_id: String,
+        /// The current status of the deployment.
+        current_status: String,
+    },
 
     /// Generic error.
     #[error("{0}")]
@@ -157,5 +168,27 @@ mod tests {
         let err = JobError::RestoreFailed("pg_restore failed".to_string());
         let msg = err.to_string();
         assert!(msg.contains("restore failed"));
+    }
+
+    #[test]
+    fn job_error_display_cancel_not_running() {
+        let err = JobError::CancelNotRunning {
+            deployment_id: "dep_42".to_string(),
+            current_status: "Done".to_string(),
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("dep_42"));
+        assert!(msg.contains("Done"));
+        assert!(msg.contains("cannot cancel deployment"));
+    }
+
+    #[test]
+    fn job_error_cancel_not_running_with_none_status() {
+        let err = JobError::CancelNotRunning {
+            deployment_id: "dep_99".to_string(),
+            current_status: "None".to_string(),
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("dep_99"));
     }
 }

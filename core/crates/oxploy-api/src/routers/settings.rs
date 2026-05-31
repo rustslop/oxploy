@@ -1473,28 +1473,56 @@ pub async fn update_enterprise_settings(
 #[instrument(skip_all)]
 pub async fn reset_whitelabel(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    let cleared =
+        oxploy_infra::db::services::whitelabel::reset_whitelabeling_config(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(serde_json::json!({
         "status": "ok",
-        "message": "Whitelabel settings reset to defaults"
+        "config": cleared
     })))
 }
 
 /// Get public whitelabel settings (no auth required).
 ///
-/// Returns only the fields safe for public display: app name, primary color.
+/// Returns only the fields safe for public display: app name, logo, favicon.
 #[instrument(skip_all)]
 pub async fn get_public_whitelabel(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(serde_json::json!({
-        "app_name": "Oxploy",
-        "primary_color": "#6366f1",
-        "secondary_color": "#0f172a",
-        "accent_color": "#06b6d4"
-    })))
+    let config = oxploy_infra::db::services::whitelabel::get_whitelabeling_config(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    match config {
+        Some(c) => Ok(Json(serde_json::json!({
+            "app_name": c.app_name,
+            "app_description": c.app_description,
+            "logo_url": c.logo_url,
+            "login_logo_url": c.login_logo_url,
+            "favicon_url": c.favicon_url,
+            "custom_css": c.custom_css,
+            "meta_title": c.meta_title,
+            "error_page_title": c.error_page_title,
+            "error_page_description": c.error_page_description,
+            "footer_text": c.footer_text,
+        }))),
+        None => Ok(Json(serde_json::json!({
+            "app_name": null,
+            "app_description": null,
+            "logo_url": null,
+            "login_logo_url": null,
+            "favicon_url": null,
+            "custom_css": null,
+            "meta_title": null,
+            "error_page_title": null,
+            "error_page_description": null,
+            "footer_text": null,
+        }))),
+    }
 }
 
 // ---------------------------------------------------------------------------

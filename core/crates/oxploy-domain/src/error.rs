@@ -90,6 +90,14 @@ pub enum DomainError {
     /// An invalid Docker Compose YAML was provided.
     #[error("invalid compose YAML: {0}")]
     InvalidComposeYaml(String),
+
+    /// An invalid URL was provided (must be http:// or https://).
+    #[error("invalid URL: {0}")]
+    InvalidUrl(String),
+
+    /// Whitelabeling validation error.
+    #[error("whitelabeling error: {0}")]
+    WhitelabelValidation(String),
 }
 
 #[cfg(test)]

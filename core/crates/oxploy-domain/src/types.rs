@@ -557,6 +557,27 @@ pub enum BackupType {
     Compose,
 }
 
+/// Backup strategy — controls how much data is captured.
+///
+/// `Full` captures a complete dump every time (the Dokploy default).
+/// `Incremental` captures only changes since the last full backup, storing a
+/// delta file alongside the most recent full backup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum BackupStrategy {
+    /// Full backup — complete dump every time (default, matches Dokploy behavior).
+    Full,
+    /// Incremental backup — delta since the last full backup.
+    Incremental,
+}
+
+impl Default for BackupStrategy {
+    fn default() -> Self {
+        Self::Full
+    }
+}
+
 /// File patch operation type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -745,5 +766,16 @@ mod tests {
         roundtrip(&BackupStatus::Running);
         roundtrip(&BackupStatus::Completed);
         roundtrip(&BackupStatus::Failed);
+    }
+
+    #[test]
+    fn backup_strategy_roundtrip() {
+        roundtrip(&BackupStrategy::Full);
+        roundtrip(&BackupStrategy::Incremental);
+    }
+
+    #[test]
+    fn backup_strategy_default_is_full() {
+        assert_eq!(BackupStrategy::default(), BackupStrategy::Full);
     }
 }

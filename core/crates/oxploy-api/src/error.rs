@@ -175,6 +175,39 @@ impl From<oxploy_infra::error::InfraError> for ApiError {
                 tracing::error!(error = %e, "docker upstream error");
                 ApiError::Upstream(format!("Docker error: {e}"))
             }
+            oxploy_infra::error::InfraError::License(e) => {
+                use oxploy_infra::db::services::license::LicenseError;
+                match e {
+                    LicenseError::ServerUnreachable => {
+                        tracing::error!(error = %e, "license server unreachable");
+                        ApiError::Unavailable(e.to_string())
+                    }
+                    LicenseError::InvalidLicense | LicenseError::NoLicenseKey => {
+                        tracing::warn!(error = %e, "license validation failed");
+                        ApiError::BadRequest(e.to_string())
+                    }
+                    LicenseError::EnterpriseNotEnabled => {
+                        tracing::warn!(error = %e, "enterprise not enabled");
+                        ApiError::BadRequest(e.to_string())
+                    }
+                    LicenseError::UserNotFound(id) => {
+                        tracing::warn!(user_id = %id, "user not found for license operation");
+                        ApiError::NotFound(format!("User not found: {id}"))
+                    }
+                    LicenseError::ServerError(msg) => {
+                        tracing::error!(error = %msg, "license server error");
+                        ApiError::Upstream(format!("License server error: {msg}"))
+                    }
+                    LicenseError::Database(db_err) => {
+                        tracing::error!(error = %db_err, "license database error");
+                        ApiError::Internal(format!("License database error: {db_err}"))
+                    }
+                    LicenseError::Http(http_err) => {
+                        tracing::error!(error = %http_err, "license HTTP error");
+                        ApiError::Upstream(format!("License HTTP error: {http_err}"))
+                    }
+                }
+            }
             e => {
                 tracing::error!(error = %e, "infrastructure error");
                 ApiError::Internal(format!("Infrastructure error: {e}"))

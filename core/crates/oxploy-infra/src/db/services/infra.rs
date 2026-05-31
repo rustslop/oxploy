@@ -17,9 +17,9 @@ use sea_orm::*;
 use tracing::instrument;
 
 use crate::db::entities::enums::{
-    ApplicationStatus, BackupType, CertificateType, DatabaseType, GitProviderType, MountType,
-    NotificationType, ProtocolType, PublishModeType, RegistryType, ScheduleType, ServiceType,
-    ShellType, SqldNode,
+    ApplicationStatus, BackupStrategy, BackupType, CertificateType, DatabaseType, GitProviderType,
+    MountType, NotificationType, ProtocolType, PublishModeType, RegistryType, ScheduleType,
+    ServiceType, ShellType, SqldNode,
 };
 use crate::db::entities::{
     ai, backup, certificate, custom_notification, destination, discord, domain, email_notification,
@@ -282,6 +282,9 @@ pub async fn create_backup(
         libsql_id: Set(None),
         user_id: Set(None),
         metadata: Set(None),
+        backup_strategy: Set(BackupStrategy::default()),
+        incremental_max_chain: Set(None),
+        last_full_backup_s3_key: Set(None),
     };
     model.insert(db).await
 }
@@ -570,6 +573,41 @@ pub async fn delete_notification(db: &DatabaseConnection, id: &str) -> Result<De
 // Mount
 // ===========================================================================
 
+/// Input for creating a single mount.
+#[derive(Debug)]
+pub struct MountCreateInput {
+    /// Mount type (bind, volume, file, tmpfs).
+    pub mount_type: MountType,
+    /// Service type this mount belongs to.
+    pub service_type: ServiceType,
+    /// Path inside the container.
+    pub mount_path: String,
+    /// FK to application (set based on service_type).
+    pub application_id: Option<String>,
+    /// FK to compose (set based on service_type).
+    pub compose_id: Option<String>,
+    /// FK to postgres (set based on service_type).
+    pub postgres_id: Option<String>,
+    /// FK to mysql (set based on service_type).
+    pub mysql_id: Option<String>,
+    /// FK to mariadb (set based on service_type).
+    pub mariadb_id: Option<String>,
+    /// FK to mongo (set based on service_type).
+    pub mongo_id: Option<String>,
+    /// FK to redis (set based on service_type).
+    pub redis_id: Option<String>,
+    /// FK to libsql (set based on service_type).
+    pub libsql_id: Option<String>,
+    /// Host path (for bind mounts).
+    pub host_path: Option<String>,
+    /// Volume name (for volume mounts).
+    pub volume_name: Option<String>,
+    /// File path (for file mounts).
+    pub file_path: Option<String>,
+    /// File content (for file mounts).
+    pub content: Option<String>,
+}
+
 #[instrument(skip(db), fields(service_type = ?service_type))]
 pub async fn create_mount(
     db: &DatabaseConnection,
@@ -604,12 +642,47 @@ pub async fn create_mount(
     model.insert(db).await
 }
 
+/// Create a mount with full FK support for all service types.
+///
+/// Maps to: dokploy/packages/server/src/services/mount.ts `createMount`
+#[instrument(skip(db), fields(service_type = ?input.service_type))]
+pub async fn create_mount_for_service(
+    db: &DatabaseConnection,
+    input: MountCreateInput,
+) -> Result<mount::Model, DbErr> {
+    let model = mount::ActiveModel {
+        mount_id: Set(generate_id()),
+        mount_type: Set(input.mount_type),
+        host_path: Set(input.host_path),
+        volume_name: Set(input.volume_name),
+        file_path: Set(input.file_path),
+        content: Set(input.content),
+        service_type: Set(input.service_type),
+        mount_path: Set(input.mount_path),
+        application_id: Set(input.application_id),
+        compose_id: Set(input.compose_id),
+        postgres_id: Set(input.postgres_id),
+        mysql_id: Set(input.mysql_id),
+        mariadb_id: Set(input.mariadb_id),
+        mongo_id: Set(input.mongo_id),
+        redis_id: Set(input.redis_id),
+        libsql_id: Set(input.libsql_id),
+    };
+    model.insert(db).await
+}
+
 #[instrument(skip(db), fields(mount_id = %id))]
 pub async fn find_mount_by_id(
     db: &DatabaseConnection,
     id: &str,
 ) -> Result<Option<mount::Model>, DbErr> {
     mount::Entity::find_by_id(id).one(db).await
+}
+
+/// List all mounts (unfiltered).
+#[instrument(skip(db))]
+pub async fn find_all_mounts(db: &DatabaseConnection) -> Result<Vec<mount::Model>, DbErr> {
+    mount::Entity::find().all(db).await
 }
 
 #[instrument(skip(db), fields(app_id = %app_id))]
@@ -620,9 +693,156 @@ pub async fn find_mounts_by_application(
     mount::Entity::find().filter(mount::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
+/// List mounts for a specific service by service type and service ID.
+///
+/// Maps to: dokploy/packages/server/src/services/mount.ts `findMountsByApplicationId`
+#[instrument(skip(db), fields(service_type = ?service_type, service_id = %service_id))]
+pub async fn find_mounts_by_service(
+    db: &DatabaseConnection,
+    service_id: &str,
+    service_type: ServiceType,
+) -> Result<Vec<mount::Model>, DbErr> {
+    let col = match service_type {
+        ServiceType::Application => mount::Column::ApplicationId,
+        ServiceType::Postgres => mount::Column::PostgresId,
+        ServiceType::Mysql => mount::Column::MysqlId,
+        ServiceType::Mariadb => mount::Column::MariadbId,
+        ServiceType::Mongo => mount::Column::MongoId,
+        ServiceType::Redis => mount::Column::RedisId,
+        ServiceType::Compose => mount::Column::ComposeId,
+        ServiceType::Libsql => mount::Column::LibsqlId,
+    };
+    mount::Entity::find().filter(col.eq(service_id)).all(db).await
+}
+
+/// List mounts for a service, optionally filtered by mount type.
+#[instrument(skip(db), fields(service_type = ?service_type, service_id = %service_id, mount_type = ?filter_mount_type))]
+pub async fn find_mounts_by_service_filtered(
+    db: &DatabaseConnection,
+    service_id: &str,
+    service_type: ServiceType,
+    filter_mount_type: Option<MountType>,
+) -> Result<Vec<mount::Model>, DbErr> {
+    let col = match service_type {
+        ServiceType::Application => mount::Column::ApplicationId,
+        ServiceType::Postgres => mount::Column::PostgresId,
+        ServiceType::Mysql => mount::Column::MysqlId,
+        ServiceType::Mariadb => mount::Column::MariadbId,
+        ServiceType::Mongo => mount::Column::MongoId,
+        ServiceType::Redis => mount::Column::RedisId,
+        ServiceType::Compose => mount::Column::ComposeId,
+        ServiceType::Libsql => mount::Column::LibsqlId,
+    };
+    let mut query = mount::Entity::find().filter(col.eq(service_id));
+    if let Some(mt) = filter_mount_type {
+        query = query.filter(mount::Column::MountType.eq(mt));
+    }
+    query.all(db).await
+}
+
+/// Update a mount by primary key with partial fields.
+///
+/// Maps to: dokploy/packages/server/src/services/mount.ts `updateMount`
+#[instrument(skip(db), fields(mount_id = %id))]
+pub async fn update_mount(
+    db: &DatabaseConnection,
+    id: &str,
+    mount_type: Option<MountType>,
+    host_path: Option<String>,
+    volume_name: Option<String>,
+    file_path: Option<String>,
+    content: Option<String>,
+    mount_path: Option<String>,
+    service_type: Option<ServiceType>,
+) -> Result<mount::Model, DbErr> {
+    let existing = mount::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("mount {id} not found")))?;
+
+    let mut active: mount::ActiveModel = existing.into();
+
+    if let Some(mt) = mount_type {
+        active.mount_type = Set(mt);
+    }
+    if let Some(hp) = host_path {
+        active.host_path = Set(Some(hp));
+    }
+    if let Some(vn) = volume_name {
+        active.volume_name = Set(Some(vn));
+    }
+    if let Some(fp) = file_path {
+        active.file_path = Set(Some(fp));
+    }
+    if let Some(c) = content {
+        active.content = Set(Some(c));
+    }
+    if let Some(mp) = mount_path {
+        active.mount_path = Set(mp);
+    }
+    if let Some(st) = service_type {
+        active.service_type = Set(st);
+    }
+
+    active.update(db).await
+}
+
 #[instrument(skip(db), fields(mount_id = %id))]
 pub async fn delete_mount(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     mount::Entity::delete_by_id(id).exec(db).await
+}
+
+/// Bulk-create multiple mounts in a single transaction.
+///
+/// Maps to: dokploy/apps/dokploy/server/api/routers/mount.ts (pattern of repeated createMount calls)
+#[instrument(skip(db, inputs), fields(count = inputs.len()))]
+pub async fn bulk_create_mounts(
+    db: &DatabaseConnection,
+    inputs: Vec<MountCreateInput>,
+) -> Result<Vec<mount::Model>, DbErr> {
+    let txn = db.begin().await?;
+
+    let mut results = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let model = mount::ActiveModel {
+            mount_id: Set(generate_id()),
+            mount_type: Set(input.mount_type),
+            host_path: Set(input.host_path),
+            volume_name: Set(input.volume_name),
+            file_path: Set(input.file_path),
+            content: Set(input.content),
+            service_type: Set(input.service_type),
+            mount_path: Set(input.mount_path),
+            application_id: Set(input.application_id),
+            compose_id: Set(input.compose_id),
+            postgres_id: Set(input.postgres_id),
+            mysql_id: Set(input.mysql_id),
+            mariadb_id: Set(input.mariadb_id),
+            mongo_id: Set(input.mongo_id),
+            redis_id: Set(input.redis_id),
+            libsql_id: Set(input.libsql_id),
+        };
+        let inserted = model.insert(&txn).await?;
+        results.push(inserted);
+    }
+
+    txn.commit().await?;
+    Ok(results)
+}
+
+/// Bulk-delete mounts by their IDs in a single transaction.
+#[instrument(skip(db, ids), fields(count = ids.len()))]
+pub async fn bulk_delete_mounts(
+    db: &DatabaseConnection,
+    ids: &[&str],
+) -> Result<DeleteResult, DbErr> {
+    let txn = db.begin().await?;
+    let result = mount::Entity::delete_many()
+        .filter(mount::Column::MountId.is_in(ids.iter().copied()))
+        .exec(&txn)
+        .await?;
+    txn.commit().await?;
+    Ok(result)
 }
 
 // ===========================================================================

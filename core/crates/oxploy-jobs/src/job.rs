@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use oxploy_domain::types::BuildType;
+use oxploy_domain::types::{BackupStrategy, BuildType};
 
 // ---------------------------------------------------------------------------
 // Deploy jobs
@@ -148,6 +148,11 @@ pub struct ComposeDeployJob {
 ///
 /// Dumps a database via `docker exec pg_dump`, uploads the dump to S3, and
 /// rotates old backups (keeps latest N).
+///
+/// When `backup_strategy` is [`BackupStrategy::Incremental`], the worker first
+/// checks whether a full backup base exists. If not, it performs a full backup
+/// anyway and stores the S3 key as the base. Subsequent incremental runs compute
+/// a delta against the last full backup and upload only the diff.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupJob {
     /// Backup record ID.
@@ -170,6 +175,12 @@ pub struct BackupJob {
     pub backup_type: String,
     /// Data directory path (used for web-server backup to archive configs/certs).
     pub data_dir: Option<String>,
+    /// Backup strategy: full (default) or incremental.
+    pub backup_strategy: BackupStrategy,
+    /// S3 key of the most recent full backup (base for incremental deltas).
+    pub last_full_backup_s3_key: Option<String>,
+    /// Maximum incremental chain before forcing a full (default: 6).
+    pub incremental_max_chain: Option<i32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -357,6 +368,10 @@ pub struct BackupResult {
     pub s3_key: String,
     /// Size of the backup in bytes.
     pub size_bytes: u64,
+    /// Whether this was a forced full backup (incremental strategy but no base).
+    pub forced_full: bool,
+    /// When incremental, the S3 key of the full backup this delta is based on.
+    pub base_full_s3_key: Option<String>,
 }
 
 /// Result returned by a successful cleanup job.
@@ -481,11 +496,38 @@ mod tests {
             keep_latest_count: Some(5),
             backup_type: "database".to_string(),
             data_dir: None,
+            backup_strategy: BackupStrategy::Full,
+            last_full_backup_s3_key: None,
+            incremental_max_chain: Some(6),
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: BackupJob = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.database_type, "postgres");
         assert_eq!(parsed.keep_latest_count, Some(5));
+        assert_eq!(parsed.backup_strategy, BackupStrategy::Full);
+    }
+
+    #[test]
+    fn backup_job_incremental_serialization() {
+        let job = BackupJob {
+            backup_id: "bak_2".to_string(),
+            destination_id: "dest_1".to_string(),
+            app_name: "my-app".to_string(),
+            database_type: "postgres".to_string(),
+            service_name: "pg-container".to_string(),
+            database: "mydb".to_string(),
+            prefix: String::new(),
+            keep_latest_count: Some(10),
+            backup_type: "database".to_string(),
+            data_dir: None,
+            backup_strategy: BackupStrategy::Incremental,
+            last_full_backup_s3_key: Some("backups/my-app/postgres/20250530_full.dump".to_string()),
+            incremental_max_chain: Some(6),
+        };
+        let json = serde_json::to_string(&job).unwrap();
+        let parsed: BackupJob = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.backup_strategy, BackupStrategy::Incremental);
+        assert!(parsed.last_full_backup_s3_key.is_some());
     }
 
     #[test]
@@ -570,8 +612,24 @@ mod tests {
             backup_id: "bak_1".to_string(),
             s3_key: "backups/app/pg.dump".to_string(),
             size_bytes: 1024,
+            forced_full: false,
+            base_full_s3_key: None,
         };
         assert_eq!(result.size_bytes, 1024);
+        assert!(!result.forced_full);
+    }
+
+    #[test]
+    fn backup_result_incremental_fields() {
+        let result = BackupResult {
+            backup_id: "bak_2".to_string(),
+            s3_key: "backups/app/pg/incr_001.delta".to_string(),
+            size_bytes: 256,
+            forced_full: false,
+            base_full_s3_key: Some("backups/app/pg/20250530_full.dump".to_string()),
+        };
+        assert_eq!(result.size_bytes, 256);
+        assert!(result.base_full_s3_key.is_some());
     }
 
     #[test]

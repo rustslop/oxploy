@@ -22,6 +22,8 @@ mod m20250514_000001_add_session_fields;
 mod m20250514_000002_add_updated_at_columns;
 mod m20250516_000001_add_oauth_columns_to_github_bitbucket;
 mod m20250516_000002_create_custom_role_table;
+mod m20250531_000001_add_incremental_backup_support;
+mod m20250531_000002_add_tmpfs_mount_type;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -45,6 +47,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20250514_000002_add_updated_at_columns::Migration),
             Box::new(m20250516_000001_add_oauth_columns_to_github_bitbucket::Migration),
             Box::new(m20250516_000002_create_custom_role_table::Migration),
+            Box::new(m20250531_000001_add_incremental_backup_support::Migration),
+            Box::new(m20250531_000002_add_tmpfs_mount_type::Migration),
         ]
     }
 }

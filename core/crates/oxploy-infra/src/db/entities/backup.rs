@@ -4,7 +4,7 @@
 
 use sea_orm::entity::prelude::*;
 
-use super::enums::{BackupType, DatabaseType};
+use super::enums::{BackupStrategy, BackupType, DatabaseType};
 
 /// Database or compose backup configuration.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -39,6 +39,12 @@ pub struct Model {
     #[sea_orm(column_name = "userId")]
     pub user_id: Option<String>,
     pub metadata: Option<Json>,
+    /// Backup strategy: full (default) or incremental.
+    pub backup_strategy: BackupStrategy,
+    /// S3 key of the most recent full backup (base for incremental deltas).
+    pub last_full_backup_s3_key: Option<String>,
+    /// Max incremental chain length before forcing a new full (default: 6).
+    pub incremental_max_chain: Option<i32>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

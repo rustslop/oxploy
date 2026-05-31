@@ -1,0 +1,48 @@
+---
+source: crates/oxploy-domain/src/swarm.rs
+expression: json
+---
+{
+  "replicas": 1,
+  "update_config": {
+    "parallelism": 1,
+    "order": "start-first",
+    "delay": 0,
+    "failure_action": "pause",
+    "monitor": 5000000000,
+    "max_failure_ratio": 0.0
+  },
+  "rollback_config": {
+    "parallelism": 1,
+    "order": "start-first",
+    "delay": 0,
+    "failure_action": "pause",
+    "monitor": 5000000000,
+    "max_failure_ratio": 0.0
+  },
+  "placement": {},
+  "resources": {
+    "limits": null,
+    "reservations": null
+  },
+  "restart_policy": {
+    "condition": "any",
+    "delay": 5000000000,
+    "max_attempts": 0,
+    "window": 0
+  },
+  "mode": {
+    "mode": "replicated",
+    "replicas": 1
+  },
+  "endpoint_spec": null,
+  "health_check": null,
+  "networks": [
+    {
+      "target": "dokploy-network"
+    }
+  ],
+  "labels": {},
+  "stop_grace_period": null,
+  "ulimits": []
+}

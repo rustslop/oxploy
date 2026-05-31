@@ -13,6 +13,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 

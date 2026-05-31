@@ -11,6 +11,8 @@
 //! - `/ws/drawer-logs` — arbitrary log file streaming (server -> client)
 //!
 //! Auth: session cookie or `Sec-WebSocket-Protocol: bearer.{api_key}`.
+//! Rate limiting: 10 concurrent WebSocket connections per IP (see
+//! [`WsConnectionTracker`](crate::middleware::ws_rate_limit::WsConnectionTracker)).
 //! Keep-alive: ping every 45 seconds.
 
 #![allow(
@@ -35,7 +37,10 @@ use serde::Deserialize;
 use tokio::sync::{RwLock, mpsc};
 use tracing::instrument;
 
+use crate::extractors::AuthUser;
+use crate::middleware::ws_rate_limit::WsConnectionGuard;
 use crate::state::AppState;
+use oxploy_domain::terminal::{TerminalClientMessage, parse_terminal_message};
 
 /// Keep-alive ping interval in seconds.
 const PING_INTERVAL_SECS: u64 = 45;
@@ -82,13 +87,24 @@ pub struct DeploymentLogsQuery {
 ///
 /// If `container_id` is provided, uses Docker exec instead of SSH.
 /// If `server_id` is "local", connects to the local machine's shell.
-#[instrument(skip(ws, state))]
+///
+/// Requires authentication via session cookie or
+/// `Sec-WebSocket-Protocol: bearer.{api_key}`. Unauthenticated connections
+/// are rejected with HTTP 401 before the WebSocket upgrade occurs.
+#[instrument(skip(ws, state, _auth, _guard))]
 pub async fn terminal_ws(
+    _guard: WsConnectionGuard,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Query(query): Query<TerminalQuery>,
+    _auth: AuthUser,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_terminal(socket, state, query))
+    ws.on_upgrade(move |socket| {
+        // Move `_guard` into the upgrade future so the connection slot
+        // stays reserved until the WebSocket closes.
+        let _guard = _guard;
+        handle_terminal(socket, state, query)
+    })
 }
 
 /// Handle interactive SSH/Docker terminal session.
@@ -178,7 +194,12 @@ async fn handle_terminal(mut socket: WebSocket, state: AppState, query: Terminal
             msg = socket.recv() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if pty.write_stdin(text.as_bytes()).await.is_err() {
+                        // Check if this is a control message (e.g. resize)
+                        if let Some(TerminalClientMessage::Resize { cols, rows }) = parse_terminal_message(&text) {
+                            if cols > 0 && rows > 0 {
+                                let _ = pty.resize(cols, rows).await;
+                            }
+                        } else if pty.write_stdin(text.as_bytes()).await.is_err() {
                             break;
                         }
                     }
@@ -272,7 +293,12 @@ async fn handle_docker_exec_terminal(
             msg = socket.recv() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if input.write_all(text.as_bytes()).await.is_err() {
+                        // Check if this is a control message (e.g. resize)
+                        if let Some(TerminalClientMessage::Resize { cols, rows }) = parse_terminal_message(&text) {
+                            if cols > 0 && rows > 0 {
+                                let _ = docker.resize_exec(&exec_id, cols, rows).await;
+                            }
+                        } else if input.write_all(text.as_bytes()).await.is_err() {
                             break;
                         }
                     }
@@ -316,13 +342,22 @@ async fn handle_docker_exec_terminal(
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for container log streaming.
-#[instrument(skip(ws, state))]
+///
+/// Requires authentication via session cookie or
+/// `Sec-WebSocket-Protocol: bearer.{api_key}`. Unauthenticated connections
+/// are rejected with HTTP 401 before the WebSocket upgrade occurs.
+#[instrument(skip(ws, state, _auth, _guard))]
 pub async fn container_logs_ws(
+    _guard: WsConnectionGuard,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(container_id): Path<String>,
+    _auth: AuthUser,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| stream_container_logs(socket, state, container_id))
+    ws.on_upgrade(move |socket| {
+        let _guard = _guard;
+        stream_container_logs(socket, state, container_id)
+    })
 }
 
 /// Stream Docker container logs to the connected client.
@@ -378,17 +413,30 @@ async fn stream_container_logs(mut socket: WebSocket, state: AppState, container
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for interactive container terminal.
-#[instrument(skip(ws, state))]
+///
+/// Requires authentication via session cookie or
+/// `Sec-WebSocket-Protocol: bearer.{api_key}`. Unauthenticated connections
+/// are rejected with HTTP 401 before the WebSocket upgrade occurs.
+#[instrument(skip(ws, state, _auth, _guard))]
 pub async fn container_terminal_ws(
+    _guard: WsConnectionGuard,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(container_id): Path<String>,
+    _auth: AuthUser,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_container_terminal(socket, state, container_id))
+    ws.on_upgrade(move |socket| {
+        let _guard = _guard;
+        handle_container_terminal(socket, state, container_id)
+    })
 }
 
 /// Bidirectional terminal: create a Docker exec, relay WebSocket input as
 /// stdin, stream exec stdout/stderr back as WebSocket messages.
+///
+/// Supports the `resize` control message: when the client sends
+/// `{"type":"resize","cols":N,"rows":N}`, the server calls
+/// `docker resize_exec` to update the TTY dimensions.
 async fn handle_container_terminal(mut socket: WebSocket, state: AppState, container_id: String) {
     // Create the exec instance in the container
     let exec_id = match state
@@ -470,10 +518,17 @@ async fn handle_container_terminal(mut socket: WebSocket, state: AppState, conta
                         }
                     }
                     Some(Ok(Message::Text(text))) => {
-                        // Text input — convert to bytes and forward
-                        use tokio::io::AsyncWriteExt;
-                        if stdin_handle.write_all(text.as_bytes()).await.is_err() {
-                            break;
+                        // Check if this is a control message (e.g. resize)
+                        if let Some(TerminalClientMessage::Resize { cols, rows }) = parse_terminal_message(&text) {
+                            if cols > 0 && rows > 0 {
+                                let _ = state.docker.resize_exec(&exec_id, cols, rows).await;
+                            }
+                        } else {
+                            // Text input — convert to bytes and forward
+                            use tokio::io::AsyncWriteExt;
+                            if stdin_handle.write_all(text.as_bytes()).await.is_err() {
+                                break;
+                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
@@ -497,13 +552,22 @@ async fn handle_container_terminal(mut socket: WebSocket, state: AppState, conta
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for deployment log streaming.
-#[instrument(skip(ws, state))]
+///
+/// Requires authentication via session cookie or
+/// `Sec-WebSocket-Protocol: bearer.{api_key}`. Unauthenticated connections
+/// are rejected with HTTP 401 before the WebSocket upgrade occurs.
+#[instrument(skip(ws, state, _auth, _guard))]
 pub async fn deployment_logs_ws(
+    _guard: WsConnectionGuard,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(deployment_id): Path<String>,
+    _auth: AuthUser,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| stream_deployment_logs(socket, state, deployment_id))
+    ws.on_upgrade(move |socket| {
+        let _guard = _guard;
+        stream_deployment_logs(socket, state, deployment_id)
+    })
 }
 
 /// Stream deployment log lines to the connected client.
@@ -590,13 +654,22 @@ async fn stream_deployment_logs(mut socket: WebSocket, state: AppState, deployme
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for container stats monitoring.
-#[instrument(skip(ws, state))]
+///
+/// Requires authentication via session cookie or
+/// `Sec-WebSocket-Protocol: bearer.{api_key}`. Unauthenticated connections
+/// are rejected with HTTP 401 before the WebSocket upgrade occurs.
+#[instrument(skip(ws, state, _auth, _guard))]
 pub async fn container_stats_ws(
+    _guard: WsConnectionGuard,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(container_id): Path<String>,
+    _auth: AuthUser,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| stream_container_stats(socket, state, container_id))
+    ws.on_upgrade(move |socket| {
+        let _guard = _guard;
+        stream_container_stats(socket, state, container_id)
+    })
 }
 
 /// Stream Docker container stats (CPU, memory, network, block I/O).
@@ -644,13 +717,22 @@ async fn stream_container_stats(mut socket: WebSocket, state: AppState, containe
 ///
 /// Streams the contents of a log file under the data directory, tracking
 /// file offset so only new lines are sent.
-#[instrument(skip(ws, state))]
+///
+/// Requires authentication via session cookie or
+/// `Sec-WebSocket-Protocol: bearer.{api_key}`. Unauthenticated connections
+/// are rejected with HTTP 401 before the WebSocket upgrade occurs.
+#[instrument(skip(ws, state, _auth, _guard))]
 pub async fn drawer_logs_ws(
+    _guard: WsConnectionGuard,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Query(query): Query<DrawerLogsQuery>,
+    _auth: AuthUser,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| stream_drawer_logs(socket, state, query.path))
+    ws.on_upgrade(move |socket| {
+        let _guard = _guard;
+        stream_drawer_logs(socket, state, query.path)
+    })
 }
 
 /// Stream a log file to the connected client, tailing for new content.

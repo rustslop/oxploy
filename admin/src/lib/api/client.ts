@@ -255,6 +255,20 @@ export const environmentsApi = {
 
 // ── Applications ──────────────────────────────────────────────────────
 
+/** Docker Swarm health check configuration (matches Docker API HealthConfig) */
+export interface HealthCheckSwarm {
+	/** Test commands (e.g. ["CMD-SHELL", "curl -f http://localhost:3000/health"]) */
+	Test: string[];
+	/** Time between health checks in nanoseconds */
+	Interval?: number;
+	/** Maximum time to wait for health check response in nanoseconds */
+	Timeout?: number;
+	/** Initial grace period before health checks begin in nanoseconds */
+	StartPeriod?: number;
+	/** Number of consecutive failures needed to consider container unhealthy */
+	Retries?: number;
+}
+
 export interface Application {
 	id: string;
 	name: string;
@@ -271,12 +285,19 @@ export interface Application {
 	docker_image: string | null;
 	registry_url: string | null;
 	git_source_id: string | null;
+	auto_deploy: boolean;
+	clean_cache: boolean;
 	cpu_limit: number | null;
 	memory_limit: number | null;
 	restart_policy: string | null;
 	health_check_path: string | null;
+	health_check_swarm: HealthCheckSwarm | null;
 	privileged: boolean | null;
 	network_mode: string | null;
+	replicas: number;
+	registry_id: string | null;
+	icon: string | null;
+	refresh_token: string | null;
 	created_at: string;
 	updated_at: string;
 }
@@ -324,7 +345,48 @@ export const applicationsApi = {
 			method: "POST",
 			body: JSON.stringify({ env_vars: envVars }),
 		}),
-};
+
+		updateHealthCheck: (id: string, healthCheckSwarm: HealthCheckSwarm | null) =>
+			apiFetch<Application>(`/applications/${id}`, {
+				method: "PATCH",
+				body: JSON.stringify({ health_check_swarm: healthCheckSwarm }),
+			}),
+
+		saveBuildType: (id: string, body: {
+			build_type: string;
+			publish_directory?: string | null;
+			dockerfile?: string | null;
+			docker_context_path?: string | null;
+			docker_build_stage?: string | null;
+			heroku_version?: string | null;
+			is_static_spa?: boolean | null;
+			railpack_version?: string | null;
+		}) =>
+			apiFetch<{ ok: boolean }>(`/applications/${id}/build-type`, {
+				method: "PUT",
+				body: JSON.stringify(body),
+			}),
+
+		clearDeployments: (id: string) =>
+			apiFetch<{ ok: boolean }>(`/applications/${id}/clear-deployments`, {
+				method: "POST",
+			}),
+
+		killBuild: (id: string) =>
+			apiFetch<{ ok: boolean }>(`/applications/${id}/kill-build`, {
+				method: "POST",
+			}),
+
+		cancelDeployment: (id: string) =>
+			apiFetch<{ ok: boolean }>(`/applications/${id}/cancel-deployment`, {
+				method: "POST",
+			}),
+
+		refreshToken: (id: string) =>
+			apiFetch<{ ok: boolean; refresh_token: string }>(`/applications/${id}/refresh-token`, {
+				method: "POST",
+			}),
+	};
 
 // ── Compose ────────────────────────────────────────────────────────────
 
@@ -379,6 +441,12 @@ export const composeApi = {
 
 // ── Deployments ───────────────────────────────────────────────────────
 
+export interface DeploymentRollback {
+	rollback_id: string;
+	version: number | null;
+	image: string | null;
+}
+
 export interface Deployment {
 	id: string;
 	title: string;
@@ -388,7 +456,10 @@ export interface Deployment {
 	application_id: string | null;
 	compose_id: string | null;
 	server_id: string | null;
+	build_server_id: string | null;
 	is_preview_deployment: boolean | null;
+	pid: number | null;
+	rollback: DeploymentRollback | null;
 	created_at: string;
 	started_at: string | null;
 	finished_at: string | null;
@@ -405,6 +476,12 @@ export const deploymentsApi = {
 		apiFetchList<Deployment>(`/deployments?compose_id=${composeId}`),
 
 	get: (id: string) => apiFetch<Deployment>(`/deployments/${id}`),
+
+	delete: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/deployments/${id}`, { method: "DELETE" }),
+
+	killProcess: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/deployments/${id}/kill`, { method: "POST" }),
 };
 
 // ── Servers ───────────────────────────────────────────────────────────
@@ -515,6 +592,15 @@ export interface DockerVolumeSummary {
 	Mountpoint: string;
 }
 
+export interface DockerDiskUsageItem {
+	type: string;
+	totalCount: number;
+	active: number;
+	size: string;
+	reclaimable: string;
+	sizeBytes: number;
+}
+
 export const dockerApi = {
 	containers: () => apiFetchList<DockerContainerSummary>("/docker/containers"),
 	images: () => apiFetchList<DockerImageSummary>("/docker/images"),
@@ -529,6 +615,50 @@ export const dockerApi = {
 
 	restartContainer: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/docker/containers/${id}/restart`, { method: "POST" }),
+
+	diskUsage: (serverId?: string) => {
+		const params = serverId ? `?server_id=${serverId}` : "";
+		return apiFetch<DockerDiskUsageItem[]>(`/docker/disk-usage${params}`);
+	},
+
+	cleanUnusedImages: (serverId?: string) =>
+		apiFetch<{ ok: boolean }>("/docker/cleanup/images", {
+			method: "POST",
+			body: JSON.stringify({ server_id: serverId }),
+		}),
+
+	cleanUnusedVolumes: (serverId?: string) =>
+		apiFetch<{ ok: boolean }>("/docker/cleanup/volumes", {
+			method: "POST",
+			body: JSON.stringify({ server_id: serverId }),
+		}),
+
+	cleanStoppedContainers: (serverId?: string) =>
+		apiFetch<{ ok: boolean }>("/docker/cleanup/containers", {
+			method: "POST",
+			body: JSON.stringify({ server_id: serverId }),
+		}),
+
+	cleanDockerBuilder: (serverId?: string) =>
+		apiFetch<{ ok: boolean }>("/docker/cleanup/builder", {
+			method: "POST",
+			body: JSON.stringify({ server_id: serverId }),
+		}),
+
+	cleanMonitoring: () =>
+		apiFetch<{ ok: boolean }>("/docker/cleanup/monitoring", { method: "POST" }),
+
+	cleanAll: (serverId?: string) =>
+		apiFetch<{ ok: boolean }>("/docker/cleanup/all", {
+			method: "POST",
+			body: JSON.stringify({ server_id: serverId }),
+		}),
+
+	cleanPatchRepos: (serverId?: string) =>
+		apiFetch<{ ok: boolean }>("/docker/cleanup/patch-repos", {
+			method: "POST",
+			body: JSON.stringify({ server_id: serverId }),
+		}),
 };
 
 // ── Monitoring ────────────────────────────────────────────────────────
@@ -954,10 +1084,74 @@ export interface SwarmNode {
 	availability: string | null;
 }
 
+/** Rich swarm node data from Docker Swarm API (matches Dokploy SwarmList) */
+export interface SwarmNodeDetail {
+	/** Docker node ID */
+	ID: string;
+	/** Hostname of the node */
+	Hostname: string;
+	/** Availability: active, pause, drain */
+	Availability: string;
+	/** Docker engine version */
+	EngineVersion: string;
+	/** Node status: Ready, Down, Unknown */
+	Status: string;
+	/** Manager status: Leader, Reachable, or empty string for workers */
+	ManagerStatus: string;
+	/** TLS status */
+	TLSStatus: string;
+}
+
+/** Full node info from Docker inspect (matches Dokploy NodeInfo) */
+export interface SwarmNodeInfo {
+	ID: string;
+	Description: {
+		Hostname: string;
+		Platform: { Architecture: string; OS: string };
+		Resources: { NanoCPUs: number; MemoryBytes: number };
+		Engine: { EngineVersion: string; Plugins: Array<{ Type: string; Name: string }> };
+	};
+	Spec: {
+		Role: string;
+		Availability: string;
+		Labels: Record<string, string>;
+	};
+	Status: {
+		State: string;
+		Addr: string;
+	};
+	ManagerStatus?: {
+		Leader: boolean;
+		Reachability: string;
+		Addr: string;
+	};
+	CreatedAt: string;
+	UpdatedAt: string;
+}
+
 export const swarmApi = {
 	listServices: () => apiFetchList<SwarmService>("/swarm/services"),
 
 	listNodes: () => apiFetchList<SwarmNode>("/swarm/nodes"),
+
+	/** List detailed swarm nodes (matches Dokploy cluster.getNodes) */
+	listDetailedNodes: (serverId?: string) => {
+		const params = serverId ? `?server_id=${serverId}` : "";
+		return apiFetchList<SwarmNodeDetail>(`/swarm/nodes/detailed${params}`);
+	},
+
+	/** Get full node info by ID (matches Dokploy swarm.getNodeInfo) */
+	getNodeInfo: (nodeId: string, serverId?: string) => {
+		const params = serverId ? `?server_id=${serverId}` : "";
+		return apiFetch<SwarmNodeInfo>(`/swarm/nodes/${nodeId}${params}`);
+	},
+
+	/** Remove a worker node from the swarm (matches Dokploy cluster.removeWorker) */
+	removeNode: (nodeId: string, serverId?: string) =>
+		apiFetch<void>(`/swarm/nodes/${nodeId}`, {
+			method: "DELETE",
+			body: JSON.stringify({ server_id: serverId }),
+		}),
 };
 
 // ── Tags ──────────────────────────────────────────────────────────────
@@ -1097,9 +1291,22 @@ export interface Domain {
 	port: number;
 	https: boolean;
 	certificate_type: string | null;
+	service_name: string | null;
+	custom_entrypoint: string | null;
+	internal_path: string | null;
+	strip_path: boolean;
+	middlewares: string[];
 	application_id: string | null;
 	compose_id: string | null;
 	created_at: string;
+	updated_at: string | null;
+}
+
+export interface DomainValidationResult {
+	isValid: boolean;
+	error?: string;
+	resolvedIp?: string;
+	cdnProvider?: string;
 }
 
 export const domainsApi = {
@@ -1111,14 +1318,28 @@ export const domainsApi = {
 	listByCompose: (composeId: string) =>
 		apiFetchList<Domain>(`/domains?compose_id=${composeId}`),
 
-	create: (body: { host: string; path?: string; port: number; https?: boolean; certificate_type?: string; application_id?: string; compose_id?: string }) =>
+	get: (id: string) => apiFetch<Domain>(`/domains/${id}`),
+
+	create: (body: { host: string; path?: string; port?: number; https?: boolean; certificate_type?: string; application_id?: string; compose_id?: string; service_name?: string; custom_entrypoint?: string; internal_path?: string; strip_path?: boolean; middlewares?: string[] }) =>
 		apiFetch<Domain>("/domains", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
 
+	update: (id: string, body: Record<string, unknown>) =>
+		apiFetch<Domain>(`/domains/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
 	delete: (id: string) =>
 		apiFetchRaw(`/domains/${id}`, { method: "DELETE" }),
+
+	validate: (domain: string) =>
+		apiFetch<DomainValidationResult>("/domains/validate", {
+			method: "POST",
+			body: JSON.stringify({ domain }),
+		}),
 };
 
 // ── Cluster ───────────────────────────────────────────────────────────
@@ -1165,21 +1386,70 @@ export const aiApi = {
 
 // ── Mounts ──────────────────────────────────────────────────────────
 
+/** Mount type: bind mount, named Docker volume, or file mount */
+export type MountType = "bind" | "volume" | "file";
+
+/** Service type that can own mounts */
+export type MountServiceType =
+	| "application"
+	| "compose"
+	| "libsql"
+	| "mariadb"
+	| "mongo"
+	| "mysql"
+	| "postgres"
+	| "redis";
+
 export interface Mount {
 	id: string;
-	application_id: string;
-	host_path: string;
+	service_id: string;
 	mount_path: string;
-	mount_type: string;
+	mount_type: MountType;
+	host_path: string | null;
+	volume_name: string | null;
+	file_path: string | null;
+	content: string | null;
+	service_type: MountServiceType;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface CreateMountBody {
+	service_id: string;
+	service_type: MountServiceType;
+	mount_type: MountType;
+	mount_path: string;
+	host_path?: string;
+	volume_name?: string;
+	file_path?: string;
+	content?: string;
+}
+
+export interface UpdateMountBody {
+	mount_type: MountType;
+	mount_path?: string;
+	host_path?: string;
+	volume_name?: string;
+	file_path?: string;
+	content?: string;
 }
 
 export const mountsApi = {
-	list: (applicationId: string) =>
-		apiFetchList<Mount>(`/mounts?application_id=${applicationId}`),
+	list: (serviceId: string) =>
+		apiFetchList<Mount>(`/mounts?service_id=${serviceId}`),
 
-	create: (body: { application_id: string; host_path: string; mount_path: string; mount_type: string }) =>
+	get: (id: string) =>
+		apiFetch<Mount>(`/mounts/${id}`),
+
+	create: (body: CreateMountBody) =>
 		apiFetch<Mount>("/mounts", {
 			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	update: (id: string, body: UpdateMountBody) =>
+		apiFetch<Mount>(`/mounts/${id}`, {
+			method: "PATCH",
 			body: JSON.stringify(body),
 		}),
 
@@ -1189,21 +1459,53 @@ export const mountsApi = {
 
 // ── Ports ───────────────────────────────────────────────────────────
 
+/** Publish mode for Docker Swarm port publishing */
+export type PortPublishMode = "ingress" | "host";
+
+/** Network protocol for port mapping */
+export type PortProtocol = "tcp" | "udp";
+
 export interface Port {
 	id: string;
 	application_id: string;
-	internal_port: number;
-	external_port: number;
-	protocol: string;
+	published_port: number;
+	publish_mode: PortPublishMode;
+	target_port: number;
+	protocol: PortProtocol;
+}
+
+export interface CreatePortBody {
+	application_id: string;
+	published_port: number;
+	publish_mode: PortPublishMode;
+	target_port: number;
+	protocol: PortProtocol;
+}
+
+export interface UpdatePortBody {
+	id: string;
+	published_port: number;
+	publish_mode: PortPublishMode;
+	target_port: number;
+	protocol: PortProtocol;
 }
 
 export const portsApi = {
 	list: (applicationId: string) =>
 		apiFetchList<Port>(`/ports?application_id=${applicationId}`),
 
-	create: (body: { application_id: string; internal_port: number; external_port: number; protocol: string }) =>
+	one: (id: string) =>
+		apiFetch<Port>(`/ports/${id}`),
+
+	create: (body: CreatePortBody) =>
 		apiFetch<Port>("/ports", {
 			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	update: (body: UpdatePortBody) =>
+		apiFetch<Port>(`/ports/${body.id}`, {
+			method: "PATCH",
 			body: JSON.stringify(body),
 		}),
 
@@ -1213,25 +1515,47 @@ export const portsApi = {
 
 // ── Security ────────────────────────────────────────────────────────
 
-export interface SecurityRule {
-	id: string;
-	application_id: string;
-	rule_type: string;
-	value: string;
+export interface SecurityCredential {
+	securityId: string;
+	username: string;
+	password: string;
+	createdAt: string;
+	applicationId: string;
+}
+
+export interface CreateSecurityBody {
+	applicationId: string;
+	username: string;
+	password: string;
+}
+
+export interface UpdateSecurityBody {
+	securityId: string;
+	username: string;
+	password: string;
 }
 
 export const securityApi = {
 	list: (applicationId: string) =>
-		apiFetchList<SecurityRule>(`/security?application_id=${applicationId}`),
+		apiFetchList<SecurityCredential>(`/security?application_id=${applicationId}`),
 
-	create: (body: { application_id: string; rule_type: string; value: string }) =>
-		apiFetch<SecurityRule>("/security", {
+	one: (securityId: string) =>
+		apiFetch<SecurityCredential>(`/security/${securityId}`),
+
+	create: (body: CreateSecurityBody) =>
+		apiFetch<SecurityCredential>("/security", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
 
-	delete: (id: string) =>
-		apiFetchRaw(`/security/${id}`, { method: "DELETE" }),
+	update: (body: UpdateSecurityBody) =>
+		apiFetch<SecurityCredential>(`/security/${body.securityId}`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (securityId: string) =>
+		apiFetchRaw(`/security/${securityId}`, { method: "DELETE" }),
 };
 
 // ── Server Settings ───────────────────────────────────────────────────
@@ -1266,8 +1590,16 @@ export const serverSettingsApi = {
 		}),
 };
 
+export interface PreviewDeploymentDomain {
+	domain_id: string;
+	host: string;
+	path: string | null;
+	https: boolean;
+}
+
 export interface PreviewDeployment {
 	id: string;
+	preview_deployment_id: string;
 	branch: string;
 	pull_request_id: string;
 	pull_request_number: string;
@@ -1275,13 +1607,19 @@ export interface PreviewDeployment {
 	pull_request_title: string;
 	app_name: string;
 	application_id: string;
+	preview_status: string;
 	status: string;
+	server_id: string | null;
+	domain: PreviewDeploymentDomain | null;
 	created_at: string;
 }
 
 export const previewDeploymentApi = {
 	listByApp: (appId: string) =>
 		apiFetchList<PreviewDeployment>(`/preview-deployments?application_id=${appId}`),
+
+	get: (id: string) =>
+		apiFetch<PreviewDeployment>(`/preview-deployments/${id}`),
 
 	create: (body: {
 		branch: string;
@@ -1295,6 +1633,11 @@ export const previewDeploymentApi = {
 		apiFetch<PreviewDeployment>("/preview-deployments", {
 			method: "POST",
 			body: JSON.stringify(body),
+		}),
+
+	redeploy: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/preview-deployments/${id}/redeploy`, {
+			method: "POST",
 		}),
 
 	delete: (id: string) =>
@@ -1329,6 +1672,53 @@ export const rollbackApi = {
 		apiFetch<{ ok: boolean }>(`/rollbacks/${id}`, {
 			method: "DELETE",
 		}),
+};
+
+// ── Redirects ──────────────────────────────────────────────────────────
+
+export interface Redirect {
+	id: string;
+	regex: string;
+	replacement: string;
+	permanent: boolean;
+	application_id: string;
+	created_at: string;
+}
+
+export interface CreateRedirectBody {
+	application_id: string;
+	regex: string;
+	replacement: string;
+	permanent?: boolean;
+}
+
+export interface UpdateRedirectBody {
+	regex: string;
+	replacement: string;
+	permanent: boolean;
+}
+
+export const redirectsApi = {
+	list: (applicationId: string) =>
+		apiFetchList<Redirect>(`/redirects?application_id=${applicationId}`),
+
+	get: (id: string) =>
+		apiFetch<Redirect>(`/redirects/${id}`),
+
+	create: (body: CreateRedirectBody) =>
+		apiFetch<Redirect>("/redirects", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	update: (id: string, body: UpdateRedirectBody) =>
+		apiFetch<Redirect>(`/redirects/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/redirects/${id}`, { method: "DELETE" }),
 };
 
 // ── Tools ───────────────────────────────────────────────────────────────

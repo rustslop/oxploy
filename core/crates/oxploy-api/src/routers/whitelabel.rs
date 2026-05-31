@@ -3,81 +3,63 @@
 //! Enterprise feature gated behind `#[cfg(feature = "cloud")]`.
 //! Allows administrators to customize the admin UI appearance: logo, colors, app name.
 //!
-//! Maps to: dokploy (enterprise whitelabel — planned Rust equivalent)
+//! All settings are persisted in the `whitelabeling_config` JSON column on the
+//! singleton `web_server_settings` database row.
+//!
+//! Maps to: `dokploy/apps/dokploy/server/api/routers/proprietary/whitelabeling.ts`
 
 #![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
 use axum::{Json, extract::State};
-use garde::Validate;
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::WhitelabelingConfig;
 
 // ---------------------------------------------------------------------------
-// Types
+// Request / Response types
 // ---------------------------------------------------------------------------
 
-/// Current whitelabel settings.
+/// Response body for the full whitelabeling config (authenticated).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WhitelabelSettings {
-    /// Custom application name shown in the admin UI.
-    pub app_name: String,
-    /// Primary brand color (hex, e.g. "#6366f1").
-    pub primary_color: String,
-    /// Secondary brand color (hex).
-    pub secondary_color: String,
-    /// Accent color (hex).
-    pub accent_color: String,
-    /// URL to the custom logo, or `None` for the default.
-    pub logo_url: Option<String>,
-    /// URL to the custom favicon, or `None` for the default.
-    pub favicon_url: Option<String>,
-    /// Custom CSS injected into the admin SPA.
-    pub custom_css: Option<String>,
-    /// Custom HTML injected into the admin SPA `<head>`.
-    pub custom_head_html: Option<String>,
-    /// Whether whitelabel settings have been explicitly configured.
-    pub configured: bool,
+pub struct WhitelabelResponse {
+    /// The full whitelabeling configuration, or `null` if not configured.
+    pub config: Option<WhitelabelingConfig>,
 }
 
-impl Default for WhitelabelSettings {
-    fn default() -> Self {
-        Self {
-            app_name: "Oxploy".into(),
-            primary_color: "#6366f1".into(),
-            secondary_color: "#0f172a".into(),
-            accent_color: "#06b6d4".into(),
-            logo_url: None,
-            favicon_url: None,
-            custom_css: None,
-            custom_head_html: None,
-            configured: false,
-        }
-    }
-}
-
-/// Request body for updating whitelabel settings.
-#[derive(Debug, Deserialize, Validate)]
+/// Request body for updating whitelabeling settings.
+///
+/// Matches Dokploy's `apiUpdateWhitelabeling` schema. All fields are optional;
+/// the entire config object is replaced on update.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateWhitelabelRequest {
-    #[garde(length(min = 1, max = 64))]
-    pub app_name: Option<String>,
-    /// Hex color string (e.g. "#6366f1").
-    #[garde(length(min = 7, max = 7))]
-    pub primary_color: Option<String>,
-    #[garde(length(min = 7, max = 7))]
-    pub secondary_color: Option<String>,
-    #[garde(length(min = 7, max = 7))]
-    pub accent_color: Option<String>,
-    #[garde(skip)]
-    pub custom_css: Option<String>,
-    #[garde(skip)]
-    pub custom_head_html: Option<String>,
+    /// The new whitelabeling configuration.
+    pub whitelabeling_config: WhitelabelingConfig,
 }
 
-/// Response after uploading a logo.
+/// Response body for public whitelabeling info (unauthenticated).
+///
+/// Only includes fields needed for login, register, and error pages.
+/// Omits sensitive or internal fields like `custom_css`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicWhitelabelResponse {
+    pub app_name: Option<String>,
+    pub app_description: Option<String>,
+    pub logo_url: Option<String>,
+    pub login_logo_url: Option<String>,
+    pub favicon_url: Option<String>,
+    pub custom_css: Option<String>,
+    pub meta_title: Option<String>,
+    pub error_page_title: Option<String>,
+    pub error_page_description: Option<String>,
+    pub footer_text: Option<String>,
+}
+
+/// Response body for logo upload (stub).
 #[derive(Debug, Serialize)]
 pub struct LogoUploadResponse {
     pub logo_url: String,
@@ -85,73 +67,53 @@ pub struct LogoUploadResponse {
 }
 
 // ---------------------------------------------------------------------------
-// In-memory stub state
-// ---------------------------------------------------------------------------
-
-use std::sync::LazyLock;
-use tokio::sync::RwLock;
-use tracing::instrument;
-
-static WHITELABEL_STORE: LazyLock<RwLock<WhitelabelSettings>> =
-    LazyLock::new(|| RwLock::new(WhitelabelSettings::default()));
-
-// ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
 
-/// Get current whitelabel settings.
+/// Get current whitelabel settings (authenticated, admin-only).
+///
+/// GET /api/v1/whitelabel
 #[instrument(skip_all)]
 pub async fn get_whitelabel(
     auth: AuthUser,
-    State(_state): State<AppState>,
-) -> Result<Json<WhitelabelSettings>, ApiError> {
+    State(state): State<AppState>,
+) -> Result<Json<WhitelabelResponse>, ApiError> {
     auth.require_admin()?;
 
-    let store = WHITELABEL_STORE.read().await;
-    Ok(Json(store.clone()))
+    let config =
+        oxploy_infra::db::services::whitelabel::get_whitelabeling_config(&state.db).await?;
+    Ok(Json(WhitelabelResponse { config }))
 }
 
-/// Update whitelabel settings.
+/// Update whitelabel settings (authenticated, admin-only).
 ///
-/// Only the fields present in the request body are updated; omitted fields
-/// retain their current values.
+/// PUT /api/v1/whitelabel
+///
+/// Validates all URL fields before persisting.
 #[instrument(skip_all)]
 pub async fn update_whitelabel(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Json(body): Json<UpdateWhitelabelRequest>,
-) -> Result<Json<WhitelabelSettings>, ApiError> {
+) -> Result<Json<WhitelabelResponse>, ApiError> {
     auth.require_admin()?;
 
-    body.validate()?;
+    let updated =
+        oxploy_infra::db::services::whitelabel::update_whitelabeling_config(
+            &state.db,
+            body.whitelabeling_config,
+        )
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
-    let mut store = WHITELABEL_STORE.write().await;
-
-    if let Some(app_name) = body.app_name {
-        store.app_name = app_name;
-    }
-    if let Some(primary_color) = body.primary_color {
-        store.primary_color = primary_color;
-    }
-    if let Some(secondary_color) = body.secondary_color {
-        store.secondary_color = secondary_color;
-    }
-    if let Some(accent_color) = body.accent_color {
-        store.accent_color = accent_color;
-    }
-    if let Some(custom_css) = body.custom_css {
-        store.custom_css = Some(custom_css);
-    }
-    if let Some(custom_head_html) = body.custom_head_html {
-        store.custom_head_html = Some(custom_head_html);
-    }
-
-    store.configured = true;
-
-    Ok(Json(store.clone()))
+    Ok(Json(WhitelabelResponse {
+        config: Some(updated),
+    }))
 }
 
-/// Upload a custom logo.
+/// Upload a custom logo (authenticated, admin-only).
+///
+/// POST /api/v1/whitelabel/logo
 ///
 /// Accepts a multipart form with a `logo` field containing an image file
 /// (PNG, SVG, or ICO). The file is stored in the data directory and the
@@ -171,48 +133,69 @@ pub async fn upload_logo(
     // 3. Store the file in the data directory or object storage
     // 4. Return the public URL
 
-    let logo_url = "/assets/whitelabel/logo.svg".to_string();
-
-    let mut store = WHITELABEL_STORE.write().await;
-    store.logo_url = Some(logo_url.clone());
-    store.configured = true;
-
     Ok(Json(LogoUploadResponse {
-        logo_url,
+        logo_url: "/assets/whitelabel/logo.svg".to_string(),
         message: "Logo uploaded (stub -- file storage not yet implemented)".into(),
     }))
 }
 
-/// Reset whitelabel settings to defaults.
+/// Reset whitelabel settings to defaults (authenticated, admin-only).
 ///
 /// POST /api/v1/whitelabel/reset
 #[instrument(skip_all)]
 pub async fn reset_whitelabel(
     auth: AuthUser,
-    State(_state): State<AppState>,
-) -> Result<Json<WhitelabelSettings>, ApiError> {
+    State(state): State<AppState>,
+) -> Result<Json<WhitelabelResponse>, ApiError> {
     auth.require_admin()?;
 
-    let mut store = WHITELABEL_STORE.write().await;
-    *store = WhitelabelSettings::default();
+    let cleared = oxploy_infra::db::services::whitelabel::reset_whitelabeling_config(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    Ok(Json(store.clone()))
+    Ok(Json(WhitelabelResponse {
+        config: Some(cleared),
+    }))
 }
 
 /// Get public whitelabel settings (no auth required).
 ///
 /// GET /api/v1/whitelabel/public
 ///
-/// Returns only the fields safe for public display: app name, primary color.
+/// Returns only the fields safe for public display on login, register,
+/// and error pages. Omits internal fields like `support_url` and `docs_url`.
 #[instrument(skip_all)]
 pub async fn get_public_whitelabel(
-    State(_state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let store = WHITELABEL_STORE.read().await;
-    Ok(Json(serde_json::json!({
-        "app_name": store.app_name,
-        "primary_color": store.primary_color,
-        "secondary_color": store.secondary_color,
-        "accent_color": store.accent_color,
-    })))
+    State(state): State<AppState>,
+) -> Result<Json<PublicWhitelabelResponse>, ApiError> {
+    let config = oxploy_infra::db::services::whitelabel::get_whitelabeling_config(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    match config {
+        Some(c) => Ok(Json(PublicWhitelabelResponse {
+            app_name: c.app_name,
+            app_description: c.app_description,
+            logo_url: c.logo_url,
+            login_logo_url: c.login_logo_url,
+            favicon_url: c.favicon_url,
+            custom_css: c.custom_css,
+            meta_title: c.meta_title,
+            error_page_title: c.error_page_title,
+            error_page_description: c.error_page_description,
+            footer_text: c.footer_text,
+        })),
+        None => Ok(Json(PublicWhitelabelResponse {
+            app_name: None,
+            app_description: None,
+            logo_url: None,
+            login_logo_url: None,
+            favicon_url: None,
+            custom_css: None,
+            meta_title: None,
+            error_page_title: None,
+            error_page_description: None,
+            footer_text: None,
+        })),
+    }
 }

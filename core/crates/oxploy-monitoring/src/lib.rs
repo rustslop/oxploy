@@ -8,6 +8,7 @@ pub mod collector;
 pub mod container_watcher;
 pub mod health;
 pub mod metrics;
+pub mod prometheus_endpoint;
 pub mod storage;
 
 /// Monitoring error type.

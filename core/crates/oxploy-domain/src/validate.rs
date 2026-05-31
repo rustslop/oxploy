@@ -202,6 +202,30 @@ pub fn validate_docker_image(image: &str) -> Result<(), DomainError> {
 }
 
 // ---------------------------------------------------------------------------
+// URL validation (http/https only)
+// ---------------------------------------------------------------------------
+
+/// Validate that a URL string uses either `http://` or `https://` scheme.
+///
+/// Empty strings are accepted (treated as "not set" / `None`). Non-empty strings
+/// that do not start with `http://` or `https://` are rejected.
+///
+/// Matches Dokploy's `safeUrl` Zod refinement in
+/// `dokploy/packages/server/src/db/schema/web-server-settings.ts`.
+#[instrument(skip_all)]
+pub fn validate_safe_url(url: &str) -> Result<(), DomainError> {
+    if url.is_empty() {
+        return Ok(());
+    }
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        Ok(())
+    } else {
+        Err(DomainError::InvalidUrl(url.into()))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -302,6 +326,24 @@ mod tests {
     fn invalid_docker_images() {
         assert!(validate_docker_image("").is_err());
         assert!(validate_docker_image("has space:v1").is_err());
+    }
+
+    // -- validate_safe_url tests --
+
+    #[test]
+    fn valid_safe_urls() {
+        assert!(validate_safe_url("").is_ok());
+        assert!(validate_safe_url("https://example.com/logo.svg").is_ok());
+        assert!(validate_safe_url("http://example.com/favicon.ico").is_ok());
+        assert!(validate_safe_url("HTTPS://UPPERCASE.COM").is_ok());
+    }
+
+    #[test]
+    fn invalid_safe_urls() {
+        assert!(validate_safe_url("ftp://files.example.com").is_err());
+        assert!(validate_safe_url("javascript:alert(1)").is_err());
+        assert!(validate_safe_url("//no-scheme.com").is_err());
+        assert!(validate_safe_url("data:text/html,<h1>hi</h1>").is_err());
     }
 
     // -- WebSocket log parameter validation (mirrors dokploy wss/utils.ts) --

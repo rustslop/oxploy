@@ -32,6 +32,7 @@ pub mod mongo;
 pub mod monitoring;
 pub mod mount;
 pub mod mysql;
+pub mod network;
 pub mod notification;
 pub mod organization;
 pub mod patch;
@@ -49,6 +50,7 @@ pub mod server;
 pub mod settings;
 pub mod ssh_key;
 pub mod swarm;
+pub mod swarm_resources;
 pub mod tag;
 pub mod templates;
 pub mod tools;
@@ -548,6 +550,18 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/cluster/status", get(cluster::cluster_status))
         .route("/cluster/join", post(cluster::join_cluster))
         .route("/cluster/leave", post(cluster::leave_cluster))
+        .route("/cluster/nodes", get(cluster::list_nodes))
+        .route("/cluster/worker-join-token", get(cluster::get_worker_join_token))
+        .route("/cluster/manager-join-token", get(cluster::get_manager_join_token))
+        .route("/cluster/nodes/{nodeId}/drain", post(cluster::drain_node))
+        .route("/cluster/nodes/{nodeId}/activate", post(cluster::activate_node))
+        .route("/cluster/nodes/{nodeId}/pause", post(cluster::pause_node))
+        .route("/cluster/nodes/{nodeId}/remove", delete(cluster::remove_node))
+        .route("/cluster/nodes/{nodeId}/force-remove", delete(cluster::force_remove_node))
+        .route("/cluster/nodes/{nodeId}/promote", post(cluster::promote_node))
+        .route("/cluster/nodes/{nodeId}/demote", post(cluster::demote_node))
+        .route("/cluster/nodes/{nodeId}/labels", get(cluster::get_node_labels).put(cluster::set_node_labels))
+        .route("/cluster/nodes/{nodeId}/labels/{key}", post(cluster::add_node_label).delete(cluster::remove_node_label))
         // Swarm
         .route("/swarm/services", get(swarm::list_swarm_services))
         .route("/swarm/nodes", get(swarm::list_swarm_nodes))
@@ -555,8 +569,44 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/swarm/nodes/{id}", get(swarm::get_swarm_node))
         .route("/swarm/nodes/{id}/apps", get(swarm::get_node_apps))
         .route("/swarm/services/{name}/containers", get(swarm::get_service_containers))
+        .route(
+            "/swarm/services/{name}",
+            get(swarm::inspect_service).delete(swarm::delete_service),
+        )
+        .route("/swarm/services/{name}/scale", post(swarm::scale_service))
+        .route("/swarm/services/{name}/start", post(swarm::start_service))
+        .route("/swarm/services/{name}/stop", post(swarm::stop_service))
+        .route("/swarm/services/{name}/tasks", get(swarm::list_service_tasks))
+        .route("/swarm/services/{name}/health", get(swarm::service_health))
+        .route("/swarm/tasks", get(swarm::list_tasks))
+        .route("/swarm/tasks/{id}", get(swarm::inspect_task))
         .route("/swarm/app-infos", get(swarm::get_app_infos))
         .route("/swarm/{service}/stats", get(swarm::get_container_stats))
+        // Swarm secrets
+        .route("/swarm/secrets", get(swarm_resources::list_secrets).post(swarm_resources::create_secret))
+        .route(
+            "/swarm/secrets/{id}",
+            get(swarm_resources::inspect_secret)
+                .delete(swarm_resources::delete_secret)
+                .patch(swarm_resources::update_secret),
+        )
+        // Swarm configs
+        .route("/swarm/configs", get(swarm_resources::list_configs).post(swarm_resources::create_config))
+        .route(
+            "/swarm/configs/{id}",
+            get(swarm_resources::inspect_config)
+                .delete(swarm_resources::delete_config)
+                .patch(swarm_resources::update_config),
+        )
+        // Network management
+        .route("/networks", get(network::list_networks).post(network::create_network))
+        .route("/networks/prune", post(network::prune_networks))
+        .route(
+            "/networks/{name}",
+            get(network::inspect_network).delete(network::remove_network),
+        )
+        .route("/networks/{name}/connect", post(network::connect_network))
+        .route("/networks/{name}/disconnect", post(network::disconnect_network))
         // Tags
         .route("/tags", get(tag::list_tags).post(tag::create_tag))
         .route("/tags/{id}", get(tag::get_tag).patch(tag::update_tag).delete(tag::delete_tag))
@@ -755,12 +805,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/libsql/{id}/move", post(libsql::move_database))
         // Mounts
         .route("/mounts", get(mount::list_mounts_filtered).post(mount::create_mount))
+        .route("/mounts/bulk", post(mount::bulk_create_mounts))
+        .route("/mounts/bulk-delete", post(mount::bulk_delete_mounts))
         .route(
             "/mounts/{id}",
             get(mount::get_mount).patch(mount::update_mount).delete(mount::delete_mount),
         )
         .route("/mounts/application/{id}/named", get(mount::list_named_by_app))
-        .route("/mounts/service/{id}", get(mount::list_by_service))
+        .route("/mounts/service/{service_type}/{service_id}", get(mount::list_by_service))
         // Ports
         .route("/ports", get(port::list_ports).post(port::create_port))
         .route("/ports/{id}", get(port::get_port).delete(port::delete_port))

@@ -4,6 +4,7 @@ use oxploy_infra::docker::DockerClient;
 use sea_orm::DatabaseConnection;
 use std::sync::Arc;
 
+use crate::middleware::ws_rate_limit::WsConnectionTracker;
 use crate::ws::DeploymentEventBus;
 
 /// Application configuration.
@@ -58,6 +59,10 @@ pub struct AppState {
     pub encryption_key: Option<Arc<Vec<u8>>>,
     /// Optional job queue handle for pushing jobs into the apalis queue.
     pub job_queue: Option<Arc<oxploy_jobs::queue::JobQueue>>,
+    /// Prometheus metrics registry.
+    pub metrics: Arc<oxploy_monitoring::prometheus_endpoint::Metrics>,
+    /// Per-IP WebSocket connection rate limiter.
+    pub ws_tracker: WsConnectionTracker,
 }
 
 impl AppState {
@@ -68,6 +73,9 @@ impl AppState {
             .and_then(|hex| oxploy_auth::parse_key(&hex).ok())
             .map(Arc::new);
 
+        let metrics = oxploy_monitoring::prometheus_endpoint::Metrics::new()
+            .expect("Failed to initialize Prometheus metrics registry");
+
         Self {
             db,
             config: Arc::new(config),
@@ -76,6 +84,8 @@ impl AppState {
             scheduler: None,
             encryption_key,
             job_queue: None,
+            metrics: Arc::new(metrics),
+            ws_tracker: WsConnectionTracker::new(),
         }
     }
 

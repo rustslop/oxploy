@@ -7,4 +7,8 @@
 
 pub mod auth;
 pub mod core;
+#[cfg(feature = "email-verification")]
+pub mod email_verification;
 pub mod infra;
+pub mod license;
+pub mod whitelabel;

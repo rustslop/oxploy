@@ -530,11 +530,97 @@ pub struct WebServerSettings {
     pub ssh_private_key: Option<String>,
     pub enable_docker_cleanup: bool,
     pub log_cleanup_cron: Option<String>,
+    pub whitelabeling_config: Option<WhitelabelingConfig>,
     pub cleanup_cache_applications: bool,
     pub cleanup_cache_on_previews: bool,
     pub cleanup_cache_on_compose: bool,
     pub created_at: Option<String>,
     pub updated_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// WhitelabelingConfig
+// ---------------------------------------------------------------------------
+
+/// Whitelabeling / branding configuration stored as JSON in `web_server_settings`.
+///
+/// All fields are optional; `None` means "use the default". Mirrors the Dokploy
+/// `whitelabelingConfig` JSON column in
+/// `dokploy/packages/server/src/db/schema/web-server-settings.ts`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WhitelabelingConfig {
+    /// Custom application name (replaces "Oxploy" across the UI).
+    pub app_name: Option<String>,
+    /// Application description / tagline shown on login and onboarding pages.
+    pub app_description: Option<String>,
+    /// URL to the main logo (sidebar, header). Recommended 128x128px.
+    pub logo_url: Option<String>,
+    /// URL to the favicon (browser tab icon). Supports .ico, .png, .svg.
+    pub favicon_url: Option<String>,
+    /// Custom CSS injected globally into the admin SPA.
+    pub custom_css: Option<String>,
+    /// URL to a separate logo for the login page (falls back to `logo_url`).
+    pub login_logo_url: Option<String>,
+    /// URL to a custom support page (replaces the sidebar "Support" link).
+    pub support_url: Option<String>,
+    /// URL to custom documentation (replaces the sidebar "Documentation" link).
+    pub docs_url: Option<String>,
+    /// Custom title for error pages.
+    pub error_page_title: Option<String>,
+    /// Custom description for error pages.
+    pub error_page_description: Option<String>,
+    /// Custom `<title>` text (browser tab title).
+    pub meta_title: Option<String>,
+    /// Custom footer text.
+    pub footer_text: Option<String>,
+}
+
+impl WhitelabelingConfig {
+    /// Returns a config with all fields set to `None` (i.e. defaults).
+    ///
+    /// Used by the reset endpoint to clear all customizations.
+    #[must_use]
+    pub fn cleared() -> Self {
+        Self {
+            app_name: None,
+            app_description: None,
+            logo_url: None,
+            favicon_url: None,
+            custom_css: None,
+            login_logo_url: None,
+            support_url: None,
+            docs_url: None,
+            error_page_title: None,
+            error_page_description: None,
+            meta_title: None,
+            footer_text: None,
+        }
+    }
+
+    /// Validate all URL fields start with `http://` or `https://`.
+    ///
+    /// Empty / `None` values are accepted. Returns the first invalid URL found.
+    pub fn validate_urls(&self) -> Result<(), crate::error::DomainError> {
+        use crate::validate::validate_safe_url;
+        for (label, url) in [
+            ("logo_url", &self.logo_url),
+            ("favicon_url", &self.favicon_url),
+            ("login_logo_url", &self.login_logo_url),
+            ("support_url", &self.support_url),
+            ("docs_url", &self.docs_url),
+        ] {
+            if let Some(u) = url {
+                if !u.is_empty() {
+                    validate_safe_url(u).map_err(|e| {
+                        crate::error::DomainError::WhitelabelValidation(format!(
+                            "{label}: {e}"
+                        ))
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------

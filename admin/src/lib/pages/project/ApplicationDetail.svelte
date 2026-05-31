@@ -87,6 +87,7 @@
 		type Mount,
 		type Port,
 		type SecurityRule,
+			type PortProtocol,
 		type User,
 	} from "$lib/api/client";
 
@@ -423,9 +424,10 @@
 		(_v: void) =>
 			portsApi.create({
 				application_id: serviceId,
-				internal_port: newPortInternal,
-				external_port: newPortExternal,
-				protocol: newPortProtocol,
+				target_port: newPortInternal,
+				published_port: newPortExternal,
+				publish_mode: "host" as const,
+				protocol: newPortProtocol as PortProtocol,
 			}),
 		{
 			onSuccess: () => {
@@ -1141,9 +1143,9 @@
 										<Radio class="size-4 text-muted-foreground" />
 										<div>
 											<div class="flex items-center gap-2">
-												<span class="text-sm font-medium font-mono">{port.external_port}</span>
+												<span class="text-sm font-medium font-mono">{port.published_port}</span>
 												<ChevronRight class="size-3 text-muted-foreground" />
-												<span class="text-sm font-mono text-muted-foreground">{port.internal_port}</span>
+												<span class="text-sm font-mono text-muted-foreground">{port.target_port}</span>
 											</div>
 											<div class="flex items-center gap-2 mt-1">
 												<Badge variant="outline">{port.protocol.toUpperCase()}</Badge>

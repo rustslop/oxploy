@@ -1,16 +1,9 @@
 import { useQuery } from "$lib/api/use-query.svelte";
 import { apiFetch, apiFetchList } from "$lib/api/client";
+import type { Deployment } from "$lib/api/client";
 
-export interface Deployment {
-	id: string;
-	application_id?: string;
-	compose_id?: string;
-	status: string;
-	image?: string;
-	log_path?: string;
-	created_at: string;
-	finished_at?: string;
-}
+export type { Deployment };
+export type { DeploymentRollback } from "$lib/api/client";
 
 export function useDeployments(applicationId?: string) {
 	const path = applicationId

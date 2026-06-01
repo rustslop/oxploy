@@ -886,7 +886,8 @@ mod tests {
     #[test]
     fn license_server_url_default() {
         // Clear env to ensure we get the default
-        std::env::remove_var("OXPLOY_LICENSE_URL");
+        #[allow(unsafe_code)]
+        unsafe { std::env::remove_var("OXPLOY_LICENSE_URL"); }
         let url = license_server_url();
         assert_eq!(url, "https://licenses-api.dokploy.com");
     }

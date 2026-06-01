@@ -200,6 +200,7 @@ impl Drop for ConnectionGuard {
 ///
 /// If the IP has exceeded its concurrent connection limit, the extractor
 /// returns HTTP 429 Too Many Requests.
+#[derive(Debug)]
 pub struct WsConnectionGuard(pub ConnectionGuard);
 
 impl FromRequestParts<AppState> for WsConnectionGuard {
@@ -268,11 +269,15 @@ mod tests {
         assert_eq!(tracker.count_for_ip("1.2.3.4").await, 1);
 
         // Should now be able to acquire again
-        assert!(tracker.acquire("1.2.3.4").await.is_ok());
+        let g3 = tracker.acquire("1.2.3.4").await.unwrap();
 
         drop(g2);
         tokio::task::yield_now().await;
         assert_eq!(tracker.count_for_ip("1.2.3.4").await, 1);
+
+        drop(g3);
+        tokio::task::yield_now().await;
+        assert_eq!(tracker.count_for_ip("1.2.3.4").await, 0);
     }
 
     #[tokio::test]
@@ -440,24 +445,30 @@ mod tests {
         let mut handles = Vec::new();
 
         // Spawn 10 concurrent tasks all trying to acquire from the same IP
+        // Return the guard to keep it alive until collected
         for _ in 0..10 {
             let t = tracker.clone();
             handles.push(tokio::spawn(async move {
-                t.acquire("10.0.0.1").await.is_ok()
+                t.acquire("10.0.0.1").await.ok()
             }));
         }
 
-        let results: Vec<bool> = futures_util::future::join_all(handles)
+        let guards: Vec<_> = futures_util::future::join_all(handles)
             .await
             .into_iter()
-            .map(|r| r.unwrap_or(false))
+            .filter_map(|r| r.ok().flatten())
             .collect();
 
-        let successes = results.iter().filter(|&&ok| ok).count();
-        assert_eq!(successes, 5, "only 5 of 10 concurrent requests should succeed");
+        // Only 5 should have succeeded (max_per_ip = 5)
+        assert_eq!(guards.len(), 5, "only 5 of 10 concurrent requests should succeed");
 
         // All slots should be full now
         assert!(tracker.acquire("10.0.0.1").await.is_err());
+
+        // Drop one guard and verify we can acquire again
+        drop(guards);
+        tokio::task::yield_now().await;
+        assert!(tracker.acquire("10.0.0.1").await.is_ok());
     }
 
     #[tokio::test]

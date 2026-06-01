@@ -1165,8 +1165,8 @@ mod tests {
         assert_eq!(json["image"], "nginx:latest");
         assert_eq!(json["mode"], "replicated");
         assert_eq!(json["replicas"], 3);
-        assert_eq!(json["labels"][0]["0"], "app");
-        assert_eq!(json["labels"][0]["1"], "web");
+        assert_eq!(json["labels"][0][0], "app");
+        assert_eq!(json["labels"][0][1], "web");
     }
 
     #[test]

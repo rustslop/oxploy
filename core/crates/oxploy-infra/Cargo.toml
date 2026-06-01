@@ -42,6 +42,7 @@ tar = "0.4"
 oxploy-test-support = { path = "../oxploy-test-support" }
 rstest = { workspace = true }
 insta = { workspace = true }
+serde_yaml = { workspace = true }
 
 [lints]
 workspace = true

@@ -252,9 +252,9 @@ mod tests {
     #[test]
     fn id_response_construction() {
         let resp = bollard::models::IdResponse {
-            id: Some("secret-abc123".to_string()),
+            id: "secret-abc123".to_string(),
         };
-        assert_eq!(resp.id.as_deref(), Some("secret-abc123"));
+        assert_eq!(resp.id, "secret-abc1023");
     }
 
     fn base64_encode(input: &str) -> String {

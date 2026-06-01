@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(json["id"], "secret-abc");
         assert_eq!(json["version"], 42);
         assert_eq!(json["name"], "db-password");
-        assert_eq!(json["labels"][0]["0"], "app");
+        assert_eq!(json["labels"][0][0], "app");
     }
 
     #[test]

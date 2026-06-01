@@ -13,7 +13,7 @@ use tracing::instrument;
 
 use crate::db::entities::web_server_settings;
 use crate::db::services::core::find_web_server_settings;
-use oxploy_domain::WhitelabelingConfig;
+use oxploy_domain::entity::WhitelabelingConfig;
 
 /// The singleton row ID used for web server settings.
 const SETTINGS_ID: &str = "default";
@@ -114,6 +114,7 @@ mod tests {
             enable_docker_cleanup: Set(true),
             log_cleanup_cron: Set(None),
             whitelabeling_config: Set(None),
+            metrics_config: Set(None),
             cleanup_cache_applications: Set(false),
             cleanup_cache_on_previews: Set(false),
             cleanup_cache_on_compose: Set(false),

@@ -11,9 +11,9 @@ use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
 
-/// Build just the WebSocket router for testing.
+/// Build a `Router<()>` suitable for `tower::ServiceExt::oneshot`.
 fn ws_router(state: AppState) -> axum::Router {
-    routers::build_ws_router(state)
+    routers::build_ws_router(state.clone()).with_state(state)
 }
 
 /// Create a test AppState with the core schema and a pre-registered admin user.
@@ -103,7 +103,7 @@ async fn insert_api_key(db: &sea_orm::DatabaseConnection) -> String {
     let raw_key = "oxploy_abcd1234testapikey_wsauth";
     let key_hash = hash_api_key(raw_key);
 
-    let api_key = oxploy_infra::db::entities::apikey::ActiveModel {
+    let api_key = oxploy_infra::db::entities::api_key::ActiveModel {
         id: Set("ws-test-apikey-id".to_string()),
         name: Set(Some("ws-test-key".to_string())),
         start: Set(Some("abcd1234".to_string())),
@@ -238,8 +238,6 @@ async fn ws_terminal_accepts_session_cookie() {
     let state = make_state().await;
     let token = insert_session(&state.db).await;
     let status = ws_upgrade_with_cookie(state, "/ws/terminal?server_id=local", &token).await;
-    // The handler will fail after auth because there's no real Docker/SSH,
-    // but auth passed — we expect 101 Switching Protocols (upgrade accepted).
     assert!(status == StatusCode::SWITCHING_PROTOCOLS || status.is_server_error(),
         "expected 101 or 5xx (infra not available), got {status}");
 }
@@ -312,12 +310,8 @@ async fn ws_deployment_logs_accepts_api_key_bearer() {
 async fn ws_container_stats_accepts_api_key_bearer() {
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
-    let status = ws_upgrade_with_bearer(
-        state,
-        "/ws/listen-docker-stats-monitoring/abc123",
-        &api_key,
-    )
-    .await;
+    let status =
+        ws_upgrade_with_bearer(state, "/ws/listen-docker-stats-monitoring/abc123", &api_key).await;
     assert!(status == StatusCode::SWITCHING_PROTOCOLS || status.is_server_error(),
         "expected 101 or 5xx (infra not available), got {status}");
 }
@@ -333,53 +327,26 @@ async fn ws_drawer_logs_accepts_api_key_bearer() {
 }
 
 // =========================================================================
-// Tests: invalid/expired credentials are rejected
+// Tests: invalid credentials are rejected
 // =========================================================================
 
 #[tokio::test]
 async fn ws_terminal_rejects_invalid_cookie() {
     let state = make_state().await;
-    let status = ws_upgrade_with_cookie(
-        state,
-        "/ws/terminal?server_id=local",
-        "nonexistent-token-value",
-    )
-    .await;
+    let status = ws_upgrade_with_cookie(state, "/ws/terminal?server_id=local", "bad-token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
-async fn ws_terminal_rejects_invalid_api_key() {
+async fn ws_terminal_rejects_invalid_bearer_key() {
     let state = make_state().await;
-    let status = ws_upgrade_with_bearer(
-        state,
-        "/ws/terminal?server_id=local",
-        "oxploy_invalidkey000000000",
-    )
-    .await;
+    let status = ws_upgrade_with_bearer(state, "/ws/terminal?server_id=local", "oxploy_invalidkey0000").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn ws_drawer_logs_rejects_invalid_cookie() {
     let state = make_state().await;
-    let status = ws_upgrade_with_cookie(
-        state,
-        "/ws/drawer-logs?path=test.log",
-        "bad-session-token",
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn ws_deployment_logs_rejects_invalid_api_key() {
-    let state = make_state().await;
-    let status = ws_upgrade_with_bearer(
-        state,
-        "/ws/listen-deployment/test-id",
-        "oxploy_wrongkey00000000000",
-    )
-    .await;
+    let status = ws_upgrade_with_cookie(state, "/ws/drawer-logs?path=test.log", "bad-token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

@@ -315,3 +315,246 @@ mod tests {
         assert!(req.validate().is_ok());
     }
 }
+
+// ---------------------------------------------------------------------------
+// AI flows (proxy-domains task 11): models, testConnection, analyzeLogs,
+// suggestVariants + the provider selector (master-plan B15).
+// ---------------------------------------------------------------------------
+
+/// Client for an OpenAI-compatible chat/models API.
+struct AiClient {
+    base_url: String,
+    api_key: String,
+    http: reqwest::Client,
+}
+
+impl AiClient {
+    fn new(base_url: &str, api_key: &str) -> Result<Self, ApiError> {
+        let http = reqwest::Client::builder()
+            .use_rustls_tls()
+            .build()
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        Ok(Self {
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            api_key: api_key.to_owned(),
+            http,
+        })
+    }
+
+    async fn list_models(&self) -> Result<Vec<String>, ApiError> {
+        let resp = self
+            .http
+            .get(format!("{}/models", self.base_url))
+            .bearer_auth(&self.api_key)
+            .send()
+            .await
+            .map_err(|e| ApiError::Upstream(format!("AI provider request failed: {e}")))?;
+        let status = resp.status();
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ApiError::Upstream(format!("AI provider response parse failed: {e}")))?;
+        if !status.is_success() {
+            return Err(ApiError::Upstream(format!("AI provider returned {status}")));
+        }
+        let models = body
+            .pointer("/data")
+            .and_then(|d| d.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(models)
+    }
+
+    async fn chat(&self, model: &str, system: &str, user: &str) -> Result<String, ApiError> {
+        let payload = serde_json::json!({
+            "model": model,
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": user },
+            ],
+            "temperature": 0.2,
+        });
+        let resp = self
+            .http
+            .post(format!("{}/chat/completions", self.base_url))
+            .bearer_auth(&self.api_key)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| ApiError::Upstream(format!("AI provider request failed: {e}")))?;
+        let status = resp.status();
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ApiError::Upstream(format!("AI provider response parse failed: {e}")))?;
+        if !status.is_success() {
+            return Err(ApiError::Upstream(format!("AI provider returned {status}")));
+        }
+        Ok(body
+            .pointer("/choices/0/message/content")
+            .and_then(|c| c.as_str())
+            .unwrap_or_default()
+            .to_owned())
+    }
+}
+
+/// Query for AI model listing / testing.
+#[derive(Debug, Deserialize)]
+pub struct AiQuery {
+    pub ai_id: String,
+}
+
+async fn load_provider(state: &AppState, id: &str) -> Result<(String, AiClient), ApiError> {
+    let provider = svc::find_ai_by_id(&state.db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("AI configuration {id} not found")))?;
+    let client = AiClient::new(&provider.api_url, &provider.api_key)?;
+    Ok((provider.model, client))
+}
+
+/// List the models available to a configured AI provider.
+#[instrument(skip_all)]
+pub async fn get_ai_models(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<AiQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let (_, client) = load_provider(&state, &query.ai_id).await?;
+    let models = client.list_models().await?;
+    Ok(Json(serde_json::json!({ "models": models })))
+}
+
+/// Test an AI provider's credentials by listing its models.
+#[instrument(skip_all)]
+pub async fn test_ai_connection(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<AiQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let (_, client) = load_provider(&state, &query.ai_id).await?;
+    let models = client.list_models().await?;
+    Ok(Json(serde_json::json!({ "ok": true, "modelCount": models.len() })))
+}
+
+/// Request body for log analysis.
+#[derive(Debug, Deserialize)]
+pub struct AnalyzeLogsRequest {
+    /// Raw log text (preferred). Mutually exclusive with deploymentId.
+    #[serde(default)]
+    pub logs: String,
+    /// Deployment whose log file should be read.
+    #[serde(default)]
+    pub deployment_id: Option<String>,
+    /// "build" or "runtime" (affects the prompt framing).
+    #[serde(default)]
+    pub log_type: Option<String>,
+    /// Optional AI provider override; defaults to the enabled provider.
+    pub ai_id: Option<String>,
+}
+
+fn truncate_logs(logs: &str) -> String {
+    const MAX: usize = 24_000;
+    if logs.len() <= MAX {
+        return logs.to_owned();
+    }
+    // Keep the tail — errors usually appear at the end.
+    format!("…{}\n[truncated]", &logs[logs.len() - MAX..])
+}
+
+/// Analyze deployment logs and return an actionable summary
+/// (proxy-domains task 11).
+#[instrument(skip_all)]
+pub async fn analyze_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<AnalyzeLogsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+
+    let logs = if !body.logs.is_empty() {
+        body.logs.clone()
+    } else if let Some(deployment_id) = &body.deployment_id {
+        let deployment =
+            oxploy_infra::db::services::core::find_deployment_by_id(&state.db, deployment_id)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::NotFound(format!("deployment {deployment_id} not found"))
+                })?;
+        tokio::fs::read_to_string(&deployment.log_path)
+            .await
+            .map_err(|e| ApiError::BadRequest(format!("could not read log file: {e}")))?
+    } else {
+        return Err(ApiError::BadRequest("logs or deploymentId is required".into()));
+    };
+
+    let provider_id = match &body.ai_id {
+        Some(id) => id.clone(),
+        None => select_ai_provider(&state).await?,
+    };
+    let (model, client) = load_provider(&state, &provider_id).await?;
+
+    let framing = match body.log_type.as_deref() {
+        Some("runtime") => "These are runtime logs from a deployed service.",
+        _ => "These are build/deploy logs from a Docker build pipeline.",
+    };
+    let summary = client
+        .chat(
+            &model,
+            "You are a deployment diagnostics assistant. Given service logs, produce a concise actionable summary: what failed or is unhealthy, the most likely root cause, and concrete next steps. Use short bullet points.",
+            &format!("{framing}\n\nLogs:\n{}", truncate_logs(&logs)),
+        )
+        .await?;
+
+    Ok(Json(serde_json::json!({ "summary": summary })))
+}
+
+/// Request body for deployment-suggestion variants.
+#[derive(Debug, Deserialize)]
+pub struct SuggestVariantsRequest {
+    #[serde(default)]
+    pub prompt: String,
+    pub ai_id: Option<String>,
+}
+
+/// Suggest deployment variants (e.g. compose/service tweaks) for a request.
+#[instrument(skip_all)]
+pub async fn suggest_variants(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<SuggestVariantsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    if body.prompt.trim().is_empty() {
+        return Err(ApiError::BadRequest("prompt is required".into()));
+    }
+    let provider_id = match &body.ai_id {
+        Some(id) => id.clone(),
+        None => select_ai_provider(&state).await?,
+    };
+    let (model, client) = load_provider(&state, &provider_id).await?;
+    let suggestions = client
+        .chat(
+            &model,
+            "You are a deployment assistant. Suggest 2-3 concrete deployment variants (services, ports, env) as concise bullet points for the user's request.",
+            &body.prompt,
+        )
+        .await?;
+    Ok(Json(serde_json::json!({ "suggestions": suggestions })))
+}
+
+/// Select the enabled AI provider (master-plan B15 selector): the most
+/// recently created enabled provider.
+async fn select_ai_provider(state: &AppState) -> Result<String, ApiError> {
+    let all = svc::find_all_ais(&state.db).await?;
+    all.iter()
+        .filter(|a| a.is_enabled)
+        .max_by(|a, b| a.created_at.cmp(&b.created_at))
+        .map(|a| a.ai_id.clone())
+        .ok_or_else(|| ApiError::Unavailable("no enabled AI provider is configured".into()))
+}

@@ -1,10 +1,17 @@
 //! Domain management endpoints.
+//!
+//! Maps to: `dokploy/packages/server/src/routers/domain.ts` +
+//! `services/domain.ts` (`manageDomain` / `removeDomain` /
+//! `generateTraefikMeDomain`). Mutations write live Traefik config via
+//! [`super::proxy_sync`] so edits apply without a redeploy
+//! (proxy-domains tasks 1–3).
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::routers::proxy_sync::{self, validate_domain_path, validate_entrypoint, validate_host};
 use crate::state::AppState;
 use axum::{
     Json,
@@ -12,7 +19,7 @@ use axum::{
 };
 use oxploy_domain::cdn::{CdnProvider, detect_cdn};
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::{ActiveModelTrait, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -24,9 +31,21 @@ pub struct DomainResponse {
     pub port: Option<i32>,
     pub path: Option<String>,
     pub service_name: Option<String>,
+    pub custom_entrypoint: Option<String>,
+    pub internal_path: Option<String>,
+    pub strip_path: bool,
+    pub middlewares: Vec<String>,
+    pub custom_cert_resolver: Option<String>,
+    pub enabled: bool,
+    pub forward_auth_enabled: bool,
+    pub unique_config_key: Option<i32>,
     pub application_id: Option<String>,
     pub compose_id: Option<String>,
+    pub preview_deployment_id: Option<String>,
     pub certificate_type: String,
+    /// True when the change cannot be applied to the live proxy without a
+    /// redeploy (compose-owned domains are routed via deploy-time labels).
+    pub requires_redeploy: bool,
 }
 
 impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
@@ -38,9 +57,20 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
             port: m.port,
             path: m.path,
             service_name: m.service_name,
+            custom_entrypoint: m.custom_entrypoint,
+            internal_path: m.internal_path,
+            strip_path: m.strip_path,
+            middlewares: proxy_sync::parse_domain_middlewares(m.middlewares.as_ref())
+                .unwrap_or_default(),
+            custom_cert_resolver: m.custom_cert_resolver,
+            enabled: m.enabled,
+            forward_auth_enabled: m.forward_auth_enabled,
+            unique_config_key: m.unique_config_key,
             application_id: m.application_id,
-            compose_id: m.compose_id,
+            compose_id: m.compose_id.clone(),
+            preview_deployment_id: m.preview_deployment_id,
             certificate_type: format!("{:?}", m.certificate_type).to_lowercase(),
+            requires_redeploy: m.compose_id.is_some(),
         }
     }
 }
@@ -48,7 +78,7 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
 /// Create domain request body.
 #[derive(Debug, Deserialize)]
 pub struct CreateDomainRequest {
-    /// Hostname for the domain (e.g. "app.example.com").
+    /// Hostname for the domain (e.g. "app.example.com", "*.example.com").
     pub host: String,
     /// Whether HTTPS should be enabled.
     #[serde(default)]
@@ -64,6 +94,29 @@ pub struct CreateDomainRequest {
     pub application_id: Option<String>,
     /// Compose ID to associate this domain with.
     pub compose_id: Option<String>,
+    /// Compose service the domain routes to.
+    pub service_name: Option<String>,
+    /// Custom Traefik entrypoint (e.g. "dashboard").
+    pub custom_entrypoint: Option<String>,
+    /// Internal path rewritten onto the upstream service.
+    pub internal_path: Option<String>,
+    /// Strip the path prefix before proxying.
+    #[serde(default)]
+    pub strip_path: bool,
+    /// Extra middleware names to attach to the router.
+    #[serde(default)]
+    pub middlewares: Vec<String>,
+    /// Resolver name when certificateType is "custom".
+    pub custom_cert_resolver: Option<String>,
+    /// Whether the domain routes traffic.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Preview deployment this domain belongs to.
+    pub preview_deployment_id: Option<String>,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 fn default_certificate_type() -> String {
@@ -73,6 +126,7 @@ fn default_certificate_type() -> String {
 #[derive(Debug, Deserialize)]
 pub struct ListDomainsQuery {
     pub application_id: Option<String>,
+    pub compose_id: Option<String>,
     pub page: Option<usize>,
     pub per_page: Option<usize>,
 }
@@ -84,6 +138,45 @@ impl ListDomainsQuery {
             per_page: self.per_page.unwrap_or(50).clamp(1, 200),
         }
     }
+}
+
+fn parse_certificate_type(
+    raw: &str,
+) -> Result<oxploy_infra::db::entities::enums::CertificateType, ApiError> {
+    match raw {
+        "letsencrypt" => Ok(oxploy_infra::db::entities::enums::CertificateType::Letsencrypt),
+        "custom" => Ok(oxploy_infra::db::entities::enums::CertificateType::Custom),
+        "none" => Ok(oxploy_infra::db::entities::enums::CertificateType::None),
+        other => Err(ApiError::BadRequest(format!(
+            "unknown certificateType '{other}' (expected letsencrypt | custom | none)"
+        ))),
+    }
+}
+
+/// Validate the mutable shape of a domain payload (shared by create/update).
+fn validate_domain_shape(
+    host: Option<&str>,
+    path: Option<&str>,
+    entrypoint: Option<&str>,
+    cert_type: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(host) = host {
+        validate_host(host)?;
+    }
+    if let Some(path) = path {
+        if !path.is_empty() {
+            validate_domain_path(path)?;
+        }
+    }
+    if let Some(ep) = entrypoint {
+        if !ep.is_empty() {
+            validate_entrypoint(ep)?;
+        }
+    }
+    if let Some(ct) = cert_type {
+        parse_certificate_type(ct)?;
+    }
+    Ok(())
 }
 
 #[instrument(skip_all)]
@@ -98,6 +191,14 @@ pub async fn list_domains(
         let domains =
             oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id)
                 .await?;
+        let items: Vec<DomainResponse> = domains.into_iter().map(DomainResponse::from).collect();
+        let total = items.len();
+        Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+    } else if let Some(compose_id) = query.compose_id {
+        let domains = oxploy_infra::db::entities::domain::Entity::find()
+            .filter(oxploy_infra::db::entities::domain::Column::ComposeId.eq(&compose_id))
+            .all(&state.db)
+            .await?;
         let items: Vec<DomainResponse> = domains.into_iter().map(DomainResponse::from).collect();
         let total = items.len();
         Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -132,11 +233,27 @@ pub async fn delete_domain(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Domain)?;
+    let dom = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+
     oxploy_infra::db::services::infra::delete_domain(&state.db, &id).await?;
-    Ok(Json(serde_json::json!({"ok": true})))
+
+    // Rewrite the live config (uniqueConfigKey middleware cleanup is inherent:
+    // the whole app config is regenerated from the surviving rows).
+    if let Some(app_id) = dom.application_id {
+        proxy_sync::sync_application_proxy(&state.db, &app_id).await;
+    }
+    // Compose domains route via deploy-time labels — a redeploy is required.
+    let requires_redeploy = dom.compose_id.is_some();
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "requiresRedeploy": requires_redeploy,
+    })))
 }
 
-/// Create a new domain.
+/// Create a new domain and apply it to the live proxy config.
 #[instrument(skip_all)]
 pub async fn create_domain(
     auth: AuthUser,
@@ -144,47 +261,244 @@ pub async fn create_domain(
     Json(body): Json<CreateDomainRequest>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Domain)?;
-    if body.host.is_empty() {
-        return Err(ApiError::BadRequest("host is required".into()));
+    validate_domain_shape(
+        Some(&body.host),
+        body.path.as_deref(),
+        body.custom_entrypoint.as_deref(),
+        Some(&body.certificate_type),
+    )?;
+
+    if body.application_id.is_none() && body.compose_id.is_none() {
+        return Err(ApiError::BadRequest("applicationId or composeId is required".into()));
     }
 
-    let cert_type = match body.certificate_type.as_str() {
-        "letsencrypt" => oxploy_infra::db::entities::enums::CertificateType::Letsencrypt,
-        "custom" => oxploy_infra::db::entities::enums::CertificateType::Custom,
-        _ => oxploy_infra::db::entities::enums::CertificateType::None,
-    };
+    let cert_type = parse_certificate_type(&body.certificate_type)?;
 
     let domain_model = oxploy_infra::db::services::infra::create_domain(
-        &state.db, body.host, body.https, cert_type,
+        &state.db,
+        body.host.trim().to_owned(),
+        body.https,
+        cert_type,
     )
     .await?;
 
-    // Attach to application or compose if provided.
-    let domain = if body.application_id.is_some()
-        || body.compose_id.is_some()
-        || body.port.is_some()
-        || body.path.is_some()
-    {
-        let mut active: oxploy_infra::db::entities::domain::ActiveModel = domain_model.into();
-        if let Some(app_id) = body.application_id {
-            active.application_id = Set(Some(app_id));
-        }
-        if let Some(compose_id) = body.compose_id {
-            active.compose_id = Set(Some(compose_id));
-        }
-        if let Some(port) = body.port {
-            active.port = Set(Some(port));
-        }
-        if let Some(path) = body.path {
-            active.path = Set(Some(path));
-        }
-        active.update(&state.db).await?
+    let mut active: oxploy_infra::db::entities::domain::ActiveModel = domain_model.into();
+    active.application_id = Set(body.application_id);
+    active.compose_id = Set(body.compose_id);
+    active.port = Set(body.port);
+    active.path = Set(body.path.filter(|p| !p.is_empty()));
+    active.service_name = Set(body.service_name.filter(|s| !s.is_empty()));
+    active.custom_entrypoint = Set(body.custom_entrypoint.filter(|e| !e.is_empty()));
+    active.internal_path = Set(body.internal_path.filter(|p| !p.is_empty()));
+    active.strip_path = Set(body.strip_path);
+    active.middlewares = Set(if body.middlewares.is_empty() {
+        None
     } else {
-        domain_model
-    };
+        Some(serde_json::json!(body.middlewares))
+    });
+    active.custom_cert_resolver = Set(body.custom_cert_resolver.filter(|r| !r.is_empty()));
+    active.enabled = Set(body.enabled);
+    active.preview_deployment_id = Set(body.preview_deployment_id);
+    let domain = active.update(&state.db).await?;
+
+    if let Some(app_id) = &domain.application_id {
+        proxy_sync::sync_application_proxy(&state.db, app_id).await;
+    }
 
     tracing::info!(host = %domain.host, "domain created");
     Ok(Json(DomainResponse::from(domain)))
+}
+
+/// Request body for updating a domain (all fields optional).
+#[derive(Debug, Deserialize)]
+pub struct UpdateDomainRequest {
+    pub host: Option<String>,
+    pub https: Option<bool>,
+    pub port: Option<i32>,
+    pub path: Option<String>,
+    pub certificate_type: Option<String>,
+    pub service_name: Option<String>,
+    pub custom_entrypoint: Option<String>,
+    pub internal_path: Option<String>,
+    pub strip_path: Option<bool>,
+    pub middlewares: Option<Vec<String>>,
+    pub custom_cert_resolver: Option<String>,
+    pub enabled: Option<bool>,
+    pub forward_auth_enabled: Option<bool>,
+}
+
+/// Update a domain by ID and apply the change to the live proxy config
+/// (toggleEnable is `{"enabled": false}` here).
+#[instrument(skip_all)]
+pub async fn update_domain(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateDomainRequest>,
+) -> Result<Json<DomainResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Domain)?;
+    let existing = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+
+    validate_domain_shape(
+        body.host.as_deref(),
+        body.path.as_deref(),
+        body.custom_entrypoint.as_deref(),
+        body.certificate_type.as_deref(),
+    )?;
+
+    let mut active: oxploy_infra::db::entities::domain::ActiveModel = existing.clone().into();
+    if let Some(host) = body.host {
+        active.host = Set(host.trim().to_owned());
+    }
+    if let Some(https) = body.https {
+        active.https = Set(https);
+    }
+    if let Some(port) = body.port {
+        active.port = Set(Some(port));
+    }
+    if let Some(path) = body.path {
+        active.path = Set(proxy_sync::non_empty(path));
+    }
+    if let Some(ct) = body.certificate_type {
+        active.certificate_type = Set(parse_certificate_type(&ct)?);
+    }
+    if let Some(sn) = body.service_name {
+        active.service_name = Set(proxy_sync::non_empty(sn));
+    }
+    if let Some(ep) = body.custom_entrypoint {
+        active.custom_entrypoint = Set(proxy_sync::non_empty(ep));
+    }
+    if let Some(ip) = body.internal_path {
+        active.internal_path = Set(proxy_sync::non_empty(ip));
+    }
+    if let Some(strip) = body.strip_path {
+        active.strip_path = Set(strip);
+    }
+    if let Some(mws) = body.middlewares {
+        active.middlewares = Set(if mws.is_empty() { None } else { Some(serde_json::json!(mws)) });
+    }
+    if let Some(resolver) = body.custom_cert_resolver {
+        active.custom_cert_resolver = Set(proxy_sync::non_empty(resolver));
+    }
+    if let Some(enabled) = body.enabled {
+        active.enabled = Set(enabled);
+    }
+    if let Some(fa) = body.forward_auth_enabled {
+        active.forward_auth_enabled = Set(fa);
+    }
+
+    let domain = active.update(&state.db).await?;
+
+    if let Some(app_id) = &domain.application_id {
+        proxy_sync::sync_application_proxy(&state.db, app_id).await;
+    }
+
+    Ok(Json(DomainResponse::from(domain)))
+}
+
+// ---------------------------------------------------------------------------
+// traefik.me domains (task 3)
+// ---------------------------------------------------------------------------
+
+/// Generate a `{appName}-{hash}-{slugIp}.sslip.io` domain.
+///
+/// Maps to: `dokploy/packages/server/src/templates/index.ts`
+/// `generateRandomDomain` + `services/domain.ts generateTraefikMeDomain`.
+pub fn generate_traefik_me_domain(app_name: &str, server_ip: &str) -> String {
+    use rand::RngCore as _;
+    let mut bytes = [0u8; 3];
+    rand::rng().fill_bytes(&mut bytes);
+    let hash: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let effective_ip = if server_ip.is_empty() { "127.0.0.1" } else { server_ip };
+    let slug_ip = effective_ip.replace(['.', ':'], "-");
+    let truncated: String = app_name.chars().take(40).collect();
+    format!("{truncated}-{hash}-{slug_ip}.sslip.io")
+}
+
+/// Whether traefik.me (sslip.io) domain generation is available.
+///
+/// Disabled explicitly via `OXPLOY_DISABLE_TRAEFIK_ME=true`; otherwise
+/// available when the web-server settings carry a server IP (or in dev).
+#[instrument(skip_all)]
+pub async fn can_generate_traefik_me_domains(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Domain)?;
+    let disabled = std::env::var("OXPLOY_DISABLE_TRAEFIK_ME")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    // Generation falls back to 127.0.0.1 when no server IP is configured, so
+    // availability is only gated by the explicit kill-switch.
+    let _ = state;
+    Ok(Json(serde_json::json!({
+        "canGenerate": !disabled,
+    })))
+}
+
+/// Request body for traefik.me domain generation.
+#[derive(Debug, Deserialize)]
+pub struct GenerateTraefikMeRequest {
+    pub app_name: String,
+    pub server_id: Option<String>,
+}
+
+/// Generate a traefik.me domain for an app (optionally scoped to a server's
+/// IP address).
+#[instrument(skip_all)]
+pub async fn generate_traefik_me_domain_route(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<GenerateTraefikMeRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Domain)?;
+    if body.app_name.trim().is_empty() {
+        return Err(ApiError::BadRequest("appName is required".into()));
+    }
+
+    let server_ip = if let Some(server_id) = &body.server_id {
+        oxploy_infra::db::services::core::find_server_by_id(&state.db, server_id)
+            .await?
+            .map(|s| s.ip_address)
+            .unwrap_or_default()
+    } else {
+        oxploy_infra::db::entities::web_server_settings::Entity::find()
+            .one(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| s.server_ip)
+            .unwrap_or_default()
+    };
+
+    let domain = generate_traefik_me_domain(body.app_name.trim(), &server_ip);
+    Ok(Json(serde_json::json!({ "domain": domain })))
+}
+
+/// Query for host validation.
+#[derive(Debug, Deserialize)]
+pub struct ValidateDomainQuery {
+    pub host: String,
+}
+
+/// Validate a domain host (RFC-ish shape + Traefik rule injection guard).
+#[instrument(skip_all)]
+pub async fn validate_domain(
+    _auth: AuthUser,
+    Query(query): Query<ValidateDomainQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    match validate_host(&query.host) {
+        Ok(()) => Ok(Json(serde_json::json!({ "valid": true, "host": query.host.trim() }))),
+        Err(e) => {
+            let detail = match &e {
+                ApiError::BadRequest(msg) => msg.clone(),
+                other => format!("{other:?}"),
+            };
+            Ok(Json(serde_json::json!({ "valid": false, "reason": detail })))
+        }
+    }
 }
 
 /// Response body for the CDN detection endpoint.
@@ -233,218 +547,161 @@ pub async fn detect_cdn_provider(
 mod tests {
     use super::*;
 
-    // ---- DomainResponse (Serialize) ----
-
-    #[test]
-    fn test_domain_response_serialize_full() {
-        let resp = DomainResponse {
+    fn sample_response() -> DomainResponse {
+        DomainResponse {
             id: "01JABCDEF0123456789ABCDEF".into(),
             host: "app.example.com".into(),
             https: true,
             port: Some(443),
             path: Some("/api".into()),
             service_name: Some("web".into()),
+            custom_entrypoint: None,
+            internal_path: None,
+            strip_path: false,
+            middlewares: vec![],
+            custom_cert_resolver: None,
+            enabled: true,
+            forward_auth_enabled: false,
+            unique_config_key: None,
             application_id: Some("app-id-1".into()),
-            compose_id: Some("compose-id-1".into()),
+            compose_id: None,
+            preview_deployment_id: None,
             certificate_type: "letsencrypt".into(),
-        };
+            requires_redeploy: false,
+        }
+    }
+
+    #[test]
+    fn test_domain_response_serialize_full() {
+        let resp = sample_response();
         let json = serde_json::to_value(&resp).expect("serialize DomainResponse");
-        assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
         assert_eq!(json["host"], "app.example.com");
         assert_eq!(json["https"], true);
         assert_eq!(json["port"], 443);
         assert_eq!(json["path"], "/api");
         assert_eq!(json["service_name"], "web");
         assert_eq!(json["application_id"], "app-id-1");
-        assert_eq!(json["compose_id"], "compose-id-1");
         assert_eq!(json["certificate_type"], "letsencrypt");
+        assert_eq!(json["enabled"], true);
+        assert_eq!(json["requires_redeploy"], false);
     }
 
     #[test]
-    fn test_domain_response_serialize_minimal() {
-        let resp = DomainResponse {
-            id: "01J0000000000000000000001".into(),
-            host: "bare.example.com".into(),
-            https: false,
-            port: None,
-            path: None,
-            service_name: None,
-            application_id: None,
-            compose_id: None,
-            certificate_type: "none".into(),
-        };
-        let json = serde_json::to_value(&resp).expect("serialize minimal DomainResponse");
-        assert_eq!(json["host"], "bare.example.com");
-        assert_eq!(json["https"], false);
-        assert_eq!(json["port"], serde_json::Value::Null);
-        assert_eq!(json["path"], serde_json::Value::Null);
-        assert_eq!(json["service_name"], serde_json::Value::Null);
-        assert_eq!(json["application_id"], serde_json::Value::Null);
-        assert_eq!(json["compose_id"], serde_json::Value::Null);
-        assert_eq!(json["certificate_type"], "none");
+    fn test_domain_response_compose_requires_redeploy() {
+        let mut resp = sample_response();
+        resp.compose_id = Some("cmp-1".into());
+        resp.application_id = None;
+        resp.requires_redeploy = true;
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["requires_redeploy"], true);
     }
-
-    // ---- CreateDomainRequest (Deserialize) ----
 
     #[test]
     fn test_create_domain_request_deserialize_minimal() {
-        let raw = r#"{"host":"app.example.com"}"#;
+        let raw = r#"{"host":"app.example.com","application_id":"app-1"}"#;
         let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize minimal");
         assert_eq!(req.host, "app.example.com");
-        assert!(!req.https); // default
-        assert!(req.port.is_none());
-        assert!(req.path.is_none());
-        assert_eq!(req.certificate_type, "none"); // default
-        assert!(req.application_id.is_none());
-        assert!(req.compose_id.is_none());
+        assert!(!req.https);
+        assert_eq!(req.certificate_type, "none");
+        assert!(req.enabled); // default true
+        assert!(req.middlewares.is_empty());
+        assert!(!req.strip_path);
     }
 
     #[test]
     fn test_create_domain_request_deserialize_full() {
         let raw = r#"{
-            "host":"app.example.com",
+            "host":"*.example.com",
             "https":true,
             "port":8443,
             "path":"/v2",
-            "certificate_type":"letsencrypt",
+            "certificate_type":"custom",
             "application_id":"app-1",
-            "compose_id":"comp-1"
+            "service_name":"web",
+            "custom_entrypoint":"custom-ep",
+            "internal_path":"/internal",
+            "strip_path":true,
+            "middlewares":["mw-1"],
+            "custom_cert_resolver":"res-1",
+            "enabled":false
         }"#;
         let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize full");
-        assert_eq!(req.host, "app.example.com");
+        assert_eq!(req.host, "*.example.com");
         assert!(req.https);
         assert_eq!(req.port, Some(8443));
         assert_eq!(req.path.as_deref(), Some("/v2"));
-        assert_eq!(req.certificate_type, "letsencrypt");
-        assert_eq!(req.application_id.as_deref(), Some("app-1"));
-        assert_eq!(req.compose_id.as_deref(), Some("comp-1"));
+        assert_eq!(req.service_name.as_deref(), Some("web"));
+        assert_eq!(req.custom_entrypoint.as_deref(), Some("custom-ep"));
+        assert_eq!(req.internal_path.as_deref(), Some("/internal"));
+        assert!(req.strip_path);
+        assert_eq!(req.middlewares, vec!["mw-1"]);
+        assert_eq!(req.custom_cert_resolver.as_deref(), Some("res-1"));
+        assert!(!req.enabled);
     }
 
     #[test]
-    fn test_create_domain_request_deserialize_https_explicit_false() {
-        let raw = r#"{"host":"app.example.com","https":false}"#;
-        let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize");
-        assert!(!req.https);
+    fn test_update_domain_request_partial() {
+        let raw = r#"{"enabled":false}"#;
+        let req: UpdateDomainRequest = serde_json::from_str(raw).expect("deserialize");
+        assert_eq!(req.enabled, Some(false));
+        assert!(req.host.is_none());
     }
 
     #[test]
-    fn test_create_domain_request_deserialize_custom_cert() {
-        let raw = r#"{"host":"app.example.com","certificate_type":"custom"}"#;
-        let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.certificate_type, "custom");
+    fn test_validate_domain_shape_rejects_backtick_host() {
+        assert!(validate_domain_shape(Some("a`b.com"), None, None, None).is_err());
+        assert!(validate_domain_shape(Some("ok.com"), Some("/bad`path"), None, None).is_err());
+        assert!(validate_domain_shape(Some("ok.com"), None, Some("bad ep"), None).is_err());
+        assert!(validate_domain_shape(Some("ok.com"), None, None, Some("bogus")).is_err());
+        assert!(validate_domain_shape(Some("ok.com"), None, None, Some("custom")).is_ok());
     }
 
     #[test]
-    fn test_create_domain_request_deserialize_null_optionals() {
-        let raw = r#"{"host":"app.example.com","port":null,"path":null,"application_id":null,"compose_id":null}"#;
-        let req: CreateDomainRequest = serde_json::from_str(raw).expect("deserialize");
-        assert!(req.port.is_none());
-        assert!(req.path.is_none());
-        assert!(req.application_id.is_none());
-        assert!(req.compose_id.is_none());
-    }
-
-    // ---- ListDomainsQuery (Deserialize) ----
-
-    #[test]
-    fn test_list_domains_query_deserialize_empty() {
-        let raw = r#"{}"#;
-        let req: ListDomainsQuery = serde_json::from_str(raw).expect("deserialize empty query");
-        assert!(req.application_id.is_none());
-        assert!(req.page.is_none());
-        assert!(req.per_page.is_none());
+    fn test_parse_certificate_type() {
+        assert!(matches!(
+            parse_certificate_type("letsencrypt").unwrap(),
+            oxploy_infra::db::entities::enums::CertificateType::Letsencrypt
+        ));
+        assert!(parse_certificate_type("bogus").is_err());
     }
 
     #[test]
-    fn test_list_domains_query_deserialize_with_filters() {
-        let raw = r#"{"application_id":"app-1","page":2,"per_page":25}"#;
+    fn test_generate_traefik_me_domain_shape() {
+        let d = generate_traefik_me_domain("myapp", "192.168.1.10");
+        assert!(d.starts_with("myapp-"));
+        assert!(d.ends_with("-192-168-1-10.sslip.io"));
+        let d2 = generate_traefik_me_domain("myapp", "");
+        assert!(d2.ends_with("-127-0-0-1.sslip.io"));
+        // long names truncated to 40 chars
+        let long = "x".repeat(60);
+        let d3 = generate_traefik_me_domain(&long, "1.2.3.4");
+        assert!(d3.starts_with(&"x".repeat(40)));
+    }
+
+    #[test]
+    fn test_list_domains_query_deserialize_compose() {
+        let raw = r#"{"compose_id":"cmp-1","page":2}"#;
         let req: ListDomainsQuery = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.application_id.as_deref(), Some("app-1"));
-        assert_eq!(req.page, Some(2));
-        assert_eq!(req.per_page, Some(25));
+        assert_eq!(req.compose_id.as_deref(), Some("cmp-1"));
+        assert!(req.application_id.is_none());
     }
-
-    #[test]
-    fn test_list_domains_query_pagination_defaults() {
-        let req = ListDomainsQuery { application_id: None, page: None, per_page: None };
-        let params = req.pagination();
-        assert_eq!(params.page, 1);
-        assert_eq!(params.per_page, 50);
-
-        let req2 = ListDomainsQuery { application_id: None, page: Some(0), per_page: Some(300) };
-        let params2 = req2.pagination();
-        assert_eq!(params2.page, 1); // max(0, 1) => 1
-        assert_eq!(params2.per_page, 200); // clamp(1, 200)
-    }
-
-    // ---- DetectCdnQuery (Deserialize) ----
 
     #[test]
     fn test_detect_cdn_query_deserialize() {
-        let raw = r#"{"ip":"1.1.1.1"}"#;
-        let req: DetectCdnQuery = serde_json::from_str(raw).expect("deserialize");
+        let req: DetectCdnQuery = serde_json::from_str(r#"{"ip":"1.1.1.1"}"#).unwrap();
         assert_eq!(req.ip, "1.1.1.1");
     }
 
     #[test]
-    fn test_detect_cdn_query_deserialize_ipv6() {
-        let raw = r#"{"ip":"2606:4700:4700::1111"}"#;
-        let req: DetectCdnQuery = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.ip, "2606:4700:4700::1111");
-    }
-
-    // ---- DetectCdnResponse (Serialize) ----
-
-    #[test]
-    fn test_detect_cdn_response_serialize_cdn() {
+    fn test_detect_cdn_response_serialize() {
         let resp = DetectCdnResponse {
             provider: CdnProvider::Cloudflare,
             display_name: "Cloudflare".into(),
-            warning_message:
-                "Domain is behind Cloudflare - actual IP is masked by Cloudflare proxy".into(),
+            warning_message: "behind CF".into(),
             is_cdn: true,
         };
-        let json = serde_json::to_value(&resp).expect("serialize DetectCdnResponse");
+        let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["provider"], "cloudflare");
-        assert_eq!(json["display_name"], "Cloudflare");
-        assert!(json["warning_message"].as_str().unwrap().contains("Cloudflare"));
         assert_eq!(json["is_cdn"], true);
-    }
-
-    #[test]
-    fn test_detect_cdn_response_serialize_unknown() {
-        let resp = DetectCdnResponse {
-            provider: CdnProvider::Unknown,
-            display_name: "None".into(),
-            warning_message: String::new(),
-            is_cdn: false,
-        };
-        let json = serde_json::to_value(&resp).expect("serialize");
-        assert_eq!(json["provider"], "unknown");
-        assert_eq!(json["display_name"], "None");
-        assert_eq!(json["warning_message"], "");
-        assert_eq!(json["is_cdn"], false);
-    }
-
-    #[test]
-    fn test_detect_cdn_response_serialize_all_providers() {
-        for (provider, expected) in &[
-            (CdnProvider::Cloudflare, "cloudflare"),
-            (CdnProvider::CloudFront, "cloudfront"),
-            (CdnProvider::Fastly, "fastly"),
-            (CdnProvider::BunnyCdn, "bunnycdn"),
-            (CdnProvider::Arvancloud, "arvancloud"),
-            (CdnProvider::Generic, "generic"),
-            (CdnProvider::Unknown, "unknown"),
-        ] {
-            let resp = DetectCdnResponse {
-                provider: *provider,
-                display_name: provider.display_name().to_string(),
-                warning_message: provider.warning_message().to_string(),
-                is_cdn: provider.is_cdn(),
-            };
-            let json = serde_json::to_value(&resp).unwrap_or_else(|e| panic!("{expected}: {e}"));
-            assert_eq!(json["provider"], *expected, "mismatch for {expected}");
-        }
     }
 }

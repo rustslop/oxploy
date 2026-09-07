@@ -246,6 +246,77 @@ async fn notify_scheduler_remove(state: &AppState, schedule_id: &str) {
     }
 }
 
+/// Run a schedule immediately (proxy-domains task 12).
+///
+/// Application and compose schedules trigger a redeploy (creating a
+/// deployment row so the run is visible in the deployments list);
+/// command-based schedules are executed through the same dispatch path the
+/// cron scheduler uses, which is not exposed to routers — those return 503
+/// with an honest message.
+#[instrument(skip_all)]
+pub async fn run_schedule_manually(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Schedule)?;
+    let schedule = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
+
+    use oxploy_infra::db::entities::enums::ScheduleType;
+    match schedule.schedule_type {
+        ScheduleType::Application | ScheduleType::Compose => {
+            if let Some(app_id) = &schedule.application_id {
+                let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, app_id)
+                    .await?
+                    .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
+                let deployment_id =
+                    crate::routers::application::spawn_application_deploy(&state, &app).await?;
+                let log_path = format!("/var/lib/oxploy/deployments/{app_id}/log");
+                return Ok(Json(serde_json::json!({
+                    "deploymentId": deployment_id,
+                    "logPath": log_path,
+                })));
+            }
+            if let Some(compose_id) = &schedule.compose_id {
+                let compose =
+                    oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id)
+                        .await?
+                        .ok_or_else(|| {
+                            ApiError::NotFound(format!("compose {compose_id} not found"))
+                        })?;
+                let deployment = oxploy_infra::db::services::core::create_deployment(
+                    &state.db,
+                    format!("schedule-manual-{}", compose.app_name),
+                    format!("/var/lib/oxploy/deployments/compose-{compose_id}/log"),
+                    None,
+                    Some(compose_id.clone()),
+                )
+                .await?;
+                crate::routers::compose::spawn_compose_deploy(
+                    &state,
+                    &compose,
+                    &deployment,
+                    false,
+                );
+                return Ok(Json(serde_json::json!({
+                    "deploymentId": deployment.deployment_id,
+                    "logPath": deployment.log_path,
+                })));
+            }
+            Err(ApiError::BadRequest(
+                "schedule has no applicationId or composeId to run".into(),
+            ))
+        }
+        ScheduleType::Server | ScheduleType::DokployServer => {
+            Err(ApiError::Unavailable(
+                "manual run for command schedules is executed by the cron scheduler dispatch path and is not exposed to the API yet".into(),
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

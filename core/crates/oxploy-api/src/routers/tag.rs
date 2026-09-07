@@ -95,6 +95,98 @@ pub async fn delete_tag(
     Ok(Json(serde_json::json!({"ok": true, "id": id})))
 }
 
+/// Get a tag by ID.
+#[instrument(skip(state))]
+pub async fn get_tag(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<TagResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let tag = oxploy_infra::db::services::infra::find_tag_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+    Ok(Json(TagResponse::from(tag)))
+}
+
+/// Request body for renaming / recoloring a tag.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateTagRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: Option<String>,
+    #[garde(length(max = 7))]
+    pub color: Option<String>,
+}
+
+/// Rename a tag (proxy-domains task 10).
+#[instrument(skip(state))]
+pub async fn update_tag(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateTagRequest>,
+) -> Result<Json<TagResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_tag_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+
+    use sea_orm::ActiveModelTrait as _;
+    let mut active: oxploy_infra::db::entities::tag::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = sea_orm::Set(name);
+    }
+    if let Some(color) = body.color {
+        active.color = sea_orm::Set(crate::routers::proxy_sync::non_empty(color));
+    }
+    let updated = active.update(&state.db).await?;
+    Ok(Json(TagResponse::from(updated)))
+}
+
+/// Request body for bulk-assigning a tag to projects.
+#[derive(Debug, Deserialize)]
+pub struct BulkAssignTagRequest {
+    pub project_ids: Vec<String>,
+}
+
+/// Assign a tag to many projects at once (proxy-domains task 10).
+#[instrument(skip(state))]
+pub async fn bulk_assign_tag(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<BulkAssignTagRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    if body.project_ids.is_empty() {
+        return Err(ApiError::BadRequest("projectIds cannot be empty".into()));
+    }
+    let mut assigned = Vec::new();
+    let mut failed = Vec::new();
+    for project_id in &body.project_ids {
+        match oxploy_infra::db::services::infra::assign_tag_to_project(
+            &state.db,
+            project_id.clone(),
+            id.clone(),
+        )
+        .await
+        {
+            Ok(_) => assigned.push(project_id.clone()),
+            Err(e) => {
+                tracing::warn!(project_id, tag_id = %id, error = %e, "bulk assign failed");
+                failed.push(project_id.clone());
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "tag_id": id,
+        "assigned": assigned,
+        "failed": failed,
+    })))
+}
+
 /// Request body for assigning a tag to a project.
 #[derive(Debug, Deserialize)]
 pub struct AssignTagRequest {

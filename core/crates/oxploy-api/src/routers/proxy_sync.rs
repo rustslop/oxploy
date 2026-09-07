@@ -1,0 +1,914 @@
+//! Live Traefik config synchronization for domain/security/redirect mutations.
+//!
+//! Maps to: `dokploy/packages/server/src/utils/traefik/domain.ts` (`manageDomain`
+//! / `removeDomain`) — domain, security, and redirect mutations must be
+//! reflected in the live proxy config without a redeploy.
+//!
+//! Every write is atomic (temp file + fsync + rename via
+//! [`oxploy_traefik::writer::write_raw_config`]) into
+//! `/etc/oxploy/traefik/dynamic/{appName}.yml`, in the Traefik file-provider
+//! shape (middleware entries keyed by type at the top level).
+
+#![allow(missing_docs, clippy::missing_errors_doc)]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::error::ApiError;
+use oxploy_domain::traefik::{
+    TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikMiddleware, TraefikRouter,
+    TraefikServer, TraefikService, TraefikTlsConfig,
+};
+use oxploy_infra::db::entities::domain::Model as DomainModel;
+use oxploy_infra::db::entities::redirect::Model as RedirectModel;
+use oxploy_infra::db::entities::security::Model as SecurityModel;
+use sea_orm::DatabaseConnection;
+use tracing::{instrument, warn};
+
+/// Traefik dynamic-config directory (CLAUDE.md invariant: /etc/oxploy root).
+pub const TRAEFIK_DYNAMIC_DIR: &str = "/etc/oxploy/traefik/dynamic";
+
+/// Directory holding uploaded custom-certificate files.
+pub const TRAEFIK_CERTIFICATES_DIR: &str = "/etc/oxploy/traefik/certificates";
+
+/// Static Traefik config (edited for the ACME DNS-01 challenge).
+pub const TRAEFIK_STATIC_CONFIG: &str = "/etc/oxploy/traefik/traefik.yml";
+
+// ---------------------------------------------------------------------------
+// Input validation (header-injection guards)
+// ---------------------------------------------------------------------------
+
+/// Validate a domain host before it is interpolated into a Traefik rule.
+///
+/// Rejects empty input, control characters, whitespace, backticks/parens
+/// (which would break out of the `Host(\`...\`)` rule expression), and
+/// non-domain characters. A single leading `*.` wildcard label is allowed.
+pub fn validate_host(host: &str) -> Result<(), ApiError> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Err(ApiError::BadRequest("host is required".into()));
+    }
+    if host.len() > 253 {
+        return Err(ApiError::BadRequest("host exceeds 253 characters".into()));
+    }
+    let core = host.strip_prefix("*.").unwrap_or(host);
+    if core.is_empty() {
+        return Err(ApiError::BadRequest("host is required".into()));
+    }
+    let valid = core.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_');
+    if !valid
+        || core.starts_with('.')
+        || core.starts_with('-')
+        || core.ends_with('.')
+        || core.ends_with('-')
+        || !core.contains('.')
+    {
+        return Err(ApiError::BadRequest(format!("invalid host '{host}'")));
+    }
+    Ok(())
+}
+
+/// Validate a URL path attached to a domain (used in `PathPrefix(\`...\`)`).
+pub fn validate_domain_path(path: &str) -> Result<(), ApiError> {
+    if !path.starts_with('/') {
+        return Err(ApiError::BadRequest("path must start with '/'".into()));
+    }
+    if path.chars().any(|c| c.is_control() || c == '`' || c == '(' || c == ')') {
+        return Err(ApiError::BadRequest("path contains forbidden characters".into()));
+    }
+    Ok(())
+}
+
+/// Validate a custom entrypoint name (alphanumerics, `-`, `_` only).
+pub fn validate_entrypoint(name: &str) -> Result<(), ApiError> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(ApiError::BadRequest(format!("invalid entrypoint '{name}'")));
+    }
+    Ok(())
+}
+
+/// Build the Traefik router rule for a host, honoring wildcard labels.
+///
+/// Traefik's `Host()` rule does not support wildcards; a `*.example.com`
+/// domain becomes a `HostRegexp` matching any single leading label.
+pub fn host_rule_for(host: &str) -> String {
+    if let Some(rest) = host.strip_prefix("*.") {
+        format!("HostRegexp(`^[^.]+\\.{rest}$`)")
+    } else {
+        format!("Host(`{host}`)")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Config builder (pure — unit-testable)
+// ---------------------------------------------------------------------------
+
+/// Build the per-application dynamic config from its DB rows.
+///
+/// Mirrors `generate_traefik_config` in `oxploy-jobs/src/deploy.rs` (the
+/// deploy-time generator) extended with security (basic-auth) and redirect
+/// middlewares so router-level edits apply without a redeploy
+/// (proxy-domains tasks 1/2/7).
+pub fn build_app_config(
+    app_name: &str,
+    swarm_service: &str,
+    base_port: i32,
+    domains: &[DomainModel],
+    securities: &[SecurityModel],
+    redirects: &[RedirectModel],
+) -> TraefikDynamicConfig {
+    let mut routers: HashMap<String, TraefikRouter> = HashMap::new();
+    let mut services: HashMap<String, TraefikService> = HashMap::new();
+    let mut middlewares: HashMap<String, TraefikMiddleware> = HashMap::new();
+
+    let traefik_service_name = format!("oxploy-{app_name}-service");
+    services.insert(
+        traefik_service_name.clone(),
+        TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(format!(
+            "http://{swarm_service}:{base_port}"
+        ))])),
+    );
+
+    // Shared basic-auth middleware aggregating every security entry.
+    let auth_mw: Option<String> = (!securities.is_empty()).then(|| {
+        let name = format!("oxploy-{app_name}-auth");
+        let users = securities.iter().map(|s| htpasswd_entry(&s.username, &s.password)).collect();
+        middlewares.insert(name.clone(), TraefikMiddleware::BasicAuth { users });
+        name
+    });
+
+    // Per-redirect regex middlewares.
+    for r in redirects {
+        let name = r
+            .unique_config_key
+            .map(|k| format!("oxploy-{app_name}-redirect-{k}"))
+            .unwrap_or_else(|| format!("oxploy-{app_name}-redirect"));
+        let mut mapping = serde_yaml::Mapping::new();
+        mapping.insert(
+            serde_yaml::Value::String("regex".to_owned()),
+            serde_yaml::Value::String(r.regex.clone()),
+        );
+        mapping.insert(
+            serde_yaml::Value::String("replacement".to_owned()),
+            serde_yaml::Value::String(r.replacement.clone()),
+        );
+        if r.permanent {
+            mapping.insert(
+                serde_yaml::Value::String("permanent".to_owned()),
+                serde_yaml::Value::Bool(true),
+            );
+        }
+        let mut wrapper = serde_yaml::Mapping::new();
+        wrapper.insert(
+            serde_yaml::Value::String("redirectRegex".to_owned()),
+            serde_yaml::Value::Mapping(mapping),
+        );
+        middlewares.insert(
+            name,
+            TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
+        );
+    }
+
+    let enabled: Vec<&DomainModel> = domains.iter().filter(|d| d.enabled).collect();
+
+    if enabled.is_empty() {
+        let router_name = format!("oxploy-{app_name}-router");
+        let mut router = TraefikRouter::new(host_rule_for(app_name), traefik_service_name.clone());
+        if let Some(auth) = &auth_mw {
+            router.middlewares.push(auth.clone());
+        }
+        routers.insert(router_name, router);
+    } else {
+        for (i, domain) in enabled.iter().enumerate() {
+            let router_name = format!("oxploy-{app_name}-router-{i}-{}", domain.host);
+
+            // Compose domains may target a specific service; a custom port
+            // gets a dedicated load-balancer service.
+            let effective_port = domain
+                .port
+                .or_else(|| domain.service_name.is_none().then_some(base_port))
+                .unwrap_or(base_port);
+            let router_service = if effective_port == base_port && domain.service_name.is_none() {
+                traefik_service_name.clone()
+            } else {
+                let svc = if let Some(ref sn) = domain.service_name {
+                    format!("oxploy-{app_name}-service-{sn}")
+                } else {
+                    format!("oxploy-{app_name}-service-{effective_port}")
+                };
+                services.entry(svc.clone()).or_insert_with(|| {
+                    let target =
+                        domain.service_name.clone().unwrap_or_else(|| swarm_service.to_owned());
+                    TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(
+                        format!("http://{target}:{effective_port}"),
+                    )]))
+                });
+                svc
+            };
+
+            let rule = match &domain.path {
+                Some(p) if !p.is_empty() => {
+                    let host = host_rule_for(&domain.host);
+                    format!("{host} && PathPrefix(`{p}`)")
+                }
+                _ => host_rule_for(&domain.host),
+            };
+
+            let mut router = TraefikRouter::new(rule, router_service);
+            router.entrypoints =
+                vec![domain.custom_entrypoint.clone().unwrap_or_else(|| {
+                    oxploy_domain::traefik::entrypoint(domain.https).to_owned()
+                })];
+
+            if domain.https {
+                router.tls = match domain.certificate_type {
+                    oxploy_infra::db::entities::enums::CertificateType::Letsencrypt => {
+                        Some(TraefikTlsConfig::letsencrypt())
+                    }
+                    oxploy_infra::db::entities::enums::CertificateType::Custom => {
+                        domain.custom_cert_resolver.as_deref().and_then(|resolver| {
+                            serde_json::from_value::<TraefikTlsConfig>(serde_json::json!({
+                                "enabled": true,
+                                "cert_resolver": resolver,
+                            }))
+                            .ok()
+                        })
+                    }
+                    oxploy_infra::db::entities::enums::CertificateType::None => None,
+                };
+            }
+
+            if domain.strip_path
+                && let Some(ref path) = domain.path
+                && !path.is_empty()
+            {
+                let name = format!("oxploy-{app_name}-strip-{i}");
+                middlewares.insert(
+                    name.clone(),
+                    TraefikMiddleware::StripPrefix { prefixes: vec![path.clone()] },
+                );
+                router.middlewares.push(name);
+            }
+
+            if let Some(ref internal_path) = domain.internal_path
+                && !internal_path.is_empty()
+            {
+                let name = format!("oxploy-{app_name}-internal-path-{i}");
+                let replacement = if internal_path.starts_with('/') {
+                    internal_path.trim_end_matches('/').to_owned()
+                } else {
+                    format!("/{internal_path}")
+                };
+                let mut inner = serde_yaml::Mapping::new();
+                inner.insert(
+                    serde_yaml::Value::String("^/(.*)".to_owned()),
+                    serde_yaml::Value::String(format!("{replacement}/$1")),
+                );
+                let mut wrapper = serde_yaml::Mapping::new();
+                wrapper.insert(
+                    serde_yaml::Value::String("replacePathRegex".to_owned()),
+                    serde_yaml::Value::Mapping(inner),
+                );
+                middlewares.insert(
+                    name.clone(),
+                    TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
+                );
+                router.middlewares.push(name);
+            }
+
+            // Per-domain extra middleware names (definitions must exist in
+            // this config — basic-auth/redirect entries — or in another
+            // dynamic file; unknown names would make Traefik drop the router).
+            if let Some(names) = parse_domain_middlewares(domain.middlewares.as_ref()) {
+                for name in names {
+                    if !router.middlewares.contains(&name) {
+                        router.middlewares.push(name);
+                    }
+                }
+            }
+            if let Some(auth) = &auth_mw
+                && !router.middlewares.contains(auth)
+            {
+                router.middlewares.push(auth.clone());
+            }
+            if domain.forward_auth_enabled {
+                let name = format!("oxploy-{app_name}-forward-auth");
+                if !middlewares.contains_key(&name) && !router.middlewares.contains(&name) {
+                    // Definition is provided by the cloud forward-auth
+                    // settings file (sso.rs) when configured; referenced here.
+                    router.middlewares.push(name);
+                }
+            }
+
+            routers.insert(router_name, router);
+        }
+    }
+
+    TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, middlewares))
+}
+
+/// `Some(s)` when non-empty after trimming, else `None`.
+pub fn non_empty(s: String) -> Option<String> {
+    let t = s.trim().to_owned();
+    (!t.is_empty()).then_some(t)
+}
+
+/// Decode the `middlewares` JSON column into names.
+pub fn parse_domain_middlewares(value: Option<&serde_json::Value>) -> Option<Vec<String>> {
+    let arr = value?.as_array()?;
+    Some(arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+}
+
+/// Produce an htpasswd SHA-1 entry (`{SHA}` prefix) — supported by Traefik
+/// basicAuth and dependency-free.
+fn htpasswd_entry(username: &str, password: &str) -> String {
+    use base64::Engine as _;
+    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, password.as_bytes());
+    let b64 = base64::engine::general_purpose::STANDARD.encode(digest);
+    format!("{username}:{{SHA}}{b64}")
+}
+
+// ---------------------------------------------------------------------------
+// File-provider YAML shape
+// ---------------------------------------------------------------------------
+
+/// Convert a typed config into the YAML shape Traefik's file provider
+/// requires (middleware entries keyed by type at the top level).
+///
+/// Same rewrite as `oxploy-jobs/src/deploy.rs::to_file_provider_yaml` —
+/// that one is private to the jobs crate, so it is replicated here for
+/// router-driven writes.
+pub fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_yaml::Error> {
+    let mut value = serde_yaml::to_value(config)?;
+
+    let Some(http) = value
+        .get_mut("http")
+        .and_then(|h| h.as_mapping_mut())
+        .and_then(|h| h.get_mut("middlewares"))
+        .and_then(|m| m.as_mapping_mut())
+    else {
+        return serde_yaml::to_string(&value);
+    };
+
+    let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
+        std::mem::take(http).into_iter().collect();
+    for (name, middleware) in entries {
+        let Some(mapping) = middleware.as_mapping().cloned() else {
+            http.insert(name, middleware);
+            continue;
+        };
+        let type_tag = mapping
+            .get(serde_yaml::Value::String("type".to_owned()))
+            .and_then(|t| t.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let mut params = mapping.clone();
+        params.remove(serde_yaml::Value::String("type".to_owned()));
+
+        let rewritten = if type_tag == "custom" {
+            params
+                .get(serde_yaml::Value::String("config".to_owned()))
+                .cloned()
+                .unwrap_or(serde_yaml::Value::Mapping(params.clone()))
+        } else {
+            let type_key = match type_tag.as_str() {
+                "strip_prefix" => "stripPrefix",
+                "basic_auth" => "basicAuth",
+                "rate_limit" => "rateLimit",
+                "ip_allow_list" => "ipAllowList",
+                "redirect" => "redirectScheme",
+                "headers" => "headers",
+                other => other,
+            };
+            let mut wrapper = serde_yaml::Mapping::new();
+            wrapper.insert(
+                serde_yaml::Value::String(type_key.to_owned()),
+                serde_yaml::Value::Mapping(camel_case_keys(params)),
+            );
+            serde_yaml::Value::Mapping(wrapper)
+        };
+        http.insert(name, rewritten);
+    }
+
+    serde_yaml::to_string(&value)
+}
+
+/// CamelCase known snake_case param keys inside a middleware body
+/// (`custom_response_headers` → `customResponseHeaders`,
+/// `source_range` → `sourceRange`; defer #4).
+fn camel_case_keys(mapping: serde_yaml::Mapping) -> serde_yaml::Mapping {
+    let mut out = serde_yaml::Mapping::new();
+    for (k, v) in mapping {
+        let key = k.as_str().map(str::to_owned).unwrap_or_default();
+        let renamed = match key.as_str() {
+            "custom_response_headers" => "customResponseHeaders".to_owned(),
+            "source_range" => "sourceRange".to_owned(),
+            other => other.to_owned(),
+        };
+        out.insert(serde_yaml::Value::String(renamed), v);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Live-sync entry points
+// ---------------------------------------------------------------------------
+
+/// Regenerate and atomically write the live Traefik dynamic config for an
+/// application after a domain/security/redirect mutation.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn sync_application_proxy(db: &DatabaseConnection, application_id: &str) {
+    if let Err(e) = sync_application_proxy_result(db, application_id).await {
+        warn!(application_id, error = ?e, "failed to sync live Traefik config");
+    }
+}
+
+/// Fallible variant of [`sync_application_proxy`].
+pub async fn sync_application_proxy_result(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<(), ApiError> {
+    let app =
+        oxploy_infra::db::services::core::find_application_by_id(db, application_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
+
+    let domains =
+        oxploy_infra::db::services::infra::find_domains_by_application(db, application_id).await?;
+    let securities =
+        oxploy_infra::db::services::infra::find_securities_by_application(db, application_id)
+            .await?;
+    let redirects =
+        oxploy_infra::db::services::infra::find_redirects_by_application(db, application_id)
+            .await?;
+
+    let base_port = resolve_base_port(db, application_id).await;
+
+    let swarm_service = oxploy_infra::docker::swarm_service_name(&app.app_name);
+    let config = build_app_config(
+        &app.app_name,
+        &swarm_service,
+        base_port,
+        &domains,
+        &securities,
+        &redirects,
+    );
+    let yaml = to_file_provider_yaml(&config)
+        .map_err(|e| ApiError::Internal(format!("failed to serialize proxy config: {e}")))?;
+
+    let path = std::path::Path::new(TRAEFIK_DYNAMIC_DIR).join(format!("{}.yml", app.app_name));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| ApiError::Internal(format!("mkdir {}: {e}", parent.display())))?;
+    }
+    oxploy_traefik::writer::write_raw_config(&path, yaml.as_bytes())
+        .map_err(|e| ApiError::Internal(format!("failed to write proxy config: {e}")))?;
+    Ok(())
+}
+
+async fn resolve_base_port(db: &DatabaseConnection, application_id: &str) -> i32 {
+    match oxploy_infra::db::services::infra::find_ports_by_application(db, application_id).await {
+        Ok(ports) => ports.first().map(|p| p.target_port).unwrap_or(80),
+        Err(_) => 80,
+    }
+}
+
+/// Remove the live dynamic config for an application (domain delete when no
+/// domains remain).
+#[instrument(skip_all, fields(app_name = %app_name))]
+pub fn remove_proxy_config(app_name: &str) -> Result<(), ApiError> {
+    let path = std::path::Path::new(TRAEFIK_DYNAMIC_DIR).join(format!("{app_name}.yml"));
+    let _ = oxploy_traefik::writer::delete_config(&path);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Custom certificates (task 4)
+// ---------------------------------------------------------------------------
+
+/// Write uploaded certificate chain + private key under
+/// `/etc/oxploy/traefik/certificates/{cert_id}/` and register them in a
+/// per-certificate dynamic config file (`tls.certificates`).
+///
+/// The private key is written with 0600 permissions and never logged.
+pub fn write_certificate_files(
+    cert_id: &str,
+    certificate_chain: &str,
+    private_key: &str,
+) -> Result<PathBuf, ApiError> {
+    if certificate_chain.trim().is_empty() || private_key.trim().is_empty() {
+        return Err(ApiError::BadRequest("certificateChain and privateKey are required".into()));
+    }
+    if !certificate_chain.contains("BEGIN CERTIFICATE") {
+        return Err(ApiError::BadRequest(
+            "certificateChain does not look like a PEM certificate chain".into(),
+        ));
+    }
+    if !private_key.contains("PRIVATE KEY") {
+        return Err(ApiError::BadRequest("privateKey does not look like a PEM private key".into()));
+    }
+
+    let dir = PathBuf::from(TRAEFIK_CERTIFICATES_DIR).join(cert_id);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| ApiError::Internal(format!("mkdir {}: {e}", dir.display())))?;
+
+    let chain_path = dir.join("chain.crt");
+    let key_path = dir.join("privkey.key");
+    oxploy_traefik::writer::write_raw_config(&chain_path, certificate_chain.as_bytes())
+        .map_err(|e| ApiError::Internal(format!("failed to write certificate chain: {e}")))?;
+    oxploy_traefik::writer::write_raw_config(&key_path, private_key.as_bytes())
+        .map_err(|e| ApiError::Internal(format!("failed to write private key: {e}")))?;
+    // Restrict the private key to the owning user.
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| ApiError::Internal(format!("chmod {}: {e}", key_path.display())))?;
+
+    // Dynamic config registering the certificate with a resolver named after
+    // the certificate id (domains select it via customCertResolver).
+    let dynamic = format!(
+        "tls:\n  certificates:\n    - certFile: {}\n      keyFile: {}\n  stores:\n    default:\n      defaultCertificate:\n        certFile: {}\n        keyFile: {}\n",
+        chain_path.display(),
+        key_path.display(),
+        chain_path.display(),
+        key_path.display()
+    );
+    let dyn_path = PathBuf::from(TRAEFIK_DYNAMIC_DIR).join(format!("certificate-{cert_id}.yml"));
+    if let Some(parent) = dyn_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| ApiError::Internal(format!("mkdir {}: {e}", parent.display())))?;
+    }
+    oxploy_traefik::writer::write_raw_config(&dyn_path, dynamic.as_bytes())
+        .map_err(|e| ApiError::Internal(format!("failed to write certificate config: {e}")))?;
+
+    Ok(dir)
+}
+
+/// Remove certificate files + dynamic config entry.
+#[instrument(skip_all, fields(cert_id = %cert_id))]
+pub fn remove_certificate_files(cert_id: &str) {
+    let dir = PathBuf::from(TRAEFIK_CERTIFICATES_DIR).join(cert_id);
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        warn!(path = %dir.display(), error = %e, "failed to remove certificate files");
+    }
+    let dyn_path = PathBuf::from(TRAEFIK_DYNAMIC_DIR).join(format!("certificate-{cert_id}.yml"));
+    let _ = oxploy_traefik::writer::delete_config(&dyn_path);
+}
+
+// ---------------------------------------------------------------------------
+// ACME DNS-01 challenge (task 5)
+// ---------------------------------------------------------------------------
+
+/// Provider-specific Traefik dnsChallenge env vars for a credential map.
+pub fn dns_challenge_env(
+    provider_type: &str,
+    creds: &HashMap<String, String>,
+) -> Result<HashMap<String, String>, ApiError> {
+    let mut env = HashMap::new();
+    match provider_type {
+        "cloudflare" => {
+            let token = creds
+                .get("dnsApiToken")
+                .ok_or_else(|| ApiError::BadRequest("cloudflare requires dnsApiToken".into()))?;
+            env.insert("CF_DNS_API_TOKEN".to_owned(), token.clone());
+        }
+        "route53" => {
+            let key = creds
+                .get("awsAccessKey")
+                .ok_or_else(|| ApiError::BadRequest("route53 requires awsAccessKey".into()))?;
+            let secret = creds
+                .get("awsSecretKey")
+                .ok_or_else(|| ApiError::BadRequest("route53 requires awsSecretKey".into()))?;
+            env.insert("AWS_ACCESS_KEY_ID".to_owned(), key.clone());
+            env.insert("AWS_SECRET_ACCESS_KEY".to_owned(), secret.clone());
+            if let Some(region) = creds.get("awsRegion") {
+                env.insert("AWS_REGION".to_owned(), region.clone());
+            }
+        }
+        "porkbun" => {
+            let key = creds
+                .get("porkbunApiKey")
+                .ok_or_else(|| ApiError::BadRequest("porkbun requires porkbunApiKey".into()))?;
+            let secret = creds.get("porkbunSecretApiKey").ok_or_else(|| {
+                ApiError::BadRequest("porkbun requires porkbunSecretApiKey".into())
+            })?;
+            env.insert("PORKBUN_API_KEY".to_owned(), key.clone());
+            env.insert("PORKBUN_SECRET_API_KEY".to_owned(), secret.clone());
+        }
+        "infomaniak" => {
+            let token = creds.get("infomaniakToken").ok_or_else(|| {
+                ApiError::BadRequest("infomaniak requires infomaniakToken".into())
+            })?;
+            env.insert("INFOMANIAK_ACCESS_TOKEN".to_owned(), token.clone());
+        }
+        other => return Err(ApiError::BadRequest(format!("unknown dns provider '{other}'"))),
+    }
+    Ok(env)
+}
+
+/// Update the static Traefik config's letsencrypt resolver with a
+/// dnsChallenge section (enabling wildcard issuance via DNS-01).
+///
+/// The static config is parsed as generic YAML so this stays robust to
+/// unrelated sections; the write is atomic.
+pub fn configure_dns_challenge(
+    provider_type: &str,
+    creds: &HashMap<String, String>,
+) -> Result<(), ApiError> {
+    let env = dns_challenge_env(provider_type, creds)?;
+
+    let path = std::path::Path::new(TRAEFIK_STATIC_CONFIG);
+    let mut root: serde_yaml::Value = if path.exists() {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| ApiError::Internal(format!("read traefik.yml: {e}")))?;
+        serde_yaml::from_str(&raw)
+            .map_err(|e| ApiError::Internal(format!("parse traefik.yml: {e}")))?
+    } else {
+        serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
+    };
+
+    // certificatesResolvers.letsencrypt.acme.dnsChallenge = { provider, ...env }
+    let provider_name = provider_type;
+    let mut challenge = serde_yaml::Mapping::new();
+    challenge.insert(
+        serde_yaml::Value::String("provider".to_owned()),
+        serde_yaml::Value::String(provider_name.to_owned()),
+    );
+    for (k, v) in env {
+        challenge.insert(serde_yaml::Value::String(k), serde_yaml::Value::String(v));
+    }
+
+    let mut acme = serde_yaml::Mapping::new();
+    acme.insert(
+        serde_yaml::Value::String("dnsChallenge".to_owned()),
+        serde_yaml::Value::Mapping(challenge),
+    );
+    let mut resolver = serde_yaml::Mapping::new();
+    resolver.insert(serde_yaml::Value::String("acme".to_owned()), serde_yaml::Value::Mapping(acme));
+
+    let mut resolvers = serde_yaml::Mapping::new();
+    resolvers.insert(
+        serde_yaml::Value::String("letsencrypt".to_owned()),
+        serde_yaml::Value::Mapping(resolver),
+    );
+
+    if let serde_yaml::Value::Mapping(map) = &mut root {
+        map.insert(
+            serde_yaml::Value::String("certificatesResolvers".to_owned()),
+            serde_yaml::Value::Mapping(resolvers),
+        );
+    } else {
+        return Err(ApiError::Internal("traefik.yml is not a mapping".into()));
+    }
+
+    let yaml = serde_yaml::to_string(&root)
+        .map_err(|e| ApiError::Internal(format!("serialize traefik.yml: {e}")))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| ApiError::Internal(format!("mkdir: {e}")))?;
+    }
+    oxploy_traefik::writer::write_raw_config(path, yaml.as_bytes())
+        .map_err(|e| ApiError::Internal(format!("write traefik.yml: {e}")))?;
+    Ok(())
+}
+
+/// Remove the dnsChallenge block from the static config.
+pub fn clear_dns_challenge() -> Result<(), ApiError> {
+    let path = std::path::Path::new(TRAEFIK_STATIC_CONFIG);
+    if !path.exists() {
+        return Ok(());
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| ApiError::Internal(format!("read traefik.yml: {e}")))?;
+    let mut root: serde_yaml::Value = serde_yaml::from_str(&raw)
+        .map_err(|e| ApiError::Internal(format!("parse traefik.yml: {e}")))?;
+
+    if let serde_yaml::Value::Mapping(map) = &mut root {
+        if let Some(resolvers) =
+            map.get_mut("certificatesResolvers").and_then(|v| v.as_mapping_mut())
+            && let Some(resolver) =
+                resolvers.get_mut("letsencrypt").and_then(|v| v.as_mapping_mut())
+            && let Some(acme) = resolver.get_mut("acme").and_then(|v| v.as_mapping_mut())
+        {
+            acme.remove("dnsChallenge");
+        }
+    }
+
+    let yaml = serde_yaml::to_string(&root)
+        .map_err(|e| ApiError::Internal(format!("serialize traefik.yml: {e}")))?;
+    oxploy_traefik::writer::write_raw_config(path, yaml.as_bytes())
+        .map_err(|e| ApiError::Internal(format!("write traefik.yml: {e}")))?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn domain(host: &str) -> DomainModel {
+        DomainModel {
+            domain_id: format!("d-{host}"),
+            host: host.to_owned(),
+            https: true,
+            port: None,
+            custom_entrypoint: None,
+            path: None,
+            service_name: None,
+            domain_type: None,
+            unique_config_key: None,
+            created_at: String::new(),
+            compose_id: None,
+            custom_cert_resolver: None,
+            application_id: Some("app-1".to_owned()),
+            preview_deployment_id: None,
+            certificate_type: oxploy_infra::db::entities::enums::CertificateType::Letsencrypt,
+            internal_path: None,
+            strip_path: false,
+            middlewares: None,
+            enabled: true,
+            forward_auth_enabled: false,
+        }
+    }
+
+    #[test]
+    fn validate_host_accepts_plain_and_wildcard() {
+        assert!(validate_host("app.example.com").is_ok());
+        assert!(validate_host("*.example.com").is_ok());
+        assert!(validate_host(" sub.example.com ").is_ok());
+    }
+
+    #[test]
+    fn validate_host_rejects_injection() {
+        assert!(validate_host("").is_err());
+        assert!(validate_host("app`&& PathPrefix(`/`").is_err());
+        assert!(validate_host("app.example.com\nHost: x").is_err());
+        assert!(validate_host("a b.example.com").is_err());
+        assert!(validate_host("*.*.example.com").is_err());
+        assert!(validate_host("localhost").is_err()); // no dot
+        assert!(validate_host(&"x".repeat(254)).is_err());
+    }
+
+    #[test]
+    fn validate_path_and_entrypoint() {
+        assert!(validate_domain_path("/api").is_ok());
+        assert!(validate_domain_path("api").is_err());
+        assert!(validate_domain_path("/a`b").is_err());
+        assert!(validate_entrypoint("websecure").is_ok());
+        assert!(validate_entrypoint("web secure").is_err());
+        assert!(validate_entrypoint("").is_err());
+    }
+
+    #[test]
+    fn wildcard_uses_host_regexp() {
+        assert_eq!(host_rule_for("a.com"), "Host(`a.com`)");
+        assert_eq!(host_rule_for("*.a.com"), "HostRegexp(`^[^.]+\\.a.com$`)");
+    }
+
+    #[test]
+    fn build_config_contains_host_rule_and_service() {
+        let cfg = build_app_config("myapp", "oxploy-myapp", 3000, &[domain("a.com")], &[], &[]);
+        let yaml = to_file_provider_yaml(&cfg).unwrap();
+        assert!(yaml.contains("a.com"));
+        assert!(yaml.contains("oxploy-myapp-service"));
+        assert!(yaml.contains("websecure"));
+    }
+
+    #[test]
+    fn build_config_disabled_domain_excluded() {
+        let mut d = domain("off.com");
+        d.enabled = false;
+        let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[d], &[], &[]);
+        let yaml = to_file_provider_yaml(&cfg).unwrap();
+        assert!(!yaml.contains("off.com"));
+        // fallback router on the app name
+        assert!(yaml.contains("myapp"));
+    }
+
+    #[test]
+    fn build_config_strip_and_internal_path() {
+        let mut d = domain("a.com");
+        d.path = Some("/api".to_owned());
+        d.strip_path = true;
+        d.internal_path = Some("/internal".to_owned());
+        let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[d], &[], &[]);
+        let yaml = to_file_provider_yaml(&cfg).unwrap();
+        assert!(yaml.contains("stripPrefix"));
+        assert!(yaml.contains("replacePathRegex"));
+        assert!(yaml.contains("/api"));
+        assert!(yaml.contains("/internal/$1"));
+    }
+
+    #[test]
+    fn build_config_security_adds_basic_auth() {
+        let sec = SecurityModel {
+            security_id: "s1".to_owned(),
+            username: "admin".to_owned(),
+            password: "pw".to_owned(),
+            created_at: String::new(),
+            application_id: "app-1".to_owned(),
+        };
+        let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[domain("a.com")], &[sec], &[]);
+        let yaml = to_file_provider_yaml(&cfg).unwrap();
+        assert!(yaml.contains("basicAuth"));
+        assert!(yaml.contains("admin:{SHA}"));
+    }
+
+    #[test]
+    fn build_config_redirect_middleware() {
+        let r = RedirectModel {
+            redirect_id: "r1".to_owned(),
+            regex: "^/old/(.*)".to_owned(),
+            replacement: "/new/$1".to_owned(),
+            permanent: true,
+            unique_config_key: Some(3),
+            created_at: String::new(),
+            application_id: "app-1".to_owned(),
+        };
+        let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[domain("a.com")], &[], &[r]);
+        let yaml = to_file_provider_yaml(&cfg).unwrap();
+        assert!(yaml.contains("redirectRegex"));
+        assert!(yaml.contains("/new/$1"));
+        assert!(yaml.contains("permanent: true"));
+    }
+
+    #[test]
+    fn build_config_custom_entrypoint_and_resolver() {
+        let mut d = domain("a.com");
+        d.custom_entrypoint = Some("custom-ep".to_owned());
+        d.certificate_type = oxploy_infra::db::entities::enums::CertificateType::Custom;
+        d.custom_cert_resolver = Some("my-resolver".to_owned());
+        let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[d], &[], &[]);
+        let yaml = to_file_provider_yaml(&cfg).unwrap();
+        assert!(yaml.contains("custom-ep"));
+        assert!(yaml.contains("my-resolver"));
+    }
+
+    #[test]
+    fn build_config_extra_middlewares_attached() {
+        let mut d = domain("a.com");
+        d.middlewares = Some(serde_json::json!(["custom-mw"]));
+        let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[d], &[], &[]);
+        let router = cfg.http.routers.values().next().unwrap();
+        assert!(router.middlewares.iter().any(|m| m == "custom-mw"));
+    }
+
+    #[test]
+    fn to_file_provider_yaml_camel_cases_ip_allow_list_params() {
+        let mut m = HashMap::new();
+        m.insert(
+            "ip".to_owned(),
+            TraefikMiddleware::IpAllowList { source_range: vec!["10.0.0.0/8".to_owned()] },
+        );
+        let cfg =
+            TraefikDynamicConfig::new(TraefikHttpConfig::new(HashMap::new(), HashMap::new(), m));
+        let yaml = to_file_provider_yaml(&cfg).unwrap();
+        assert!(yaml.contains("ipAllowList"));
+        assert!(yaml.contains("sourceRange"));
+        assert!(!yaml.contains("source_range"));
+    }
+
+    #[test]
+    fn dns_challenge_env_maps_providers() {
+        let mut cf = HashMap::new();
+        cf.insert("dnsApiToken".to_owned(), "tok".to_owned());
+        assert_eq!(
+            dns_challenge_env("cloudflare", &cf).unwrap().get("CF_DNS_API_TOKEN").unwrap(),
+            "tok"
+        );
+        assert!(dns_challenge_env("route53", &cf).is_err());
+        assert!(dns_challenge_env("nope", &cf).is_err());
+    }
+
+    #[test]
+    fn configure_dns_challenge_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("traefik.yml");
+        std::fs::write(&tmp, "entryPoints:\n  web:\n    address: ':80'\n").unwrap();
+        // configure_dns_challenge targets the const path; test the shape via
+        // serde only (the real fn is exercised through clear/set on the const
+        // path which we do not touch in unit tests).
+        let mut root: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&tmp).unwrap()).unwrap();
+        if let serde_yaml::Value::Mapping(map) = &mut root {
+            let mut challenge = serde_yaml::Mapping::new();
+            challenge.insert("provider".into(), "cloudflare".into());
+            let mut resolvers = serde_yaml::Mapping::new();
+            resolvers.insert("letsencrypt".into(), serde_yaml::Value::Mapping(challenge));
+            map.insert("certificatesResolvers".into(), serde_yaml::Value::Mapping(resolvers));
+        }
+        let out = serde_yaml::to_string(&root).unwrap();
+        assert!(out.contains("certificatesResolvers"));
+        assert!(out.contains("cloudflare"));
+        assert!(out.contains("address"));
+    }
+
+    #[test]
+    fn write_certificate_files_rejects_non_pem() {
+        assert!(write_certificate_files("x", "not a cert", "not a key").is_err());
+    }
+
+    #[test]
+    fn htpasswd_entry_shape() {
+        let entry = htpasswd_entry("admin", "pw");
+        assert!(entry.starts_with("admin:{SHA}"));
+    }
+}

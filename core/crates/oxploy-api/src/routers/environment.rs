@@ -120,6 +120,110 @@ pub async fn duplicate_environment(
     Ok(Json(EnvironmentResponse::from(new_env)))
 }
 
+/// Request body for updating an environment.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateEnvironmentRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: Option<String>,
+    #[garde(length(max = 500))]
+    pub description: Option<String>,
+}
+
+/// Update an environment by ID (proxy-domains task 13).
+#[instrument(skip_all)]
+pub async fn update_environment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateEnvironmentRequest>,
+) -> Result<Json<EnvironmentResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Environment)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
+
+    use sea_orm::ActiveModelTrait as _;
+    let mut active: oxploy_infra::db::entities::environment::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = sea_orm::Set(name);
+    }
+    if let Some(description) = body.description {
+        active.description = sea_orm::Set(crate::routers::proxy_sync::non_empty(description));
+    }
+    let updated = active.update(&state.db).await?;
+    Ok(Json(EnvironmentResponse::from(updated)))
+}
+
+/// Remove an environment by ID — refused while services still reference it
+/// or when it is the project's last/default environment.
+#[instrument(skip_all)]
+pub async fn delete_environment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Environment)?;
+    let existing = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
+
+    let apps = oxploy_infra::db::services::core::find_applications_by_environment(
+        &state.db,
+        &existing.environment_id,
+    )
+    .await?;
+    let composes = oxploy_infra::db::services::core::find_composes_by_environment(
+        &state.db,
+        &existing.environment_id,
+    )
+    .await?;
+    if !apps.is_empty() || !composes.is_empty() {
+        return Err(ApiError::Conflict(
+            "environment still contains applications or composes".into(),
+        ));
+    }
+    if existing.is_default {
+        return Err(ApiError::Conflict("the default environment cannot be removed".into()));
+    }
+
+    use sea_orm::EntityTrait as _;
+    oxploy_infra::db::entities::environment::Entity::delete_by_id(existing.environment_id)
+        .exec(&state.db)
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Query for environment search.
+#[derive(Debug, Deserialize)]
+pub struct SearchEnvironmentsQuery {
+    pub q: String,
+    pub project_id: Option<String>,
+}
+
+/// Search environments by name substring (case-insensitive).
+#[instrument(skip_all)]
+pub async fn search_environments(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<SearchEnvironmentsQuery>,
+) -> Result<Json<Vec<EnvironmentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Environment)?;
+    use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+    let needle = query.q.trim().to_lowercase();
+    if needle.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let mut select = oxploy_infra::db::entities::environment::Entity::find()
+        .filter(oxploy_infra::db::entities::environment::Column::Name.contains(&needle));
+    if let Some(project_id) = &query.project_id {
+        select = select
+            .filter(oxploy_infra::db::entities::environment::Column::ProjectId.eq(project_id));
+    }
+    let items = select.all(&state.db).await?;
+    Ok(Json(items.into_iter().map(EnvironmentResponse::from).collect()))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

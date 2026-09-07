@@ -4,6 +4,7 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::routers::proxy_sync;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -12,6 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_traefik::middleware::{RedirectConfig, config_to_yaml, generate_app_middlewares};
+use sea_orm::{ActiveModelTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -85,10 +87,53 @@ pub async fn create_redirect(
         body.regex,
         body.replacement,
         body.permanent.unwrap_or(false),
-        body.application_id,
+        body.application_id.clone(),
     )
     .await?;
+    proxy_sync::sync_application_proxy(&state.db, &item.application_id).await;
     Ok(Json(RedirectResponse::from(item)))
+}
+
+/// Request body for updating a redirect.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateRedirectRequest {
+    #[garde(length(min = 1, max = 1000))]
+    pub regex: Option<String>,
+    #[garde(length(min = 1, max = 1000))]
+    pub replacement: Option<String>,
+    #[garde(skip)]
+    pub permanent: Option<bool>,
+}
+
+/// Update a redirect by ID and apply the change to the live proxy config
+/// (proxy-domains task 7).
+#[instrument(skip_all)]
+pub async fn update_redirect(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateRedirectRequest>,
+) -> Result<Json<RedirectResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_redirect_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::redirect::ActiveModel = existing.into();
+    if let Some(regex) = body.regex {
+        active.regex = Set(regex);
+    }
+    if let Some(replacement) = body.replacement {
+        active.replacement = Set(replacement);
+    }
+    if let Some(permanent) = body.permanent {
+        active.permanent = Set(permanent);
+    }
+    let updated = active.update(&state.db).await?;
+
+    proxy_sync::sync_application_proxy(&state.db, &updated.application_id).await;
+    Ok(Json(RedirectResponse::from(updated)))
 }
 
 /// Get a redirect by ID.
@@ -113,7 +158,12 @@ pub async fn delete_redirect(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::infra::find_redirect_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
+    let application_id = existing.application_id;
     oxploy_infra::db::services::infra::delete_redirect(&state.db, &id).await?;
+    proxy_sync::sync_application_proxy(&state.db, &application_id).await;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

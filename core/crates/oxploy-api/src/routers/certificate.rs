@@ -5,6 +5,7 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::routers::proxy_sync;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -102,7 +103,73 @@ pub async fn delete_certificate(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Certificate)?;
     oxploy_infra::db::services::infra::delete_certificate(&state.db, &id).await?;
+    proxy_sync::remove_certificate_files(&id);
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Request body for uploading a custom certificate.
+///
+/// The PEM private key is written to disk (0600) and stored encrypted at
+/// rest; it is never included in any response or log line.
+#[derive(Debug, Deserialize)]
+pub struct UploadCertificateRequest {
+    pub name: String,
+    /// PEM certificate chain (`-----BEGIN CERTIFICATE-----`).
+    pub certificate_chain: String,
+    /// PEM private key (`-----BEGIN ... PRIVATE KEY-----`).
+    #[serde(rename = "privateKey")]
+    pub private_key: String,
+    pub organization_id: String,
+    /// Optional server scope (remote servers are not yet wired for
+    /// file materialization — the local proxy files are always written).
+    pub server_id: Option<String>,
+}
+
+/// Upload a custom certificate: writes chain.crt/privkey.key plus a
+/// certificate.yml dynamic config and registers the DB row
+/// (proxy-domains task 4).
+#[instrument(skip_all, fields(cert_name = %body.name))]
+pub async fn upload_certificate(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UploadCertificateRequest>,
+) -> Result<Json<CertificateResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Certificate)?;
+    if body.name.trim().is_empty() {
+        return Err(ApiError::BadRequest("name is required".into()));
+    }
+
+    let cert_id = ulid::Ulid::new().to_string();
+    let dir =
+        proxy_sync::write_certificate_files(&cert_id, &body.certificate_chain, &body.private_key)?;
+
+    let encrypted_key =
+        crate::crypto::encrypt_value(state.encryption_key.as_deref(), &body.private_key)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let encrypted_chain =
+        crate::crypto::encrypt_value(state.encryption_key.as_deref(), &body.certificate_chain)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let mut created = oxploy_infra::db::services::infra::create_certificate(
+        &state.db,
+        body.name.trim().to_owned(),
+        encrypted_chain,
+        encrypted_key,
+        dir.display().to_string(),
+        body.organization_id,
+    )
+    .await?;
+
+    // Re-key the row with the pre-generated id so the file dir matches.
+    use sea_orm::{ActiveModelTrait as _, Set};
+    let mut active: oxploy_infra::db::entities::certificate::ActiveModel = created.clone().into();
+    active.certificate_id = Set(cert_id.clone());
+    if let Some(server_id) = body.server_id {
+        active.server_id = Set(Some(server_id));
+    }
+    created = active.update(&state.db).await?;
+
+    Ok(Json(CertificateResponse::from(created)))
 }
 
 #[cfg(test)]

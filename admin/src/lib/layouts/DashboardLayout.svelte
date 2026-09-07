@@ -90,6 +90,7 @@
 		{ title: "DNS Providers", url: "/dashboard/settings/dns" },
 		{ title: "Secrets", url: "/dashboard/settings/secrets" },
 		{ title: "Networks", url: "/dashboard/settings/networks" },
+		{ title: "Redirects", url: "/dashboard/settings/redirects" },
 	];
 
 	function findActiveLabel(path: string): string {

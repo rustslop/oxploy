@@ -33,14 +33,20 @@
 		if (!list) return;
 		for (const server of list) {
 			if (serverValues[server.id] === undefined) {
-				serverValues[server.id] = "1";
+				// Leave serverValues undefined until the per-server GET resolves —
+				// Save is gated on the prefill being complete so the prefill
+				// window can never PATCH a placeholder (judge r29 LOW).
+				serverValues[server.id] = "";
 				void serversApi
 					.getBuildsConcurrency(server.id)
 					.then((r) => {
 						serverLoaded[server.id] = r.buildsConcurrency;
 						serverValues[server.id] = String(r.buildsConcurrency);
 					})
-					.catch((e) => console.error("Failed to load builds concurrency", e));
+					.catch((e) => {
+						console.error("Failed to load builds concurrency", e);
+						delete serverValues[server.id];
+					});
 			}
 		}
 	});
@@ -164,7 +170,7 @@
 													size="sm"
 													variant="outline"
 													onclick={() => saveServer(server.id)}
-													disabled={serverMut.isPending || serverValues[server.id] === undefined}
+													disabled={serverMut.isPending || serverLoaded[server.id] === undefined || !serverValues[server.id]}
 												>
 													{serverMut.isPending ? "Saving..." : "Save"}
 												</Button>

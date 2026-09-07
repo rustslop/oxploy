@@ -60,8 +60,10 @@
 		domainsApi,
 		backupApi,
 		volumeBackupApi,
+		schedulesApi,
 		apiFetchRaw,
 		type Compose,
+		type Schedule,
 		type Deployment,
 		type Domain,
 		type Backup,
@@ -216,6 +218,45 @@ volumes:
 	];
 
 	const composeQuery = useQuery(() => composeApi.get(serviceId));
+	// plan task 13 — schedules linked to this compose
+	const allSchedulesQuery = useQuery(() => schedulesApi.list());
+	const composeSchedules = $derived(
+		(allSchedulesQuery.data ?? []).filter((s: Schedule) => s.service_id === serviceId),
+	);
+	let scheduleName = $state("");
+	let scheduleCron = $state("");
+	const createScheduleMut = useMutation(
+		() =>
+			schedulesApi.create({
+				name: scheduleName,
+				cron_expression: scheduleCron,
+				schedule_type: "compose",
+				service_id: serviceId,
+			}),
+		{
+			onSuccess: () => {
+				scheduleName = "";
+				scheduleCron = "";
+				allSchedulesQuery.refetch();
+			},
+		},
+	);
+	const deleteScheduleMut = useMutation(
+		(id: string) => schedulesApi.delete(id),
+		{ onSuccess: () => allSchedulesQuery.refetch() },
+	);
+	let runningScheduleId = $state<string | null>(null);
+	async function runSchedule(id: string) {
+		runningScheduleId = id;
+		try {
+			await schedulesApi.run(id);
+			await deploymentsQuery.refetch();
+		} catch (e) {
+			console.error("Failed to run schedule", e);
+		} finally {
+			runningScheduleId = null;
+		}
+	}
 	const deploymentsQuery = useQuery(() => deploymentsApi.listByCompose(serviceId));
 
 	const compose = $derived(composeQuery.data as Compose | null);
@@ -707,6 +748,7 @@ volumes:
 				<TabsPrimitive.Trigger value="terminal" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Terminal</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="backups" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Backups</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="volume-backups" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Vol. Backups</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="schedules" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Schedules</TabsPrimitive.Trigger>
 		</TabsPrimitive.List>
 
 		<TabsPrimitive.Content value="general" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
@@ -1230,6 +1272,58 @@ volumes:
 			{:else}
 				<p class="text-sm text-muted-foreground">No server assigned. Assign a server to enable terminal access.</p>
 			{/if}
+		</TabsPrimitive.Content>
+
+		<!-- Schedules Tab (plan task 13) -->
+		<TabsPrimitive.Content value="schedules" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+			<div class="flex flex-col gap-6">
+				<div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+					<div class="grid gap-2">
+						<Label for="compose-schedule-name">Name</Label>
+						<Input id="compose-schedule-name" placeholder="Nightly deploy" bind:value={scheduleName} />
+					</div>
+					<div class="grid gap-2">
+						<Label for="compose-schedule-cron">Cron</Label>
+						<Input id="compose-schedule-cron" placeholder="0 3 * * *" bind:value={scheduleCron} />
+					</div>
+					<Button
+						variant="outline"
+						onclick={() => createScheduleMut.mutate()}
+						disabled={!scheduleName || !scheduleCron || createScheduleMut.isPending}
+					>
+						{createScheduleMut.isPending ? "Adding..." : "Add Schedule"}
+					</Button>
+				</div>
+				{#if createScheduleMut.isError}
+					<p class="text-sm text-destructive">{createScheduleMut.error}</p>
+				{/if}
+
+				{#if composeSchedules.length === 0}
+					<div class="flex flex-col items-center justify-center gap-3 py-16 text-center text-sm text-muted-foreground">
+						<span>No schedules linked to this compose.</span>
+					</div>
+				{:else}
+					<div class="rounded-xl border overflow-hidden">
+						<div class="grid grid-cols-[1fr_160px_100px] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider bg-muted/40">
+							<span>Name</span>
+							<span>Cron</span>
+							<span class="text-right">Actions</span>
+						</div>
+						<div class="divide-y">
+							{#each composeSchedules as schedule (schedule.id)}
+								<div class="grid grid-cols-[1fr_160px_100px] gap-4 px-5 py-3.5 items-center hover:bg-muted/40 transition-colors">
+									<span class="text-sm font-medium">{schedule.name}</span>
+									<code class="text-xs bg-muted px-1.5 py-0.5 rounded w-fit">{schedule.cron_expression}</code>
+									<span class="flex justify-end gap-1">
+										<button class="text-muted-foreground hover:text-foreground" onclick={() => runSchedule(schedule.id)} disabled={runningScheduleId === schedule.id} aria-label="Run schedule now" title="Run now">Run</button>
+										<button class="text-muted-foreground hover:text-destructive" onclick={() => deleteScheduleMut.mutate(schedule.id)} aria-label="Delete schedule" title="Delete">Delete</button>
+									</span>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+			</div>
 		</TabsPrimitive.Content>
 
 		<!-- Backups Tab -->

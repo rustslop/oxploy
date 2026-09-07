@@ -75,13 +75,16 @@
 		domainsApi,
 		mountsApi,
 		portsApi,
+		schedulesApi,
 		securityApi,
 		usersApi,
 		type Application,
+		type AppMonitoringSample,
 		type Deployment,
 		type Domain,
 		type Mount,
 		type Port,
+		type Schedule,
 		type SecurityRule,
 		type User,
 	} from "$lib/api/client";
@@ -178,6 +181,64 @@
 	const previewQuery = useQuery(() => previewDeploymentApi.listByApp(serviceId));
 	const rollbacksQuery = useQuery(() => rollbackApi.list());
 	const currentUserQuery = useQuery(() => usersApi.me());
+	// plan task 13 — per-app monitoring samples + linked schedules
+	const monitoringQuery = useQuery(() => applicationsApi.monitoring(serviceId), 30_000);
+	const allSchedulesQuery = useQuery(() => schedulesApi.list());
+	const appSchedules = $derived(
+		(allSchedulesQuery.data ?? []).filter((s: Schedule) => s.service_id === serviceId),
+	);
+
+	let scheduleName = $state("");
+	let scheduleCron = $state("");
+	let scheduleCommand = $state("");
+	const createScheduleMut = useMutation(
+		() =>
+			schedulesApi.create({
+				name: scheduleName,
+				cron_expression: scheduleCron,
+				schedule_type: "application",
+				service_id: serviceId,
+				command: scheduleCommand || undefined,
+			}),
+		{
+			onSuccess: () => {
+				scheduleName = "";
+				scheduleCron = "";
+				scheduleCommand = "";
+				allSchedulesQuery.refetch();
+			},
+		},
+	);
+	const deleteScheduleMut = useMutation(
+		(id: string) => schedulesApi.delete(id),
+		{ onSuccess: () => allSchedulesQuery.refetch() },
+	);
+	let runningScheduleId = $state<string | null>(null);
+	async function runSchedule(id: string) {
+		runningScheduleId = id;
+		try {
+			await schedulesApi.run(id);
+			await deploymentsQuery.refetch();
+		} catch (e) {
+			console.error("Failed to run schedule", e);
+		} finally {
+			runningScheduleId = null;
+		}
+	}
+
+	const monitoringSamples = $derived(monitoringQuery.data ?? []);
+	const latestSample = $derived(
+		monitoringSamples.length ? monitoringSamples[monitoringSamples.length - 1] : null,
+	);
+	function formatBytes(bytes: number): string {
+		if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+		if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(2)} MiB`;
+		if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+		return `${bytes} B`;
+	}
+	function formatSampleTime(iso: string): string {
+		return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+	}
 
 	const app = $derived(appQuery.data as Application | null);
 	const deployments = $derived((deploymentsQuery.data as Deployment[] | null) || []);
@@ -592,6 +653,8 @@
 			<TabsPrimitive.Trigger value="preview" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Preview</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="rollbacks" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Rollbacks</TabsPrimitive.Trigger>
 				<TabsPrimitive.Trigger value="volume-backups" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Vol. Backups</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="monitoring" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Monitoring</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="schedules" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Schedules</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="logs"  class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Logs</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="terminal" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Terminal</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="advanced" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Advanced</TabsPrimitive.Trigger>
@@ -1346,6 +1409,130 @@
 			{:else}
 				<p class="text-sm text-muted-foreground">No deployments yet. Deploy the application to see logs.</p>
 			{/if}
+		</TabsPrimitive.Content>
+
+		<!-- Monitoring Tab (plan task 13) -->
+		<TabsPrimitive.Content value="monitoring" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+			{#if monitoringQuery.isLoading}
+				<p class="text-sm text-muted-foreground">Loading monitoring samples...</p>
+			{:else if !monitoringSamples.length}
+				<div class="flex flex-col items-center justify-center gap-3 py-16 text-center text-sm text-muted-foreground">
+					<Activity class="size-8 opacity-40" />
+					<span>No monitoring samples yet. Samples are collected every 5 minutes by the monitoring sampler.</span>
+				</div>
+			{:else}
+				{#if latestSample}
+					{@const memPct = latestSample.memory_limit_bytes > 0
+						? (latestSample.memory_bytes / latestSample.memory_limit_bytes) * 100
+						: 0}
+					<div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+						<Card>
+							<CardContent class="pt-6">
+								<div class="flex items-center gap-2 text-sm text-muted-foreground"><Cpu class="size-4" /> CPU</div>
+								<p class="text-2xl font-semibold tabular-nums">{latestSample.cpu_percent.toFixed(1)}%</p>
+							</CardContent>
+						</Card>
+						<Card>
+							<CardContent class="pt-6">
+								<div class="flex items-center gap-2 text-sm text-muted-foreground"><MemoryStick class="size-4" /> Memory</div>
+								<p class="text-2xl font-semibold tabular-nums">{memPct.toFixed(1)}%</p>
+								<p class="text-xs text-muted-foreground">{formatBytes(latestSample.memory_bytes)} / {formatBytes(latestSample.memory_limit_bytes)}</p>
+							</CardContent>
+						</Card>
+						<Card>
+							<CardContent class="pt-6">
+								<div class="flex items-center gap-2 text-sm text-muted-foreground"><Activity class="size-4" /> Network (total)</div>
+								<p class="text-lg font-semibold tabular-nums">↓ {formatBytes(latestSample.network_rx_bytes)}</p>
+								<p class="text-lg font-semibold tabular-nums">↑ {formatBytes(latestSample.network_tx_bytes)}</p>
+							</CardContent>
+						</Card>
+					</div>
+				{/if}
+				<div class="rounded-xl border overflow-hidden">
+					<div class="grid grid-cols-[150px_100px_1fr_1fr] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider bg-muted/40">
+						<span>Time</span>
+						<span>CPU</span>
+						<span>Memory</span>
+						<span>Network ↓ / ↑</span>
+					</div>
+					<div class="divide-y max-h-[400px] overflow-y-auto">
+						{#each [...monitoringSamples].reverse().slice(0, 100) as sample (sample.timestamp)}
+							<div class="grid grid-cols-[150px_100px_1fr_1fr] gap-4 px-5 py-2.5 items-center text-sm">
+								<span class="text-muted-foreground tabular-nums">{formatSampleTime(sample.timestamp)}</span>
+								<span class="tabular-nums">{sample.cpu_percent.toFixed(1)}%</span>
+								<span class="tabular-nums text-muted-foreground">
+									{formatBytes(sample.memory_bytes)}{sample.memory_limit_bytes > 0 ? ` / ${formatBytes(sample.memory_limit_bytes)}` : ""}
+								</span>
+								<span class="tabular-nums text-muted-foreground">{formatBytes(sample.network_rx_bytes)} / {formatBytes(sample.network_tx_bytes)}</span>
+							</div>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</TabsPrimitive.Content>
+
+		<!-- Schedules Tab (plan task 13) -->
+		<TabsPrimitive.Content value="schedules" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+			<div class="flex flex-col gap-6">
+				<div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+					<div class="grid gap-2">
+						<Label for="app-schedule-name">Name</Label>
+						<Input id="app-schedule-name" placeholder="Nightly deploy" bind:value={scheduleName} />
+					</div>
+					<div class="grid gap-2">
+						<Label for="app-schedule-cron">Cron</Label>
+						<Input id="app-schedule-cron" placeholder="0 3 * * *" bind:value={scheduleCron} />
+					</div>
+					<div class="grid gap-2">
+						<Label for="app-schedule-command">Command <span class="text-muted-foreground text-xs">(optional)</span></Label>
+						<Input id="app-schedule-command" bind:value={scheduleCommand} />
+					</div>
+					<Button
+						variant="outline"
+						onclick={() => createScheduleMut.mutate()}
+						disabled={!scheduleName || !scheduleCron || createScheduleMut.isPending}
+					>
+						<Plus class="size-4" />
+						{createScheduleMut.isPending ? "Adding..." : "Add Schedule"}
+					</Button>
+				</div>
+				{#if createScheduleMut.isError}
+					<p class="text-sm text-destructive">{createScheduleMut.error}</p>
+				{/if}
+
+				{#if appSchedules.length === 0}
+					<div class="flex flex-col items-center justify-center gap-3 py-16 text-center text-sm text-muted-foreground">
+						<ChevronRight class="size-8 opacity-40" />
+						<span>No schedules linked to this application.</span>
+					</div>
+				{:else}
+					<div class="rounded-xl border overflow-hidden">
+						<div class="grid grid-cols-[1fr_160px_120px_100px] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider bg-muted/40">
+							<span>Name</span>
+							<span>Cron</span>
+							<span>Command</span>
+							<span class="text-right">Actions</span>
+						</div>
+						<div class="divide-y">
+							{#each appSchedules as schedule (schedule.id)}
+								<div class="grid grid-cols-[1fr_160px_120px_100px] gap-4 px-5 py-3.5 items-center hover:bg-muted/40 transition-colors">
+									<span class="text-sm font-medium">{schedule.name}</span>
+									<code class="text-xs bg-muted px-1.5 py-0.5 rounded w-fit">{schedule.cron_expression}</code>
+									<span class="text-xs text-muted-foreground truncate">{schedule.command ?? "deploy"}</span>
+									<span class="flex justify-end gap-1">
+										<Button variant="ghost" size="icon" class="size-8" onclick={() => runSchedule(schedule.id)} disabled={runningScheduleId === schedule.id} aria-label="Run schedule now" title="Run now">
+											<Play class="size-4" />
+										</Button>
+										<Button variant="ghost" size="icon" class="size-8" onclick={() => deleteScheduleMut.mutate(schedule.id)} aria-label="Delete schedule" title="Delete">
+											<Trash2 class="size-4 text-destructive" />
+										</Button>
+									</span>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+			</div>
 		</TabsPrimitive.Content>
 
 		<!-- Advanced Tab -->

@@ -321,6 +321,15 @@ export const environmentsApi = {
 
 // ── Applications ──────────────────────────────────────────────────────
 
+export interface AppMonitoringSample {
+	timestamp: string;
+	cpu_percent: number;
+	memory_bytes: number;
+	memory_limit_bytes: number;
+	network_rx_bytes: number;
+	network_tx_bytes: number;
+}
+
 export interface Application {
 	id: string;
 	name: string;
@@ -349,6 +358,11 @@ export interface Application {
 
 export const applicationsApi = {
 	list: () => apiFetchList<Application>("/applications"),
+
+	/** Per-app rolling monitoring samples (servers-monitoring task 4);
+	 * mirrors oxploy_monitoring::storage::MonitoringSample. */
+	monitoring: (id: string) =>
+		apiFetch<AppMonitoringSample[]>(`/applications/${id}/monitoring`),
 
 	listByEnv: (envId: string) =>
 		apiFetchList<Application>(`/applications?environment_id=${envId}`),
@@ -704,6 +718,8 @@ export interface Schedule {
 	description: string | null;
 	cron_expression: string;
 	schedule_type: string;
+	/** Linked application/compose id ("app_..." / "cmp_..."); empty for commands. */
+	service_id: string;
 	command: string | null;
 	enabled: boolean;
 	created_at: string;
@@ -716,15 +732,33 @@ export const schedulesApi = {
 		name: string;
 		cron_expression: string;
 		schedule_type: string;
+		service_id: string;
 		command?: string;
+		enabled?: boolean;
 	}) =>
 		apiFetch<Schedule>("/schedules", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
 
+	update: (id: string, body: {
+		name?: string;
+		cron_expression?: string;
+		command?: string;
+		enabled?: boolean;
+	}) =>
+		apiFetch<Schedule>(`/schedules/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
 	delete: (id: string) =>
 		apiFetchRaw(`/schedules/${id}`, { method: "DELETE" }),
+
+	/** Trigger immediately (proxy-domains task 12); returns deploymentId/logPath
+	 * for application/compose schedules. */
+	run: (id: string) =>
+		apiFetch<{ deploymentId?: string; logPath?: string }>(`/schedules/${id}/run`, { method: "POST" }),
 };
 
 // ── Backups ──────────────────────────────────────────────────────────
@@ -1004,6 +1038,20 @@ export const registryApi = {
 			body: JSON.stringify(body),
 		}),
 
+	update: (id: string, body: {
+		registry_name?: string;
+		image_prefix?: string;
+		username?: string;
+		password?: string;
+	}) =>
+		apiFetch<Registry>(`/registry/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	testConnection: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/registry/${id}/test-connection`, { method: "POST" }),
+
 	delete: (id: string) =>
 		apiFetchRaw(`/registry/${id}`, { method: "DELETE" }),
 };
@@ -1025,6 +1073,12 @@ export const sshKeysApi = {
 
 	create: (body: { name: string; description?: string; public_key: string }) =>
 		apiFetch<SshKey>("/ssh-keys", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	generate: (body: { name: string; description?: string }) =>
+		apiFetch<SshKey>("/ssh-keys/generate", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
@@ -1141,8 +1195,63 @@ export const certificatesApi = {
 
 	get: (id: string) => apiFetch<Certificate>(`/certificates/${id}`),
 
+	/** Upload a custom certificate (proxy-domains task 4): writes chain.crt/
+	 * privkey.key + dynamic certificate.yml. Private key encrypted at rest. */
+	upload: (body: {
+		name: string;
+		certificate_chain: string;
+		privateKey: string;
+		organization_id: string;
+		server_id?: string;
+	}) =>
+		apiFetch<Certificate>("/certificates", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
 	delete: (id: string) =>
 		apiFetchRaw(`/certificates/${id}`, { method: "DELETE" }),
+};
+
+// ── Networks (servers-monitoring task 12) ──────────────────────────────
+
+export interface Network {
+	id: string;
+	name: string;
+	driver: string;
+	internal: boolean;
+	attachable: boolean;
+	organization_id: string;
+	server_id: string | null;
+	created_at: string;
+}
+
+export const networksApi = {
+	list: () => apiFetchList<Network>("/networks"),
+
+	create: (body: {
+		name: string;
+		driver: string;
+		internal?: boolean;
+		attachable?: boolean;
+		organization_id: string;
+		server_id?: string;
+	}) =>
+		apiFetch<Network>("/networks", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	sync: () => apiFetch<{ ok: boolean }>("/networks/sync", { method: "POST" }),
+
+	resync: () => apiFetch<{ ok: boolean }>("/networks/resync", { method: "POST" }),
+
+	import: (name: string) =>
+		apiFetch<Network>(`/networks/import/${encodeURIComponent(name)}`, { method: "POST" }),
+
+	inspect: (id: string) => apiFetch<Record<string, unknown>>(`/networks/${id}`),
+
+	remove: (id: string) => apiFetchRaw(`/networks/${id}`, { method: "DELETE" }),
 };
 
 // ── Swarm ────────────────────────────────────────────────────────────
@@ -1186,6 +1295,13 @@ export const tagsApi = {
 		}),
 
 	delete: (id: string) => apiFetchRaw(`/tags/${id}`, { method: "DELETE" }),
+
+	/** Assign a tag to many projects at once (proxy-domains task 10). */
+	bulkAssign: (id: string, projectIds: string[]) =>
+		apiFetch<{ assigned: string[]; failed: string[] }>(`/tags/${id}/bulk-assign`, {
+			method: "POST",
+			body: JSON.stringify({ project_ids: projectIds }),
+		}),
 };
 
 // ── Destinations ──────────────────────────────────────────────────────
@@ -1277,6 +1393,37 @@ function createDatabaseApi(prefix: DatabaseServiceType) {
 				method: "POST",
 				body: JSON.stringify({ external_port }),
 			}),
+
+		// databases-backups task 8 — logs with tail/since/search
+		logs: (id: string, params?: { tail?: number; since?: number; search?: string }) => {
+			const qs = new URLSearchParams();
+			if (params?.tail !== undefined) qs.set("tail", String(params.tail));
+			if (params?.since !== undefined) qs.set("since", String(params.since));
+			if (params?.search) qs.set("search", params.search);
+			const query = qs.toString();
+			return apiFetch<{ logs: string[] }>(`/${prefix}/${id}/logs${query ? `?${query}` : ""}`);
+		},
+
+		// databases-backups task 7 — advanced settings update + rebuild
+		update: (id: string, body: {
+			database_name?: string;
+			database_user?: string;
+			docker_image?: string;
+			description?: string;
+			command?: string;
+			args?: string[];
+			memory_reservation?: string;
+			memory_limit?: string;
+			cpu_limit?: number;
+			external_port?: number | null;
+		}) =>
+			apiFetch<DatabaseService>(`/${prefix}/${id}/update`, {
+				method: "POST",
+				body: JSON.stringify(body),
+			}),
+
+		rebuild: (id: string) =>
+			apiFetch<{ ok: boolean }>(`/${prefix}/${id}/rebuild`, { method: "POST" }),
 	};
 }
 
@@ -1369,6 +1516,13 @@ export const aiApi = {
 		}),
 
 	delete: (id: string) => apiFetchRaw(`/ai/${id}`, { method: "DELETE" }),
+
+	// proxy-domains task 11 — model list + connection test per provider
+	models: (aiId: string) =>
+		apiFetch<{ models: string[] }>(`/ai/models?ai_id=${encodeURIComponent(aiId)}`),
+
+	testConnection: (aiId: string) =>
+		apiFetch<{ ok: boolean }>(`/ai/test-connection?ai_id=${encodeURIComponent(aiId)}`),
 };
 
 // ── Mounts ──────────────────────────────────────────────────────────

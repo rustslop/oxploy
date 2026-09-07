@@ -1,11 +1,14 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
+	import { Input } from "$lib/components/ui/input";
+	import { Label } from "$lib/components/ui/label";
+	import { Textarea } from "$lib/components/ui/textarea";
 	import { Card } from "$lib/components/ui/card";
 	import {
-		Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogClose,
+		Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, DialogClose,
 	} from "$lib/components/ui/dialog";
-	import { ShieldCheck } from "lucide-svelte";
+	import { ShieldCheck, Upload, Plus } from "lucide-svelte";
 	import { certificatesApi, type Certificate } from "$lib/api/client";
 
 	let deleteOpen = $state(false);
@@ -13,6 +16,36 @@
 	let isDeleting = $state(false);
 
 	const certificates = useQuery(() => certificatesApi.list());
+
+	// plan task 19 — custom certificate upload (proxy-domains task 4):
+	// chain + private key are written to the proxy and the key encrypted at rest.
+	let uploadOpen = $state(false);
+	let uploadName = $state("");
+	let uploadChain = $state("");
+	let uploadKey = $state("");
+	let isUploading = $state(false);
+
+	async function handleUpload() {
+		if (!uploadName.trim() || !uploadChain.trim() || !uploadKey.trim()) return;
+		isUploading = true;
+		try {
+			await certificatesApi.upload({
+				name: uploadName.trim(),
+				certificate_chain: uploadChain.trim(),
+				privateKey: uploadKey.trim(),
+				organization_id: "default",
+			});
+			uploadOpen = false;
+			uploadName = "";
+			uploadChain = "";
+			uploadKey = "";
+			await certificates.refetch();
+		} catch (e) {
+			console.error("Failed to upload certificate:", e);
+		} finally {
+			isUploading = false;
+		}
+	}
 
 	async function handleDelete() {
 		if (!deletingCert) return;
@@ -62,6 +95,44 @@
 		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6 h-full">
 			<div class="flex items-center justify-between">
 				<h1 class="text-2xl font-semibold tracking-tight">Certificates</h1>
+				<Dialog open={uploadOpen} onOpenChange={(v) => uploadOpen = v}>
+					<DialogTrigger>
+						<Button>
+							<Upload class="size-4" />
+							Upload Certificate
+						</Button>
+					</DialogTrigger>
+					<DialogContent class="sm:max-w-lg">
+						<DialogHeader>
+							<DialogTitle>Upload Custom Certificate</DialogTitle>
+							<DialogDescription>
+								The chain and private key are written to the proxy; the key is encrypted at rest and never shown again.
+							</DialogDescription>
+						</DialogHeader>
+						<div class="flex flex-col gap-4 py-4">
+							<div class="flex flex-col gap-2">
+								<Label for="cert-name">Name</Label>
+								<Input id="cert-name" placeholder="example.com" bind:value={uploadName} />
+							</div>
+							<div class="flex flex-col gap-2">
+								<Label for="cert-chain">Certificate Chain (PEM)</Label>
+								<Textarea id="cert-chain" rows="5" placeholder="-----BEGIN CERTIFICATE-----" bind:value={uploadChain} />
+							</div>
+							<div class="flex flex-col gap-2">
+								<Label for="cert-key">Private Key (PEM)</Label>
+								<Textarea id="cert-key" rows="4" placeholder="-----BEGIN PRIVATE KEY-----" bind:value={uploadKey} />
+							</div>
+						</div>
+						<DialogFooter>
+							<DialogClose>
+								<Button variant="outline">Cancel</Button>
+							</DialogClose>
+							<Button onclick={handleUpload} disabled={!uploadName.trim() || !uploadChain.trim() || !uploadKey.trim() || isUploading}>
+								{isUploading ? "Uploading..." : "Upload"}
+							</Button>
+						</DialogFooter>
+					</DialogContent>
+				</Dialog>
 			</div>
 
 			{#if certificates.isLoading}

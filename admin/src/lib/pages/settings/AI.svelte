@@ -1,9 +1,12 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { Bot, Plus, Trash2 } from "lucide-svelte";
+	import { Bot, Plus, Trash2, PlugZap, List } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
+	import {
+		Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
+	} from "$lib/components/ui/dialog";
 	import { Input } from "$lib/components/ui/input";
 	import { aiApi } from "$lib/api/client";
 
@@ -28,6 +31,41 @@
 		(id: string) => aiApi.delete(id),
 		{ onSuccess: () => providers.refetch() },
 	);
+
+	// plan task 19 — test-connection + model list (proxy-domains task 11)
+	let testingId = $state<string | null>(null);
+	let testResults = $state<Record<string, { ok: boolean }>>({});
+	async function handleTest(id: string) {
+		testingId = id;
+		try {
+			testResults[id] = await aiApi.testConnection(id);
+		} catch (e) {
+			testResults[id] = { ok: false };
+			console.error("AI test failed", e);
+		} finally {
+			testingId = null;
+		}
+	}
+
+	let modelsOpen = $state(false);
+	let modelsLoading = $state(false);
+	let models = $state<string[]>([]);
+	let modelsError = $state<string | null>(null);
+	let modelsProvider = $state("");
+	async function openModels(id: string, name: string) {
+		modelsProvider = name;
+		modelsOpen = true;
+		modelsLoading = true;
+		models = [];
+		modelsError = null;
+		try {
+			models = (await aiApi.models(id)).models ?? [];
+		} catch (e) {
+			modelsError = e instanceof Error ? e.message : String(e);
+		} finally {
+			modelsLoading = false;
+		}
+	}
 </script>
 
 <div class="w-full">
@@ -82,9 +120,22 @@
 									<td class="px-5 py-3">{p.provider_type}</td>
 									<td class="px-5 py-3 text-muted-foreground">{p.model ?? "—"}</td>
 									<td class="px-5 py-3 text-right">
-										<Button variant="ghost" size="sm" onclick={() => deleteMut.mutate(p.id)}>
-											<Trash2 class="size-4 text-destructive" />
-										</Button>
+										<div class="flex items-center justify-end gap-1">
+											{#if testResults[p.id]}
+												<span class="text-xs mr-1 {testResults[p.id].ok ? 'text-emerald-600' : 'text-red-600'}">
+													{testResults[p.id].ok ? "OK" : "Failed"}
+												</span>
+											{/if}
+											<Button variant="ghost" size="sm" onclick={() => openModels(p.id, p.name)} aria-label="List models" title="Models">
+												<List class="size-4" />
+											</Button>
+											<Button variant="ghost" size="sm" onclick={() => handleTest(p.id)} disabled={testingId === p.id} aria-label="Test connection" title="Test connection">
+												<PlugZap class="size-4" />
+											</Button>
+											<Button variant="ghost" size="sm" onclick={() => deleteMut.mutate(p.id)} aria-label="Delete" title="Delete">
+												<Trash2 class="size-4 text-destructive" />
+											</Button>
+										</div>
 									</td>
 								</tr>
 							{/each}
@@ -95,3 +146,25 @@
 		</div>
 	</Card>
 </div>
+
+<Dialog open={modelsOpen} onOpenChange={(v) => modelsOpen = v}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Models — {modelsProvider}</DialogTitle>
+			<DialogDescription>Models available to this provider.</DialogDescription>
+		</DialogHeader>
+		<div class="flex flex-col gap-2 py-2">
+			{#if modelsLoading}
+				<p class="text-sm text-muted-foreground text-center py-6">Loading models...</p>
+			{:else if modelsError}
+				<p class="text-sm text-red-600">{modelsError}</p>
+			{:else if models.length === 0}
+				<p class="text-sm text-muted-foreground text-center py-6">No models returned.</p>
+			{:else}
+				{#each models as m (m)}
+					<div class="rounded-lg border px-4 py-2.5 text-sm font-mono">{m}</div>
+				{/each}
+			{/if}
+		</div>
+	</DialogContent>
+</Dialog>

@@ -43,6 +43,7 @@
 	import DeploymentsSettings from "./lib/pages/settings/Deployments.svelte";
 	import Dns from "./lib/pages/settings/Dns.svelte";
 	import Secrets from "./lib/pages/settings/Secrets.svelte";
+	import Networks from "./lib/pages/settings/Networks.svelte";
 	import Environment from "./lib/pages/project/Environment.svelte";
 	import ApplicationDetail from "./lib/pages/project/ApplicationDetail.svelte";
 	import ComposeDetail from "./lib/pages/project/ComposeDetail.svelte";
@@ -102,6 +103,7 @@
 		"/dashboard/settings/deployments": DeploymentsSettings,
 		"/dashboard/settings/dns": Dns,
 		"/dashboard/settings/secrets": Secrets,
+		"/dashboard/settings/networks": Networks,
 		"/accept-invitation": AcceptInvitation,
 		"*": Login,
 	};

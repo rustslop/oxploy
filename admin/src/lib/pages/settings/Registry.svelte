@@ -10,7 +10,7 @@
 	import {
 		DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 	} from "$lib/components/ui/dropdown-menu";
-	import { Plus, MoreVertical, Trash2, Container } from "lucide-svelte";
+	import { Plus, MoreVertical, Trash2, Container, PlugZap, Pencil } from "lucide-svelte";
 	import { registryApi, type Registry } from "$lib/api/client";
 
 	let createOpen = $state(false);
@@ -25,6 +25,56 @@
 	let formPassword = $state("");
 
 	const registries = useQuery(() => registryApi.list());
+
+	// plan task 19 — test-connection + edit (proxy-domains task 8)
+	let testingId = $state<string | null>(null);
+	let testResults = $state<Record<string, { ok: boolean }>>({});
+	async function handleTest(reg: Registry) {
+		testingId = reg.id;
+		try {
+			testResults[reg.id] = await registryApi.testConnection(reg.id);
+		} catch (e) {
+			testResults[reg.id] = { ok: false };
+			console.error("Registry test failed", e);
+		} finally {
+			testingId = null;
+		}
+	}
+
+	let editOpen = $state(false);
+	let editingRegistry: Registry | null = $state(null);
+	let editName = $state("");
+	let editPrefix = $state("");
+	let editUsername = $state("");
+	let editPassword = $state("");
+	let isSavingEdit = $state(false);
+	function openEdit(reg: Registry) {
+		editingRegistry = reg;
+		editName = reg.registry_name;
+		editPrefix = reg.image_prefix ?? "";
+		editUsername = reg.username;
+		editPassword = "";
+		editOpen = true;
+	}
+	async function handleSaveEdit() {
+		if (!editingRegistry) return;
+		isSavingEdit = true;
+		try {
+			await registryApi.update(editingRegistry.id, {
+				registry_name: editName.trim(),
+				image_prefix: editPrefix.trim(),
+				username: editUsername.trim(),
+				password: editPassword || undefined,
+			});
+			editOpen = false;
+			editingRegistry = null;
+			await registries.refetch();
+		} catch (e) {
+			console.error("Failed to update registry:", e);
+		} finally {
+			isSavingEdit = false;
+		}
+	}
 
 	const typeBadge: Record<string, string> = {
 		dockerhub: "bg-blue-100 text-blue-700",
@@ -183,6 +233,13 @@
 										</span>
 									</td>
 									<td class="px-5 py-3 text-muted-foreground">{reg.image_prefix ?? "—"}</td>
+									<td class="px-5 py-3">
+										{#if testResults[reg.id]}
+											<span class="text-xs {testResults[reg.id].ok ? 'text-emerald-600' : 'text-red-600'}">
+												{testResults[reg.id].ok ? "Connected" : "Failed"}
+											</span>
+										{/if}
+									</td>
 									<td class="px-5 py-3 text-right">
 										<DropdownMenu>
 											<DropdownMenuTrigger>
@@ -191,7 +248,15 @@
 												</Button>
 											</DropdownMenuTrigger>
 											<DropdownMenuContent align="end">
-												<DropdownMenuItem class="text-red-600 focus:text-red-600" onclick={() => { deletingRegistry = reg; deleteOpen = true; }}>
+										<DropdownMenuItem onclick={() => handleTest(reg)} disabled={testingId === reg.id}>
+											<PlugZap class="size-4 mr-2" />
+											{testingId === reg.id ? "Testing..." : "Test Connection"}
+										</DropdownMenuItem>
+										<DropdownMenuItem onclick={() => openEdit(reg)}>
+											<Pencil class="size-4 mr-2" />
+											Edit
+										</DropdownMenuItem>
+										<DropdownMenuItem class="text-red-600 focus:text-red-600" onclick={() => { deletingRegistry = reg; deleteOpen = true; }}>
 													<Trash2 class="size-4 mr-2" />
 													Delete
 												</DropdownMenuItem>
@@ -222,6 +287,43 @@
 			</DialogClose>
 			<Button variant="destructive" onclick={handleDelete} disabled={isDeleting}>
 				{isDeleting ? "Deleting..." : "Delete"}
+			</Button>
+		</DialogFooter>
+	</DialogContent>
+</Dialog>
+
+<Dialog open={editOpen} onOpenChange={(v) => editOpen = v}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Edit Registry</DialogTitle>
+			<DialogDescription>Update credentials for "{editingRegistry?.registry_name}". Leave password empty to keep it.</DialogDescription>
+		</DialogHeader>
+		<div class="flex flex-col gap-4 py-4">
+			<div class="flex flex-col gap-2">
+				<Label for="edit-reg-name">Registry Name</Label>
+				<Input id="edit-reg-name" bind:value={editName} />
+			</div>
+			<div class="flex flex-col gap-2">
+				<Label for="edit-reg-prefix">Image Prefix</Label>
+				<Input id="edit-reg-prefix" placeholder="myorg" bind:value={editPrefix} />
+			</div>
+			<div class="grid grid-cols-2 gap-3">
+				<div class="flex flex-col gap-2">
+					<Label for="edit-reg-user">Username</Label>
+					<Input id="edit-reg-user" bind:value={editUsername} />
+				</div>
+				<div class="flex flex-col gap-2">
+					<Label for="edit-reg-pass">Password</Label>
+					<Input id="edit-reg-pass" type="password" placeholder="unchanged" bind:value={editPassword} />
+				</div>
+			</div>
+		</div>
+		<DialogFooter>
+			<DialogClose>
+				<Button variant="outline">Cancel</Button>
+			</DialogClose>
+			<Button onclick={handleSaveEdit} disabled={!editName.trim() || isSavingEdit}>
+				{isSavingEdit ? "Saving..." : "Save"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>

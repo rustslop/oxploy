@@ -82,6 +82,63 @@
 		}
 	});
 
+	// plan task 13 — DB Logs tab (tail/since/search) + Advanced tab (update/rebuild)
+	let logTail = $state("200");
+	let logSince = $state("");
+	let logSearch = $state("");
+	let logLines = $state<string[]>([]);
+	let logsLoading = $state(false);
+	let logsError = $state<string | null>(null);
+
+	async function fetchLogs() {
+		logsLoading = true;
+		logsError = null;
+		try {
+			const since = logSince.trim() ? Math.floor(new Date(logSince).getTime() / 1000) : undefined;
+			const result = await api.logs(serviceId, {
+				tail: Number(logTail) || 200,
+				since,
+				search: logSearch.trim() || undefined,
+			});
+			logLines = result.logs ?? [];
+		} catch (e) {
+			logsError = e instanceof Error ? e.message : String(e);
+		} finally {
+			logsLoading = false;
+		}
+	}
+
+	let advImage = $state("");
+	let advCommand = $state("");
+	let advArgs = $state("");
+	let advMemoryLimit = $state("");
+	let advDescription = $state("");
+	$effect(() => {
+		if (db) {
+			advImage = db.docker_image || "";
+			advDescription = db.description || "";
+		}
+	});
+	const updateMut = useMutation(
+		() =>
+			api.update(serviceId, {
+				docker_image: advImage.trim() || undefined,
+				command: advCommand.trim() || undefined,
+				args: advArgs.trim() ? advArgs.trim().split(/\s+/) : undefined,
+				memory_limit: advMemoryLimit.trim() || undefined,
+				description: advDescription.trim() || undefined,
+			}),
+		{
+			onSuccess: () => {
+				dbQuery.refetch();
+			},
+		},
+	);
+	const rebuildMut = useMutation(
+		(_v: void) => api.rebuild(serviceId),
+		{ onSuccess: () => dbQuery.refetch() },
+	);
+
 	function statusColor(status: string): string {
 		switch (status) {
 			case "running": return "bg-green-500";
@@ -221,7 +278,7 @@
 	<!-- Tabs -->
 	<div class="tabs-wrapper">
 		<div class="flex gap-1 border-b mb-6">
-			{#each ["general", "environment", "connection", "backups"] as tab}
+			{#each ["general", "environment", "connection", "logs", "advanced", "backups"] as tab}
 				<button
 					class="px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px {activeTab === tab ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
 					onclick={() => (activeTab = tab)}
@@ -333,6 +390,87 @@
 								{saveConnMut.isPending ? "Saving..." : "Save"}
 							</Button>
 						</div>
+					</div>
+				</CardContent>
+			</Card>
+		{:else if activeTab === "logs"}
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Logs</CardTitle>
+					<CardDescription>Container logs with line count, since-filter and search (databases-backups task 8).</CardDescription>
+				</CardHeader>
+				<CardContent class="flex flex-col gap-4">
+					<div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+						<div class="grid gap-2">
+							<Label for="db-log-tail">Lines</Label>
+							<Input id="db-log-tail" type="number" bind:value={logTail} />
+						</div>
+						<div class="grid gap-2">
+							<Label for="db-log-since">Since (date/time)</Label>
+							<Input id="db-log-since" type="datetime-local" bind:value={logSince} />
+						</div>
+						<div class="grid gap-2">
+							<Label for="db-log-search">Search</Label>
+							<Input id="db-log-search" placeholder="error" bind:value={logSearch} />
+						</div>
+						<Button variant="outline" onclick={fetchLogs} disabled={logsLoading}>
+							<RefreshCw class="size-4" />
+							{logsLoading ? "Loading..." : "Fetch"}
+						</Button>
+					</div>
+					{#if logsError}
+						<p class="text-sm text-destructive">{logsError}</p>
+					{/if}
+					<div class="rounded-lg border bg-muted/30 p-4 font-mono text-xs whitespace-pre-wrap max-h-[400px] overflow-y-auto">
+						{#if logLines.length === 0}
+							<span class="text-muted-foreground">No log lines loaded. Press Fetch.</span>
+						{:else}
+							{#each logLines as line, i (i)}
+								<div class="whitespace-pre-wrap">{line}</div>
+							{/each}
+						{/if}
+					</div>
+				</CardContent>
+			</Card>
+		{:else if activeTab === "advanced"}
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Advanced</CardTitle>
+					<CardDescription>Image, command, args and resource settings (databases-backups task 7).</CardDescription>
+				</CardHeader>
+				<CardContent class="flex flex-col gap-4">
+					<div class="grid gap-2">
+						<Label for="db-adv-image">Docker Image</Label>
+						<Input id="db-adv-image" placeholder="postgres:16" bind:value={advImage} />
+					</div>
+					<div class="grid gap-2">
+						<Label for="db-adv-command">Command <span class="text-muted-foreground text-xs">(entrypoint override)</span></Label>
+						<Input id="db-adv-command" placeholder="postgres" bind:value={advCommand} />
+					</div>
+					<div class="grid gap-2">
+						<Label for="db-adv-args">Args <span class="text-muted-foreground text-xs">(space-separated)</span></Label>
+						<Input id="db-adv-args" placeholder="-c shared_buffers=256MB" bind:value={advArgs} />
+					</div>
+					<div class="grid gap-2">
+						<Label for="db-adv-memory">Memory Limit <span class="text-muted-foreground text-xs">(Docker format, e.g. 512m)</span></Label>
+						<Input id="db-adv-memory" placeholder="512m" bind:value={advMemoryLimit} />
+					</div>
+					<div class="grid gap-2">
+						<Label for="db-adv-description">Description</Label>
+						<Input id="db-adv-description" bind:value={advDescription} />
+					</div>
+					{#if updateMut.isError}
+						<p class="text-sm text-destructive">{updateMut.error}</p>
+					{/if}
+					<div class="flex items-center gap-3">
+						<Button onclick={() => updateMut.mutate()} disabled={updateMut.isPending}>
+							<Save class="size-4" />
+							{updateMut.isPending ? "Saving..." : "Save Changes"}
+						</Button>
+						<Button variant="outline" onclick={() => rebuildMut.mutate()} disabled={rebuildMut.isPending}>
+							<Rocket class="size-4" />
+							{rebuildMut.isPending ? "Rebuilding..." : "Rebuild"}
+						</Button>
 					</div>
 				</CardContent>
 			</Card>

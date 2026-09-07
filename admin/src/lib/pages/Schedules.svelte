@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { Clock, Plus, Search, Trash2 } from "lucide-svelte";
+	import { Clock, Plus, Search, Trash2, Play } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -25,6 +25,7 @@
 	let scheduleCron = $state("");
 	let scheduleType = $state("application");
 	let scheduleCommand = $state("");
+	let scheduleServiceId = $state("");
 
 	const createMut = useMutation(
 		() =>
@@ -32,6 +33,7 @@
 				name: scheduleName,
 				cron_expression: scheduleCron,
 				schedule_type: scheduleType,
+				service_id: scheduleServiceId.trim(),
 				command: scheduleCommand || undefined,
 			}),
 		{
@@ -41,6 +43,7 @@
 				scheduleCron = "";
 				scheduleType = "application";
 				scheduleCommand = "";
+				scheduleServiceId = "";
 				schedules.refetch();
 			},
 		},
@@ -51,6 +54,26 @@
 		(id: string) => schedulesApi.delete(id),
 		{ onSuccess: () => schedules.refetch() },
 	);
+
+	// ── Run manually (proxy-domains task 12) ──
+	let runningId = $state<string | null>(null);
+	let runResult = $state<{ ok: boolean; deploymentId?: string } | null>(null);
+
+	async function handleRun(id: string) {
+		runningId = id;
+		runResult = null;
+		try {
+			const result = await schedulesApi.run(id);
+			runResult = { ok: true, deploymentId: result.deploymentId };
+			await schedules.refetch();
+		} catch (e) {
+			runResult = { ok: false };
+			console.error("Failed to run schedule", e);
+		} finally {
+			runningId = null;
+			setTimeout(() => (runResult = null), 3000);
+		}
+	}
 
 	let filtered = $derived(
 		(schedules.data ?? []).filter((s: { name: string; cron_expression: string }) =>
@@ -73,6 +96,14 @@
 					</Button>
 				</div>
 			</div>
+
+			{#if runResult}
+				<div class="rounded-lg border px-4 py-3 text-sm {runResult.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-red-50 border-red-200 text-red-700'}">
+					{runResult.ok
+						? `Schedule triggered.${runResult.deploymentId ? ` Deployment: ${runResult.deploymentId}` : ""}`
+						: "Failed to run schedule (command schedules cannot be run manually)."}
+				</div>
+			{/if}
 
 			{#if schedules.isLoading}
 				<div class="animate-pulse flex flex-col gap-3">
@@ -105,9 +136,21 @@
 									<td class="px-5 py-3"><code class="text-xs bg-muted px-1.5 py-0.5 rounded">{schedule.cron_expression}</code></td>
 									<td class="px-5 py-3 text-muted-foreground">{schedule.schedule_type ?? "—"}</td>
 									<td class="px-5 py-3 text-right">
-										<Button variant="ghost" size="sm" onclick={() => deleteMut.mutate(schedule.id)}>
-											<Trash2 class="size-4 text-destructive" />
-										</Button>
+										<div class="flex items-center justify-end gap-1">
+											<Button
+												variant="ghost"
+												size="sm"
+												onclick={() => handleRun(schedule.id)}
+												disabled={runningId === schedule.id}
+												aria-label="Run schedule now"
+												title="Run now"
+											>
+												<Play class="size-4" />
+											</Button>
+											<Button variant="ghost" size="sm" onclick={() => deleteMut.mutate(schedule.id)}>
+												<Trash2 class="size-4 text-destructive" />
+											</Button>
+										</div>
 									</td>
 								</tr>
 							{/each}
@@ -156,6 +199,15 @@
 					<option value="compose">Compose</option>
 					<option value="database">Database</option>
 				</select>
+			</div>
+
+			<div class="grid gap-2">
+				<Label for="schedule-service">Service ID <span class="text-muted-foreground text-xs">(application/compose id to deploy)</span></Label>
+				<Input
+					id="schedule-service"
+					placeholder="app_..."
+					bind:value={scheduleServiceId}
+				/>
 			</div>
 
 			<div class="grid gap-2">

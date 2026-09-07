@@ -74,8 +74,11 @@
 	});
 
 	const backupsQuery = useQuery(() => backupApi.list());
+	// Web-server backups are stored as BackupType::Database with
+	// database_type "WebServer" (backup.rs) — service_type alone cannot
+	// distinguish them (it is only ever "database" | "compose").
 	let webserverBackups = $derived(
-		(backupsQuery.data ?? []).filter((b: Backup) => b.service_type === "webserver" || b.service_type === "web_server"),
+		(backupsQuery.data ?? []).filter((b: Backup) => b.database_type === "WebServer"),
 	);
 
 	const saveDomainMut = useMutation(
@@ -226,6 +229,7 @@
 						</div>
 						<div class="flex flex-col gap-2">
 							<Label for="ws-ports">Traefik Ports (comma-separated)</Label>
+							<p class="text-xs text-amber-600">Not yet persisted by the backend (handler is a no-op stub) — values apply only after a backend update.</p>
 							<div class="flex items-center gap-2">
 								<Input id="ws-ports" placeholder="80, 443" bind:value={portsValue} />
 								<Button variant="outline" size="sm" onclick={() => savePortsMut.mutate(undefined)} disabled={savePortsMut.isPending}>
@@ -294,6 +298,7 @@
 					<!-- Traefik env editor (plan task 17) -->
 					<div class="flex flex-col gap-4">
 						<h2 class="text-sm font-semibold">Traefik Environment Variables</h2>
+						<p class="text-xs text-amber-600">Not yet persisted by the backend (handler is a no-op stub) — values apply only after a backend update.</p>
 						<textarea
 							class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 min-h-[120px] rounded-lg border bg-transparent px-3 py-2 text-xs font-mono w-full outline-none resize-y"
 							bind:value={traefikEnvText}

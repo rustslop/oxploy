@@ -104,7 +104,7 @@
 
 	const requestsQuery = useQuery(() => serverSettingsApi.requestsActive());
 	$effect(() => {
-		if (requestsQuery.data) requestsActive = requestsQuery.data.active;
+		if (requestsQuery.data) requestsActive = requestsQuery.data.enabled;
 	});
 	const cleanupQuery = useQuery(() => serverSettingsApi.getLogCleanup());
 	$effect(() => {

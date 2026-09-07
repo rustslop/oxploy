@@ -647,8 +647,10 @@ export const dockerApi = {
 			`/docker/containers/${id}/files?path=${encodeURIComponent(path)}`,
 		),
 
+	// NOTE: explore_container_read returns the file body under `content`
+	// (docker.rs json!({"content": result.stdout})) — NOT stdout.
 	fileRead: (id: string, path: string) =>
-		apiFetch<{ containerId: string; path: string; exitCode: number; stdout: string; stderr: string }>(
+		apiFetch<{ containerId: string; path: string; exitCode: number; content: string }>(
 			`/docker/containers/${id}/file?path=${encodeURIComponent(path)}`,
 		),
 

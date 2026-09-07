@@ -447,15 +447,23 @@ pub async fn refresh_token(
 /// Public endpoint (no session auth — git servers cannot authenticate;
 /// notifications-git task 2). Gitea signs payloads with an HMAC
 /// `X-Gitea-Signature`, but the oxploy `gitea` entity has no column to
-/// store that secret yet, so signature verification is deferred until a
-/// migration adds one (declared punt); ping events, `[skip ci]` commit
-/// messages, and watch-path gating are honored.
+/// store that secret yet — so this endpoint FAILS CLOSED (decider round 6
+/// stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
+/// explicitly opts back into warn-and-accept (a warning is logged whenever
+/// the opt-in is active). Full signature verification lands with a future
+/// per-provider secret-column migration (defer #13). Ping events,
+/// `[skip ci]` commit messages, and watch-path gating are honored.
 #[instrument(skip_all)]
 pub async fn gitea_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    // Fail-closed stopgap (decider round 6): no secret column exists yet.
+    if !super::git_provider::webhook_unsigned_allowed() {
+        return Err(super::git_provider::webhook_unsigned_rejected("Gitea"));
+    }
+
     let event_header = headers
         .get("x-gitea-event")
         .or_else(|| headers.get("x-gogs-event"))

@@ -142,8 +142,17 @@ pub async fn github_webhook(
     tracing::info!(github_event = %event, "received GitHub webhook");
 
     // 2. Verify the HMAC signature when any provider has a webhook secret.
+    // Fail-closed stopgap (decider round 6): with no secret configured the
+    // endpoint is disabled (503) unless OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true
+    // explicitly opts back into the legacy warn-and-accept behavior.
     let secrets = load_github_webhook_secrets(&state).await?;
     if secrets.is_empty() {
+        if !super::git_provider::webhook_unsigned_allowed() {
+            tracing::warn!(
+                "no GitHub webhook secret configured — rejecting webhook (fail-closed stopgap)"
+            );
+            return Err(super::git_provider::webhook_unsigned_rejected("GitHub"));
+        }
         tracing::warn!(
             "no GitHub webhook secret configured — accepting unsigned webhook (configure a \
              GitHub provider webhook secret to enforce HMAC verification)"

@@ -15,6 +15,7 @@ pub struct Model {
     pub name: String,
     #[sea_orm(unique)]
     pub app_name: String,
+    pub description: Option<String>,
     pub database_user: String,
     pub database_password: String,
     pub sqld_node: SqldNode,

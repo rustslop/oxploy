@@ -27,6 +27,9 @@ pub struct Model {
     pub github_webhook_secret: Option<String>,
     /// Associated git provider ID.
     pub git_provider_id: String,
+    /// GitHub Enterprise API base URL (upstream 0179).
+    #[sea_orm(column_name = "githubUrl")]
+    pub github_url: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -42,6 +42,9 @@ pub struct Model {
     pub ssh_key_id: Option<String>,
     /// Metrics configuration (JSON object).
     pub metrics_config: Json,
+    /// Concurrent build slots allowed on this server (upstream 0172).
+    #[sea_orm(column_name = "buildsConcurrency")]
+    pub builds_concurrency: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

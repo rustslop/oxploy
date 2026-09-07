@@ -69,6 +69,11 @@ pub struct Model {
     /// `[{ serviceName, networkIds, detachDokployNetwork }]`).
     #[sea_orm(column_name = "serviceNetworks")]
     pub service_networks: Option<Json>,
+    /// Icon shown in the UI (upstream 0176).
+    pub icon: Option<String>,
+    /// Generate a `.env` file on deploy (upstream 0180).
+    #[sea_orm(column_name = "createEnvFile")]
+    pub create_env_file: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

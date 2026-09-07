@@ -21,6 +21,9 @@ mod m20250511_000011_create_misc_tables;
 mod m20250514_000001_add_session_fields;
 mod m20250514_000002_add_updated_at_columns;
 mod m20250907_000001_add_network_tables;
+mod m20250907_000002_add_provider_tables;
+mod m20250907_000003_add_drift_columns;
+mod m20250907_000004_add_cloud_gated_tables;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -43,6 +46,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20250514_000001_add_session_fields::Migration),
             Box::new(m20250514_000002_add_updated_at_columns::Migration),
             Box::new(m20250907_000001_add_network_tables::Migration),
+            Box::new(m20250907_000002_add_provider_tables::Migration),
+            Box::new(m20250907_000003_add_drift_columns::Migration),
+            Box::new(m20250907_000004_add_cloud_gated_tables::Migration),
         ]
     }
 }

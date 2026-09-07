@@ -660,6 +660,7 @@ mod tests {
             command: "docker".to_string(),
             ssh_key_id: None,
             metrics_config: serde_json::json!({}),
+            builds_concurrency: 1,
         }
     }
 

@@ -57,6 +57,7 @@ pub async fn create_organization(
         created_at: Set(chrono::Utc::now().naive_utc()),
         metadata: Set(None),
         owner_id: Set(owner_id),
+        default_role: Set(None),
     };
 
     model.insert(db).await
@@ -564,6 +565,8 @@ pub async fn create_compose(
         gitea_id: Set(None),
         server_id: Set(None),
         service_networks: Set(None),
+        icon: Set(None),
+        create_env_file: Set(true),
     };
 
     model.insert(db).await
@@ -875,6 +878,7 @@ pub async fn create_server(
         command: Set(String::new()),
         ssh_key_id: Set(None),
         metrics_config: Set(serde_json::json!({})),
+        builds_concurrency: Set(1),
     };
 
     model.insert(db).await
@@ -951,7 +955,7 @@ pub async fn create_schedule(
         application_id: Set(None),
         compose_id: Set(None),
         server_id: Set(None),
-        user_id: Set(None),
+        organization_id: Set(None),
         enabled: Set(true),
         timezone: Set(None),
         created_at: Set(now_rfc3339()),

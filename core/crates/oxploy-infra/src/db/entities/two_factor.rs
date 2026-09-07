@@ -19,6 +19,12 @@ pub struct Model {
     /// Reference to the owning user.
     #[sea_orm(column_name = "user_id")]
     pub user_id: String,
+    /// Whether the TOTP setup has been verified (upstream 0173).
+    pub verified: bool,
+    /// Consecutive failed verifications, for lockout (upstream 0173).
+    pub failed_verification_count: i32,
+    /// Lockout deadline after repeated failures (upstream 0173).
+    pub locked_until: Option<DateTime>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

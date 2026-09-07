@@ -632,3 +632,59 @@ pub enum NetworkDriver {
     #[sea_orm(string_value = "overlay")]
     Overlay,
 }
+
+/// DNS provider type enum (automated certificate issuance).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "dns_provider_type")]
+pub enum DnsProviderType {
+    #[sea_orm(string_value = "cloudflare")]
+    Cloudflare,
+    #[sea_orm(string_value = "route53")]
+    Route53,
+    #[sea_orm(string_value = "porkbun")]
+    Porkbun,
+    #[sea_orm(string_value = "infomaniak")]
+    Infomaniak,
+}
+
+/// Vault provider type enum (secrets-manager integrations).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "vault_provider_type")]
+pub enum VaultProviderType {
+    #[sea_orm(string_value = "hashicorp")]
+    Hashicorp,
+    #[sea_orm(string_value = "infisical")]
+    Infisical,
+    #[sea_orm(string_value = "aws")]
+    Aws,
+    #[sea_orm(string_value = "doppler")]
+    Doppler,
+    #[sea_orm(string_value = "azure")]
+    Azure,
+    #[sea_orm(string_value = "scaleway")]
+    Scaleway,
+    #[sea_orm(string_value = "phase")]
+    Phase,
+}

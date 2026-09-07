@@ -32,6 +32,11 @@ pub struct Model {
     pub internal_path: Option<String>,
     pub strip_path: bool,
     pub middlewares: Option<Json>,
+    /// Whether the domain routes traffic (upstream 0183).
+    pub enabled: bool,
+    /// Whether the forward-auth hook applies (upstream 0170).
+    #[sea_orm(column_name = "forwardAuthEnabled")]
+    pub forward_auth_enabled: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

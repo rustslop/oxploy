@@ -1328,6 +1328,8 @@ mod tests {
             gitea_id: None,
             server_id: None,
             service_networks: None,
+            icon: None,
+            create_env_file: true,
         }
     }
 

@@ -27,8 +27,9 @@ pub struct Model {
     pub compose_id: Option<String>,
     #[sea_orm(column_name = "serverId")]
     pub server_id: Option<String>,
-    #[sea_orm(column_name = "userId")]
-    pub user_id: Option<String>,
+    /// Owning organization (upstream 0169 org-scoping; replaces userId).
+    #[sea_orm(column_name = "organizationId")]
+    pub organization_id: Option<String>,
     pub enabled: bool,
     pub timezone: Option<String>,
     pub created_at: String,
@@ -57,11 +58,11 @@ pub enum Relation {
     )]
     Server,
     #[sea_orm(
-        belongs_to = "super::user::Entity",
-        from = "Column::UserId",
-        to = "super::user::Column::Id"
+        belongs_to = "super::organization::Entity",
+        from = "Column::OrganizationId",
+        to = "super::organization::Column::Id"
     )]
-    User,
+    Organization,
 }
 
 impl ActiveModelBehavior for ActiveModel {}

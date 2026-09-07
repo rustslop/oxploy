@@ -66,6 +66,7 @@ pub async fn create_user(
         is_enterprise_cloud: Set(false),
         trusted_origins: Set(None),
         bookmarked_templates: Set(None),
+        onboarding_completed_at: Set(None),
     };
 
     new_user.insert(db).await
@@ -358,6 +359,9 @@ pub async fn create_two_factor(
         user_id: Set(user_id),
         secret: Set(secret),
         backup_codes: Set(backup_codes),
+        verified: Set(false),
+        failed_verification_count: Set(0),
+        locked_until: Set(None),
     };
 
     new_record.insert(db).await
@@ -582,7 +586,8 @@ mod tests {
                 "sendInvoiceNotifications" INTEGER NOT NULL DEFAULT 0,
                 "isEnterpriseCloud" INTEGER NOT NULL DEFAULT 0,
                 "trustedOrigins" TEXT,
-                "bookmarkedTemplates" TEXT
+                "bookmarkedTemplates" TEXT,
+                "onboardingCompletedAt" TIMESTAMP
             )
             "#,
         )
@@ -644,7 +649,10 @@ mod tests {
                 "id"          TEXT PRIMARY KEY,
                 "secret"      TEXT NOT NULL,
                 "backup_codes" TEXT NOT NULL,
-                "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE
+                "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+                "verified"    INTEGER NOT NULL DEFAULT 1,
+                "failed_verification_count" INTEGER NOT NULL DEFAULT 0,
+                "locked_until" TIMESTAMP
             )
             "#,
         )

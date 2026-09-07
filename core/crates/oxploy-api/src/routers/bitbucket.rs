@@ -309,15 +309,23 @@ pub async fn refresh_token(
 /// Public endpoint (no session auth — git servers cannot authenticate;
 /// notifications-git task 2). Bitbucket signs payloads with a request-
 /// body HMAC, but the oxploy `bitbucket` entity has no column to store
-/// that secret yet, so signature verification is deferred until a
-/// migration adds one (declared punt); `[skip ci]` commit messages and
-/// watch-path gating are honored.
+/// that secret yet — so this endpoint FAILS CLOSED (decider round 6
+/// stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
+/// explicitly opts back into warn-and-accept (a warning is logged whenever
+/// the opt-in is active). Full signature verification lands with a future
+/// per-provider secret-column migration (defer #13). `[skip ci]` commit
+/// messages and watch-path gating are honored.
 #[instrument(skip_all)]
 pub async fn bitbucket_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    // Fail-closed stopgap (decider round 6): no secret column exists yet.
+    if !super::git_provider::webhook_unsigned_allowed() {
+        return Err(super::git_provider::webhook_unsigned_rejected("Bitbucket"));
+    }
+
     let event =
         oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(&headers, &body, None)
             .map_err(|e| ApiError::BadRequest(format!("Invalid Bitbucket webhook: {e}")))?;

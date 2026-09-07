@@ -447,15 +447,23 @@ pub async fn refresh_token(
 /// Public endpoint (no session auth — git servers cannot authenticate;
 /// notifications-git task 2). GitLab signs payloads with a shared
 /// `X-Gitlab-Token`, but the oxploy `gitlab` entity has no column to store
-/// that secret yet, so token verification is deferred until a migration
-/// adds one (declared punt); the endpoint honors ping events, `[skip ci]`
-/// commit messages, and watch-path gating.
+/// that secret yet — so this endpoint FAILS CLOSED (decider round 6
+/// stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
+/// explicitly opts back into warn-and-accept (a warning is logged whenever
+/// the opt-in is active). Full token verification lands with a future
+/// per-provider secret-column migration (defer #13). The endpoint honors
+/// ping events, `[skip ci]` commit messages, and watch-path gating.
 #[instrument(skip_all)]
 pub async fn gitlab_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    // Fail-closed stopgap (decider round 6): no secret column exists yet.
+    if !super::git_provider::webhook_unsigned_allowed() {
+        return Err(super::git_provider::webhook_unsigned_rejected("GitLab"));
+    }
+
     let event_header =
         headers.get("x-gitlab-event").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
 

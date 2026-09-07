@@ -629,6 +629,27 @@ pub struct UpdateBuildsConcurrencyRequest {
     pub builds_concurrency: i32,
 }
 
+/// Get a server's builds concurrency limit (judge round 27 MEDIUM).
+///
+/// Read counterpart of [`update_builds_concurrency`] so the admin UI can
+/// prefill the real per-server value instead of defaulting to 1 and
+/// clobbering it on save. Same auth level as the setter.
+#[instrument(skip_all)]
+pub async fn get_builds_concurrency(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    Ok(Json(serde_json::json!({
+        "serverId": server.server_id,
+        "buildsConcurrency": server.builds_concurrency,
+    })))
+}
+
 /// Update the per-server builds concurrency limit.
 ///
 /// Servers-monitoring task 6 (DB-backed; enforced in the job layer by

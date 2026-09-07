@@ -264,6 +264,7 @@ pub async fn create_backup(
         libsql_id: Set(None),
         user_id: Set(None),
         metadata: Set(None),
+        include_encryption_key: Set(true),
     };
     model.insert(db).await
 }
@@ -379,6 +380,8 @@ pub async fn create_domain(
         internal_path: Set(None),
         strip_path: Set(false),
         middlewares: Set(None),
+        enabled: Set(true),
+        forward_auth_enabled: Set(false),
     };
     model.insert(db).await
 }
@@ -1024,7 +1027,7 @@ pub async fn create_schedule(
         application_id: Set(application_id),
         compose_id: Set(compose_id),
         server_id: Set(server_id),
-        user_id: Set(None),
+        organization_id: Set(None),
         enabled: Set(enabled),
         timezone: Set(None),
         created_at: Set(now_rfc3339()),
@@ -1085,6 +1088,9 @@ pub async fn create_web_server_settings(
         cleanup_cache_on_compose: Set(cleanup_cache_on_compose),
         created_at: Set(None),
         updated_at: Set(chrono::Utc::now().naive_utc()),
+        remote_servers_only: Set(false),
+        enforce_sso: Set(false),
+        builds_concurrency: Set(1),
     };
     model.insert(db).await
 }
@@ -1747,6 +1753,7 @@ pub async fn create_libsql(
         server_id: Set(None),
         network_ids: Set(None),
         detach_dokploy_network: Set(false),
+        description: Set(None),
     };
     model.insert(db).await
 }

@@ -23,6 +23,8 @@ pub struct Model {
     pub metadata: Option<String>,
     /// Owner user ID.
     pub owner_id: String,
+    /// Default role name for new invitations (upstream 0182).
+    pub default_role: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -64,7 +64,8 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
             "sendInvoiceNotifications" INTEGER NOT NULL DEFAULT 0,
             "isEnterpriseCloud" INTEGER NOT NULL DEFAULT 0,
             "trustedOrigins" TEXT,
-            "bookmarkedTemplates" TEXT
+            "bookmarkedTemplates" TEXT,
+            "onboardingCompletedAt" TIMESTAMP
         )
         "#
         .into(),
@@ -138,7 +139,10 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
             "id"          TEXT PRIMARY KEY,
             "secret"      TEXT NOT NULL,
             "backup_codes" TEXT NOT NULL,
-            "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE
+            "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+            "verified"    INTEGER NOT NULL DEFAULT 1,
+            "failed_verification_count" INTEGER NOT NULL DEFAULT 0,
+            "locked_until" TIMESTAMP
         )
         "#
         .into(),
@@ -198,7 +202,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "logo"        TEXT,
             "created_at"  TEXT NOT NULL,
             "metadata"    TEXT,
-            "owner_id"    TEXT NOT NULL REFERENCES "user"("id")
+            "owner_id"    TEXT NOT NULL REFERENCES "user"("id"),
+            "default_role" TEXT
         )
         "#
         .into(),
@@ -264,7 +269,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "server_type" TEXT NOT NULL DEFAULT 'deploy',
             "command"     TEXT NOT NULL DEFAULT '',
             "ssh_key_id"  TEXT,
-            "metrics_config" TEXT NOT NULL DEFAULT '{}'
+            "metrics_config" TEXT NOT NULL DEFAULT '{}',
+            "buildsConcurrency" INTEGER NOT NULL DEFAULT 1
         )
         "#
         .into(),
@@ -437,7 +443,9 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "bitbucketId" TEXT,
             "giteaId"   TEXT,
             "serverId"  TEXT,
-            "serviceNetworks" TEXT
+            "serviceNetworks" TEXT,
+            "icon"      TEXT,
+            "createEnvFile" INTEGER NOT NULL DEFAULT 1
         )
         "#
         .into(),
@@ -495,7 +503,7 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "applicationId" TEXT,
             "composeId" TEXT,
             "serverId"  TEXT,
-            "userId"    TEXT,
+            "organizationId" TEXT,
             "enabled"   INTEGER NOT NULL DEFAULT 1,
             "timezone"  TEXT,
             "created_at" TEXT NOT NULL,
@@ -618,7 +626,9 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "certificateType"       TEXT NOT NULL DEFAULT 'none',
             "internalPath"          TEXT DEFAULT '/',
             "stripPath"             INTEGER NOT NULL DEFAULT 0,
-            "middlewares"           TEXT DEFAULT '[]'
+            "middlewares"           TEXT DEFAULT '[]',
+            "enabled"               INTEGER NOT NULL DEFAULT 1,
+            "forwardAuthEnabled"    INTEGER NOT NULL DEFAULT 0
         )
         "#
         .into(),

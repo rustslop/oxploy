@@ -88,6 +88,9 @@ pub struct Model {
     /// Bookmarked templates (JSON array of strings).
     #[sea_orm(column_name = "bookmarkedTemplates")]
     pub bookmarked_templates: Option<Json>,
+    /// When the onboarding wizard was completed (NULL keeps it visible).
+    #[sea_orm(column_name = "onboardingCompletedAt")]
+    pub onboarding_completed_at: Option<DateTime>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

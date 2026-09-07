@@ -39,6 +39,9 @@ pub struct Model {
     #[sea_orm(column_name = "userId")]
     pub user_id: Option<String>,
     pub metadata: Option<Json>,
+    /// Whether backups include the encryption key (upstream 0174).
+    #[sea_orm(column_name = "includeEncryptionKey")]
+    pub include_encryption_key: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

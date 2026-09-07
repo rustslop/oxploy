@@ -138,6 +138,7 @@ async fn setup_auth(db: &sea_orm::DatabaseConnection) {
         is_enterprise_cloud: Set(false),
         trusted_origins: Set(None),
         bookmarked_templates: Set(None),
+        onboarding_completed_at: Set(None),
     };
     user.insert(db).await.expect("failed to create test admin user");
 

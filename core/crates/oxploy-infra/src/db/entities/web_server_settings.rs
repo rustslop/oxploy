@@ -27,6 +27,15 @@ pub struct Model {
     pub cleanup_cache_on_compose: bool,
     pub created_at: Option<DateTime>,
     pub updated_at: DateTime,
+    /// Restrict webhooks/settings to remote servers only (upstream 0167).
+    #[sea_orm(column_name = "remoteServersOnly")]
+    pub remote_servers_only: bool,
+    /// Enforce SSO login (upstream 0168).
+    #[sea_orm(column_name = "enforceSSO")]
+    pub enforce_sso: bool,
+    /// Concurrent build slots platform-wide (upstream 0172).
+    #[sea_orm(column_name = "buildsConcurrency")]
+    pub builds_concurrency: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

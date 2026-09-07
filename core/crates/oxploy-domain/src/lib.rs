@@ -46,6 +46,7 @@ pub mod path;
 pub mod permission_resolver;
 pub mod permissions;
 pub mod preview;
+pub mod sso;
 pub mod swarm;
 pub mod traefik;
 pub mod types;

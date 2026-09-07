@@ -60,6 +60,7 @@ pub mod volume_backups;
 #[cfg(feature = "cloud")]
 pub mod license;
 #[cfg(feature = "cloud")]
+pub mod scim;
 pub mod sso;
 #[cfg(feature = "cloud")]
 pub mod whitelabel;
@@ -93,7 +94,15 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/auth/2fa/verify", post(auth::verify_2fa))
         .route("/auth/2fa/challenge", post(auth::challenge_2fa))
         .route("/auth/2fa/disable", post(auth::disable_2fa))
-        .route("/auth/2fa/backup-codes", post(auth::generate_backup_codes));
+        .route("/auth/2fa/backup-codes", post(auth::generate_backup_codes))
+        // Social OAuth sign-in/linking (public credential flows — rate-limited)
+        .route("/auth/oauth/{provider}", get(auth::oauth_authorize))
+        .route("/auth/oauth/{provider}/callback", get(auth::oauth_callback))
+        // Invitation acceptance (public token redemption — rate-limited)
+        .route("/auth/accept-invitation", post(organization::accept_invitation))
+        // SSO login/callback (public redirect flows — rate-limited)
+        .route("/sso/{provider_id}/login", get(sso::sso_login))
+        .route("/sso/{provider_id}/callback", get(sso::sso_callback));
 
     let auth_routes = if rate_limit {
         // Rate-limit auth endpoints: 5 requests per second burst, replenish 1 per 2 s.
@@ -121,6 +130,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Users
         .route("/users/me", get(user::get_current_user))
         .route("/users/me/permissions", get(user::get_permissions))
+        .route("/users/me/sessions", get(user::list_sessions))
+        .route("/users/me/bookmarks", get(user::list_bookmarks))
+        .route("/users/me/bookmarks/{template_id}", post(user::toggle_bookmark))
+        .route("/users/me/sessions/{id}", delete(user::revoke_session))
         .route("/users/profile", patch(user::update_profile))
         .route("/users/change-password", post(user::change_password))
         .route("/users", get(user::list_users).post(user::create_user))
@@ -133,10 +146,42 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/organizations",
             get(organization::list_organizations).post(organization::create_organization),
         )
+        .route("/organizations/mine", get(organization::list_my_organizations))
         .route(
             "/organizations/{id}",
             get(organization::get_organization).patch(organization::update_organization),
         )
+        .route("/organizations/{id}", delete(organization::delete_organization))
+        // Org lifecycle (auth-org task 2)
+        .route("/organizations/{id}/set-default", post(organization::set_default_organization))
+        .route("/organizations/{id}/activate", post(organization::activate_organization))
+        // Membership & invitations (auth-org task 1)
+        .route("/organizations/{id}/members", get(organization::list_members))
+        .route(
+            "/organizations/{id}/members/{member_id}/role",
+            patch(organization::update_member_role),
+        )
+        .route(
+            "/organizations/{id}/members/{member_id}/permissions",
+            patch(organization::update_member_permissions),
+        )
+        .route("/organizations/{id}/members/{member_id}", delete(organization::remove_member))
+        .route(
+            "/organizations/{id}/invitations",
+            get(organization::list_invitations).post(organization::invite_member),
+        )
+        .route(
+            "/organizations/{id}/invitations/{invitation_id}",
+            delete(organization::remove_invitation),
+        )
+        // SSO management (self-hosted) + enforce-SSO + trusted origins
+        .route("/sso/providers", get(sso::list_providers).post(sso::create_provider))
+        .route(
+            "/sso/providers/{provider_id}",
+            get(sso::get_provider).patch(sso::update_provider).delete(sso::delete_provider),
+        )
+        .route("/sso/enforce", get(sso::get_enforce_sso).put(sso::set_enforce_sso))
+        .route("/sso/trusted-origins", get(sso::get_trusted_origins).put(sso::set_trusted_origins))
         // Projects
         .route("/projects", get(project::list_projects).post(project::create_project))
         .route(
@@ -496,6 +541,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/monitoring/access-logs/summary", get(monitoring::get_access_logs_summary))
         // Admin
         .route("/admin/setup", post(admin::admin_setup))
+        // User administration (auth-org task 8)
+        .route("/admin/users/{id}/ban", post(admin::ban_user))
+        .route("/admin/users/{id}/unban", post(admin::unban_user))
+        .route("/admin/users/{id}/impersonate", post(admin::impersonate_user))
+        .route("/admin/impersonation/stop", post(admin::stop_impersonation))
         // AI
         .route("/ai", get(ai::list_ai).post(ai::create_ai))
         .route("/ai/{id}", get(ai::get_ai).patch(ai::update_ai).delete(ai::delete_ai))
@@ -825,14 +875,13 @@ fn build_deploy_token_routes(state: &AppState, rate_limit: bool) -> Router<AppSt
 #[cfg(feature = "cloud")]
 fn build_cloud_routes(state: &AppState) -> Router<AppState> {
     Router::new()
-        // SSO Providers
-        .route("/sso/providers", get(sso::list_providers).post(sso::create_provider))
-        .route(
-            "/sso/providers/{id}",
-            get(sso::get_provider).put(sso::update_provider).delete(sso::delete_provider),
-        )
-        .route("/sso/{provider_id}/login", get(sso::sso_login))
-        .route("/sso/{provider_id}/callback", get(sso::sso_callback))
+        // SCIM 2.0 provisioning providers (admin) + protocol surface
+        .route("/scim/providers", get(scim::list_providers).post(scim::create_provider))
+        .route("/scim/providers/{id}", delete(scim::delete_provider))
+        .route("/scim/v2/Users", get(scim::scim_list_users).post(scim::scim_create_user))
+        .route("/scim/v2/Users/{id}", delete(scim::scim_delete_user))
+        // Per-domain forward-auth proxy settings
+        .route("/sso/forward-auth", get(sso::get_forward_auth).put(sso::set_forward_auth))
         // License
         .route("/license", get(license::get_license))
         .route("/license/activate", post(license::activate_license))

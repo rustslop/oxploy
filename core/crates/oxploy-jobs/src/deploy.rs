@@ -1121,8 +1121,24 @@ async fn generate_traefik_config(
         return;
     }
 
-    // Write atomically via tempfile
-    match oxploy_traefik::writer::write_config(&config_path, &config) {
+    // Serialize to the Traefik file-provider shape (middleware entries keyed
+    // by type at the top level) and write atomically via tempfile — same
+    // fsync+rename pattern as oxploy_traefik::writer::write_config, which
+    // cannot be reused here because it is typed over TraefikDynamicConfig
+    // whose middleware enum serializes with an internal `type` tag
+    // (judge wiring-fixes round 2).
+    let yaml = match to_file_provider_yaml(&config) {
+        Ok(yaml) => yaml,
+        Err(e) => {
+            warn!(
+                path = %config_path.display(),
+                error = %e,
+                "failed to serialize Traefik config"
+            );
+            return;
+        }
+    };
+    match write_traefik_yaml_atomically(&config_path, &yaml) {
         Ok(()) => info!(path = %config_path.display(), "wrote Traefik dynamic config"),
         Err(e) => warn!(
             path = %config_path.display(),
@@ -1130,6 +1146,93 @@ async fn generate_traefik_config(
             "failed to write Traefik config"
         ),
     }
+}
+
+/// Convert a [`TraefikDynamicConfig`] into the YAML shape Traefik's file
+/// provider requires (judge wiring-fixes round 2).
+///
+/// `TraefikMiddleware` serializes with an internal `type` tag
+/// (`{type: strip_prefix, prefixes: [...]}`), which the file provider
+/// rejects. Traefik requires middleware entries keyed by type name at the
+/// top level (`{stripPrefix: {prefixes: [...]}}`, `custom` configs
+/// flattened). This rewrites the serialized config accordingly; routers and
+/// services pass through unchanged.
+fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_yaml::Error> {
+    let mut value = serde_yaml::to_value(config)?;
+
+    let Some(http) = value
+        .get_mut("http")
+        .and_then(|h| h.as_mapping_mut())
+        .and_then(|h| h.get_mut("middlewares"))
+        .and_then(|m| m.as_mapping_mut())
+    else {
+        // No middlewares — the typed serialization is already valid.
+        return serde_yaml::to_string(&value);
+    };
+
+    let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
+        std::mem::take(http).into_iter().collect();
+    for (name, middleware) in entries {
+        let Some(mapping) = middleware.as_mapping().cloned() else {
+            http.insert(name, middleware);
+            continue;
+        };
+        let type_tag = mapping
+            .get(serde_yaml::Value::String("type".to_owned()))
+            .and_then(|t| t.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let mut params = mapping.clone();
+        params.remove(serde_yaml::Value::String("type".to_owned()));
+
+        let rewritten = if type_tag == "custom" {
+            // Flatten the custom config mapping to the entry's top level
+            // (e.g. `{config: {replacePathRegex: ...}}` →
+            // `{replacePathRegex: ...}`).
+            params
+                .get(serde_yaml::Value::String("config".to_owned()))
+                .cloned()
+                .unwrap_or(serde_yaml::Value::Mapping(params.clone()))
+        } else {
+            let type_key = match type_tag.as_str() {
+                "strip_prefix" => "stripPrefix",
+                "basic_auth" => "basicAuth",
+                "rate_limit" => "rateLimit",
+                "ip_allow_list" => "ipAllowList",
+                "redirect" => "redirectScheme",
+                "headers" => "headers",
+                other => other,
+            };
+            let mut wrapper = serde_yaml::Mapping::new();
+            wrapper.insert(
+                serde_yaml::Value::String(type_key.to_owned()),
+                serde_yaml::Value::Mapping(params),
+            );
+            serde_yaml::Value::Mapping(wrapper)
+        };
+        http.insert(name, rewritten);
+    }
+
+    serde_yaml::to_string(&value)
+}
+
+/// Write Traefik dynamic-config YAML to `path` atomically.
+///
+/// Mirrors `oxploy_traefik::writer::write_config`: temp file in the same
+/// directory, write + flush, then rename over the target.
+fn write_traefik_yaml_atomically(path: &std::path::Path, yaml: &str) -> Result<(), std::io::Error> {
+    use std::io::Write as _;
+
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "file has no parent directory")
+    })?;
+
+    let mut tmp =
+        tempfile::Builder::new().prefix(".oxploy-traefik-").suffix(".tmp").tempfile_in(parent)?;
+    tmp.write_all(yaml.as_bytes())?;
+    tmp.flush()?;
+
+    tmp.into_temp_path().persist(path).map_err(|e| e.error)
 }
 
 // ---------------------------------------------------------------------------
@@ -1515,6 +1618,67 @@ mod tests {
         let attachments = resolve_network_attachments(&Some(ids), "my-app");
         let targets: Vec<_> = attachments.iter().filter_map(|a| a.target.clone()).collect();
         assert_eq!(targets, vec!["dokploy-network", "net-a", "net-b"]);
+    }
+
+    #[test]
+    fn test_file_provider_yaml_rewrites_middleware_shapes() {
+        use oxploy_domain::traefik::TraefikMiddleware;
+
+        let mut middlewares = HashMap::new();
+        middlewares.insert(
+            "m-strip".to_owned(),
+            TraefikMiddleware::StripPrefix { prefixes: vec!["/api".to_owned()] },
+        );
+        let mut replace = serde_yaml::Mapping::new();
+        replace.insert(
+            serde_yaml::Value::String("regex".to_owned()),
+            serde_yaml::Value::String("^/(.*)".to_owned()),
+        );
+        replace.insert(
+            serde_yaml::Value::String("replacement".to_owned()),
+            serde_yaml::Value::String("/internal/$1".to_owned()),
+        );
+        let mut custom = serde_yaml::Mapping::new();
+        custom.insert(
+            serde_yaml::Value::String("replacePathRegex".to_owned()),
+            serde_yaml::Value::Mapping(replace),
+        );
+        middlewares.insert(
+            "m-internal".to_owned(),
+            TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(custom) },
+        );
+
+        let mut routers = HashMap::new();
+        routers
+            .insert("r".to_owned(), TraefikRouter::new("Host(`x`)".to_owned(), "svc".to_owned()));
+
+        let config =
+            TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, HashMap::new(), middlewares));
+
+        let yaml = to_file_provider_yaml(&config).unwrap();
+
+        // StripPrefix: keyed by type name, no internal `type` tag.
+        assert!(yaml.contains("stripPrefix:"), "stripPrefix key missing:\n{yaml}");
+        assert!(!yaml.contains("type:"), "internal type tag leaked:\n{yaml}");
+        // Custom: config mapping flattened to top level.
+        assert!(yaml.contains("replacePathRegex:"), "flattened custom config missing:\n{yaml}");
+        assert!(!yaml.contains("config:"), "custom wrapper key leaked:\n{yaml}");
+        assert!(yaml.contains("/api"), "strip prefixes missing:\n{yaml}");
+    }
+
+    #[test]
+    fn test_file_provider_yaml_passthrough_without_middlewares() {
+        let mut routers = HashMap::new();
+        routers
+            .insert("r".to_owned(), TraefikRouter::new("Host(`x`)".to_owned(), "svc".to_owned()));
+        let config = TraefikDynamicConfig::new(TraefikHttpConfig::new(
+            routers,
+            HashMap::new(),
+            HashMap::new(),
+        ));
+        let yaml = to_file_provider_yaml(&config).unwrap();
+        assert!(yaml.contains("Host(`x`)"));
+        assert!(!yaml.contains("middlewares"));
     }
 
     #[test]

@@ -1129,7 +1129,15 @@ fn spawn_backup_job(
     let prefix = backup.prefix.clone();
     let keep_latest_count = backup.keep_latest_count;
     // Match on the enum, never serde_json::to_string (wiring-fixes task 9).
-    let backup_type_str = backup_type_to_str(&backup.backup_type).to_owned();
+    // The web-server manual backup passes "web-server" as the database type
+    // (there is no BackupType::WebServer variant) — propagate it so
+    // run_backup dispatches to dump_webserver instead of dump_database
+    // (judge wiring-fixes round 1, finding 1).
+    let backup_type_str = if database_type == "web-server" {
+        "web-server".to_owned()
+    } else {
+        backup_type_to_str(&backup.backup_type).to_owned()
+    };
     let database_type = database_type.to_owned();
     let service_name = service_name.to_owned();
     let database = database.to_owned();

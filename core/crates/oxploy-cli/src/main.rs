@@ -11,6 +11,7 @@
 use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;
 
+mod migrate_secret;
 mod serve;
 mod setup;
 
@@ -66,13 +67,34 @@ enum Commands {
         #[arg(long, env = "DATABASE_URL")]
         database_url: Option<String>,
     },
-    /// Show current configuration.
+    /// Show the live configuration resolved from environment/flags, plus the
+    /// full supported environment-variable surface.
     Config,
+    /// Re-encrypt all `enc:` secrets at rest after an OXPLOY_DATA_KEY
+    /// rotation (equivalent of upstream migrate-auth-secret.ts). Run BEFORE
+    /// restarting with the new key.
+    MigrateSecret {
+        /// Old (current) hex data key. Prefer the OXPLOY_OLD_DATA_KEY env —
+        /// argv is visible in `ps` output.
+        #[arg(long, env = "OXPLOY_OLD_DATA_KEY", hide_env_values = true)]
+        old: Option<String>,
+        /// New hex data key. Prefer the OXPLOY_NEW_DATA_KEY env.
+        #[arg(long, env = "OXPLOY_NEW_DATA_KEY", hide_env_values = true)]
+        new: Option<String>,
+        /// Database URL.
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
+        database_url: String,
+    },
     /// Reset a user's password. Generates a new random password, hashes it, and updates the DB.
+    /// Falls back to the instance owner (first admin) when --email is omitted.
     ResetPassword {
-        /// User email address.
+        /// User email address (instance owner when omitted).
         #[arg(long)]
-        email: String,
+        email: Option<String>,
         /// Database URL.
         #[arg(
             long,
@@ -187,14 +209,16 @@ async fn main() -> anyhow::Result<()> {
             setup::run(&proxy, &data_dir, database_url.as_deref()).await
         }
         Commands::Config => {
-            let config = AppConfig::default();
-            println!("{:#?}", config);
+            print!("{}", live_config_report());
             Ok(())
         }
         Commands::ResetPassword { email, database_url } => {
-            cmd_reset_password(&email, &database_url).await
+            cmd_reset_password(email.as_deref(), &database_url).await
         }
         Commands::Reset2Fa { email, database_url } => cmd_reset_2fa(&email, &database_url).await,
+        Commands::MigrateSecret { old, new, database_url } => {
+            migrate_secret::run(old.as_deref(), new.as_deref(), &database_url).await
+        }
         Commands::WaitForDb { database_url, timeout_secs, interval_secs } => {
             cmd_wait_for_db(&database_url, timeout_secs, interval_secs).await
         }
@@ -207,18 +231,31 @@ async fn main() -> anyhow::Result<()> {
 // reset-password
 // ---------------------------------------------------------------------------
 
-/// Generate a random password, hash it, and update the user's credentials account.
-async fn cmd_reset_password(email: &str, database_url: &str) -> anyhow::Result<()> {
+/// Generate a random password, hash it, and update the user's credentials
+/// account. When `email` is None the instance owner (first admin user) is
+/// targeted instead — lockout recovery without knowing the email
+/// (upstream reset-password.ts findOwner parity).
+async fn cmd_reset_password(email: Option<&str>, database_url: &str) -> anyhow::Result<()> {
     use oxploy_auth::hash_password;
     use oxploy_infra::db::services::auth;
     use sea_orm::{ActiveModelTrait, Database, Set};
 
-    tracing::info!(email, "Resetting password for user");
+    if let Some(email) = email {
+        tracing::info!(email, "Resetting password for user");
+    } else {
+        tracing::info!("Resetting password for the instance owner");
+    }
 
     let db = Database::connect(database_url).await?;
-    let user = auth::find_user_by_email(&db, email)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("user with email '{email}' not found"))?;
+    let user = match email {
+        Some(email) => auth::find_user_by_email(&db, email)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("user with email '{email}' not found"))?,
+        None => find_instance_owner(&db).await?.ok_or_else(|| {
+            anyhow::anyhow!("no admin user found — this instance has no owner yet")
+        })?,
+    };
+    let email = user.email.clone();
 
     let account = auth::find_credentials_account_by_user(&db, &user.id)
         .await?
@@ -241,6 +278,162 @@ async fn cmd_reset_password(email: &str, database_url: &str) -> anyhow::Result<(
     println!("The user must log in with the new password.");
 
     Ok(())
+}
+
+/// Find the instance owner: the earliest-created admin user.
+///
+/// # Errors
+///
+/// Propagates database errors.
+async fn find_instance_owner(
+    db: &sea_orm::DatabaseConnection,
+) -> anyhow::Result<Option<oxploy_infra::db::entities::user::Model>> {
+    use oxploy_infra::db::entities::user;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+    user::Entity::find()
+        .filter(user::Column::Role.eq("admin"))
+        .order_by_asc(user::Column::CreatedAtTs)
+        .one(db)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to look up instance owner: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// config
+// ---------------------------------------------------------------------------
+
+/// Shorten a secret for display: never print the value.
+fn describe_secret(set_raw: Option<&str>) -> String {
+    set_raw.map(str::trim).filter(|v| !v.is_empty()).map_or_else(
+        || "[not set]".to_owned(),
+        |v| format!("[set, {} chars] (value hidden)", v.len()),
+    )
+}
+
+/// Build the live configuration report resolved from the environment — the
+/// same resolution chain `oxploy serve` uses — plus the full supported env
+/// surface (plan task 8: config truthfulness).
+fn live_config_report() -> String {
+    use std::fmt::Write as _;
+
+    let env_raw = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let config = AppConfig::default();
+
+    let bind = env_raw("OXPLOY_HOST").unwrap_or_else(|| config.bind_addr.clone());
+    let database_url = env_raw("DATABASE_URL")
+        .unwrap_or_else(|| "postgres://oxploy:oxploy@localhost:5432/oxploy (default)".to_owned());
+    let data_dir = env_raw("OXPLOY_DATA_DIR").unwrap_or_else(|| config.data_dir.clone());
+    let admin_url = env_raw("OXPLOY_ADMIN_URL").unwrap_or_else(|| config.admin_url.clone());
+    let admin_dir = crate::serve::resolve_admin_dir(env_raw("OXPLOY_ADMIN_DIR").as_deref());
+    let proxy = env_raw("OXPLOY_PROXY").unwrap_or_else(|| "traefik".to_owned());
+    let (web, ssl, http3) = crate::setup::traefik_ports();
+    let traefik_version = crate::setup::traefik_image();
+
+    let mut out = String::new();
+    let _ = writeln!(out, "Oxploy live configuration (resolved from environment/flags):");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "  bind              {bind}                      (OXPLOY_HOST / --bind)");
+    let _ = writeln!(out, "  database_url      {}", mask_db_url(&database_url));
+    let _ = writeln!(
+        out,
+        "  secret            {}",
+        describe_secret(env_raw("OXPLOY_SECRET").as_deref())
+    );
+    let _ = writeln!(
+        out,
+        "  data_key          {}",
+        describe_secret(env_raw("OXPLOY_DATA_KEY").as_deref())
+    );
+    let _ = writeln!(
+        out,
+        "  data_dir          {data_dir}                (OXPLOY_DATA_DIR / --data-dir)"
+    );
+    let _ = writeln!(out, "  admin_url         {admin_url}      (OXPLOY_ADMIN_URL)");
+    let _ = writeln!(out, "  admin_dir         {}", admin_dir.display());
+    let _ = writeln!(
+        out,
+        "  proxy             {proxy}                          (OXPLOY_PROXY: traefik | caddy)"
+    );
+    let _ = writeln!(
+        out,
+        "  traefik ports     web={web} websecure={ssl} http3={http3}   (TRAEFIK_PORT / _SSL_PORT / _HTTP3_PORT)"
+    );
+    let _ =
+        writeln!(out, "  traefik image     {traefik_version}                  (TRAEFIK_VERSION)");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Supported environment variables:");
+    let _ = writeln!(out, "  Core server");
+    let _ = writeln!(out, "    DATABASE_URL             Postgres connection string");
+    let _ = writeln!(
+        out,
+        "    OXPLOY_SECRET            Session secret (REQUIRED in production; rotating it needs NO data migration — 2FA secrets are not keyed on it)"
+    );
+    let _ = writeln!(
+        out,
+        "    OXPLOY_DATA_KEY          Hex AES-256-GCM key for secrets at rest; rotate with `oxploy migrate-secret`"
+    );
+    let _ = writeln!(out, "    OXPLOY_HOST              Bind address (default 0.0.0.0:3000)");
+    let _ = writeln!(
+        out,
+        "    OXPLOY_DATA_DIR          Data directory (serve default /var/lib/oxploy; setup/containers use /etc/oxploy)"
+    );
+    let _ = writeln!(out, "    OXPLOY_ADMIN_URL         Public admin URL for links/CORS");
+    let _ = writeln!(out, "    OXPLOY_ADMIN_DIR         Admin SPA static directory");
+    let _ = writeln!(out, "    OXPLOY_PROXY             Reverse proxy: traefik (default) | caddy");
+    let _ = writeln!(out, "    DOCKER_HOST              Docker daemon endpoint (bollard)");
+    let _ =
+        writeln!(out, "    TZ                       Timezone for container logs/cron rendering");
+    let _ = writeln!(
+        out,
+        "    POSTGRES_WAIT_TIMEOUT    entrypoint.sh DB wait budget in seconds (default 60)"
+    );
+    let _ = writeln!(
+        out,
+        "    POSTGRES_WAIT_RETRY      entrypoint.sh DB poll interval in seconds (default 2)"
+    );
+    let _ = writeln!(out, "  Proxy / TLS");
+    let _ = writeln!(out, "    TRAEFIK_PORT             HTTP entrypoint port (default 80)");
+    let _ = writeln!(out, "    TRAEFIK_SSL_PORT         HTTPS entrypoint port (default 443)");
+    let _ = writeln!(out, "    TRAEFIK_HTTP3_PORT       HTTP/3 UDP port (default 443)");
+    let _ = writeln!(out, "    TRAEFIK_VERSION          Traefik image tag (default: v3)");
+    let _ = writeln!(out, "    OXPLOY_DISABLE_TRAEFIK_ME  Disable traefik.me domain generation");
+    let _ = writeln!(out, "  Installer");
+    let _ = writeln!(
+        out,
+        "    OXPLOY_IMAGE             Container image (default ghcr.io/hmziqrs/oxploy:<RELEASE_TAG>)"
+    );
+    let _ =
+        writeln!(out, "    RELEASE_TAG              Image tag to install/update (default latest)");
+    let _ = writeln!(
+        out,
+        "    OXPLOY_PORT              Host port publishing the server (default 3000)"
+    );
+    let _ = writeln!(
+        out,
+        "    OXPLOY_DATA_DIR          Host data dir for install.sh (default /etc/oxploy)"
+    );
+    let _ = writeln!(
+        out,
+        "    OXPLOY_VOLUME_DIR        Host state dir for install.sh (default /var/lib/oxploy)"
+    );
+    let _ = writeln!(out, "  Feature flags / integrations");
+    let _ = writeln!(
+        out,
+        "    OXPLOY_WEBHOOK_ALLOW_UNSIGNED  Emergency opt-in to unsigned git webhooks (default fail-closed)"
+    );
+    let _ = writeln!(
+        out,
+        "    OXPLOY_THRESHOLD_RECEIVER_TOKEN Shared secret for the monitoring threshold receiver"
+    );
+    let _ = writeln!(out, "    OXPLOY_SWARM_ADVERTISE_ADDR    Swarm advertise address override");
+    let _ = writeln!(out, "    OXPLOY_MONITORING_AGENT_IMAGE  Monitoring agent image override");
+    let _ = writeln!(out, "    OXPLOY_CLOUD_IPS         Cloud IP allowlist feed (cloud builds)");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Not implemented (upstream-only): PORT (use OXPLOY_HOST), BETTER_AUTH_SECRET (use OXPLOY_SECRET)."
+    );
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -740,10 +933,48 @@ mod tests {
         ]);
         match cli.expect("should parse") {
             Cli { command: Commands::ResetPassword { email, database_url } } => {
-                assert_eq!(email, "user@example.com");
+                assert_eq!(email.as_deref(), Some("user@example.com"));
                 assert_eq!(database_url, "postgres://x:y@z:5432/d");
             }
             _ => panic!("expected ResetPassword command"),
+        }
+    }
+
+    #[test]
+    fn parse_reset_password_without_email_targets_owner() {
+        let cli = Cli::try_parse_from(["oxploy", "reset-password"]);
+        match cli.expect("should parse without --email (owner fallback)") {
+            Cli { command: Commands::ResetPassword { email, .. } } => {
+                assert!(email.is_none(), "email should default to None (instance owner)");
+            }
+            _ => panic!("expected ResetPassword command"),
+        }
+    }
+
+    #[test]
+    fn parse_migrate_secret_with_flags() {
+        let cli =
+            Cli::try_parse_from(["oxploy", "migrate-secret", "--old", "aabb", "--new", "ccdd"]);
+        match cli.expect("should parse") {
+            Cli { command: Commands::MigrateSecret { old, new, .. } } => {
+                assert_eq!(old.as_deref(), Some("aabb"));
+                assert_eq!(new.as_deref(), Some("ccdd"));
+            }
+            _ => panic!("expected MigrateSecret command"),
+        }
+    }
+
+    #[test]
+    fn parse_migrate_secret_without_keys_is_accepted() {
+        // Keys are resolved from env at runtime; parsing must accept their
+        // absence and the command must fail with a helpful error.
+        let cli = Cli::try_parse_from(["oxploy", "migrate-secret"]);
+        match cli.expect("should parse without keys") {
+            Cli { command: Commands::MigrateSecret { old, new, .. } } => {
+                assert!(old.is_none());
+                assert!(new.is_none());
+            }
+            _ => panic!("expected MigrateSecret command"),
         }
     }
 
@@ -850,9 +1081,10 @@ mod tests {
     }
 
     #[test]
-    fn error_on_reset_password_missing_email() {
+    fn error_on_reset_password_missing_email_and_password_flags_is_accepted_now() {
+        // --email is optional since the owner fallback landed; parse succeeds.
         let result = Cli::try_parse_from(["oxploy", "reset-password"]);
-        assert!(result.is_err(), "should fail with missing required --email");
+        assert!(result.is_ok(), "reset-password without --email is valid (owner fallback)");
     }
 
     #[test]
@@ -945,5 +1177,34 @@ mod tests {
     fn generate_random_password_zero_length() {
         let pw = generate_random_password(0);
         assert!(pw.is_empty());
+    }
+
+    // ---- describe_secret / live config report --------------------------------
+
+    #[test]
+    fn describe_secret_hides_value_but_reports_length() {
+        let described = describe_secret(Some("super-secret-value"));
+        assert!(described.starts_with("[set,"), "got {described}");
+        assert!(!described.contains("super-secret-value"), "value must never be printed");
+    }
+
+    #[test]
+    fn describe_secret_not_set() {
+        assert_eq!(describe_secret(None), "[not set]");
+        assert_eq!(describe_secret(Some("")), "[not set]");
+        assert_eq!(describe_secret(Some("   ")), "[not set]");
+    }
+
+    #[test]
+    fn live_config_report_masks_database_url_and_mentions_env_surface() {
+        let report = live_config_report();
+        assert!(report.contains("Oxploy live configuration"));
+        // The default URL contains a real password only in the default dev
+        // value; the mask helper must have redacted it.
+        assert!(!report.contains("oxploy:oxploy@"), "default DB password must be masked");
+        assert!(report.contains("****"));
+        assert!(report.contains("OXPLOY_DATA_KEY"));
+        assert!(report.contains("TRAEFIK_SSL_PORT"));
+        assert!(report.contains("migrate-secret"));
     }
 }

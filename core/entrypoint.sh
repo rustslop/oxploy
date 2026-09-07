@@ -30,15 +30,20 @@ if [ -n "$DATABASE_URL" ]; then
     PORT="${PORT:-5432}"
 fi
 
-retries=60
+# Total wait budget and poll interval (documented env surface)
+WAIT_TIMEOUT="${POSTGRES_WAIT_TIMEOUT:-60}"
+WAIT_RETRY="${POSTGRES_WAIT_RETRY:-2}"
+retries=$((WAIT_TIMEOUT / WAIT_RETRY))
+[ "$retries" -lt 1 ] && retries=1
+
 until timeout 2 bash -c "echo > /dev/tcp/$HOST/$PORT" 2>/dev/null; do
     retries=$((retries - 1))
     if [ "$retries" -le 0 ]; then
-        echo "ERROR: Database did not become ready in time."
+        echo "ERROR: Database did not become ready in ${WAIT_TIMEOUT}s."
         exit 1
     fi
-    echo "  Database not ready yet, retrying in 2s..."
-    sleep 2
+    echo "  Database not ready yet, retrying in ${WAIT_RETRY}s..."
+    sleep "$WAIT_RETRY"
 done
 echo "Database is ready."
 

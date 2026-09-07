@@ -73,9 +73,29 @@ LABEL org.opencontainers.image.title="Oxploy" \
       org.opencontainers.image.description="Docker deployment platform" \
       org.opencontainers.image.source="https://github.com/hmziqrs/oxploy"
 
+ARG DOCKER_CLI_VERSION=28.5.2
+ARG NIXPACKS_VERSION=1.41.0
+
+# Base runtime deps:
+#   tini     — init process for zombie reaping (HEALTHCHECK children etc.)
+#   git-lfs  — LFS repos cloned by build jobs
+#   curl     — HEALTHCHECK + entrypoint probes
+# (upstream Dockerfile parity; railpack/pack follow when B1 lands)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends ca-certificates curl tini git-lfs \
+    && rm -rf /var/lib/apt/lists/* \
+    && git lfs install --skip-repo || true
+
+# Docker CLI, pinned to the same version upstream builds with.
+RUN curl -fsSL https://get.docker.com -o /tmp/get-docker.sh \
+    && sh /tmp/get-docker.sh --version "${DOCKER_CLI_VERSION}" \
+    && rm -f /tmp/get-docker.sh
+
+# Nixpacks CLI, pinned (builder used by jobs::build).
+RUN curl -fsSL https://nixpacks.com/install.sh -o /tmp/nixpacks-install.sh \
+    && chmod +x /tmp/nixpacks-install.sh \
+    && VERSION="${NIXPACKS_VERSION}" /tmp/nixpacks-install.sh \
+    && rm -f /tmp/nixpacks-install.sh
 
 COPY --from=builder /build/target/release/oxploy /usr/local/bin/oxploy
 COPY core/entrypoint.sh /usr/local/bin/entrypoint.sh
@@ -86,4 +106,10 @@ RUN mkdir -p /var/lib/oxploy /etc/oxploy/traefik/dynamic /etc/oxploy/caddy/sites
 
 EXPOSE 3000
 
-ENTRYPOINT ["entrypoint.sh"]
+# Container health: the public liveness endpoint (carries the server version).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=5 \
+    CMD curl -fs http://localhost:3000/api/v1/health || exit 1
+
+# tini reaps HEALTHCHECK child processes that the entrypoint (as PID 1) would
+# otherwise leave defunct.
+ENTRYPOINT ["/usr/bin/tini", "--", "entrypoint.sh"]

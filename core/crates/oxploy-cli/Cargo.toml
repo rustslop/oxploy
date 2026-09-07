@@ -16,6 +16,7 @@ oxploy-infra = { path = "../oxploy-infra" }
 oxploy-api = { path = "../oxploy-api" }
 oxploy-jobs = { path = "../oxploy-jobs" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
+oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-caddy = { path = "../oxploy-caddy" }
 oxploy-proxy = { path = "../oxploy-proxy" }
@@ -35,6 +36,7 @@ chrono = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 serde_json = { workspace = true }
+serde_yaml = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

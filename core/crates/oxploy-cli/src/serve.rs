@@ -9,7 +9,7 @@ use sea_orm::Database;
 #[derive(Args, Debug)]
 pub struct ServeArgs {
     /// Bind address.
-    #[arg(long, default_value = "0.0.0.0:3000")]
+    #[arg(long, env = "OXPLOY_HOST", default_value = "0.0.0.0:3000")]
     pub bind: String,
     /// Database URL.
     #[arg(
@@ -22,10 +22,10 @@ pub struct ServeArgs {
     #[arg(long, env = "OXPLOY_SECRET", default_value = "change-me-in-production")]
     pub secret: String,
     /// Data directory.
-    #[arg(long, default_value = "/var/lib/oxploy")]
+    #[arg(long, env = "OXPLOY_DATA_DIR", default_value = "/var/lib/oxploy")]
     pub data_dir: String,
     /// Admin SPA directory.
-    #[arg(long)]
+    #[arg(long, env = "OXPLOY_ADMIN_DIR")]
     pub admin_dir: Option<String>,
     /// Public URL of the admin UI (for password-reset links, CORS, etc.).
     #[arg(long, env = "OXPLOY_ADMIN_URL", default_value = "http://localhost:3000")]
@@ -37,6 +37,20 @@ pub struct ServeArgs {
 
 /// Start the HTTP server with graceful shutdown.
 pub async fn run(args: ServeArgs) -> Result<()> {
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Oxploy starting");
+
+    // Boot self-heal (plan task 3): create the data directory layout and the
+    // default Traefik static/dynamic config when missing, so a bare
+    // `oxploy serve` on an empty host reaches the ready state instead of
+    // only warning. Files that already exist are never touched, so a
+    // `certificatesResolvers` block saved by the dns-provider flow survives
+    // every boot. Failures are warn-only: a read-only data dir must not
+    // prevent the API from serving.
+    if let Err(e) = crate::setup::create_data_dirs(std::path::Path::new(&args.data_dir)) {
+        tracing::warn!(error = %e, data_dir = %args.data_dir, "boot self-heal could not create data directories");
+    }
+    self_heal_traefik_config(&args.data_dir).await;
+
     let admin_dir = resolve_admin_dir(args.admin_dir.as_deref());
     tracing::info!(admin_dir = %admin_dir.display(), "Admin SPA directory");
 
@@ -72,7 +86,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         verify_infrastructure(&docker).await;
     }
 
-    let mut state = AppState::new(db, config.clone(), docker.clone());
+    let mut state = AppState::new(db.clone(), config.clone(), docker.clone());
 
     // Start the cron scheduler (loads enabled schedules from DB)
     let scheduler = oxploy_jobs::scheduler::JobScheduler::new(
@@ -104,10 +118,47 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     tracing::info!(bind = %args.bind, "Oxploy server listening");
 
+    // Boot restart notification (plan task 10; upstream
+    // sendDokployRestartNotifications). Fire-and-forget: channel fan-out
+    // must never block or fail startup — `notify_event` already swallows
+    // and logs errors. Detached task, no cancellation concerns.
+    let notify_db = db.clone();
+    tokio::spawn(async move {
+        oxploy_jobs::notify_event(
+            &notify_db,
+            oxploy_notifications::NotificationEvent::ServerRestart,
+            oxploy_notifications::server_restart_message(),
+        )
+        .await;
+    });
+
     axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
 
     tracing::info!("Server shut down gracefully");
     Ok(())
+}
+
+/// Ensure the default Traefik static and dynamic config files exist under
+/// `{data_dir}/traefik` (boot self-heal, plan task 3).
+///
+/// `setup_traefik_sync` is only-if-missing for every file, so existing
+/// configs (including the `certificatesResolvers` block managed by the
+/// dns-provider flow) are never clobbered; it also writes the default
+/// `middlewares.yml` and a 0600 `acme.json`. Warn-only on failure.
+async fn self_heal_traefik_config(data_dir: &str) {
+    let traefik_dir = std::path::Path::new(data_dir).join("traefik");
+    let result = tokio::task::spawn_blocking(move || {
+        oxploy_traefik::setup::setup_traefik_sync(&traefik_dir)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(())) => tracing::debug!("traefik config self-heal complete"),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "boot self-heal could not write default traefik config — continuing");
+        }
+        Err(e) => tracing::warn!(error = %e, "boot self-heal task panicked — continuing"),
+    }
 }
 
 /// Wait for Ctrl+C or SIGTERM.
@@ -140,7 +191,7 @@ async fn shutdown_signal() {
 /// 2. `<exe_dir>/../admin/dist` (dev: cargo run from core/)
 /// 3. `<exe_dir>/admin` (installed layout)
 /// 4. `/usr/local/share/oxploy/admin` (system default)
-fn resolve_admin_dir(explicit: Option<&str>) -> std::path::PathBuf {
+pub fn resolve_admin_dir(explicit: Option<&str>) -> std::path::PathBuf {
     if let Some(dir) = explicit {
         return std::path::PathBuf::from(dir);
     }

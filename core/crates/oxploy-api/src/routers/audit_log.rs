@@ -271,7 +271,7 @@ mod tests {
                 user_id: None,
                 user_email: "user@example.com".into(),
                 user_role: "member".into(),
-                action: action.to_string(),
+                action: (*action).to_owned(),
                 resource_type: "application".into(),
                 resource_id: None,
                 resource_name: None,

@@ -25,6 +25,7 @@ const DATA_SUBDIRS: &[&str] = &[
     "registry",
     "schedules",
     "volume-backups",
+    "deployments",
 ];
 
 /// Run the setup command.
@@ -339,18 +340,11 @@ mod tests {
             "registry",
             "schedules",
             "volume-backups",
+            "deployments",
         ];
         for dir in &expected {
-            assert!(
-                DATA_SUBDIRS.contains(dir),
-                "DATA_SUBDIRS missing '{dir}'"
-            );
+            assert!(DATA_SUBDIRS.contains(dir), "DATA_SUBDIRS missing '{dir}'");
         }
-    }
-
-    #[test]
-    fn data_subdirs_is_non_empty() {
-        assert!(!DATA_SUBDIRS.is_empty());
     }
 
     #[test]
@@ -362,10 +356,7 @@ mod tests {
     #[test]
     fn data_subdirs_are_relative_paths() {
         for dir in DATA_SUBDIRS {
-            assert!(
-                !dir.starts_with('/'),
-                "'{dir}' should be a relative path, not absolute"
-            );
+            assert!(!dir.starts_with('/'), "'{dir}' should be a relative path, not absolute");
         }
     }
 
@@ -410,11 +401,7 @@ mod tests {
 
         for subdir in DATA_SUBDIRS {
             let full_path = tmp.path().join(subdir);
-            assert!(
-                full_path.is_dir(),
-                "expected directory at {}",
-                full_path.display()
-            );
+            assert!(full_path.is_dir(), "expected directory at {}", full_path.display());
         }
     }
 
@@ -433,9 +420,7 @@ mod tests {
         create_data_dirs(tmp.path()).expect("create_data_dirs");
 
         let ssh_dir = tmp.path().join("ssh");
-        let perms = std::fs::metadata(&ssh_dir)
-            .expect("metadata")
-            .permissions();
+        let perms = std::fs::metadata(&ssh_dir).expect("metadata").permissions();
         let mode = perms.mode() & 0o777;
         assert_eq!(mode, 0o700, "SSH directory should have 0o700 permissions");
     }

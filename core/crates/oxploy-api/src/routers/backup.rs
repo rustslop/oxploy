@@ -18,6 +18,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::BackupType;
 use oxploy_infra::db::services::infra::{
     find_backup_by_id, find_destination_by_id, find_libsql_by_id, find_mariadb_by_id,
     find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
@@ -45,7 +46,7 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
         Self {
             id: m.backup_id,
             app_name: m.app_name,
-            service_type: serde_json::to_string(&m.backup_type).unwrap_or_default(),
+            service_type: backup_type_to_str(&m.backup_type).to_owned(),
             destination_id: m.destination_id,
             schedule: m.schedule,
             enabled: m.enabled.unwrap_or(false),
@@ -351,6 +352,7 @@ pub async fn restore_compose_volume(
     };
 
     let backup_id_clone = backup.backup_id.clone();
+    let enc_key = state.encryption_key.clone();
 
     tokio::spawn(async move {
         let endpoint = if destination.endpoint.is_empty() {
@@ -359,12 +361,33 @@ pub async fn restore_compose_volume(
             Some(destination.endpoint.as_str())
         };
 
+        // Decrypt the S3 credentials before constructing the client — these
+        // restore paths previously passed AES-GCM ciphertext straight to S3
+        // (wiring-fixes task 11).
+        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
+                return;
+            }
+        };
+        let secret_key = match crypto::decrypt_value(
+            enc_key.as_deref(),
+            &destination.secret_access_key,
+        ) {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
+                return;
+            }
+        };
+
         match oxploy_infra::s3::S3Service::new(
             endpoint,
             &destination.region,
             &destination.bucket,
-            &destination.access_key,
-            &destination.secret_access_key,
+            &access_key,
+            &secret_key,
         )
         .await
         {
@@ -402,14 +425,12 @@ async fn resolve_latest_s3_key(
         format!("{}/{}/{}/", backup.prefix, backup.app_name, db_type_str)
     };
 
-    let endpoint = if destination.endpoint.is_empty() {
-        None
-    } else {
-        Some(destination.endpoint.as_str())
-    };
+    let endpoint =
+        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
 
-    let access_key = crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
-        .map_err(|e| ApiError::Internal(format!("failed to decrypt access key: {e}")))?;
+    let access_key =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
+            .map_err(|e| ApiError::Internal(format!("failed to decrypt access key: {e}")))?;
     let secret_key =
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
             .map_err(|e| ApiError::Internal(format!("failed to decrypt secret key: {e}")))?;
@@ -429,15 +450,14 @@ async fn resolve_latest_s3_key(
     })?;
 
     if keys.is_empty() {
-        return Err(ApiError::NotFound(format!(
-            "no backup files found under S3 prefix {prefix}"
-        )));
+        return Err(ApiError::NotFound(format!("no backup files found under S3 prefix {prefix}")));
     }
 
     keys.sort();
-    let latest = keys.into_iter().next_back().unwrap_or_else(|| {
-        unreachable!("keys is non-empty after sort")
-    });
+    let latest = keys
+        .into_iter()
+        .next_back()
+        .unwrap_or_else(|| unreachable!("keys is non-empty after sort"));
     tracing::info!(%latest, "resolved latest S3 backup key");
     Ok(latest)
 }
@@ -744,6 +764,7 @@ pub async fn restore_webserver(
     };
 
     let backup_id_clone = backup.backup_id.clone();
+    let enc_key = state.encryption_key.clone();
 
     tokio::spawn(async move {
         let endpoint = if destination.endpoint.is_empty() {
@@ -752,12 +773,33 @@ pub async fn restore_webserver(
             Some(destination.endpoint.as_str())
         };
 
+        // Decrypt the S3 credentials before constructing the client — these
+        // restore paths previously passed AES-GCM ciphertext straight to S3
+        // (wiring-fixes task 11).
+        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
+                return;
+            }
+        };
+        let secret_key = match crypto::decrypt_value(
+            enc_key.as_deref(),
+            &destination.secret_access_key,
+        ) {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
+                return;
+            }
+        };
+
         match oxploy_infra::s3::S3Service::new(
             endpoint,
             &destination.region,
             &destination.bucket,
-            &destination.access_key,
-            &destination.secret_access_key,
+            &access_key,
+            &secret_key,
         )
         .await
         {
@@ -1044,6 +1086,19 @@ pub async fn restore_with_logs(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+/// Map a `BackupType` enum to its lowercase wire string.
+///
+/// `serde_json::to_string` yields quoted PascalCase (`"Compose"`), which
+/// never matched the lowercase comparisons in the backup job — compose and
+/// web-server backups fell through to `dump_database` and failed
+/// (wiring-fixes task 9). Match on the enum instead.
+fn backup_type_to_str(backup_type: &BackupType) -> &'static str {
+    match backup_type {
+        BackupType::Compose => "compose",
+        BackupType::Database => "database",
+    }
+}
+
 /// Load a backup record, returning 404 if not found.
 async fn load_backup_for_manual_run(
     state: &AppState,
@@ -1073,14 +1128,34 @@ fn spawn_backup_job(
     let app_name = backup.app_name.clone();
     let prefix = backup.prefix.clone();
     let keep_latest_count = backup.keep_latest_count;
-    let backup_type_str =
-        serde_json::to_string(&backup.backup_type).unwrap_or_else(|_| "database".to_owned());
+    // Match on the enum, never serde_json::to_string (wiring-fixes task 9).
+    let backup_type_str = backup_type_to_str(&backup.backup_type).to_owned();
     let database_type = database_type.to_owned();
     let service_name = service_name.to_owned();
     let database = database.to_owned();
     let data_dir = Some(state.config.data_dir.clone());
 
     tokio::spawn(async move {
+        // Resolve the engine credentials for the dump command
+        // (wiring-fixes task 10: pg_dump -U postgres / mysqldump without a
+        // password were hardcoded).
+        let (database_user, database_password) = match resolve_database_credentials(
+            &db,
+            &backup,
+            enc_key.as_deref(),
+        )
+        .await
+        {
+            Ok((_, user, password)) => (Some(user), Some(password)),
+            Err(e) => {
+                tracing::warn!(
+                    backup_id = %backup_id,
+                    error = ?e,
+                    "could not resolve database credentials for backup, using container defaults"
+                );
+                (None, None)
+            }
+        };
         // Load destination for S3 credentials.
         let destination = match find_destination_by_id(&db, &destination_id).await {
             Ok(Some(d)) => d,
@@ -1145,6 +1220,8 @@ fn spawn_backup_job(
             prefix: prefix.clone(),
             keep_latest_count,
             backup_type: backup_type_str,
+            database_user,
+            database_password,
             data_dir,
         };
 
@@ -1622,10 +1699,8 @@ mod tests {
 
     #[test]
     fn manual_backup_response_serialize_success() {
-        let resp = ManualBackupResponse {
-            ok: true,
-            message: "postgres backup job started".to_string(),
-        };
+        let resp =
+            ManualBackupResponse { ok: true, message: "postgres backup job started".to_string() };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["ok"], true);
         assert_eq!(json["message"], "postgres backup job started");
@@ -1633,10 +1708,7 @@ mod tests {
 
     #[test]
     fn manual_backup_response_serialize_only_has_ok_and_message() {
-        let resp = ManualBackupResponse {
-            ok: false,
-            message: "error".to_string(),
-        };
+        let resp = ManualBackupResponse { ok: false, message: "error".to_string() };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json.as_object().unwrap().len(), 2);
         assert!(json.get("ok").is_some());
@@ -1645,20 +1717,15 @@ mod tests {
 
     #[test]
     fn manual_backup_response_serialize_empty_message() {
-        let resp = ManualBackupResponse {
-            ok: true,
-            message: String::new(),
-        };
+        let resp = ManualBackupResponse { ok: true, message: String::new() };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["message"], "");
     }
 
     #[test]
     fn manual_backup_response_serialize_roundtrip() {
-        let resp = ManualBackupResponse {
-            ok: true,
-            message: "mongo backup job started".to_string(),
-        };
+        let resp =
+            ManualBackupResponse { ok: true, message: "mongo backup job started".to_string() };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["ok"], true);
         assert_eq!(json["message"], "mongo backup job started");
@@ -1754,12 +1821,8 @@ mod tests {
 
     #[test]
     fn backup_file_entry_serialize_empty_strings() {
-        let entry = BackupFileEntry {
-            path: String::new(),
-            name: String::new(),
-            size: 0,
-            is_dir: false,
-        };
+        let entry =
+            BackupFileEntry { path: String::new(), name: String::new(), size: 0, is_dir: false };
         let json = serde_json::to_value(&entry).unwrap();
         assert_eq!(json["path"], "");
         assert_eq!(json["name"], "");
@@ -1824,10 +1887,7 @@ mod tests {
 
     #[test]
     fn list_backup_files_response_serialize_empty_files() {
-        let resp = ListBackupFilesResponse {
-            files: vec![],
-            total: 0,
-        };
+        let resp = ListBackupFilesResponse { files: vec![], total: 0 };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["files"].as_array().unwrap().len(), 0);
         assert_eq!(json["total"], 0);
@@ -1837,14 +1897,12 @@ mod tests {
     fn list_backup_files_response_serialize_truncated() {
         // total > files.len() indicates truncation
         let resp = ListBackupFilesResponse {
-            files: vec![
-                BackupFileEntry {
-                    path: "a".to_string(),
-                    name: "a".to_string(),
-                    size: 1,
-                    is_dir: false,
-                },
-            ],
+            files: vec![BackupFileEntry {
+                path: "a".to_string(),
+                name: "a".to_string(),
+                size: 1,
+                is_dir: false,
+            }],
             total: 500,
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -2037,11 +2095,8 @@ mod tests {
         .unwrap();
         assert!(restore.is_object());
 
-        let manual = serde_json::to_value(ManualBackupResponse {
-            ok: true,
-            message: "m".into(),
-        })
-        .unwrap();
+        let manual =
+            serde_json::to_value(ManualBackupResponse { ok: true, message: "m".into() }).unwrap();
         assert!(manual.is_object());
 
         let file_entry = serde_json::to_value(BackupFileEntry {
@@ -2053,11 +2108,8 @@ mod tests {
         .unwrap();
         assert!(file_entry.is_object());
 
-        let list_resp = serde_json::to_value(ListBackupFilesResponse {
-            files: vec![],
-            total: 0,
-        })
-        .unwrap();
+        let list_resp =
+            serde_json::to_value(ListBackupFilesResponse { files: vec![], total: 0 }).unwrap();
         assert!(list_resp.is_object());
 
         let restore_logs = serde_json::to_value(RestoreWithLogsResponse {
@@ -2075,7 +2127,8 @@ mod tests {
 
     #[test]
     fn compose_restore_request_deserialize_full() {
-        let raw = r#"{"volume_name":"my-compose_data","s3_key":"backups/app/compose/20250101.tar"}"#;
+        let raw =
+            r#"{"volume_name":"my-compose_data","s3_key":"backups/app/compose/20250101.tar"}"#;
         let req: ComposeRestoreRequest = serde_json::from_str(raw).unwrap();
         assert_eq!(req.volume_name, "my-compose_data");
         assert_eq!(req.s3_key.as_deref(), Some("backups/app/compose/20250101.tar"));

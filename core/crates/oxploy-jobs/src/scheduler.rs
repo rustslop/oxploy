@@ -317,14 +317,8 @@ async fn dispatch_scheduled_job(
             dispatch_compose_schedule(db, docker, ctx).await?;
         }
         ScheduleType::Server => {
-            dispatch_server_schedule(
-                db,
-                &ctx.schedule_id,
-                &ctx.command,
-                &ctx.app_name,
-                &ctx.service_name,
-            )
-            .await?;
+            dispatch_server_schedule(db, &ctx.schedule_id, &ctx.command, ctx.server_id.as_deref())
+                .await?;
         }
         ScheduleType::DokployServer => {
             dispatch_local_command(&ctx.schedule_id, &ctx.command).await?;
@@ -384,8 +378,10 @@ async fn dispatch_application_schedule(
         "executing scheduled command in application container"
     );
 
-    // For remote servers, use SSH exec (future: use ProcessExecutor)
-    let _ = &ctx.server_id; // TODO: remote exec via SSH when server_id is set
+    // NOTE: remote app/compose schedules (server_id set) still exec via the
+    // local Docker daemon; per-server DockerClients are owned by the
+    // apps-builds / servers-monitoring areas (docs/plans/wiring-fixes.md
+    // task 14 covers Server-type schedules only).
 
     let result = docker
         .exec_in_container(&container_id, shell, &ctx.command)
@@ -493,7 +489,8 @@ async fn dispatch_compose_schedule(
         "executing scheduled command in compose container"
     );
 
-    let _ = &ctx.server_id; // TODO: remote exec via SSH when server_id is set
+    // NOTE: remote compose schedules still exec via the local Docker daemon
+    // (same punt as application schedules above).
 
     let result = docker
         .exec_in_container(&container_id, shell, &ctx.command)
@@ -524,24 +521,87 @@ fn shell_to_str(shell: ShellType) -> &'static str {
     }
 }
 
-/// Execute a server-type schedule (shell command via docker exec or local).
+/// Execute a server-type schedule (shell command on the target server).
+///
+/// When `server_id` is set, the command runs on the remote server via SSH
+/// ([`RemoteExecutor`] wrapping the server's configured SSH key) —
+/// wiring-fixes task 14. Without a server_id the command runs locally.
+/// A non-zero exit is an error, so failures are recorded instead of being
+/// silently swallowed.
 async fn dispatch_server_schedule(
-    _db: &DatabaseConnection,
+    db: &DatabaseConnection,
     schedule_id: &str,
     command: &str,
-    _app_name: &str,
-    _service_name: &Option<String>,
+    server_id: Option<&str>,
 ) -> JobResult<()> {
     if command.is_empty() {
         warn!(schedule_id, "server schedule has empty command, skipping");
         return Ok(());
     }
 
-    // For now, run locally. Remote execution requires execAsyncRemote.
-    dispatch_local_command(schedule_id, command).await
+    match server_id.filter(|sid| !sid.is_empty()) {
+        Some(server_id) => {
+            use oxploy_infra::db::services::infra::find_ssh_key_by_id;
+            use oxploy_infra::process::ProcessExecutor;
+            use oxploy_infra::process::RemoteExecutor;
+            use sea_orm::EntityTrait;
+
+            let server = oxploy_infra::db::entities::server::Entity::find_by_id(server_id)
+                .one(db)
+                .await
+                .map_err(JobError::Database)?
+                .ok_or_else(|| JobError::NotFound {
+                    resource_type: "server".to_owned(),
+                    id: server_id.to_owned(),
+                })?;
+
+            let ssh_key_id = server.ssh_key_id.clone().ok_or_else(|| {
+                JobError::Other(format!("server {server_id} has no SSH key configured"))
+            })?;
+
+            let ssh_key =
+                find_ssh_key_by_id(db, &ssh_key_id).await.map_err(JobError::Database)?.ok_or_else(
+                    || JobError::NotFound { resource_type: "ssh_key".to_owned(), id: ssh_key_id },
+                )?;
+
+            let known_hosts_path =
+                oxploy_infra::ssh::SshClient::default_known_hosts_path("/etc/oxploy");
+            let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
+                &server.ip_address,
+                u16::try_from(server.port).unwrap_or(22),
+                &server.username,
+                &ssh_key.private_key,
+                None,
+                &known_hosts_path,
+            )
+            .await
+            .map_err(JobError::Infra)?;
+
+            let executor = RemoteExecutor::new(&client);
+            info!(schedule_id, server_id, "executing scheduled command on remote server");
+            let output = executor.exec(command).await.map_err(JobError::Infra)?;
+            if !output.success() {
+                warn!(
+                    schedule_id,
+                    exit_code = output.exit_code,
+                    stderr = %output.stderr,
+                    "remote scheduled command exited with error"
+                );
+                return Err(JobError::Other(format!(
+                    "scheduled command on server {server_id} exited with code {}: {}",
+                    output.exit_code, output.stderr
+                )));
+            }
+            Ok(())
+        }
+        None => dispatch_local_command(schedule_id, command).await,
+    }
 }
 
 /// Execute a shell command locally via `tokio::process::Command`.
+///
+/// A non-zero exit code is returned as an error so callers record the
+/// failure (wiring-fixes task 14).
 async fn dispatch_local_command(schedule_id: &str, command: &str) -> JobResult<()> {
     info!(schedule_id, command, "executing scheduled command");
 
@@ -557,6 +617,10 @@ async fn dispatch_local_command(schedule_id: &str, command: &str) -> JobResult<(
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         warn!(schedule_id, stderr = %stderr, "scheduled command exited with error");
+        return Err(JobError::Other(format!(
+            "scheduled command exited with code {}: {stderr}",
+            output.status.code().unwrap_or(-1)
+        )));
     }
 
     Ok(())
@@ -609,10 +673,10 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_local_command_handles_failure() {
-        // `false` always exits with code 1, but we don't return error — just warn.
+        // wiring-fixes task 14: a non-zero exit is an error so callers record
+        // the failure — `false` always exits with code 1.
         let result = dispatch_local_command("test-schedule", "false").await;
-        // dispatch_local_command logs the error but still returns Ok
-        assert!(result.is_ok());
+        assert!(result.is_err(), "non-zero exit must surface as an error");
     }
 
     #[test]

@@ -142,13 +142,22 @@ pub async fn deploy_libsql(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Database)?;
-    let item = oxploy_infra::db::services::infra::find_libsql_by_id(&state.db, &id)
+    deploy_libsql_impl(&state, &id).await
+}
+
+/// Shared deploy implementation used by both the synchronous deploy endpoint
+/// and the deploy-with-logs background job (wiring-fixes task 8).
+async fn deploy_libsql_impl(
+    state: &AppState,
+    id: &str,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let item = oxploy_infra::db::services::infra::find_libsql_by_id(&state.db, id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;
 
     oxploy_infra::db::services::infra::update_libsql_status(
         &state.db,
-        &id,
+        id,
         ApplicationStatus::Running,
     )
     .await?;
@@ -172,7 +181,7 @@ pub async fn deploy_libsql(
 
     let mut labels: HashMap<String, String> = HashMap::new();
     labels.insert("com.oxploy.type".into(), "libsql".into());
-    labels.insert("com.oxploy.serviceId".into(), id.clone());
+    labels.insert("com.oxploy.serviceId".into(), id.to_owned());
 
     match state
         .docker
@@ -182,7 +191,7 @@ pub async fn deploy_libsql(
         Ok(container_id) => {
             oxploy_infra::db::services::infra::update_libsql_status(
                 &state.db,
-                &id,
+                id,
                 ApplicationStatus::Done,
             )
             .await?;
@@ -192,12 +201,30 @@ pub async fn deploy_libsql(
                 "container_id": container_id,
             })))
         }
-        Err(_) => {
+        Err(e) => {
+            // Only remove+recreate on an explicit name conflict (409); any
+            // other error surfaces instead of blindly deleting a
+            // possibly-healthy container (wiring-fixes task 8).
+            let is_conflict = matches!(
+                &e,
+                oxploy_infra::error::InfraError::Docker(
+                    bollard::errors::Error::DockerResponseServerError { status_code: 409, .. }
+                )
+            );
+            if !is_conflict {
+                oxploy_infra::db::services::infra::update_libsql_status(
+                    &state.db,
+                    id,
+                    ApplicationStatus::Error,
+                )
+                .await?;
+                return Err(ApiError::Upstream(format!("failed to deploy LibSQL container: {e}")));
+            }
             state.docker.remove_container(&item.app_name, true).await?;
             state.docker.create_and_start(&item.app_name, &item.docker_image, env, labels).await?;
             oxploy_infra::db::services::infra::update_libsql_status(
                 &state.db,
-                &id,
+                id,
                 ApplicationStatus::Done,
             )
             .await?;
@@ -372,12 +399,50 @@ pub async fn deploy_with_logs(
         None,
     )
     .await?;
-    let _ = oxploy_infra::db::services::core::update_deployment_status(
-        &state.db,
-        &deployment.deployment_id,
-        oxploy_infra::db::entities::enums::DeploymentStatus::Done,
-    )
-    .await;
+
+    let bg_state = state.clone();
+    let event_bus = state.event_bus.clone();
+    let deployment_id = deployment.deployment_id.clone();
+    let app_name = db_entry.app_name.clone();
+    let deploy_id = id.clone();
+    tokio::spawn(async move {
+        event_bus
+            .broadcast(format!(
+                "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
+            ))
+            .await;
+
+        match deploy_libsql_impl(&bg_state, &deploy_id).await {
+            Ok(_) => {
+                let _ = oxploy_infra::db::services::core::update_deployment_status(
+                    &bg_state.db,
+                    &deployment_id,
+                    oxploy_infra::db::entities::enums::DeploymentStatus::Done,
+                )
+                .await;
+                event_bus
+                    .broadcast(format!(
+                        "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
+                    ))
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!(deployment_id = %deployment_id, error = ?e, "libsql deploy-with-logs failed");
+                let _ = oxploy_infra::db::services::core::update_deployment_status(
+                    &bg_state.db,
+                    &deployment_id,
+                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                )
+                .await;
+                event_bus
+                    .broadcast(format!(
+                        "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\",\"error\":\"{e:?}\"}}"
+                    ))
+                    .await;
+            }
+        }
+    });
+
     Ok(Json(serde_json::json!({
         "deploymentId": deployment.deployment_id,
         "status": "running"

@@ -17,6 +17,10 @@
 #   OXPLOY_VOLUME_DIR host state dir        (default /var/lib/oxploy)
 #   OXPLOY_SECRET     session secret        (generated + persisted when unset)
 #   PG_PASSWORD       postgres password     (generated + persisted when unset)
+#   OXPLOY_DATA_KEY   hex AES-256-GCM key for secrets at rest
+#                     (generated + persisted when unset; NEVER regenerated
+#                     over an existing key — rotating it by hand requires
+#                     `oxploy migrate-secret` BEFORE the next start)
 set -euo pipefail
 
 BOLD='\033[1m'
@@ -65,6 +69,7 @@ OXPLOY_PORT="${OXPLOY_PORT:-3000}"
 DATA_DIR="${OXPLOY_DATA_DIR:-/etc/oxploy}"
 VOLUME_DIR="${OXPLOY_VOLUME_DIR:-/var/lib/oxploy}"
 ENV_FILE="$DATA_DIR/oxploy.env"
+DATA_KEY_FILE="$DATA_DIR/OXPLOY_DATA_KEY"
 COMPOSE_ENV_FILE="$SCRIPT_DIR/.env.oxploy"
 
 # Cryptographically secure secret generation (openssl preferred, /dev/urandom
@@ -116,6 +121,57 @@ load_env_file() {
     # shellcheck disable=SC1090
     . "$path"
     set +a
+}
+
+# ── At-rest encryption key (OXPLOY_DATA_KEY) ────────────────────────────
+#
+# Canonical store: 0600 "$DATA_KEY_FILE", value single-quoted (sourced
+# verbatim). install.sh generate-once: an existing key is NEVER overwritten —
+# recreating a container without its old key makes every `enc:` row
+# unreadable. Rotation is a manual flow: `oxploy migrate-secret` FIRST, then
+# edit this file, then `install.sh update`.
+
+# Persist the resolved key to the dedicated 0600 key file.
+save_data_key_file() {
+    [ -n "${OXPLOY_DATA_KEY:-}" ] || error "refusing to save an empty OXPLOY_DATA_KEY."
+    save_env_file "$DATA_KEY_FILE" "OXPLOY_DATA_KEY=$OXPLOY_DATA_KEY"
+}
+
+# Resolve the key on FRESH INSTALL / REINSTALL.
+# Precedence: caller env > existing key file > loud failure (marker says the
+# previous install was keyed) > generate.
+resolve_data_key_install() {
+    if [ -n "${OXPLOY_DATA_KEY:-}" ]; then
+        info "Using OXPLOY_DATA_KEY from the environment."
+    elif [ -f "$DATA_KEY_FILE" ]; then
+        load_env_file "$DATA_KEY_FILE"
+        info "Reusing existing OXPLOY_DATA_KEY from $DATA_KEY_FILE."
+    elif [ "${OXPLOY_KEYED:-}" = "1" ]; then
+        error "Refusing to reinstall: $ENV_FILE records this install as encrypted (OXPLOY_KEYED=1) but $DATA_KEY_FILE is missing. Restore the key file, or pass OXPLOY_DATA_KEY, or run 'oxploy migrate-secret' before recreating — a fresh key would make every encrypted value unreadable."
+    else
+        OXPLOY_DATA_KEY="$(gen_secret 32)"
+        info "Generated a new OXPLOY_DATA_KEY (AES-256-GCM at-rest encryption)."
+    fi
+    save_data_key_file
+}
+
+# Resolve the key on UPDATE (before the container is recreated).
+# Precedence: caller env > key file; a keyed install with a lost key file
+# fails LOUDLY instead of silently dropping the key.
+resolve_data_key_update() {
+    if [ -n "${OXPLOY_DATA_KEY:-}" ]; then
+        info "Using OXPLOY_DATA_KEY from the environment."
+        return 0
+    fi
+    if [ -f "$DATA_KEY_FILE" ]; then
+        load_env_file "$DATA_KEY_FILE"
+        info "Using OXPLOY_DATA_KEY from $DATA_KEY_FILE."
+        return 0
+    fi
+    if [ "${OXPLOY_KEYED:-}" = "1" ]; then
+        error "Refusing to update: this install was created with at-rest encryption (OXPLOY_KEYED=1 in $ENV_FILE) but $DATA_KEY_FILE is missing. Restore the key file (or pass OXPLOY_DATA_KEY) first — recreating the container without it would make every encrypted value unreadable."
+    fi
+    warn "No OXPLOY_DATA_KEY found — the container will run without at-rest encryption (legacy unkeyed install)."
 }
 
 # ── Hardening pre-checks (plan task 7) ─────────────────────────────────
@@ -233,13 +289,18 @@ recreate_oxploy_container() {
         docker rm oxploy 2>/dev/null || true
     fi
 
+    local run_env_args=()
+    run_env_args+=("--env" "DATABASE_URL=$DATABASE_URL" "--env" "OXPLOY_SECRET=$OXPLOY_SECRET")
+    if [ -n "${OXPLOY_DATA_KEY:-}" ]; then
+        run_env_args+=("--env" "OXPLOY_DATA_KEY=$OXPLOY_DATA_KEY")
+    fi
+
     info "Starting Oxploy (${OXPLOY_IMAGE})..."
     docker run -d \
         --name oxploy \
         --restart unless-stopped \
         --network oxploy-network \
-        --env "DATABASE_URL=$DATABASE_URL" \
-        --env "OXPLOY_SECRET=$OXPLOY_SECRET" \
+        "${run_env_args[@]}" \
         --volume /var/run/docker.sock:/var/run/docker.sock \
         --volume "$VOLUME_DIR:/var/lib/oxploy" \
         --volume "$DATA_DIR:/etc/oxploy" \
@@ -263,12 +324,22 @@ install_compose() {
 
     check_ports
 
+    # Reuse persisted credentials on reinstall (never regenerate a data key).
+    if [ -f "$COMPOSE_ENV_FILE" ]; then
+        load_env_file "$COMPOSE_ENV_FILE"
+    fi
+    if [ -z "${OXPLOY_DATA_KEY:-}" ]; then
+        OXPLOY_DATA_KEY="$(gen_secret 32)"
+        info "Generated a new OXPLOY_DATA_KEY (AES-256-GCM at-rest encryption)."
+    fi
     if [ -z "${OXPLOY_SECRET:-}" ]; then
         OXPLOY_SECRET="$(gen_secret 32)"
     fi
-    # Persist for updates; compose picks it up via --env-file.
+    # Persist for updates; compose picks it up via --env-file. The compose
+    # service must pass it through as OXPLOY_DATA_KEY=${OXPLOY_DATA_KEY}.
     save_env_file "$COMPOSE_ENV_FILE" \
         "OXPLOY_SECRET=$OXPLOY_SECRET" \
+        "OXPLOY_DATA_KEY=$OXPLOY_DATA_KEY" \
         "OXPLOY_IMAGE=$OXPLOY_IMAGE"
 
     info "Building and starting services..."
@@ -293,10 +364,11 @@ install_compose() {
     echo -e "${BOLD}Oxploy is running!${NC}"
     echo ""
     echo "  URL:    http://localhost:${OXPLOY_PORT}"
-    echo "  Secret: saved 0600 in ${COMPOSE_ENV_FILE}"
+    echo "  Secret: saved 0600 in ${COMPOSE_ENV_FILE} (incl. OXPLOY_DATA_KEY)"
     echo ""
     echo "Open the URL to create your admin account."
     echo "Upgrade later with: ./install.sh update"
+    echo "Rotate the at-rest key with 'oxploy migrate-secret' BEFORE editing ${COMPOSE_ENV_FILE}."
 }
 
 # ── Install: standalone mode ────────────────────────────────────────────
@@ -304,10 +376,18 @@ install_compose() {
 install_standalone() {
     check_ports
 
+    # Create directories first — the key/env files below are persisted here.
+    info "Creating data directories..."
+    sudo mkdir -p "$DATA_DIR/traefik/dynamic"
+    sudo mkdir -p "$VOLUME_DIR"
+
     # Credentials: reuse persisted ones (reinstall) or generate fresh.
     if [ -f "$ENV_FILE" ]; then
         load_env_file "$ENV_FILE"
     fi
+    # At-rest encryption key FIRST: never regenerated over an existing one,
+    # and a keyed install with a lost key file refuses to continue.
+    resolve_data_key_install
     if [ -z "${OXPLOY_SECRET:-}" ]; then
         OXPLOY_SECRET="$(gen_secret 32)"
     fi
@@ -316,18 +396,17 @@ install_standalone() {
     fi
     DATABASE_URL="${DATABASE_URL:-postgresql://oxploy:${PG_PASSWORD}@oxploy-postgres:5432/oxploy}"
 
-    # Create directories
-    info "Creating data directories..."
-    sudo mkdir -p "$DATA_DIR/traefik/dynamic"
-    sudo mkdir -p "$VOLUME_DIR"
-
     # Persist BEFORE anything starts so credentials are never lost mid-install.
+    # OXPLOY_KEYED marks the install as at-rest-encrypted so a later update
+    # with a lost key file fails loudly instead of dropping the key. The key
+    # VALUE lives only in the dedicated 0600 key file ($DATA_KEY_FILE).
     save_env_file "$ENV_FILE" \
         "DATABASE_URL=$DATABASE_URL" \
         "OXPLOY_SECRET=$OXPLOY_SECRET" \
         "PG_PASSWORD=$PG_PASSWORD" \
         "OXPLOY_IMAGE=$OXPLOY_IMAGE" \
-        "OXPLOY_PORT=$OXPLOY_PORT"
+        "OXPLOY_PORT=$OXPLOY_PORT" \
+        "OXPLOY_KEYED=1"
 
     init_swarm
     ensure_network
@@ -350,6 +429,7 @@ install_standalone() {
     echo "  Data:     $VOLUME_DIR"
     echo "  Config:   $DATA_DIR"
     echo "  Credentials (0600): $ENV_FILE"
+    echo "  At-rest key (0600): $DATA_KEY_FILE"
     echo ""
     echo "Open the URL to create your admin account."
     echo ""
@@ -357,6 +437,8 @@ install_standalone() {
     echo "To start:     docker start oxploy"
     echo "To view logs: docker logs -f oxploy"
     echo "To upgrade:   ./install.sh update"
+    echo ""
+    echo "Rotate the at-rest key with 'oxploy migrate-secret' BEFORE editing $DATA_KEY_FILE."
 }
 
 # ── Update mode (plan task 4) ───────────────────────────────────────────
@@ -383,6 +465,9 @@ update_standalone() {
     load_env_file "$ENV_FILE"
     [ -n "${DATABASE_URL:-}" ] || error "$ENV_FILE has no DATABASE_URL — reinstall to regenerate credentials."
     [ -n "${OXPLOY_SECRET:-}" ] || error "$ENV_FILE has no OXPLOY_SECRET — reinstall to regenerate credentials."
+    # At-rest key: caller env > key file; a keyed install with a lost key
+    # file fails loudly (resolve_data_key_update) instead of dropping it.
+    resolve_data_key_update
     resolve_update_image
     info "Pulling ${OXPLOY_IMAGE}..."
     docker pull "$OXPLOY_IMAGE" || error "Could not pull ${OXPLOY_IMAGE}."

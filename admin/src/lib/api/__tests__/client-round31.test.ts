@@ -60,9 +60,13 @@ describe("dockerApi batch-B additions", () => {
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/docker/containers/c1/files?path=%2Fetc%2Fapp");
 
 		mockFetch.mockReset();
-		mockFetch.mockReturnValue(okJson({ containerId: "c1", path: "/etc/app", exitCode: 0, stdout: "content", stderr: "" }));
-		await dockerApi.fileRead("c1", "/etc/app");
+		mockFetch.mockReturnValue(okJson({ containerId: "c1", path: "/etc/app", exitCode: 0, content: "file body" }));
+		const read = await dockerApi.fileRead("c1", "/etc/app");
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/docker/containers/c1/file?path=%2Fetc%2Fapp");
+		// Real shape: the body arrives under `content` (docker.rs:410-414),
+		// never `stdout` — regression guard for the r31 bug class.
+		expect(read.content).toBe("file body");
+		expect("stdout" in read).toBe(false);
 
 		mockFetch.mockReset();
 		mockFetch.mockReturnValue(okJson({ ok: true }));

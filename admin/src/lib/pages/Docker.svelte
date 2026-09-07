@@ -154,7 +154,7 @@
 		try {
 			const result = await dockerApi.fileRead(filesId ?? "", target);
 			fileEditPath = target;
-			fileEditContent = result.stdout;
+			fileEditContent = result.content;
 		} catch (e) {
 			filesError = e instanceof Error ? e.message : String(e);
 		}

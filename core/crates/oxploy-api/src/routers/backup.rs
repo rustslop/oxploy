@@ -18,7 +18,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_infra::db::entities::enums::BackupType;
+use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
 use oxploy_infra::db::services::core::find_compose_by_id;
 use oxploy_infra::db::services::infra::{
     find_backup_by_id, find_destination_by_id, find_libsql_by_id, find_mariadb_by_id,
@@ -55,7 +55,7 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
             database: m.database,
             prefix: m.prefix,
             keep_latest_count: m.keep_latest_count,
-            database_type: serde_json::to_string(&m.database_type).unwrap_or_default(),
+            database_type: database_type_to_str(&m.database_type).to_owned(),
         }
     }
 }
@@ -1422,6 +1422,22 @@ fn backup_type_to_str(backup_type: &BackupType) -> &'static str {
     }
 }
 
+/// Serialize a [`DatabaseType`] discriminant as a plain JSON string.
+///
+/// `serde_json::to_string` on a unit variant yields a quoted JSON literal
+/// (e.g. the 11-char value `"WebServer"` with embedded quote characters),
+/// which never matches client equality checks against the bare string.
+fn database_type_to_str(database_type: &DatabaseType) -> &'static str {
+    match database_type {
+        DatabaseType::Postgres => "Postgres",
+        DatabaseType::Mariadb => "Mariadb",
+        DatabaseType::Mysql => "Mysql",
+        DatabaseType::Mongo => "Mongo",
+        DatabaseType::WebServer => "WebServer",
+        DatabaseType::Libsql => "Libsql",
+    }
+}
+
 /// Validate a Docker volume name (anti-traversal for volume restores).
 fn is_valid_docker_volume_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -1609,6 +1625,48 @@ fn spawn_backup_job(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_response_from_model_serializes_database_type_as_plain_string() {
+        use oxploy_infra::db::entities::backup::Model;
+        for ty in [
+            DatabaseType::Postgres,
+            DatabaseType::Mariadb,
+            DatabaseType::Mysql,
+            DatabaseType::Mongo,
+            DatabaseType::WebServer,
+            DatabaseType::Libsql,
+        ] {
+            let m = Model {
+                backup_id: "bk_1".into(),
+                app_name: "app".into(),
+                schedule: "* * * * *".into(),
+                enabled: Some(true),
+                database: "db".into(),
+                prefix: String::new(),
+                service_name: None,
+                destination_id: "dest".into(),
+                keep_latest_count: None,
+                backup_type: BackupType::Database,
+                database_type: ty,
+                compose_id: None,
+                postgres_id: None,
+                mariadb_id: None,
+                mysql_id: None,
+                mongo_id: None,
+                libsql_id: None,
+                user_id: None,
+                metadata: None,
+                include_encryption_key: false,
+            };
+            let json = serde_json::to_value(BackupResponse::from(m)).unwrap();
+            let s = json["database_type"].as_str().expect("plain string");
+            assert_eq!(s, database_type_to_str(&ty));
+            assert!(!s.starts_with('"'), "must not embed quote characters");
+        }
+        // The exact value the admin UI filters on (WebServer.svelte).
+        assert_eq!(database_type_to_str(&DatabaseType::WebServer), "WebServer");
+    }
 
     // =========================================================================
     // BackupResponse (Serialize)

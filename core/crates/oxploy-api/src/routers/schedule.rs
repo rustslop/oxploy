@@ -112,6 +112,29 @@ pub async fn create_schedule(
         _ => ScheduleType::Application,
     };
 
+    // Validate the target exists when a service id is provided; the service
+    // layer routes the id into the application/compose/server column.
+    if !body.service_id.is_empty() {
+        use oxploy_infra::db::services::core as core_svc;
+        let found = match schedule_type {
+            ScheduleType::Application => {
+                core_svc::find_application_by_id(&state.db, &body.service_id).await?.is_some()
+            }
+            ScheduleType::Compose => {
+                core_svc::find_compose_by_id(&state.db, &body.service_id).await?.is_some()
+            }
+            ScheduleType::Server | ScheduleType::DokployServer => {
+                core_svc::find_server_by_id(&state.db, &body.service_id).await?.is_some()
+            }
+        };
+        if !found {
+            return Err(ApiError::NotFound(format!(
+                "schedule target {} '{}' not found",
+                body.schedule_type, body.service_id
+            )));
+        }
+    }
+
     let schedule = oxploy_infra::db::services::core::create_schedule(
         &state.db,
         body.name,

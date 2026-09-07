@@ -131,11 +131,8 @@ mod tests {
 
     #[test]
     fn test_admin_setup_request_validate_empty_email() {
-        let req = AdminSetupRequest {
-            email: "".into(),
-            password: "longpassword123".into(),
-            name: None,
-        };
+        let req =
+            AdminSetupRequest { email: "".into(), password: "longpassword123".into(), name: None };
         assert!(req.validate().is_err());
     }
 

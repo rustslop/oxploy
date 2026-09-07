@@ -661,11 +661,8 @@ mod tests {
 
     #[test]
     fn test_update_profile_request_validate_empty_email() {
-        let req = UpdateProfileRequest {
-            first_name: None,
-            last_name: None,
-            email: Some("".into()),
-        };
+        let req =
+            UpdateProfileRequest { first_name: None, last_name: None, email: Some("".into()) };
         assert!(req.validate().is_err());
     }
 

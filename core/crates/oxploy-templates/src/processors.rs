@@ -14,7 +14,9 @@ use crate::helpers::{Schema, generate_random_domain, process_value};
 /// A single domain configuration from a template.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DomainConfig {
-    /// The Docker service name this domain maps to.
+    /// The Docker service name this domain maps to (upstream TOML key:
+    /// `serviceName`).
+    #[serde(alias = "serviceName")]
     pub service_name: String,
     /// The container port to route to.
     pub port: u16,
@@ -29,7 +31,9 @@ pub struct DomainConfig {
 /// A single mount (file) configuration from a template.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MountConfig {
-    /// Destination file path inside the container.
+    /// Destination file path inside the container (upstream TOML key:
+    /// `filePath`).
+    #[serde(alias = "filePath")]
     pub file_path: String,
     /// File content (may contain `${...}` placeholders).
     pub content: String,

@@ -7,6 +7,7 @@ pub mod dockerfile;
 pub mod helpers;
 pub mod nginx;
 pub mod processors;
+pub mod registry;
 pub mod traefik_config;
 
 /// Template error type.
@@ -18,6 +19,9 @@ pub enum TemplateError {
     /// Template rendering error.
     #[error("template error: {0}")]
     Render(String),
+    /// Remote registry error (transport, parse, or missing template).
+    #[error("registry error: {0}")]
+    Registry(String),
 }
 
 /// Result type for template operations.

@@ -499,10 +499,7 @@ mod tests {
         let req: BitbucketTokenExchangeRequest =
             serde_json::from_str(json).expect("deserialize BitbucketTokenExchangeRequest");
         assert_eq!(req.code, "bb_auth_code_999");
-        assert_eq!(
-            req.redirect_uri,
-            "https://myapp.example.com/bitbucket/callback"
-        );
+        assert_eq!(req.redirect_uri, "https://myapp.example.com/bitbucket/callback");
     }
 
     // -----------------------------------------------------------------------
@@ -535,10 +532,7 @@ mod tests {
         assert_eq!(val["private"], true);
         assert_eq!(val["main_branch"], "main");
         assert_eq!(val["description"], "A Bitbucket repository");
-        assert_eq!(
-            val["clone_url"],
-            "https://bitbucket.org/myworkspace/myrepo.git"
-        );
+        assert_eq!(val["clone_url"], "https://bitbucket.org/myworkspace/myrepo.git");
     }
 
     #[test]
@@ -579,7 +573,8 @@ mod tests {
     fn bitbucket_token_response_serialize_not_applicable() {
         let resp = BitbucketTokenResponse {
             status: "not_applicable".to_string(),
-            message: "Bitbucket integration uses app password authentication, not OAuth.".to_string(),
+            message: "Bitbucket integration uses app password authentication, not OAuth."
+                .to_string(),
         };
         let val = serde_json::to_value(&resp).expect("serialize BitbucketTokenResponse");
         assert_eq!(val["status"], "not_applicable");
@@ -591,10 +586,7 @@ mod tests {
 
     #[test]
     fn bitbucket_token_response_serialize_empty() {
-        let resp = BitbucketTokenResponse {
-            status: String::new(),
-            message: String::new(),
-        };
+        let resp = BitbucketTokenResponse { status: String::new(), message: String::new() };
         let val = serde_json::to_value(&resp).expect("serialize empty BitbucketTokenResponse");
         assert_eq!(val["status"], "");
         assert_eq!(val["message"], "");

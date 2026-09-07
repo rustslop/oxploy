@@ -104,9 +104,9 @@ pub async fn create_api_key(
     let user_id = auth.user_id().to_string();
     let now = chrono::Utc::now().naive_utc();
 
-    let expires_at = body.expires_in_days.and_then(|days| {
-        chrono::Duration::try_days(i64::from(days)).map(|d| now + d)
-    });
+    let expires_at = body
+        .expires_in_days
+        .and_then(|days| chrono::Duration::try_days(i64::from(days)).map(|d| now + d));
 
     let active = oxploy_infra::db::entities::api_key::ActiveModel {
         id: Set(oxploy_domain::id::ApiKeyId::new().to_string()),
@@ -133,9 +133,10 @@ pub async fn create_api_key(
         metadata: Set(None),
     };
 
-    let result = active.insert(&state.db).await.map_err(|e| {
-        ApiError::Internal(format!("failed to store API key: {e}"))
-    })?;
+    let result = active
+        .insert(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to store API key: {e}")))?;
 
     Ok(Json(CreateApiKeyResponse {
         id: result.id,
@@ -198,9 +199,10 @@ pub async fn update_api_key(
     }
     active.updated_at = Set(chrono::Utc::now().naive_utc());
 
-    let updated = active.update(&state.db).await.map_err(|e| {
-        ApiError::Internal(format!("failed to update API key: {e}"))
-    })?;
+    let updated = active
+        .update(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to update API key: {e}")))?;
 
     Ok(Json(ApiKeyResponse::from(updated)))
 }
@@ -223,9 +225,10 @@ pub async fn revoke_api_key(
     let mut active: oxploy_infra::db::entities::api_key::ActiveModel = existing.into();
     active.enabled = Set(Some(false));
     active.updated_at = Set(chrono::Utc::now().naive_utc());
-    active.update(&state.db).await.map_err(|e| {
-        ApiError::Internal(format!("failed to revoke API key: {e}"))
-    })?;
+    active
+        .update(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to revoke API key: {e}")))?;
 
     Ok(Json(serde_json::json!({"ok": true})))
 }

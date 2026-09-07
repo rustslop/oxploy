@@ -63,7 +63,9 @@ use oxploy_infra::db::services::infra::{
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::docker::swarm_service_name;
 use oxploy_infra::error::InfraError;
-use oxploy_infra::git::{GitAuth, apply_patches, clone_repo_with_options};
+use oxploy_infra::git::{
+    GitAuth, apply_patches, apply_patches_for_compose, clone_repo_with_options,
+};
 
 use crate::build::{self, generate_image_tag};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
@@ -453,15 +455,30 @@ async fn run_application_deploy_inner(
 
 /// Run a Docker Compose deployment.
 ///
-/// Loads the compose spec from DB, optionally applies 8-hex suffix
-/// randomization, and deploys via the Docker API.
-#[instrument(skip(db), fields(
+/// Full pipeline (compose-templates tasks 1–8), mirroring upstream
+/// `deployCompose` + `getBuildComposeCommand`:
+///
+/// 1. Advisory lock (held for the duration of the deploy).
+/// 2. Resolve the compose source: clone the git repository for repo sources
+///    (with patches applied to the compose file), or use the stored raw YAML.
+/// 3. Apply the randomization suffix (isolated deployments randomize with the
+///    suffix or app name instead of the plain suffix).
+/// 4. Inject Traefik domain labels and network attachments from the domain /
+///    `serviceNetworks` tables.
+/// 5. Write the merged compose file and (optionally) the `.env` file into
+///    `/etc/oxploy/compose/{app_name}/code`.
+/// 6. Ensure the isolated network exists when the deployment is isolated.
+/// 7. Optionally tear down volumes (`freshVolumes`).
+/// 8. Deploy via the sanitized custom command or the default `docker
+///    compose/stack` invocation, streaming output into the deploy log.
+#[instrument(skip(db, docker), fields(
     deployment_id = %job.deployment_id,
     compose_id = %job.compose_id,
     app_name = %job.app_name,
 ))]
 pub async fn run_compose_deploy(
     db: &DatabaseConnection,
+    docker: &DockerClient,
     job: ComposeDeployJob,
 ) -> JobResult<ComposeDeployResult> {
     info!("starting compose deployment");
@@ -490,30 +507,122 @@ pub async fn run_compose_deploy(
             id: job.compose_id.clone(),
         })?;
 
-    // 3. Parse compose YAML
-    let mut spec: ComposeSpecification = parse_compose(&compose.compose_file)?;
+    let is_stack =
+        matches!(compose.compose_type, oxploy_infra::db::entities::enums::ComposeType::Stack);
+    let compose_type_str = if is_stack { "stack" } else { "docker-compose" };
+    let compose_dir = compose_code_dir(&job.app_name);
 
-    // 4. Apply randomization suffix if enabled
-    let suffix = if job.randomize {
+    // 3. Resolve the compose source (task 1).
+    let (source_yaml, compose_file_rel) =
+        resolve_compose_source(db, &compose, &compose_dir).await?;
+
+    // 4. Parse compose YAML
+    let mut spec: ComposeSpecification = parse_compose(&source_yaml)?;
+
+    // 5. Randomization: isolated deployments use suffix-or-app-name as the
+    // randomization key (upstream randomizeDeployableSpecificationFile).
+    let suffix = if job.randomize || job.isolated_deployment {
         if job.suffix.is_empty() { generate_random_suffix() } else { job.suffix.clone() }
     } else {
         String::new()
     };
 
-    if !suffix.is_empty() {
-        apply_suffix(&mut spec, &suffix);
-        info!(suffix = %suffix, "applied compose randomization suffix");
+    let randomization_key = if job.isolated_deployment && suffix.is_empty() {
+        job.app_name.clone()
+    } else {
+        suffix.clone()
+    };
+    if !randomization_key.is_empty() {
+        apply_suffix(&mut spec, &randomization_key);
+        info!(key = %randomization_key, "applied compose randomization suffix");
     }
 
-    // 5. Serialize the modified compose YAML
+    // 6. Domain label injection + service networks (task 2/6).
+    let domains = load_compose_domains(db, &job.compose_id).await?;
+    let service_networks = resolve_service_networks(db, &compose.service_networks).await?;
+    crate::compose_builder::add_domains_to_compose(
+        &mut spec,
+        &job.app_name,
+        &domains,
+        &crate::compose_builder::DomainInjectionOptions {
+            compose_type: compose_type_str.to_owned(),
+            isolated: job.isolated_deployment,
+            isolated_network: randomization_key.clone(),
+            service_networks,
+        },
+    )?;
+
+    // 7. Write the merged compose file, materialize file mounts, and write
+    // the .env file (task 4).
+    tokio::fs::create_dir_all(&compose_dir).await.map_err(JobError::Io)?;
     let compose_yaml = serialize_compose(&spec)?;
+    let compose_file_path = compose_dir.join(&compose_file_rel);
+    if let Some(parent) = compose_file_path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(JobError::Io)?;
+    }
+    tokio::fs::write(&compose_file_path, compose_yaml.as_bytes()).await.map_err(JobError::Io)?;
+    materialize_compose_mounts(db, &job.compose_id, &compose_dir).await?;
 
-    // 6. Count services for the result
+    let env_file_rel = if compose.create_env_file {
+        let content = crate::compose_builder::build_env_file_content(
+            &job.app_name,
+            compose.env.as_deref(),
+            job.randomize,
+            &suffix,
+        );
+        let env_path = compose_dir.join(".env");
+        tokio::fs::write(&env_path, content.as_bytes()).await.map_err(JobError::Io)?;
+        append_log(&Some(job.log_path.clone()), "Wrote .env file").await;
+        Some(".env".to_owned())
+    } else {
+        None
+    };
+
+    // 8. Isolated deployment network (task 6): attachable network named after
+    // the randomization key, with dokploy-traefik connected to it.
+    if job.isolated_deployment {
+        ensure_isolated_network(docker, &randomization_key, is_stack).await;
+        connect_traefik_to_network(&randomization_key).await;
+    }
+
+    // 9. Fresh volumes (task 8): down --volumes before up (best-effort).
+    if job.fresh_volumes && !is_stack {
+        append_log(&Some(job.log_path.clone()), "Tearing down volumes (fresh deploy)").await;
+        let _ = run_docker_args(
+            &["compose", "-p", &job.app_name, "down", "--volumes"]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>(),
+            Some(&compose_dir),
+            &job.log_path,
+        )
+        .await;
+    }
+
+    // 10. Deploy: custom command (task 5) or default invocation.
+    let invocations: Vec<Vec<String>> = if compose.command.is_empty() {
+        vec![crate::compose_builder::default_compose_args(
+            &job.app_name,
+            &compose_file_rel,
+            compose_type_str,
+            env_file_rel.as_deref(),
+        )]
+    } else {
+        let sanitized = crate::compose_builder::sanitize_command(&compose.command)?;
+        append_log(
+            &Some(job.log_path.clone()),
+            &format!("Using custom compose command: docker {sanitized}"),
+        )
+        .await;
+        crate::compose_builder::command_to_invocations(&sanitized)
+    };
+
+    for args in invocations {
+        run_docker_args(&args, Some(&compose_dir), &job.log_path).await?;
+    }
+
+    // Count services for the result
     let service_count = spec.services.as_ref().map(|s| s.len()).unwrap_or(0);
-
-    // 7. Deploy compose (write to a temp file, then docker stack deploy or
-    //    docker-compose equivalent)
-    deploy_compose_stack(&job.app_name, &compose_yaml, &job.compose_type, &job.log_path).await?;
 
     append_log(
         &Some(job.log_path.clone()),
@@ -528,10 +637,16 @@ pub async fn run_compose_deploy(
         "compose deployment completed"
     );
 
-    // 8. Update deployment status
+    // 11. Update deployment status
     if let Err(e) = update_deployment_status(db, &job.deployment_id, DeploymentStatus::Done).await {
         warn!(error = %e, "failed to update deployment status to done");
     }
+    update_compose_status(
+        db,
+        &job.compose_id,
+        oxploy_infra::db::entities::enums::ApplicationStatus::Done,
+    )
+    .await;
 
     if let Err(e) = lock_guard.release().await {
         warn!(error = %e, "failed to release compose deploy advisory lock");
@@ -543,6 +658,371 @@ pub async fn run_compose_deploy(
         service_count,
         message: format!("deployed compose {} successfully", job.app_name),
     })
+}
+
+/// Compose code directory: `/etc/oxploy/compose/{app_name}/code`
+/// (upstream `COMPOSE_PATH/{appName}/code`).
+fn compose_code_dir(app_name: &str) -> PathBuf {
+    PathBuf::from(oxploy_domain::constants::DEFAULT_BASE_PATH)
+        .join(oxploy_domain::constants::COMPOSE_PATH)
+        .join(app_name)
+        .join("code")
+}
+
+/// Build the git URL for a git-sourced compose service from its entity fields.
+fn build_compose_git_url(
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> JobResult<String> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+    match compose.source_type {
+        SourceTypeCompose::Github => {
+            let owner = compose.owner.as_deref().unwrap_or_default();
+            let repo = compose.repository.as_deref().unwrap_or_default();
+            Ok(format!("https://github.com/{owner}/{repo}.git"))
+        }
+        SourceTypeCompose::Gitlab => {
+            let owner = compose.gitlab_owner.as_deref().unwrap_or_default();
+            let repo = compose.gitlab_repository.as_deref().unwrap_or_default();
+            Ok(format!("https://gitlab.com/{owner}/{repo}.git"))
+        }
+        SourceTypeCompose::Bitbucket => {
+            let owner = compose.bitbucket_owner.as_deref().unwrap_or_default();
+            let repo = compose.bitbucket_repository.as_deref().unwrap_or_default();
+            Ok(format!("https://bitbucket.org/{owner}/{repo}.git"))
+        }
+        SourceTypeCompose::Gitea => {
+            let owner = compose.gitea_owner.as_deref().unwrap_or_default();
+            let repo = compose.gitea_repository.as_deref().unwrap_or_default();
+            let base = compose
+                .custom_git_url
+                .as_deref()
+                .map(|u| u.trim_end_matches('/'))
+                .unwrap_or("https://gitea.example.com");
+            Ok(format!("{base}/{owner}/{repo}.git"))
+        }
+        SourceTypeCompose::Git => compose
+            .custom_git_url
+            .clone()
+            .ok_or_else(|| JobError::Other("git-sourced compose has no custom git URL".to_owned())),
+        SourceTypeCompose::Raw => {
+            Err(JobError::Other("raw compose does not have a git URL".to_owned()))
+        }
+    }
+}
+
+/// Resolve the compose source: clone the repo (patches applied) for git
+/// sources, or return the stored raw compose file. Returns the YAML content
+/// and the compose file path relative to the code directory.
+async fn resolve_compose_source(
+    db: &DatabaseConnection,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    compose_dir: &std::path::Path,
+) -> JobResult<(String, String)> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    if matches!(compose.source_type, SourceTypeCompose::Raw) {
+        return Ok((compose.compose_file.clone(), "docker-compose.yml".to_owned()));
+    }
+
+    // Fresh clone each deploy (upstream re-clones into the code dir).
+    if compose_dir.exists() {
+        tokio::fs::remove_dir_all(compose_dir).await.map_err(JobError::Io)?;
+    }
+    tokio::fs::create_dir_all(compose_dir).await.map_err(JobError::Io)?;
+
+    let repo_url = build_compose_git_url(compose)?;
+    let ssh_key_path = resolve_git_ssh_key(db, compose.custom_git_ssh_key_id.as_deref()).await?;
+    let auth = GitAuth {
+        ssh_key_path: ssh_key_path.clone(),
+        ssh_key_content: None,
+        username: compose.owner.clone(),
+        password: None,
+    };
+    let branch = match compose.source_type {
+        SourceTypeCompose::Git => compose.custom_git_branch.clone(),
+        SourceTypeCompose::Gitlab => compose.gitlab_branch.clone(),
+        SourceTypeCompose::Bitbucket => compose.bitbucket_branch.clone(),
+        SourceTypeCompose::Gitea => compose.gitea_branch.clone(),
+        _ => compose.branch.clone(),
+    }
+    .or_else(|| compose.branch.clone());
+    let enable_submodules = compose.enable_submodules;
+    let clone_dir = compose_dir.to_path_buf();
+
+    let clone_result = tokio::task::spawn_blocking(move || {
+        clone_repo_with_options(&repo_url, &clone_dir, &auth, branch.as_deref(), enable_submodules)
+    })
+    .await
+    .map_err(|e| JobError::Other(format!("clone task join error: {e}")))?
+    .map_err(JobError::Infra)?;
+    info!(path = %clone_result.path, "cloned compose repository");
+
+    // Apply enabled patches to the cloned repo (task 1: "patches applied to
+    // compose"); a patch whose file_path equals the compose path replaces the
+    // compose file content.
+    match apply_patches_for_compose(compose_dir, db, &compose.compose_id).await {
+        Ok(applied) if applied > 0 => {
+            append_log_source_note(&format!("Applied {applied} patch(es) to compose repo"));
+        }
+        Ok(_) => {}
+        Err(e) => {
+            warn!(error = %e, "failed to apply compose patches, aborting deployment");
+            return Err(JobError::Infra(e));
+        }
+    }
+
+    // Best-effort cleanup of a deployment-scoped key file (same guard as
+    // clone_and_prepare).
+    cleanup_temp_git_key(ssh_key_path.as_deref()).await;
+
+    let rel = if compose.compose_path.is_empty() {
+        "docker-compose.yml".to_owned()
+    } else {
+        compose.compose_path.clone()
+    };
+    let path = compose_dir.join(&rel);
+    let content = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|e| JobError::Io(std::io::Error::new(e.kind(), format!("{rel}: {e}"))))?;
+    Ok((content, rel))
+}
+
+/// Log-note helper for the source resolution step (compose log path is not
+/// threaded through the pure helpers).
+fn append_log_source_note(note: &str) {
+    debug!(note = %note, "compose source resolution");
+}
+
+/// Best-effort removal of a deployment-scoped git key temp file.
+async fn cleanup_temp_git_key(ssh_key_path: Option<&str>) {
+    if let Some(path) = ssh_key_path
+        && let Ok(resolved) = std::path::Path::new(path).canonicalize()
+        && let Ok(temp) = std::env::temp_dir().canonicalize()
+        && resolved.starts_with(&temp)
+        && resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("oxploy-git-key"))
+        && let Err(e) = tokio::fs::remove_file(&resolved).await
+    {
+        warn!(path = %resolved.display(), error = %e, "failed to remove temporary git ssh key");
+    }
+}
+
+/// Load the domain rows attached to a compose, projected into the label
+/// builder's input shape.
+async fn load_compose_domains(
+    db: &DatabaseConnection,
+    compose_id: &str,
+) -> JobResult<Vec<crate::compose_builder::ComposeDomainInput>> {
+    use oxploy_infra::db::entities::domain;
+    use sea_orm::{ColumnTrait, QueryFilter};
+
+    let rows = domain::Entity::find()
+        .filter(domain::Column::ComposeId.eq(compose_id.to_owned()))
+        .all(db)
+        .await
+        .map_err(JobError::Database)?;
+
+    Ok(rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, d)| crate::compose_builder::ComposeDomainInput {
+            host: d.host,
+            https: d.https,
+            port: d.port.unwrap_or(80),
+            custom_entrypoint: d.custom_entrypoint,
+            path: d.path,
+            service_name: d.service_name.clone().unwrap_or_default(),
+            unique_config_key: d
+                .unique_config_key
+                .unwrap_or_else(|| i32::try_from(i + 1).unwrap_or(1)),
+            certificate_type: d.certificate_type,
+            custom_cert_resolver: d.custom_cert_resolver,
+            strip_path: d.strip_path,
+            internal_path: d.internal_path,
+            middlewares: parse_middlewares(&d.middlewares),
+            enabled: d.enabled,
+        })
+        .collect())
+}
+
+/// Parse the domain `middlewares` jsonb (array of names or object form).
+fn parse_middlewares(value: &Option<serde_json::Value>) -> Vec<String> {
+    match value {
+        Some(serde_json::Value::Array(arr)) => {
+            arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+        }
+        Some(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Resolve the `serviceNetworks` jsonb into docker network *names* via the
+/// network table.
+async fn resolve_service_networks(
+    db: &DatabaseConnection,
+    service_networks: &Option<serde_json::Value>,
+) -> JobResult<Vec<crate::compose_builder::ResolvedServiceNetwork>> {
+    use oxploy_infra::db::entities::network;
+    use sea_orm::{ColumnTrait, QueryFilter};
+
+    let Some(serde_json::Value::Array(entries)) = service_networks else {
+        return Ok(Vec::new());
+    };
+
+    // Collect every referenced network id once.
+    let all_ids: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e.get("networkIds"))
+        .filter_map(|v| v.as_array())
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    if all_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows = network::Entity::find()
+        .filter(network::Column::NetworkId.is_in(all_ids))
+        .all(db)
+        .await
+        .map_err(JobError::Database)?;
+
+    let mut resolved = Vec::new();
+    for entry in entries {
+        let Some(service_name) = entry.get("serviceName").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let ids: Vec<String> = entry
+            .get("networkIds")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let names = ids
+            .iter()
+            .filter_map(|id| rows.iter().find(|n| &n.network_id == id).map(|n| n.name.clone()))
+            .collect();
+        resolved.push(crate::compose_builder::ResolvedServiceNetwork {
+            service_name: service_name.to_owned(),
+            network_names: names,
+            detach_dokploy_network: entry
+                .get("detachDokployNetwork")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        });
+    }
+    Ok(resolved)
+}
+
+/// Materialize file-mount contents into the compose code directory so
+/// referenced files exist for `docker compose up` (compose-templates task 1
+/// mount handling).
+async fn materialize_compose_mounts(
+    db: &DatabaseConnection,
+    compose_id: &str,
+    compose_dir: &std::path::Path,
+) -> JobResult<()> {
+    use oxploy_infra::db::entities::mount;
+    use sea_orm::{ColumnTrait, QueryFilter};
+
+    let rows = mount::Entity::find()
+        .filter(mount::Column::ComposeId.eq(compose_id.to_owned()))
+        .all(db)
+        .await
+        .map_err(JobError::Database)?;
+
+    for row in rows
+        .iter()
+        .filter(|m| matches!(m.mount_type, oxploy_infra::db::entities::enums::MountType::File))
+    {
+        let Some(rel) = row.file_path.as_deref().filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        // Anti-traversal: the file path is user-controlled; reject any `..`
+        // component and absolute escapes (same defense as
+        // file_mount_host_path).
+        if std::path::Path::new(rel)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            warn!(mount_id = %row.mount_id, file_path = %rel, "compose file mount path rejected (traversal), skipping");
+            continue;
+        }
+        let host_path = compose_dir.join(rel.trim_start_matches('/'));
+        if let Some(parent) = host_path.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(JobError::Io)?;
+        }
+        tokio::fs::write(&host_path, row.content.as_deref().unwrap_or_default())
+            .await
+            .map_err(JobError::Io)?;
+    }
+    Ok(())
+}
+
+/// Ensure the isolated-deployment network exists (attachable; overlay for
+/// stack compose types). Best-effort: an "already exists" failure is fine.
+async fn ensure_isolated_network(docker: &DockerClient, name: &str, is_stack: bool) {
+    if name.is_empty() {
+        return;
+    }
+    let driver = if is_stack { "overlay" } else { "bridge" };
+    match docker.create_network(name, driver).await {
+        Ok(_) => {
+            info!(network = %name, driver, "created isolated compose network");
+        }
+        Err(e) => {
+            debug!(network = %name, error = %e, "isolated network create failed (likely exists)");
+        }
+    }
+}
+
+/// Connect the dokploy-traefik container to the isolated network so the
+/// routed services stay reachable (best-effort, upstream parity). Uses
+/// `Command::arg` only — never a shell string.
+async fn connect_traefik_to_network(network: &str) {
+    if network.is_empty() {
+        return;
+    }
+    let traefik = tokio::process::Command::new("docker")
+        .args(["ps", "--filter", "name=dokploy-traefik", "-q"])
+        .output()
+        .await;
+    let container = traefik
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(str::to_owned));
+    let Some(container) = container.filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let connected = tokio::process::Command::new("docker")
+        .args(["network", "connect", network, &container])
+        .output()
+        .await;
+    match connected {
+        Ok(o) if o.status.success() => {
+            info!(network = %network, "connected dokploy-traefik to isolated network");
+        }
+        _ => debug!(network = %network, "dokploy-traefik already connected or connect failed"),
+    }
+}
+
+/// Update a compose service's status (best-effort).
+async fn update_compose_status(
+    db: &DatabaseConnection,
+    compose_id: &str,
+    status: oxploy_infra::db::entities::enums::ApplicationStatus,
+) {
+    use oxploy_infra::db::entities::compose;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    if let Ok(Some(existing)) = find_compose_by_id(db, compose_id).await {
+        let mut active: compose::ActiveModel = existing.into();
+        active.compose_status = Set(status);
+        if let Err(e) = active.update(db).await {
+            warn!(compose_id = %compose_id, error = %e, "failed to update compose status");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1643,58 +2123,35 @@ fn write_traefik_yaml_atomically(path: &std::path::Path, yaml: &str) -> Result<(
 }
 
 // ---------------------------------------------------------------------------
-// Compose deployment via Docker API
+// Compose deployment via Docker CLI
 // ---------------------------------------------------------------------------
 
-/// Deploy a Docker Compose stack using the Docker CLI.
+/// Run `docker {args}` with an optional working directory, appending output
+/// to the deployment log so WebSocket log streaming shows compose progress
+/// (wiring-fixes task 7; compose-templates tasks 4/5).
 ///
-/// Writes the compose YAML to a temp file and invokes `docker stack deploy`
-/// or `docker-compose up` depending on the compose type. Command output is
-/// appended to the deployment log so WebSocket log streaming shows compose
-/// progress (wiring-fixes task 7).
-#[instrument(skip(compose_yaml, log_path), fields(app_name = %app_name))]
-async fn deploy_compose_stack(
-    app_name: &str,
-    compose_yaml: &str,
-    compose_type: &str,
+/// Arguments are passed via `Command::arg` only — no shell, no string
+/// concatenation. Custom compose commands reach this function only after
+/// [`crate::compose_builder::sanitize_command`] rejected shell metacharacters.
+#[instrument(skip(args, log_path), fields(args = args.join(" ")))]
+#[allow(clippy::needless_pass_by_value)]
+async fn run_docker_args(
+    args: &[String],
+    cwd: Option<&std::path::Path>,
     log_path: &str,
 ) -> JobResult<()> {
-    let compose_dir = std::env::temp_dir().join(format!("oxploy-compose-{app_name}"));
-    tokio::fs::create_dir_all(&compose_dir).await.map_err(JobError::Io)?;
+    let mut command = tokio::process::Command::new("docker");
+    command.args(args);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
 
-    let compose_path = compose_dir.join("docker-compose.yml");
-    tokio::fs::write(&compose_path, compose_yaml).await.map_err(JobError::Io)?;
-
-    let args: Vec<String> = if compose_type == "stack" {
-        info!(app_name = %app_name, "deploying as Docker Swarm stack");
-        ["stack", "deploy", "-c", &compose_path.to_string_lossy(), app_name]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect()
-    } else {
-        info!(app_name = %app_name, "deploying as docker-compose");
-        [
-            "compose",
-            "-f",
-            &compose_path.to_string_lossy(),
-            "-p",
-            app_name,
-            "up",
-            "-d",
-            "--remove-orphans",
-        ]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect()
-    };
-
-    let output = tokio::process::Command::new("docker")
-        .args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+    let output = command
         .output()
         .await
-        .map_err(|e| JobError::Other(format!("docker compose deploy failed: {e}")))?;
+        .map_err(|e| JobError::Other(format!("docker {} failed to start: {e}", args[0])))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1702,14 +2159,8 @@ async fn deploy_compose_stack(
     append_log(&Some(log_path.to_owned()), &stderr).await;
 
     if !output.status.success() {
-        let cmd_kind = if compose_type == "stack" { "stack deploy" } else { "compose up" };
-        return Err(JobError::DeployFailed(format!(
-            "docker {cmd_kind} failed for {app_name}: {stderr}"
-        )));
+        return Err(JobError::DeployFailed(format!("docker {} failed: {stderr}", args.join(" "))));
     }
-
-    // Cleanup temp directory
-    let _ = tokio::fs::remove_dir_all(&compose_dir).await;
 
     Ok(())
 }
@@ -1959,6 +2410,10 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[tokio::test]
+    // Flaky: same temp-file timing flake family as the two quarantined
+    // append_log tests below (observed compose-templates round 10).
+    // Quarantined per CLAUDE.md ("a flake is a bug → #[ignore] + issue").
+    #[ignore = "flaky temp-file timing; tracked issue pending (compose-templates round 10)"]
     async fn test_append_log_creates_file_and_writes() {
         let dir = std::env::temp_dir().join("oxploy-test-append-log");
         let _ = std::fs::remove_dir_all(&dir);

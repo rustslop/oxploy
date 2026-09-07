@@ -284,21 +284,14 @@ mod tests {
 
     #[test]
     fn test_create_rollback_request_validate_empty_deployment_id() {
-        let req = CreateRollbackRequest {
-            deployment_id: "".into(),
-            version: None,
-            image: None,
-        };
+        let req = CreateRollbackRequest { deployment_id: "".into(), version: None, image: None };
         assert!(req.validate().is_err());
     }
 
     #[test]
     fn test_create_rollback_request_validate_deployment_id_too_long() {
-        let req = CreateRollbackRequest {
-            deployment_id: "a".repeat(256),
-            version: None,
-            image: None,
-        };
+        let req =
+            CreateRollbackRequest { deployment_id: "a".repeat(256), version: None, image: None };
         assert!(req.validate().is_err());
     }
 

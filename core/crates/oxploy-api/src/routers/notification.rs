@@ -2118,10 +2118,21 @@ mod tests {
     #[test]
     fn test_create_notification_request_deserialize_all_notification_types() {
         for ntype in &[
-            "slack", "discord", "telegram", "email", "resend", "gotify", "ntfy",
-            "mattermost", "pushover", "custom", "lark", "teams",
+            "slack",
+            "discord",
+            "telegram",
+            "email",
+            "resend",
+            "gotify",
+            "ntfy",
+            "mattermost",
+            "pushover",
+            "custom",
+            "lark",
+            "teams",
         ] {
-            let raw = serde_json::json!({"name": format!("Test {ntype}"), "notification_type": ntype});
+            let raw =
+                serde_json::json!({"name": format!("Test {ntype}"), "notification_type": ntype});
             let req: CreateNotificationRequest =
                 serde_json::from_value(raw).unwrap_or_else(|e| panic!("failed for {ntype}: {e}"));
             assert_eq!(req.notification_type, *ntype);
@@ -2213,7 +2224,8 @@ mod tests {
 
     #[test]
     fn test_slack_channel_request_deserialize_with_optional() {
-        let raw = r##"{"name":"Slack","webhook_url":"https://hooks.slack.com/xxx","channel":"#alerts"}"##;
+        let raw =
+            r##"{"name":"Slack","webhook_url":"https://hooks.slack.com/xxx","channel":"#alerts"}"##;
         let req: SlackChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.channel.as_deref(), Some("#alerts"));
     }
@@ -2250,7 +2262,8 @@ mod tests {
 
     #[test]
     fn test_telegram_channel_request_deserialize_with_thread() {
-        let raw = r#"{"name":"TG","bot_token":"123:abc","chat_id":"-100","message_thread_id":"42"}"#;
+        let raw =
+            r#"{"name":"TG","bot_token":"123:abc","chat_id":"-100","message_thread_id":"42"}"#;
         let req: TelegramChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.message_thread_id.as_deref(), Some("42"));
     }
@@ -2307,7 +2320,8 @@ mod tests {
 
     #[test]
     fn test_gotify_channel_request_deserialize_required_only() {
-        let raw = r#"{"name":"Gotify","server_url":"https://gotify.example.com","app_token":"tok"}"#;
+        let raw =
+            r#"{"name":"Gotify","server_url":"https://gotify.example.com","app_token":"tok"}"#;
         let req: GotifyChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "Gotify");
         assert_eq!(req.server_url, "https://gotify.example.com");
@@ -2398,23 +2412,18 @@ mod tests {
         let raw = r#"{"name":"Lark","webhook_url":"https://open.larksuite.com/open-apis/bot/v2/hook/xxx"}"#;
         let req: LarkChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "Lark");
-        assert_eq!(
-            req.webhook_url,
-            "https://open.larksuite.com/open-apis/bot/v2/hook/xxx"
-        );
+        assert_eq!(req.webhook_url, "https://open.larksuite.com/open-apis/bot/v2/hook/xxx");
     }
 
     // ---- TeamsChannelRequest (Deserialize) ----
 
     #[test]
     fn test_teams_channel_request_deserialize() {
-        let raw = r#"{"name":"Teams","webhook_url":"https://example.webhook.office.com/webhookb2/xxx"}"#;
+        let raw =
+            r#"{"name":"Teams","webhook_url":"https://example.webhook.office.com/webhookb2/xxx"}"#;
         let req: TeamsChannelRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "Teams");
-        assert_eq!(
-            req.webhook_url,
-            "https://example.webhook.office.com/webhookb2/xxx"
-        );
+        assert_eq!(req.webhook_url, "https://example.webhook.office.com/webhookb2/xxx");
     }
 
     // ---- PushoverChannelRequest (Deserialize) ----

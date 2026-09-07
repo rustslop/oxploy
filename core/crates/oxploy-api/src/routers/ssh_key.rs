@@ -204,20 +204,12 @@ mod tests {
 
     #[test]
     fn test_list_ssh_keys_query_pagination_defaults() {
-        let req = ListSshKeysQuery {
-            organization_id: None,
-            page: None,
-            per_page: None,
-        };
+        let req = ListSshKeysQuery { organization_id: None, page: None, per_page: None };
         let params = req.pagination();
         assert_eq!(params.page, 1);
         assert_eq!(params.per_page, 50);
 
-        let req2 = ListSshKeysQuery {
-            organization_id: None,
-            page: Some(0),
-            per_page: Some(500),
-        };
+        let req2 = ListSshKeysQuery { organization_id: None, page: Some(0), per_page: Some(500) };
         let params2 = req2.pagination();
         assert_eq!(params2.page, 1);
         assert_eq!(params2.per_page, 200);
@@ -246,10 +238,7 @@ mod tests {
         let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize full");
         assert_eq!(req.name, "my-key");
         assert_eq!(req.description.as_deref(), Some("A deploy key for staging"));
-        assert_eq!(
-            req.public_key,
-            "ssh-rsa AAAAB3NzaC1yc2E... user@host"
-        );
+        assert_eq!(req.public_key, "ssh-rsa AAAAB3NzaC1yc2E... user@host");
         assert_eq!(req.organization_id.as_deref(), Some("org-abc"));
     }
 

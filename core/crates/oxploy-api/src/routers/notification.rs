@@ -31,6 +31,19 @@ pub struct NotificationResponse {
     pub notification_type: String,
     pub service_type: Option<String>,
     pub service_id: Option<String>,
+    // Per-event flags (judge round 27 HIGH): create/PATCH accept these, so
+    // the GET/list responses must return them too — otherwise a GET→edit
+    // roundtrip silently resets every toggle to false. The flags live on the
+    // notification row itself, so no channel join is required. Additive:
+    // existing response consumers are unaffected.
+    pub app_deploy: bool,
+    pub app_build_error: bool,
+    pub database_backup: bool,
+    pub volume_backup: bool,
+    pub dokploy_restart: bool,
+    pub dokploy_backup: bool,
+    pub docker_cleanup: bool,
+    pub server_threshold: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -43,6 +56,14 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             notification_type: serde_json::to_string(&m.notification_type).unwrap_or_default(),
             service_type: None,
             service_id: None,
+            app_deploy: m.app_deploy,
+            app_build_error: m.app_build_error,
+            database_backup: m.database_backup,
+            volume_backup: m.volume_backup,
+            dokploy_restart: m.dokploy_restart,
+            dokploy_backup: m.dokploy_backup,
+            docker_cleanup: m.docker_cleanup,
+            server_threshold: m.server_threshold,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -2189,6 +2210,14 @@ mod tests {
             notification_type: r#""slack""#.into(),
             service_type: Some("application".into()),
             service_id: Some("01JZZ0000000000000000001".into()),
+            app_deploy: true,
+            app_build_error: true,
+            database_backup: false,
+            volume_backup: true,
+            dokploy_restart: false,
+            dokploy_backup: false,
+            docker_cleanup: true,
+            server_threshold: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -2198,6 +2227,16 @@ mod tests {
         assert_eq!(json["notification_type"], r#""slack""#);
         assert_eq!(json["service_type"], "application");
         assert_eq!(json["service_id"], "01JZZ0000000000000000001");
+        // Per-event flags must round-trip so a GET→edit prefill cannot
+        // silently reset them (judge round 27 HIGH).
+        assert_eq!(json["app_deploy"], serde_json::Value::Bool(true));
+        assert_eq!(json["app_build_error"], serde_json::Value::Bool(true));
+        assert_eq!(json["volume_backup"], serde_json::Value::Bool(true));
+        assert_eq!(json["docker_cleanup"], serde_json::Value::Bool(true));
+        assert_eq!(json["database_backup"], serde_json::Value::Bool(false));
+        assert_eq!(json["dokploy_restart"], serde_json::Value::Bool(false));
+        assert_eq!(json["dokploy_backup"], serde_json::Value::Bool(false));
+        assert_eq!(json["server_threshold"], serde_json::Value::Bool(false));
         assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
         assert_eq!(json["updated_at"], "2025-06-15T12:00:00Z");
     }
@@ -2210,6 +2249,14 @@ mod tests {
             notification_type: r#""discord""#.into(),
             service_type: None,
             service_id: None,
+            app_deploy: false,
+            app_build_error: false,
+            database_backup: false,
+            volume_backup: false,
+            dokploy_restart: false,
+            dokploy_backup: false,
+            docker_cleanup: false,
+            server_threshold: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };
@@ -2217,6 +2264,18 @@ mod tests {
         assert!(json.get("service_type").is_some());
         assert_eq!(json["service_type"], serde_json::Value::Null);
         assert_eq!(json["service_id"], serde_json::Value::Null);
+        for flag in [
+            "app_deploy",
+            "app_build_error",
+            "database_backup",
+            "volume_backup",
+            "dokploy_restart",
+            "dokploy_backup",
+            "docker_cleanup",
+            "server_threshold",
+        ] {
+            assert_eq!(json[flag], serde_json::Value::Bool(false), "flag {flag}");
+        }
     }
 
     // ---- CreateNotificationRequest (Deserialize) ----

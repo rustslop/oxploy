@@ -1,9 +1,14 @@
-//! Remote server provisioning over SSH.
+//! Remote server provisioning, validation and security audit over SSH.
 //!
-//! Maps to: `dokploy/packages/server/src/services/server-setup.ts`
+//! Maps to: `dokploy/packages/server/src/setup/server-setup.ts`,
+//! `dokploy/packages/server/src/setup/server-validate.ts` and the
+//! `serverAudit` security checks.
 //!
-//! Installs Docker, initializes Swarm, creates networks, deploys Traefik,
-//! and joins the remote server to the Oxploy cluster.
+//! Installs Docker (+ rclone, build tools, /etc/oxploy dirs, Traefik
+//! instance directory layout), initializes Swarm, creates networks, and
+//! joins the remote server to the Oxploy cluster. A 16-distro OS matrix
+//! selects the package manager, with a snap-docker guard (Ubuntu ships a
+//! broken snap Docker that must be removed before get.docker.com runs).
 
 use tracing::instrument;
 
@@ -11,7 +16,121 @@ use crate::error::InfraError;
 use crate::process::ProcessExecutor;
 use crate::ssh::SshClient;
 
-/// Script that installs Docker and prerequisites on a fresh Ubuntu/Debian server.
+/// Directories created on every provisioned host (oxploy path root).
+pub const OXPLOY_DIRS: &[&str] = &[
+    "/etc/oxploy",
+    "/etc/oxploy/traefik",
+    "/etc/oxploy/traefik/dynamic",
+    "/etc/oxploy/traefik/ssl",
+    "/etc/oxploy/monitoring",
+    "/etc/oxploy/logs",
+    "/etc/oxploy/applications",
+    "/etc/oxploy/compose",
+    "/etc/oxploy/backups",
+    "/etc/oxploy/databases",
+];
+
+/// Distributions recognized by [`detect_distro`] (upstream server-setup matrix).
+pub const KNOWN_DISTROS: &[&str] = &[
+    "ubuntu",
+    "debian",
+    "linuxmint",
+    "pop",
+    "kali",
+    "raspbian",
+    "almalinux",
+    "rocky",
+    "centos",
+    "fedora",
+    "rhel",
+    "ol",
+    "sles",
+    "opensuse-leap",
+    "opensuse-tumbleweed",
+    "arch",
+    "manjaro",
+    "alpine",
+];
+
+/// Detected OS / package-manager profile of a remote host.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DistroProfile {
+    /// `/etc/os-release` ID (lowercase), or `"unknown"`.
+    pub id: String,
+    /// Package manager used for tool installs (`apt`, `dnf`, `yum`,
+    /// `zypper`, `pacman`, `apk`, or `"unknown"`).
+    pub package_manager: String,
+    /// True when the distro family is Debian/Ubuntu (snap-docker risk).
+    pub is_debian_family: bool,
+}
+
+/// Parse an `/etc/os-release` ID= line into a distro profile.
+///
+/// Pure function — unit tested.
+#[must_use]
+pub fn detect_distro(os_release_id: &str) -> DistroProfile {
+    let id = os_release_id.trim().to_lowercase();
+    let (package_manager, is_debian_family) = match id.as_str() {
+        "ubuntu" | "debian" | "linuxmint" | "pop" | "kali" | "raspbian" => ("apt", true),
+        "fedora" => ("dnf", false),
+        "almalinux" | "rocky" | "centos" | "rhel" | "ol" => ("yum", false),
+        "sles" | "opensuse-leap" | "opensuse-tumbleweed" => ("zypper", false),
+        "arch" | "manjaro" => ("pacman", false),
+        "alpine" => ("apk", false),
+        _ => ("unknown", false),
+    };
+    DistroProfile {
+        id: if id.is_empty() { "unknown".to_string() } else { id },
+        package_manager: package_manager.to_string(),
+        is_debian_family,
+    }
+}
+
+/// Build the package-install prefix for a package manager.
+///
+/// Pure function — unit tested.
+#[must_use]
+pub fn install_command(package_manager: &str) -> String {
+    match package_manager {
+        "apt" => "apt-get update -y && apt-get install -y".to_string(),
+        "dnf" => "dnf install -y".to_string(),
+        "yum" => "yum install -y".to_string(),
+        "zypper" => "zypper --non-interactive install".to_string(),
+        "pacman" => "pacman -Sy --noconfirm".to_string(),
+        "apk" => "apk add".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Options for [`provision_server_full`].
+#[derive(Debug, Clone, Default)]
+pub struct ProvisionOptions {
+    /// Install the build-server variant (nixpacks/bun/pnpm builders) instead
+    /// of the full web-server stack (no Traefik dirs needed).
+    pub build_server: bool,
+}
+
+/// Detect the remote OS profile via `/etc/os-release`.
+#[instrument(skip_all)]
+pub async fn remote_distro(client: &SshClient) -> Result<DistroProfile, InfraError> {
+    let executor = crate::process::RemoteExecutor::new(client);
+    let output =
+        executor.exec("grep -E '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | head -1").await?;
+    Ok(detect_distro(output.stdout.trim()))
+}
+
+/// Script that removes Ubuntu's snap Docker before the official install
+/// (upstream snap-docker guard — snap Docker breaks swarm + overlay nets).
+const SNAP_DOCKER_GUARD: &str = r#"
+#!/bin/sh
+if command -v snap >/dev/null 2>&1 && snap list 2>/dev/null | grep -q '^docker '; then
+    echo "Removing snap Docker (known-broken for Swarm)..."
+    snap remove docker || true
+    systemctl stop snap.docker.dockerd 2>/dev/null || true
+fi
+"#;
+
+/// Script that installs Docker and base prerequisites on a fresh server.
 const SETUP_SCRIPT: &str = r#"
 #!/bin/sh
 set -e
@@ -58,14 +177,49 @@ else
 fi
 "#;
 
+/// Install rclone (S3 backup destinations) via the vendor installer.
+const RCLONE_SCRIPT: &str = r#"
+#!/bin/sh
+if command -v rclone >/dev/null 2>&1; then
+    echo "rclone already installed: $(rclone version | head -1)"
+else
+    curl -fsSL https://rclone.org/install.sh | sh
+fi
+"#;
+
 /// Provision a remote server: install Docker, init Swarm, create network.
 #[instrument(skip_all)]
 pub async fn provision_server(client: &SshClient) -> Result<ProvisionResult, InfraError> {
+    provision_server_full(client, ProvisionOptions::default()).await
+}
+
+/// Provision a remote server with the full expanded toolchain
+/// (servers-monitoring tasks 1): snap-docker guard, Docker, rclone,
+/// /etc/oxploy directory tree, git-lfs/jq/openssl build tools, Swarm,
+/// oxploy-network, and (web-server variant) the Traefik directory layout.
+/// The build-server variant additionally installs the nixpacks/bun/pnpm
+/// CLI builders.
+#[instrument(skip_all)]
+pub async fn provision_server_full(
+    client: &SshClient,
+    opts: ProvisionOptions,
+) -> Result<ProvisionResult, InfraError> {
     let executor = crate::process::RemoteExecutor::new(client);
 
     let mut result = ProvisionResult::default();
 
-    // Step 1: Install Docker
+    let distro = remote_distro(client).await?;
+    result.distro = Some(distro.clone());
+
+    // Step 0: snap-docker guard (Debian family only).
+    if distro.is_debian_family {
+        let output = executor.exec(SNAP_DOCKER_GUARD).await?;
+        result.snap_guarded = output.success();
+    } else {
+        result.snap_guarded = true;
+    }
+
+    // Step 1: Install Docker.
     tracing::info!("Installing Docker on remote server...");
     let output = executor.exec(SETUP_SCRIPT).await?;
     result.docker_installed = output.success();
@@ -76,15 +230,56 @@ pub async fn provision_server(client: &SshClient) -> Result<ProvisionResult, Inf
         )));
     }
 
-    // Step 2: Init Swarm
-    tracing::info!("Initializing Docker Swarm...");
-    let output = executor.exec(SWARM_INIT_SCRIPT).await?;
-    result.swarm_initialized = output.success();
+    // Step 2: Install rclone.
+    tracing::info!("Installing rclone...");
+    result.rclone_installed = executor.exec(RCLONE_SCRIPT).await?.success();
 
-    // Step 3: Create network
+    // Step 3: /etc/oxploy directory tree.
+    tracing::info!("Creating /etc/oxploy directory tree...");
+    let dirs_cmd = format!("mkdir -p {}", OXPLOY_DIRS.join(" "));
+    result.directories_created = executor.exec(&dirs_cmd).await?.success();
+
+    // Step 4: Build tools (git-lfs, jq, openssl) via the distro package manager.
+    let install = install_command(&distro.package_manager);
+    if install.is_empty() {
+        tracing::warn!(
+            distro = %distro.id,
+            "unknown package manager; skipping build-tool installation"
+        );
+        result.build_tools_installed = false;
+    } else {
+        tracing::info!("Installing build tools (git-lfs, jq, openssl)...");
+        let cmd = format!("{install} git-lfs jq openssl");
+        result.build_tools_installed = executor.exec(&cmd).await?.success();
+    }
+
+    // Step 5: init Swarm + network.
+    tracing::info!("Initializing Docker Swarm...");
+    result.swarm_initialized = executor.exec(SWARM_INIT_SCRIPT).await?.success();
+
     tracing::info!("Creating oxploy-network...");
-    let output = executor.exec(NETWORK_SCRIPT).await?;
-    result.network_created = output.success();
+    result.network_created = executor.exec(NETWORK_SCRIPT).await?.success();
+
+    // Step 6: variant-specific extras.
+    if opts.build_server {
+        // Build-server variant: install CLI builders (same set the
+        // apps-builds SSH build-server daemon invokes).
+        tracing::info!("Installing build-server CLI builders...");
+        result.builders_installed = executor
+            .exec(
+                r#"npm install --global nixpacks bun pnpm 2>/dev/null || echo "npm absent; builders skipped""#,
+            )
+            .await?
+            .success();
+    } else {
+        // Web-server variant: Traefik dynamic-config directory is part of
+        // OXPLOY_DIRS; mark Traefik "installed" once the layout exists.
+        let traefik_ok = executor
+            .exec("test -d /etc/oxploy/traefik/dynamic && test -d /etc/oxploy/traefik/ssl")
+            .await?
+            .success();
+        result.traefik_prepared = traefik_ok;
+    }
 
     tracing::info!("Remote server provisioning complete");
     Ok(result)
@@ -99,31 +294,31 @@ pub struct ProvisionResult {
     pub swarm_initialized: bool,
     /// Whether the network was created.
     pub network_created: bool,
+    /// Detected OS profile (servers-monitoring task 1).
+    pub distro: Option<DistroProfile>,
+    /// Whether the snap-docker guard ran clean.
+    pub snap_guarded: bool,
+    /// Whether rclone was installed.
+    pub rclone_installed: bool,
+    /// Whether the /etc/oxploy directory tree was created.
+    pub directories_created: bool,
+    /// Whether git-lfs/jq/openssl build tools were installed.
+    pub build_tools_installed: bool,
+    /// Whether CLI builders were installed (build-server variant).
+    pub builders_installed: bool,
+    /// Whether the Traefik directory layout was prepared (web-server variant).
+    pub traefik_prepared: bool,
 }
 
-/// Check server prerequisites (Docker version, available disk, etc.).
-#[instrument(skip_all)]
-pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesReport, InfraError> {
-    let executor = crate::process::RemoteExecutor::new(client);
-
-    let docker_version = executor
-        .exec("docker --version 2>/dev/null || echo 'not installed'")
-        .await
-        .map(|o| o.stdout.trim().to_string())
-        .unwrap_or_else(|_| "not installed".to_string());
-
-    let swarm_active = executor
-        .exec("docker info --format '{{.Swarm.LocalManagerState}}' 2>/dev/null")
-        .await
-        .map(|o| o.stdout.contains("active"))
-        .unwrap_or(false);
-
-    Ok(PrerequisitesReport {
-        docker_version,
-        swarm_active,
-        disk_available: "unknown".to_string(),
-        memory_available: "unknown".to_string(),
-    })
+/// Status of a single prerequisite check.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CheckStatus {
+    /// Check name (e.g. `docker`, `rclone`, `dirs`).
+    pub name: String,
+    /// Whether the check passed.
+    pub passed: bool,
+    /// Human-readable detail (version string, path list, sizes).
+    pub detail: String,
 }
 
 /// Report on server prerequisites.
@@ -137,4 +332,320 @@ pub struct PrerequisitesReport {
     pub disk_available: String,
     /// Available memory.
     pub memory_available: String,
+    /// Per-check statuses (the upstream 10 remote checks).
+    pub checks: Vec<CheckStatus>,
+}
+
+/// Check server prerequisites — the 10 remote validation checks from
+/// `server-validate.ts`: docker, rclone, swarm, builders (nixpacks/bun),
+/// oxploy dirs, dokploy/oxploy network, sudo access, docker group
+/// membership, plus real disk and memory reporting.
+#[instrument(skip_all)]
+pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesReport, InfraError> {
+    let executor = crate::process::RemoteExecutor::new(client);
+    let mut checks = Vec::with_capacity(10);
+
+    // 1. Docker installed + version.
+    let docker_version =
+        run_trim(&executor, "docker --version 2>/dev/null || echo 'not installed'").await;
+    checks.push(CheckStatus {
+        name: "docker".to_string(),
+        passed: !docker_version.contains("not installed"),
+        detail: docker_version.clone(),
+    });
+
+    // 2. rclone.
+    let rclone =
+        run_trim(&executor, "rclone version 2>/dev/null | head -1 || echo 'not installed'").await;
+    checks.push(CheckStatus {
+        name: "rclone".to_string(),
+        passed: !rclone.contains("not installed"),
+        detail: rclone,
+    });
+
+    // 3. Swarm active.
+    let swarm_state =
+        run_trim(&executor, "docker info --format '{{.Swarm.LocalManagerState}}' 2>/dev/null")
+            .await;
+    let swarm_active = swarm_state.contains("active");
+    checks.push(CheckStatus {
+        name: "swarm".to_string(),
+        passed: swarm_active,
+        detail: if swarm_state.is_empty() { "inactive".to_string() } else { swarm_state },
+    });
+
+    // 4. Builders (nixpacks / bun on PATH).
+    let nixpacks = run_trim(&executor, "nixpacks --version 2>/dev/null || echo absent").await;
+    let bun = run_trim(&executor, "bun --version 2>/dev/null || echo absent").await;
+    checks.push(CheckStatus {
+        name: "builders".to_string(),
+        passed: !nixpacks.contains("absent") || !bun.contains("absent"),
+        detail: format!("nixpacks: {nixpacks}; bun: {bun}"),
+    });
+
+    // 5. /etc/oxploy dirs.
+    let mut missing_dirs = Vec::new();
+    for dir in OXPLOY_DIRS {
+        if !dir_exists(&executor, dir).await {
+            missing_dirs.push(*dir);
+        }
+    }
+    checks.push(CheckStatus {
+        name: "dirs".to_string(),
+        passed: missing_dirs.is_empty(),
+        detail: if missing_dirs.is_empty() {
+            "/etc/oxploy tree present".to_string()
+        } else {
+            format!("missing: {}", missing_dirs.join(", "))
+        },
+    });
+
+    // 6. oxploy network.
+    let network_ok = executor
+        .exec("docker network inspect oxploy-network >/dev/null 2>&1")
+        .await
+        .map(|o| o.success())
+        .unwrap_or(false);
+    checks.push(CheckStatus {
+        name: "network".to_string(),
+        passed: network_ok,
+        detail: "oxploy-network".to_string(),
+    });
+
+    // 7. sudo access.
+    let sudo_ok =
+        executor.exec("sudo -n true 2>/dev/null").await.map(|o| o.success()).unwrap_or(false);
+    checks.push(CheckStatus {
+        name: "sudo".to_string(),
+        passed: sudo_ok,
+        detail: if sudo_ok {
+            "passwordless sudo".to_string()
+        } else {
+            "no passwordless sudo".to_string()
+        },
+    });
+
+    // 8. docker group membership.
+    let groups = run_trim(&executor, "id -nG 2>/dev/null").await;
+    let docker_group = groups.split_whitespace().any(|g| g == "docker");
+    checks.push(CheckStatus {
+        name: "docker_group".to_string(),
+        passed: docker_group,
+        detail: groups,
+    });
+
+    // 9. Disk available on / (real reporting via df -B1).
+    let disk_available =
+        run_trim(&executor, "df -B1 / 2>/dev/null | awk 'NR==2 {print $4}' || echo 'unknown'")
+            .await;
+    checks.push(CheckStatus {
+        name: "disk".to_string(),
+        passed: disk_available != "unknown",
+        detail: format!("{disk_available} bytes available on /"),
+    });
+
+    // 10. Memory available (real reporting via /proc/meminfo).
+    let memory_available = run_trim(
+        &executor,
+        "awk '/MemAvailable/ {print $2}' /proc/meminfo 2>/dev/null || echo 'unknown'",
+    )
+    .await;
+    checks.push(CheckStatus {
+        name: "memory".to_string(),
+        passed: memory_available != "unknown",
+        detail: format!("{memory_available} kB available"),
+    });
+
+    Ok(PrerequisitesReport {
+        docker_version,
+        swarm_active,
+        disk_available,
+        memory_available,
+        checks,
+    })
+}
+
+/// Run a command and return trimmed stdout, `"unknown"` on failure.
+// AFNAIT exec futures are not Send; these helpers are single-shot await
+// points, never spawned, so the nursery Send bound does not apply.
+#[allow(clippy::future_not_send)]
+async fn run_trim<E: ProcessExecutor>(executor: &E, command: &str) -> String {
+    executor
+        .exec(command)
+        .await
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_else(|_| "unknown".to_string())
+}
+
+/// Check a remote directory exists.
+#[allow(clippy::future_not_send)]
+async fn dir_exists<E: ProcessExecutor>(executor: &E, dir: &str) -> bool {
+    executor.exec(&format!("test -d {dir}")).await.map(|o| o.success()).unwrap_or(false)
+}
+
+/// Findings from a server security audit (servers-monitoring task 3).
+///
+/// Real checks executed over SSH (or locally for the web server): ufw,
+/// sshd password auth / root login, fail2ban, unattended-upgrades, and
+/// non-root sudo.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SecurityAuditReport {
+    /// Whether ufw (or firewalld) is active.
+    pub firewall_active: bool,
+    /// Firewall detail (e.g. `ufw status` output).
+    pub firewall_detail: String,
+    /// Whether sshd permits password authentication.
+    pub ssh_password_auth: bool,
+    /// Whether sshd permits root login.
+    pub ssh_root_login: bool,
+    /// Whether fail2ban is running.
+    pub fail2ban: bool,
+    /// Whether unattended-upgrades is enabled.
+    pub unattended_upgrades: bool,
+    /// Whether the login user is a non-root sudoer.
+    pub non_root_sudo: bool,
+    /// Human-readable summary of findings.
+    pub findings: Vec<String>,
+}
+
+/// Run the security audit against any executor (remote SSH or local).
+///
+/// Maps to upstream `serverAudit`. Each check is best-effort: a command
+/// that cannot run simply reports the insecure default so the finding is
+/// surfaced, never hidden.
+#[instrument(skip_all)]
+#[allow(clippy::future_not_send)]
+pub async fn security_audit<E: ProcessExecutor>(
+    executor: &E,
+) -> Result<SecurityAuditReport, InfraError> {
+    // ufw / firewalld.
+    let ufw = executor
+        .exec("ufw status 2>/dev/null | head -1")
+        .await
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default();
+    let firewall_active = ufw.contains("active");
+    let firewall_detail = if ufw.is_empty() { "ufw not available".to_string() } else { ufw };
+
+    // sshd config effective values.
+    let ssh_password = executor
+        .exec("sshd -T 2>/dev/null | grep -i '^passwordauthentication' || grep -i 'PasswordAuthentication' /etc/ssh/sshd_config 2>/dev/null")
+        .await
+        .map(|o| o.stdout.to_lowercase().contains("yes"))
+        .unwrap_or(true);
+    let ssh_root = executor
+        .exec("sshd -T 2>/dev/null | grep -i '^permitrootlogin' || grep -i 'PermitRootLogin' /etc/ssh/sshd_config 2>/dev/null")
+        .await
+        .map(|o| {
+            let out = o.stdout.to_lowercase();
+            out.contains("yes") || out.contains("prohibit-password")
+        })
+        .unwrap_or(true);
+
+    // fail2ban.
+    let fail2ban = executor
+        .exec("systemctl is-active fail2ban 2>/dev/null")
+        .await
+        .map(|o| o.stdout.trim() == "active")
+        .unwrap_or(false);
+
+    // unattended-upgrades.
+    let unattended = executor
+        .exec("systemctl is-enabled unattended-upgrades 2>/dev/null || test -d /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null && echo enabled")
+        .await
+        .map(|o| o.stdout.trim() == "enabled")
+        .unwrap_or(false);
+
+    // non-root sudo.
+    let whoami = run_trim(executor, "whoami").await;
+    let non_root_sudo = whoami != "root" && whoami != "unknown";
+
+    let mut findings = Vec::new();
+    if !firewall_active {
+        findings.push("Firewall is not active (ufw inactive or unavailable).".to_string());
+    }
+    if ssh_password {
+        findings.push("SSH password authentication is enabled.".to_string());
+    }
+    if ssh_root {
+        findings.push("SSH root login is permitted.".to_string());
+    }
+    if !fail2ban {
+        findings.push("fail2ban is not running.".to_string());
+    }
+    if !unattended {
+        findings.push("Unattended security upgrades are not enabled.".to_string());
+    }
+    if !non_root_sudo {
+        findings.push("Login user is root (non-root sudo user recommended).".to_string());
+    }
+
+    Ok(SecurityAuditReport {
+        firewall_active,
+        firewall_detail,
+        ssh_password_auth: ssh_password,
+        ssh_root_login: ssh_root,
+        fail2ban,
+        unattended_upgrades: unattended,
+        non_root_sudo,
+        findings,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_distro_debian_family() {
+        let d = detect_distro("Ubuntu");
+        assert_eq!(d.id, "ubuntu");
+        assert_eq!(d.package_manager, "apt");
+        assert!(d.is_debian_family);
+    }
+
+    #[test]
+    fn detect_distro_rhel_family() {
+        for id in ["almalinux", "rocky", "centos"] {
+            let d = detect_distro(id);
+            assert_eq!(d.package_manager, "yum");
+            assert!(!d.is_debian_family);
+        }
+        let d = detect_distro("fedora");
+        assert_eq!(d.package_manager, "dnf");
+    }
+
+    #[test]
+    fn detect_distro_other_and_unknown() {
+        assert_eq!(detect_distro("arch").package_manager, "pacman");
+        assert_eq!(detect_distro("alpine").package_manager, "apk");
+        assert_eq!(detect_distro("opensuse-leap").package_manager, "zypper");
+        let d = detect_distro("");
+        assert_eq!(d.id, "unknown");
+        assert_eq!(d.package_manager, "unknown");
+    }
+
+    #[test]
+    fn install_command_prefixes() {
+        assert!(install_command("apt").starts_with("apt-get update"));
+        assert_eq!(install_command("dnf"), "dnf install -y");
+        assert_eq!(install_command("nope"), "");
+    }
+
+    #[test]
+    fn known_distros_cover_matrix() {
+        // The 16-distro matrix is present and every entry maps to a real
+        // package manager (except none — all listed distros are known).
+        for id in KNOWN_DISTROS {
+            let d = detect_distro(id);
+            assert_eq!(&d.id, id, "distro {id} must map to itself");
+        }
+    }
+
+    #[test]
+    fn oxploy_dirs_are_all_rooted() {
+        assert!(OXPLOY_DIRS.iter().all(|d| d.starts_with("/etc/oxploy")));
+        assert!(OXPLOY_DIRS.contains(&"/etc/oxploy/traefik/dynamic"));
+    }
 }

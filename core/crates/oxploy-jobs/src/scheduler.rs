@@ -92,7 +92,48 @@ impl JobScheduler {
             Err(e) => warn!(error = %e, "failed to register scheduled backups"),
         }
 
+        // Rolling-JSON monitoring sampler (servers-monitoring task 4):
+        // 5-minute cadence matches the 288-point/24h retention window.
+        if let Err(e) = self.register_monitoring_cron().await {
+            warn!(error = %e, "failed to register monitoring sampler cron");
+        }
+
         Ok(count)
+    }
+
+    /// Register the periodic monitoring sampler (every 5 minutes).
+    ///
+    /// Collects container stats into the rolling JSONL store, rotates to
+    /// 288 points, and fans threshold alerts out via the ServerThreshold
+    /// notification event (servers-monitoring task 4).
+    #[instrument(skip(self))]
+    pub async fn register_monitoring_cron(&self) -> Result<(), JobError> {
+        let docker = self.docker.clone();
+        let db = self.db.clone();
+
+        let job = Job::new_async("0 */5 * * * *", move |_uuid, _l| {
+            let docker = docker.clone();
+            let db = db.clone();
+            Box::pin(async move {
+                if let Err(e) = crate::monitoring::run_monitoring_sample(
+                    &db,
+                    &docker,
+                    crate::monitoring::MONITORING_DIR,
+                )
+                .await
+                {
+                    warn!(error = %e, "monitoring sample failed");
+                }
+            })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build monitoring cron: {e}")))?;
+
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add monitoring cron: {e}")))?;
+        info!("registered monitoring sampler cron (0 */5 * * * *)");
+        Ok(())
     }
 
     /// Load all enabled, cron-scheduled backups and register them.

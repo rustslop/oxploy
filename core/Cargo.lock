@@ -4431,6 +4431,7 @@ dependencies = [
  "oxploy-auth",
  "oxploy-domain",
  "oxploy-infra",
+ "oxploy-monitoring",
  "oxploy-notifications",
  "oxploy-providers",
  "oxploy-templates",

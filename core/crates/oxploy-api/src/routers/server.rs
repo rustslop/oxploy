@@ -17,6 +17,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::process::ProcessExecutor;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -184,6 +185,10 @@ pub async fn update_server(
 }
 
 /// Delete a server by ID.
+///
+/// Servers-monitoring task 5: deletion is blocked while the server still has
+/// active services (applications or composes targeting it) — mirrors
+/// upstream `haveActiveServices`.
 #[instrument(skip_all)]
 pub async fn delete_server(
     auth: AuthUser,
@@ -191,6 +196,27 @@ pub async fn delete_server(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
+
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let apps = oxploy_infra::db::entities::application::Entity::find()
+        .filter(oxploy_infra::db::entities::application::Column::ServerId.eq(&id))
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list applications: {e}")))?;
+    let composes = oxploy_infra::db::entities::compose::Entity::find()
+        .filter(oxploy_infra::db::entities::compose::Column::ServerId.eq(&id))
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list composes: {e}")))?;
+
+    if !apps.is_empty() || !composes.is_empty() {
+        return Err(ApiError::Conflict(format!(
+            "server {id} has active services ({} application(s), {} compose(s)); remove or move them before deleting the server",
+            apps.len(),
+            composes.len()
+        )));
+    }
+
     oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -272,6 +298,10 @@ pub async fn validate(
 }
 
 /// Read monitoring metrics for a server's containers.
+///
+/// Servers-monitoring task 4: remote servers with an enabled metrics config
+/// are read from their monitoring-agent HTTP API; the local server (and any
+/// unreachable agent) falls back to the rolling JSONL sample store.
 #[instrument(skip_all)]
 pub async fn get_server_metrics(
     auth: AuthUser,
@@ -279,10 +309,35 @@ pub async fn get_server_metrics(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
-    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
+    // Remote agent path.
+    if server.server_id != "local" {
+        let enabled = server
+            .metrics_config
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let port =
+            server.metrics_config.get("port").and_then(serde_json::Value::as_u64).unwrap_or(3000);
+        if enabled
+            && let Ok(resp) = reqwest::Client::new()
+                .get(format!("http://{}:{port}/metrics", server.ip_address))
+                .timeout(std::time::Duration::from_secs(3))
+                .send()
+                .await
+            && let Ok(payload) = resp.json::<serde_json::Value>().await
+        {
+            return Ok(Json(serde_json::json!({
+                "source": "agent",
+                "metrics": payload,
+            })));
+        }
+    }
+
+    // Local / fallback path: rolling JSONL store.
     let store = oxploy_monitoring::storage::SampleStore::new(
         std::path::PathBuf::from(&state.config.data_dir).join("monitoring"),
     );
@@ -306,7 +361,7 @@ pub async fn get_server_metrics(
         }
     }
 
-    Ok(Json(serde_json::json!({"metrics": metrics})))
+    Ok(Json(serde_json::json!({"source": "rolling-json", "metrics": metrics})))
 }
 
 /// Get the current server time.
@@ -429,6 +484,13 @@ pub struct SetupMonitoringRequest {
 }
 
 /// Configure monitoring on a remote server.
+///
+/// Servers-monitoring task 4: persists the metrics config (refresh rate,
+/// agent port) and, for remote servers with an SSH key, deploys the
+/// monitoring-agent container over SSH (docker.sock mounted read-only,
+/// restart policy always). Master plan §2 ruling 5 keeps oxploy's own
+/// metrics in rolling JSON; the agent is the remote-host data source the
+/// `GET /servers/{id}/metrics` endpoint reads via its HTTP API.
 #[instrument(skip_all)]
 pub async fn setup_monitoring(
     auth: AuthUser,
@@ -444,13 +506,12 @@ pub async fn setup_monitoring(
     // Update the server's metrics_config with the provided refresh_rate
     let mut metrics = server.metrics_config.as_object().cloned().unwrap_or_default();
     metrics.insert("enabled".to_string(), serde_json::json!(true));
-    if let Some(rate) = body.refresh_rate {
-        metrics.insert("refreshRate".to_string(), serde_json::json!(rate));
-    }
-    if let Some(port) = body.port {
-        metrics.insert("port".to_string(), serde_json::json!(port));
-    }
+    let refresh_rate = body.refresh_rate.unwrap_or(30);
+    metrics.insert("refreshRate".to_string(), serde_json::json!(refresh_rate));
+    let agent_port = body.port.unwrap_or(3000);
+    metrics.insert("port".to_string(), serde_json::json!(agent_port));
 
+    let server_for_ssh = server.clone();
     let mut active: oxploy_infra::db::entities::server::ActiveModel = server.into();
     active.metrics_config = sea_orm::Set(serde_json::Value::Object(metrics));
     use sea_orm::ActiveModelTrait;
@@ -460,34 +521,137 @@ pub async fn setup_monitoring(
     let monitoring_dir = std::path::PathBuf::from(&state.config.data_dir).join("monitoring");
     let _ = std::fs::create_dir_all(&monitoring_dir);
 
+    // Remote servers: deploy the monitoring agent container via SSH.
+    // The script interpolates the server id only after a strict slug check
+    // plus numeric values — no other user-controlled strings reach the shell.
+    let agent_deployed = if server_for_ssh.server_id != "local"
+        && server_for_ssh.ssh_key_id.is_some()
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !id.is_empty()
+    {
+        let client = connect_server_ssh(&state, &server_for_ssh).await?;
+        let executor = oxploy_infra::process::RemoteExecutor::new(&client);
+        let script = format!(
+            "docker rm -f oxploy-monitoring-agent 2>/dev/null; \
+             docker run -d --name oxploy-monitoring-agent --restart always \
+             -v /var/run/docker.sock:/var/run/docker.sock:ro \
+             -p {agent_port}:3000 \
+             -e REFRESH_RATE={refresh_rate} \
+             -e SERVER_ID={id} \
+             {AGENT_IMAGE}"
+        );
+        executor.exec(&script).await.map(|o| o.success()).unwrap_or(false)
+    } else {
+        false
+    };
+
     Ok(Json(serde_json::json!({
         "status": "ok",
         "message": "Monitoring configured",
-        "serverId": id
+        "serverId": id,
+        "agentDeployed": agent_deployed,
+        "agentImage": AGENT_IMAGE,
     })))
 }
 
+/// Monitoring agent image reference (env-overridable).
+const AGENT_IMAGE: &str = match option_env!("OXPLOY_MONITORING_AGENT_IMAGE") {
+    Some(image) => image,
+    None => "ghcr.io/oxploy/monitoring-agent:latest",
+};
+
 /// Run a security audit on a server.
+///
+/// Servers-monitoring task 3: real checks (ufw/firewalld, sshd password
+/// auth / root login, fail2ban, unattended-upgrades, non-root sudo)
+/// executed via SSH on remote servers, or locally for the web server.
 #[instrument(skip_all)]
 pub async fn security(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<oxploy_infra::server::provision::SecurityAuditReport>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
-    let _server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    // In production this would SSH to the server and run security audit commands.
+    if server.server_id == "local" {
+        let executor = oxploy_infra::process::LocalExecutor::new();
+        let report = oxploy_infra::server::provision::security_audit(&executor)
+            .await
+            .map_err(|e| ApiError::Internal(format!("local security audit failed: {e}")))?;
+        return Ok(Json(report));
+    }
+
+    let client = connect_server_ssh(&state, &server).await?;
+    let executor = oxploy_infra::process::RemoteExecutor::new(&client);
+    let report = oxploy_infra::server::provision::security_audit(&executor)
+        .await
+        .map_err(|e| ApiError::Internal(format!("security audit failed: {e}")))?;
+    Ok(Json(report))
+}
+
+/// Open an SSH connection to a stored server using its configured key.
+///
+/// Shared helper for security audits, monitoring-agent deployment and other
+/// remote operations (servers-monitoring tasks 3/4).
+async fn connect_server_ssh(
+    state: &AppState,
+    server: &oxploy_infra::db::entities::server::Model,
+) -> Result<oxploy_infra::ssh::SshClient, ApiError> {
+    let ssh_key_id = server.ssh_key_id.as_ref().ok_or_else(|| {
+        ApiError::BadRequest(format!("server {} has no SSH key configured", server.server_id))
+    })?;
+
+    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
+
+    let known_hosts_path =
+        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
+    oxploy_infra::ssh::SshClient::connect_with_key_memory(
+        &server.ip_address,
+        u16::try_from(server.port).unwrap_or(22),
+        &server.username,
+        &ssh_key.private_key,
+        None,
+        &known_hosts_path,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))
+}
+
+/// Request body for updating a server's builds concurrency.
+#[derive(Debug, Deserialize, garde::Validate)]
+pub struct UpdateBuildsConcurrencyRequest {
+    #[garde(range(min = 1, max = 64))]
+    pub builds_concurrency: i32,
+}
+
+/// Update the per-server builds concurrency limit.
+///
+/// Servers-monitoring task 6 (DB-backed; enforced in the job layer by
+/// `oxploy_jobs::concurrency::enforce_builds_concurrency`).
+#[instrument(skip_all)]
+pub async fn update_builds_concurrency(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateBuildsConcurrencyRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    body.validate()?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = server.into();
+    active.builds_concurrency = Set(body.builds_concurrency);
+    let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
     Ok(Json(serde_json::json!({
-        "ufw": false,
-        "ssh": {
-            "password_auth": true,
-            "root_login": true
-        },
-        "fail2ban": false,
-        "unattended_upgrades": false
+        "serverId": updated.server_id,
+        "buildsConcurrency": updated.builds_concurrency,
     })))
 }
 

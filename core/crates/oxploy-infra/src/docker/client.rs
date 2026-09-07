@@ -191,6 +191,15 @@ impl DockerClient {
         Ok(result)
     }
 
+    /// Borrow the underlying bollard client.
+    ///
+    /// For monitoring code (`oxploy_monitoring::metrics`) which operates on
+    /// the raw bollard API surface (servers-monitoring task 4).
+    #[must_use]
+    pub fn bollard(&self) -> &Docker {
+        &self.docker
+    }
+
     /// List all containers (including stopped).
     #[instrument(skip(self))]
     pub async fn list_containers(
@@ -1012,6 +1021,176 @@ impl DockerClient {
             .list_nodes(None::<bollard::query_parameters::ListNodesOptions>)
             .await
             .map_err(InfraError::Docker)
+    }
+
+    /// Inspect a single Swarm node by ID.
+    ///
+    /// Maps to upstream cluster `getNodeInfo` (servers-monitoring task 8).
+    #[instrument(skip(self))]
+    pub async fn inspect_node(&self, node_id: &str) -> Result<bollard::models::Node, InfraError> {
+        self.docker.inspect_node(node_id).await.map_err(InfraError::Docker)
+    }
+
+    /// Update a Swarm node's availability (drain / activate / pause).
+    ///
+    /// Maps to upstream cluster drain (`updateNode`) — servers-monitoring task 7.
+    #[instrument(skip(self), fields(node_id = %node_id, availability = %availability))]
+    pub async fn update_node_availability(
+        &self,
+        node_id: &str,
+        availability: &str,
+    ) -> Result<(), InfraError> {
+        use bollard::models::{NodeSpec, NodeSpecAvailabilityEnum};
+
+        let node = self.inspect_node(node_id).await?;
+        let version = node.version.and_then(|v| v.index).ok_or_else(|| {
+            InfraError::OperationFailed(format!("node '{node_id}' has no version index"))
+        })?;
+        let spec = node
+            .spec
+            .ok_or_else(|| InfraError::OperationFailed(format!("node '{node_id}' has no spec")))?;
+
+        let availability_enum = match availability {
+            "active" => NodeSpecAvailabilityEnum::ACTIVE,
+            "pause" => NodeSpecAvailabilityEnum::PAUSE,
+            "drain" => NodeSpecAvailabilityEnum::DRAIN,
+            other => {
+                return Err(InfraError::OperationFailed(format!(
+                    "unknown node availability '{other}' (active|pause|drain)"
+                )));
+            }
+        };
+
+        let new_spec = NodeSpec { availability: Some(availability_enum), ..spec };
+        let options = bollard::query_parameters::UpdateNodeOptionsBuilder::default()
+            .version(version as i64)
+            .build();
+        self.docker.update_node(node_id, new_spec, options).await.map_err(InfraError::Docker)
+    }
+
+    /// Remove a Swarm node from the cluster.
+    ///
+    /// Maps to upstream cluster remove node — servers-monitoring task 7.
+    #[instrument(skip(self), fields(node_id = %node_id))]
+    pub async fn remove_node(&self, node_id: &str, force: bool) -> Result<(), InfraError> {
+        let options =
+            bollard::query_parameters::DeleteNodeOptionsBuilder::default().force(force).build();
+        self.docker.delete_node(node_id, Some(options)).await.map_err(InfraError::Docker)
+    }
+
+    /// Fetch Swarm join tokens (worker + manager) from the local swarm.
+    ///
+    /// Maps to upstream cluster join-token procedures — task 7.
+    #[instrument(skip(self))]
+    pub async fn swarm_join_tokens(&self) -> Result<(String, String), InfraError> {
+        let swarm = self.docker.inspect_swarm().await.map_err(InfraError::Docker)?;
+        let tokens = swarm.join_tokens.ok_or_else(|| {
+            InfraError::OperationFailed("swarm inspect returned no join tokens".into())
+        })?;
+        let worker = tokens.worker.filter(|t| !t.is_empty()).ok_or_else(|| {
+            InfraError::OperationFailed("swarm inspect returned no worker token".into())
+        })?;
+        let manager = tokens.manager.filter(|t| !t.is_empty()).ok_or_else(|| {
+            InfraError::OperationFailed("swarm inspect returned no manager token".into())
+        })?;
+        Ok((worker, manager))
+    }
+
+    /// List swarm tasks (optionally filtered, e.g. by service or node).
+    ///
+    /// Maps to upstream swarm `getServices`/node-app inspection — task 8.
+    #[instrument(skip(self))]
+    pub async fn list_tasks(
+        &self,
+        filter: Option<HashMap<String, Vec<String>>>,
+    ) -> Result<Vec<bollard::models::Task>, InfraError> {
+        let options = bollard::query_parameters::ListTasksOptions { filters: filter };
+        self.docker.list_tasks(Some(options)).await.map_err(InfraError::Docker)
+    }
+
+    /// Docker daemon version info (server health).
+    ///
+    /// Maps to upstream docker `getServerHealth`/version — task 9.
+    #[instrument(skip(self))]
+    pub async fn version(&self) -> Result<bollard::models::SystemVersion, InfraError> {
+        self.docker.version().await.map_err(InfraError::Docker)
+    }
+
+    /// Collect a bounded window of Docker daemon events.
+    ///
+    /// Maps to upstream docker `getEvents` (tRPC subscription). Oxploy has a
+    /// fixed six-endpoint WebSocket surface (CLAUDE.md invariant), so events
+    /// are exposed as a polled, bounded collection instead of a new WS
+    /// endpoint: historical events from the last `since_secs` seconds,
+    /// capped at `limit`. The `until` bound makes the daemon-side stream
+    /// terminate on its own.
+    #[instrument(skip(self), fields(since_secs, limit))]
+    pub async fn recent_events(
+        &self,
+        since_secs: u64,
+        limit: usize,
+    ) -> Result<Vec<bollard::models::EventMessage>, InfraError> {
+        use futures_util::StreamExt;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default();
+        let since = now.saturating_sub(since_secs);
+        let options = bollard::query_parameters::EventsOptionsBuilder::default()
+            .since(&since.to_string())
+            .until(&now.to_string())
+            .build();
+        let mut stream = self.docker.events(Some(options));
+        let mut events = Vec::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(event) => {
+                    if events.len() < limit {
+                        events.push(event);
+                    }
+                    if events.len() >= limit {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    return Err(InfraError::OperationFailed(format!(
+                        "docker events stream failed: {e}"
+                    )));
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    /// Inspect a Docker network by name or ID.
+    ///
+    /// Maps to upstream network router inspect/sync — task 12.
+    #[instrument(skip(self))]
+    pub async fn inspect_network(
+        &self,
+        name: &str,
+    ) -> Result<bollard::models::NetworkInspect, InfraError> {
+        self.docker.inspect_network(name, None).await.map_err(InfraError::Docker)
+    }
+
+    /// Create a Docker network with full driver/IPAM options.
+    ///
+    /// Maps to upstream network router create — task 12.
+    #[instrument(skip(self))]
+    pub async fn create_network_full(
+        &self,
+        config: NetworkCreateRequest,
+    ) -> Result<bollard::models::NetworkCreateResponse, InfraError> {
+        self.docker.create_network(config).await.map_err(InfraError::Docker)
+    }
+
+    /// Inspect a Docker volume by name (config: driver, options, labels).
+    ///
+    /// Maps to upstream docker-volume `getConfig` — task 10.
+    #[instrument(skip(self))]
+    pub async fn inspect_volume(&self, name: &str) -> Result<bollard::models::Volume, InfraError> {
+        self.docker.inspect_volume(name).await.map_err(InfraError::Docker)
     }
 }
 

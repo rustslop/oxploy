@@ -173,6 +173,142 @@ pub async fn deploy_swarm_service(
     })))
 }
 
+// ---------------------------------------------------------------------------
+// Inspection (servers-monitoring task 8)
+// ---------------------------------------------------------------------------
+
+/// Inspect a single Swarm node (status, role, resources, labels).
+#[instrument(skip_all)]
+pub async fn get_node_info(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    axum::extract::Path(node_id): axum::extract::Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let node = state.docker.inspect_node(&node_id).await?;
+    Ok(Json(serde_json::to_value(&node).unwrap_or_default()))
+}
+
+/// List the Swarm services currently running on a node (via its tasks).
+#[instrument(skip_all)]
+pub async fn get_node_apps(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    axum::extract::Path(node_id): axum::extract::Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let mut filters = std::collections::HashMap::new();
+    filters.insert("node".to_string(), vec![node_id.clone()]);
+    let tasks = state.docker.list_tasks(Some(filters)).await?;
+
+    // Distinct services with running/recent tasks on this node.
+    let mut apps: Vec<serde_json::Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for task in &tasks {
+        let Some(service_id) = &task.service_id else { continue };
+        if !seen.insert(service_id.clone()) {
+            continue;
+        }
+        let service_name = state
+            .docker
+            .inspect_service(service_id)
+            .await
+            .ok()
+            .and_then(|s| s.spec.and_then(|spec| spec.name))
+            .unwrap_or_else(|| service_id.clone());
+        let state_str = task
+            .status
+            .as_ref()
+            .and_then(|s| s.state)
+            .map(|s| format!("{s:?}").to_lowercase())
+            .unwrap_or_else(|| "unknown".to_string());
+        apps.push(serde_json::json!({
+            "serviceId": service_id,
+            "serviceName": service_name,
+            "taskState": state_str,
+        }));
+    }
+
+    Ok(Json(serde_json::json!({ "nodeId": node_id, "apps": apps })))
+}
+
+/// Inspect a Swarm application (service): spec + task states + slots.
+#[instrument(skip_all)]
+pub async fn get_app_info(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    axum::extract::Path(service_id): axum::extract::Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let service = state.docker.inspect_service(&service_id).await?;
+    let mut filters = std::collections::HashMap::new();
+    filters.insert("service".to_string(), vec![service_id.clone()]);
+    let tasks = state.docker.list_tasks(Some(filters)).await?;
+
+    let task_summaries: Vec<serde_json::Value> = tasks
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "id": t.id,
+                "slot": t.slot,
+                "nodeId": t.node_id,
+                "state": t.status.as_ref().and_then(|s| s.state)
+                    .map(|s| format!("{s:?}").to_lowercase()),
+            })
+        })
+        .collect();
+
+    let spec_json = serde_json::to_value(&service.spec).unwrap_or_default();
+    Ok(Json(serde_json::json!({
+        "serviceId": service.id,
+        "spec": spec_json,
+        "tasks": task_summaries,
+    })))
+}
+
+/// Get container stats for a Swarm application's running tasks.
+#[instrument(skip_all)]
+pub async fn get_app_stats(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    axum::extract::Path(service_id): axum::extract::Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let mut filters = std::collections::HashMap::new();
+    filters.insert("service".to_string(), vec![service_id.clone()]);
+    let tasks = state.docker.list_tasks(Some(filters)).await?;
+
+    let mut stats = Vec::new();
+    for task in &tasks {
+        let Some(container_id) = task
+            .status
+            .as_ref()
+            .and_then(|s| s.container_status.as_ref())
+            .and_then(|c| c.container_id.clone())
+        else {
+            continue;
+        };
+        if let Some(m) =
+            oxploy_monitoring::metrics::collect_one(state.docker.bollard(), &container_id).await
+        {
+            stats.push(serde_json::json!({
+                "containerId": m.container_id,
+                "name": m.name,
+                "cpuPercent": m.cpu_percent,
+                "memoryBytes": m.memory_bytes,
+                "memoryLimitBytes": m.memory_limit_bytes,
+                "networkRxBytes": m.network_rx_bytes,
+                "networkTxBytes": m.network_tx_bytes,
+            }));
+        }
+    }
+
+    Ok(Json(serde_json::json!({ "serviceId": service_id, "stats": stats })))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

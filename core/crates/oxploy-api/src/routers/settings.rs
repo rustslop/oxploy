@@ -691,6 +691,88 @@ pub async fn is_cloud(State(_state): State<AppState>) -> Result<Json<serde_json:
     Ok(Json(serde_json::json!({ "isCloud": false })))
 }
 
+/// Get the release tag for update checks (upstream `getReleaseTag`,
+/// settings.ts:581 — servers-monitoring task 14).
+///
+/// Self-hosted builds report the compile-time package version; a packaged
+/// deployment channel overrides this via env.
+#[instrument(skip_all)]
+pub async fn get_release_tag(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let tag = std::env::var("OXPLOY_RELEASE_TAG")
+        .unwrap_or_else(|_| format!("v{}", env!("CARGO_PKG_VERSION")));
+    Ok(Json(serde_json::json!({ "releaseTag": tag })))
+}
+
+/// List the cloud instance's egress IPs (upstream `getCloudIps`,
+/// settings.ts:1096 — servers-monitoring task 14).
+///
+/// Cloud-gated (cfg(feature = "cloud") per master plan §10; no cloud build
+/// exists yet): on self-hosted instances the list is empty, with the env
+/// override as the escape hatch for cloud-packaged builds.
+#[instrument(skip_all)]
+pub async fn get_cloud_ips(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let ips: Vec<String> = std::env::var("OXPLOY_CLOUD_IPS")
+        .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+        .unwrap_or_default();
+    Ok(Json(serde_json::json!({ "ips": ips })))
+}
+
+/// Request body for the global builds-concurrency limit.
+#[derive(Debug, Deserialize, garde::Validate)]
+pub struct UpdateGlobalBuildsConcurrencyRequest {
+    #[garde(range(min = 1, max = 64))]
+    pub builds_concurrency: i32,
+}
+
+/// Update the global builds-concurrency limit (servers-monitoring task 6).
+///
+/// Stored on `webServerSettings.buildsConcurrency` and enforced by
+/// `oxploy_jobs::concurrency::enforce_builds_concurrency`.
+#[instrument(skip_all)]
+pub async fn update_builds_concurrency(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateGlobalBuildsConcurrencyRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use sea_orm::{ActiveModelTrait, EntityTrait};
+    let existing = web_server_settings::Entity::find()
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?;
+
+    let updated = match existing {
+        Some(row) => {
+            let mut active: web_server_settings::ActiveModel = row.into();
+            active.builds_concurrency = sea_orm::Set(body.builds_concurrency);
+            active.update(&state.db).await
+        }
+        None => {
+            let active = web_server_settings::ActiveModel {
+                builds_concurrency: sea_orm::Set(body.builds_concurrency),
+                ..Default::default()
+            };
+            active.insert(&state.db).await
+        }
+    }
+    .map_err(|e| ApiError::Internal(format!("failed to persist builds concurrency: {e}")))?;
+
+    Ok(Json(serde_json::json!({
+        "buildsConcurrency": updated.builds_concurrency,
+    })))
+}
+
 /// Check if access request logging is enabled.
 #[instrument(skip_all)]
 pub async fn have_activate_requests(

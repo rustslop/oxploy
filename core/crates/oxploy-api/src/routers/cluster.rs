@@ -4,9 +4,13 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
-use axum::{Json, extract::State};
+use axum::{
+    Json,
+    extract::{Query, State},
+};
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::process::ProcessExecutor;
 use serde::Serialize;
 use tracing::instrument;
 
@@ -95,6 +99,158 @@ pub async fn leave_cluster(
     Ok(Json(serde_json::json!({
         "status": "ok",
         "message": "Successfully left the Swarm",
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Node management (servers-monitoring task 7)
+// ---------------------------------------------------------------------------
+
+/// Request body for updating a node's availability (drain/activate/pause).
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct UpdateNodeRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub node_id: String,
+    /// `active` | `pause` | `drain`.
+    #[garde(length(min = 1, max = 16))]
+    pub availability: String,
+}
+
+/// Update a Swarm node's availability (drain or re-activate a worker).
+#[instrument(skip_all)]
+pub async fn update_node(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateNodeRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    body.validate()?;
+    state.docker.update_node_availability(&body.node_id, &body.availability).await?;
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "nodeId": body.node_id,
+        "availability": body.availability,
+    })))
+}
+
+/// Query parameters for node removal.
+#[derive(Debug, serde::Deserialize)]
+pub struct RemoveNodeParams {
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// Remove a drained worker node from the Swarm.
+#[instrument(skip_all)]
+pub async fn remove_node(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    axum::extract::Path(node_id): axum::extract::Path<String>,
+    Query(params): Query<RemoveNodeParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Server)?;
+    state.docker.remove_node(&node_id, params.force).await?;
+    Ok(Json(serde_json::json!({"status": "ok", "nodeId": node_id})))
+}
+
+/// Get the Swarm join tokens (worker + manager).
+#[instrument(skip_all)]
+pub async fn join_tokens(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let (worker, manager) = state.docker.swarm_join_tokens().await?;
+    Ok(Json(serde_json::json!({"worker": worker, "manager": manager})))
+}
+
+/// Request body for adding a node from a stored remote server.
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct AddNodeRequest {
+    /// Stored server id whose daemon joins the local Swarm.
+    #[garde(length(min = 1, max = 255))]
+    pub server_id: String,
+    /// `worker` or `manager`.
+    #[garde(length(min = 1, max = 16))]
+    pub role: String,
+}
+
+/// Add a stored remote server to the local Swarm.
+///
+/// Remote-aware (servers-monitoring task 7): fetches the matching join
+/// token from the local swarm, then executes `docker swarm join` on the
+/// remote server over SSH using its configured key. Only the join address
+/// and token (server-controlled values) are interpolated into the command.
+#[instrument(skip_all)]
+pub async fn add_node(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<AddNodeRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    body.validate()?;
+
+    let token = match body.role.as_str() {
+        "manager" => state.docker.swarm_join_tokens().await?.1,
+        "worker" => state.docker.swarm_join_tokens().await?.0,
+        other => {
+            return Err(ApiError::BadRequest(format!("unknown role '{other}' (worker|manager)")));
+        }
+    };
+
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &body.server_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {} not found", body.server_id)))?;
+
+    if server.server_id == "local" {
+        return Err(ApiError::BadRequest(
+            "cannot add the local server to its own swarm".to_string(),
+        ));
+    }
+
+    let ssh_key_id = server.ssh_key_id.clone().ok_or_else(|| {
+        ApiError::BadRequest(format!("server {} has no SSH key configured", body.server_id))
+    })?;
+    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, &ssh_key_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
+
+    let known_hosts_path =
+        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
+    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
+        &server.ip_address,
+        u16::try_from(server.port).unwrap_or(22),
+        &server.username,
+        &ssh_key.private_key,
+        None,
+        &known_hosts_path,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
+
+    // Join address: this oxploy host's swarm listen port. The token is a
+    // swarm secret but shell interpolation of docker-controlled values is
+    // the sanctioned RemoteExecutor pattern (same as provisioning scripts).
+    let join_addr =
+        std::env::var("OXPLOY_SWARM_ADVERTISE_ADDR").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let command = format!("docker swarm join --token {token} {join_addr}:2377");
+
+    let executor = oxploy_infra::process::RemoteExecutor::new(&client);
+    let output = executor
+        .exec(&command)
+        .await
+        .map_err(|e| ApiError::Internal(format!("remote swarm join failed: {e}")))?;
+    if !output.success() {
+        return Err(ApiError::Upstream(format!(
+            "swarm join on server {} failed: {}",
+            body.server_id, output.stderr
+        )));
+    }
+
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "serverId": body.server_id,
+        "role": body.role,
     })))
 }
 

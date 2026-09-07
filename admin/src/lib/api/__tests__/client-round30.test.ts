@@ -145,11 +145,13 @@ describe("tagsApi / certificatesApi (task 19)", () => {
 });
 
 describe("database api additions (task 13)", () => {
-	it("logs passes tail/since/search query params", async () => {
-		mockFetch.mockReturnValue(okJson({ logs: ["line"] }));
+	it("logs passes tail/since/search query params (joined-string contract)", async () => {
+		mockFetch.mockReturnValue(okJson({ logs: "line1\nline2\n" }));
 		const result = await postgresApi.logs("db1", { tail: 100, since: 1700000000, search: "error" });
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/postgres/db1/logs?tail=100&since=1700000000&search=error");
-		expect(result.logs).toEqual(["line"]);
+		// Real shape: one joined string; the page splits after fetch.
+		expect(result.logs).toBe("line1\nline2\n");
+		expect(result.logs.split("\n").filter((l) => l.length > 0)).toEqual(["line1", "line2"]);
 	});
 
 	it("update POSTs advanced settings + rebuild", async () => {

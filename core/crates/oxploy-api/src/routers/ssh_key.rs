@@ -141,6 +141,112 @@ pub async fn create_ssh_key(
     Ok(Json(SshKeyResponse::from(key)))
 }
 
+/// Request body for generating an SSH keypair server-side.
+#[derive(Debug, Deserialize, Validate)]
+pub struct GenerateSshKeyRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: String,
+    #[garde(length(max = 500))]
+    pub description: Option<String>,
+    #[garde(skip)]
+    pub organization_id: Option<String>,
+}
+
+/// Generate an ed25519 SSH keypair via `ssh-keygen` (proxy-domains task 10).
+///
+/// The private key is encrypted (AES-256-GCM) before storage and never
+/// appears in responses; the public key is returned. `ssh-keygen` is invoked
+/// with `Command::arg` only — no shell.
+#[instrument(skip_all, fields(key_name = %body.name))]
+pub async fn generate_ssh_key(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<GenerateSshKeyRequest>,
+) -> Result<Json<SshKeyResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::SshKey)?;
+    body.validate()?;
+
+    let dir = tempfile::tempdir().map_err(|e| ApiError::Internal(format!("tempdir: {e}")))?;
+    let key_path = dir.path().join("id_ed25519");
+
+    let output = tokio::process::Command::new("ssh-keygen")
+        .arg("-t")
+        .arg("ed25519")
+        .arg("-f")
+        .arg(&key_path)
+        .arg("-N")
+        .arg("")
+        .arg("-q")
+        .output()
+        .await
+        .map_err(|e| ApiError::Internal(format!("ssh-keygen failed to start: {e}")))?;
+    if !output.status.success() {
+        return Err(ApiError::Internal("ssh-keygen failed".into()));
+    }
+
+    let private_key = std::fs::read_to_string(&key_path)
+        .map_err(|e| ApiError::Internal(format!("failed to read generated key: {e}")))?;
+    let public_key = std::fs::read_to_string(dir.path().join("id_ed25519.pub"))
+        .map_err(|e| ApiError::Internal(format!("failed to read generated public key: {e}")))?;
+
+    let enc_private_key = crypto::encrypt_value(state.encryption_key.as_deref(), &private_key)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let key = oxploy_infra::db::services::infra::create_ssh_key(
+        &state.db,
+        body.name,
+        enc_private_key,
+        public_key.trim().to_owned(),
+        body.organization_id.unwrap_or_else(|| "default".to_owned()),
+    )
+    .await?;
+
+    // Persist description when provided.
+    if let Some(description) = body.description.filter(|d| !d.is_empty()) {
+        use sea_orm::ActiveModelTrait as _;
+        let mut active: oxploy_infra::db::entities::ssh_key::ActiveModel = key.clone().into();
+        active.description = sea_orm::Set(Some(description));
+        let updated = active.update(&state.db).await?;
+        return Ok(Json(SshKeyResponse::from(updated)));
+    }
+    Ok(Json(SshKeyResponse::from(key)))
+}
+
+/// Request body for updating an SSH key entry.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateSshKeyRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: Option<String>,
+    #[garde(length(max = 500))]
+    pub description: Option<String>,
+}
+
+/// Update an SSH key's name/description by ID.
+#[instrument(skip_all)]
+pub async fn update_ssh_key(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateSshKeyRequest>,
+) -> Result<Json<SshKeyResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::SshKey)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("ssh_key {id} not found")))?;
+
+    use sea_orm::ActiveModelTrait as _;
+    let mut active: oxploy_infra::db::entities::ssh_key::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = sea_orm::Set(name);
+    }
+    if let Some(description) = body.description {
+        active.description = sea_orm::Set(crate::routers::proxy_sync::non_empty(description));
+    }
+    let updated = active.update(&state.db).await?;
+    Ok(Json(SshKeyResponse::from(updated)))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

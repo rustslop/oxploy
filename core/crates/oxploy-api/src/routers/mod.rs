@@ -18,6 +18,7 @@ pub mod compose;
 pub mod custom_role;
 pub mod deployment;
 pub mod destination;
+pub mod dns_provider;
 pub mod docker;
 pub mod docker_image;
 pub mod domain;
@@ -42,6 +43,7 @@ pub mod port;
 pub mod postgres;
 pub mod preview_deployment;
 pub mod project;
+pub mod proxy_sync;
 pub mod redirects;
 pub mod redis;
 pub mod registry;
@@ -55,6 +57,7 @@ pub mod swarm;
 pub mod tag;
 pub mod templates;
 pub mod user;
+pub mod vault_provider;
 pub mod volume_backups;
 
 #[cfg(feature = "cloud")]
@@ -191,12 +194,22 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(project::delete_project),
         )
         .route("/projects/{id}/duplicate", post(project::duplicate_project))
+        .route("/projects/{id}/home-stats", get(project::project_home_stats))
+        .route("/projects/search", get(project::search_projects))
+        .route("/projects/onboarding/status", get(project::get_onboarding_status))
+        .route("/projects/onboarding/complete", post(project::complete_onboarding))
+        .route("/projects/all-for-permissions", get(project::list_projects_for_permissions))
         // Environments
         .route(
             "/projects/{projectId}/environments",
             get(environment::list_environments).post(environment::create_environment),
         )
         .route("/environments/{id}/duplicate", post(environment::duplicate_environment))
+        .route(
+            "/environments/{id}",
+            patch(environment::update_environment).delete(environment::delete_environment),
+        )
+        .route("/environments/search", get(environment::search_environments))
         // Servers
         .route("/servers", get(server::list_servers).post(server::create_server))
         .route("/servers/count", get(server::count))
@@ -359,19 +372,78 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Domains
         .route("/domains", get(domain::list_domains).post(domain::create_domain))
         .route("/domains/detect-cdn", get(domain::detect_cdn_provider))
-        .route("/domains/{id}", get(domain::get_domain).delete(domain::delete_domain))
+        .route("/domains/validate", get(domain::validate_domain))
+        .route("/domains/traefik-me/can-generate", get(domain::can_generate_traefik_me_domains))
+        .route("/domains/traefik-me/generate", post(domain::generate_traefik_me_domain_route))
+        .route(
+            "/domains/{id}",
+            get(domain::get_domain).patch(domain::update_domain).delete(domain::delete_domain),
+        )
+        // DNS providers (proxy-domains task 6)
+        .route(
+            "/dns-providers",
+            get(dns_provider::list_dns_providers).post(dns_provider::create_dns_provider),
+        )
+        .route(
+            "/dns-providers/{id}",
+            get(dns_provider::get_dns_provider)
+                .patch(dns_provider::update_dns_provider)
+                .delete(dns_provider::delete_dns_provider),
+        )
+        .route(
+            "/dns-providers/{id}/test-connection",
+            post(dns_provider::test_dns_provider_connection),
+        )
+        .route("/dns-providers/{id}/zones", get(dns_provider::list_dns_zones))
+        .route(
+            "/dns-providers/{id}/records",
+            get(dns_provider::list_dns_records)
+                .post(dns_provider::create_dns_record)
+                .delete(dns_provider::delete_dns_record),
+        )
+        // Vault providers (proxy-domains task 9)
+        .route(
+            "/vault-providers",
+            get(vault_provider::list_vault_providers).post(vault_provider::create_vault_provider),
+        )
+        .route(
+            "/vault-providers/{id}",
+            get(vault_provider::get_vault_provider)
+                .patch(vault_provider::update_vault_provider)
+                .delete(vault_provider::delete_vault_provider),
+        )
+        .route(
+            "/vault-providers/{id}/test-connection",
+            post(vault_provider::test_vault_provider_connection),
+        )
+        .route("/vault-providers/{id}/secrets", get(vault_provider::list_vault_secret_names))
         // Certificates
-        .route("/certificates", get(certificate::list_certificates))
+        .route(
+            "/certificates",
+            get(certificate::list_certificates).post(certificate::upload_certificate),
+        )
         .route(
             "/certificates/{id}",
             get(certificate::get_certificate).delete(certificate::delete_certificate),
         )
         // Registry
         .route("/registry", get(registry::list_registries).post(registry::create_registry))
-        .route("/registry/{id}", get(registry::get_registry).delete(registry::delete_registry))
+        .route(
+            "/registry/{id}",
+            get(registry::get_registry)
+                .patch(registry::update_registry)
+                .delete(registry::delete_registry),
+        )
+        .route("/registry/{id}/test-connection", post(registry::test_registry_connection))
         // SSH Keys
         .route("/ssh-keys", get(ssh_key::list_ssh_keys).post(ssh_key::create_ssh_key))
-        .route("/ssh-keys/{id}", get(ssh_key::get_ssh_key).delete(ssh_key::delete_ssh_key))
+        .route("/ssh-keys/generate", post(ssh_key::generate_ssh_key))
+        .route(
+            "/ssh-keys/{id}",
+            get(ssh_key::get_ssh_key)
+                .patch(ssh_key::update_ssh_key)
+                .delete(ssh_key::delete_ssh_key),
+        )
         // API Keys
         .route("/api-keys", get(api_key::list_api_keys).post(api_key::create_api_key))
         .route(
@@ -460,6 +532,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .patch(schedule::update_schedule)
                 .delete(schedule::delete_schedule),
         )
+        .route("/schedules/{id}/run", post(schedule::run_schedule_manually))
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
         .route("/settings/enterprise", get(settings::get_enterprise_status))
@@ -549,6 +622,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // AI
         .route("/ai", get(ai::list_ai).post(ai::create_ai))
         .route("/ai/{id}", get(ai::get_ai).patch(ai::update_ai).delete(ai::delete_ai))
+        .route("/ai/models", get(ai::get_ai_models))
+        .route("/ai/test-connection", get(ai::test_ai_connection))
+        .route("/ai/analyze-logs", post(ai::analyze_logs))
+        .route("/ai/suggest-variants", post(ai::suggest_variants))
         // Cluster
         .route("/cluster/status", get(cluster::cluster_status))
         .route("/cluster/join", post(cluster::join_cluster))
@@ -567,9 +644,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/swarm/apps/{service_id}/stats", get(swarm::get_app_stats))
         // Tags
         .route("/tags", get(tag::list_tags).post(tag::create_tag))
-        .route("/tags/{id}", delete(tag::delete_tag))
+        .route("/tags/{id}", get(tag::get_tag).patch(tag::update_tag).delete(tag::delete_tag))
         .route("/tags/{id}/assign", post(tag::assign_tag))
         .route("/tags/{id}/unassign", post(tag::unassign_tag))
+        .route("/tags/{id}/bulk-assign", post(tag::bulk_assign_tag))
         // Git Providers
         .route(
             "/git-providers",
@@ -760,11 +838,21 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         // Security
         .route("/security", get(security::list_security).post(security::create_security))
-        .route("/security/{id}", get(security::get_security).delete(security::delete_security))
+        .route(
+            "/security/{id}",
+            get(security::get_security)
+                .patch(security::update_security)
+                .delete(security::delete_security),
+        )
         .route("/security/{id}/generate-config", post(security::generate_security_config))
         // Redirects
         .route("/redirects", get(redirects::list_redirects).post(redirects::create_redirect))
-        .route("/redirects/{id}", get(redirects::get_redirect).delete(redirects::delete_redirect))
+        .route(
+            "/redirects/{id}",
+            get(redirects::get_redirect)
+                .patch(redirects::update_redirect)
+                .delete(redirects::delete_redirect),
+        )
         .route("/redirects/{id}/generate-config", post(redirects::generate_redirect_config))
         // Volume Backups
         .route(

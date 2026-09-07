@@ -482,7 +482,7 @@ pub struct DeployComposeRequest {
 /// Spawn the background compose deploy job for a created deployment record,
 /// broadcasting lifecycle events (wiring-fixes task 7). Shared by the
 /// deploy / redeploy / template / import paths.
-fn spawn_compose_deploy(
+pub(crate) fn spawn_compose_deploy(
     state: &AppState,
     compose: &oxploy_infra::db::entities::compose::Model,
     deployment: &oxploy_infra::db::entities::deployment::Model,

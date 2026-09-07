@@ -4,6 +4,7 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::routers::proxy_sync;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -12,6 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_traefik::middleware::{SecurityConfig, config_to_yaml, generate_app_middlewares};
+use sea_orm::{ActiveModelTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -76,10 +78,49 @@ pub async fn create_security(
         &state.db,
         body.username,
         body.password,
-        body.application_id,
+        body.application_id.clone(),
     )
     .await?;
+    // Basic-auth credentials changed — regenerate the live proxy config.
+    proxy_sync::sync_application_proxy(&state.db, &item.application_id).await;
     Ok(Json(SecurityResponse::from(item)))
+}
+
+/// Request body for updating a security entry.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateSecurityRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub username: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub password: Option<String>,
+}
+
+/// Update a security entry by ID and apply the change to the live proxy
+/// config (proxy-domains task 7).
+#[instrument(skip_all)]
+pub async fn update_security(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateSecurityRequest>,
+) -> Result<Json<SecurityResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_security_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::security::ActiveModel = existing.into();
+    if let Some(username) = body.username {
+        active.username = Set(username);
+    }
+    if let Some(password) = body.password {
+        active.password = Set(password);
+    }
+    let updated = active.update(&state.db).await?;
+
+    proxy_sync::sync_application_proxy(&state.db, &updated.application_id).await;
+    Ok(Json(SecurityResponse::from(updated)))
 }
 
 /// Get a security entry by ID.
@@ -104,7 +145,12 @@ pub async fn delete_security(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::infra::find_security_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
+    let application_id = existing.application_id;
     oxploy_infra::db::services::infra::delete_security(&state.db, &id).await?;
+    proxy_sync::sync_application_proxy(&state.db, &application_id).await;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

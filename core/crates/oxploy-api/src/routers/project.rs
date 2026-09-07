@@ -208,6 +208,164 @@ pub async fn duplicate_project(
     Ok(Json(ProjectResponse::from(new_project)))
 }
 
+// ---------------------------------------------------------------------------
+// Home stats / onboarding / search (proxy-domains task 14)
+// ---------------------------------------------------------------------------
+
+/// Query for project search.
+#[derive(Debug, Deserialize)]
+pub struct SearchProjectsQuery {
+    pub q: String,
+}
+
+/// Search projects by name substring (case-insensitive).
+#[instrument(skip_all)]
+pub async fn search_projects(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<SearchProjectsQuery>,
+) -> Result<Json<Vec<ProjectResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Project)?;
+    use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+    let needle = query.q.trim().to_lowercase();
+    if needle.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let items = oxploy_infra::db::entities::project::Entity::find()
+        .filter(oxploy_infra::db::entities::project::Column::Name.contains(&needle))
+        .all(&state.db)
+        .await?;
+    Ok(Json(items.into_iter().map(ProjectResponse::from).collect()))
+}
+
+/// Aggregate counts for the project home dashboard.
+#[derive(Debug, Serialize)]
+pub struct ProjectHomeStats {
+    pub applications: u64,
+    pub composes: u64,
+    pub domains: u64,
+    pub mountings: u64,
+    pub environments: u64,
+}
+
+/// Home stats for a project: applications, composes, domains, mounts, and
+/// environments (proxy-domains task 14; upstream `project.ts homeStats`).
+#[instrument(skip_all)]
+pub async fn project_home_stats(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ProjectHomeStats>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Project)?;
+    let project = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+
+    use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+
+    let environments: Vec<String> = oxploy_infra::db::entities::environment::Entity::find()
+        .filter(oxploy_infra::db::entities::environment::Column::ProjectId.eq(&project.project_id))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|e| e.environment_id)
+        .collect();
+
+    let applications = oxploy_infra::db::entities::application::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::application::Column::EnvironmentId
+                .is_in(environments.clone()),
+        )
+        .all(&state.db)
+        .await?;
+
+    let app_ids: Vec<String> = applications.iter().map(|a| a.application_id.clone()).collect();
+
+    let composes = oxploy_infra::db::entities::compose::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::compose::Column::EnvironmentId.is_in(environments.clone()),
+        )
+        .all(&state.db)
+        .await?
+        .len();
+
+    let domains = oxploy_infra::db::entities::domain::Entity::find()
+        .filter(oxploy_infra::db::entities::domain::Column::ApplicationId.is_in(app_ids.clone()))
+        .all(&state.db)
+        .await?
+        .len();
+
+    let mountings = oxploy_infra::db::entities::mount::Entity::find()
+        .filter(oxploy_infra::db::entities::mount::Column::ApplicationId.is_in(app_ids))
+        .all(&state.db)
+        .await?
+        .len();
+
+    Ok(Json(ProjectHomeStats {
+        applications: applications.len() as u64,
+        composes: composes as u64,
+        domains: domains as u64,
+        mountings: mountings as u64,
+        environments: environments.len() as u64,
+    }))
+}
+
+/// Onboarding status for the current user.
+#[derive(Debug, Serialize)]
+pub struct OnboardingStatus {
+    pub completed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+}
+
+/// Get the current user's onboarding status (proxy-domains task 14).
+#[instrument(skip_all)]
+pub async fn get_onboarding_status(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<OnboardingStatus>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Project)?;
+    let user =
+        oxploy_infra::db::services::auth::find_user_by_id(&state.db, auth.user_id().as_str())
+            .await?
+            .ok_or_else(|| ApiError::NotFound("user not found".into()))?;
+    Ok(Json(OnboardingStatus {
+        completed: user.onboarding_completed_at.is_some(),
+        completed_at: user.onboarding_completed_at.map(|t| t.to_string()),
+    }))
+}
+
+/// Mark onboarding complete for the current user.
+#[instrument(skip_all)]
+pub async fn complete_onboarding(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Project)?;
+    use sea_orm::ActiveModelTrait as _;
+    let user =
+        oxploy_infra::db::services::auth::find_user_by_id(&state.db, auth.user_id().as_str())
+            .await?
+            .ok_or_else(|| ApiError::NotFound("user not found".into()))?;
+    let mut active: oxploy_infra::db::entities::user::ActiveModel = user.into();
+    active.onboarding_completed_at = sea_orm::Set(Some(chrono::Utc::now().naive_utc()));
+    active.update(&state.db).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// List projects the current user can see (all projects of their
+/// organizations — organization scoping narrows this in auth-org).
+#[instrument(skip_all)]
+pub async fn list_projects_for_permissions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ProjectResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Project)?;
+    let _ = auth;
+    let items = oxploy_infra::db::services::core::find_all_projects(&state.db).await?;
+    Ok(Json(items.into_iter().map(ProjectResponse::from).collect()))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

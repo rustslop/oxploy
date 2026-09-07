@@ -148,6 +148,122 @@ pub async fn delete_registry(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// Request body for updating a registry.
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateRegistryRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub registry_name: Option<String>,
+    #[garde(skip)]
+    pub image_prefix: Option<String>,
+    #[garde(length(min = 1, max = 100))]
+    pub username: Option<String>,
+    #[garde(skip)]
+    pub password: Option<String>,
+    #[garde(url)]
+    pub registry_url: Option<String>,
+}
+
+/// Update a registry by ID (proxy-domains task 8).
+#[instrument(skip_all)]
+pub async fn update_registry(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateRegistryRequest>,
+) -> Result<Json<RegistryResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Registry)?;
+    body.validate()?;
+    let existing = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
+
+    use sea_orm::{ActiveModelTrait as _, Set};
+    let mut active: oxploy_infra::db::entities::registry::ActiveModel = existing.into();
+    if let Some(name) = body.registry_name {
+        active.registry_name = Set(name);
+    }
+    if let Some(prefix) = body.image_prefix {
+        active.image_prefix = Set(crate::routers::proxy_sync::non_empty(prefix));
+    }
+    if let Some(username) = body.username {
+        active.username = Set(username);
+    }
+    if let Some(password) = body.password {
+        active.password = Set(password);
+    }
+    if let Some(url) = body.registry_url {
+        active.registry_url = Set(url);
+    }
+    let updated = active.update(&state.db).await?;
+    Ok(Json(RegistryResponse::from(updated)))
+}
+
+/// Test a registry's credentials with `docker login --password-stdin`
+/// (local daemon; proxy-domains task 8). The password is piped via stdin —
+/// never argv, env, or logs.
+#[instrument(skip_all)]
+pub async fn test_registry_connection(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Registry)?;
+    let reg = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
+
+    // Strip scheme for the docker CLI host argument.
+    let host = reg
+        .registry_url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned();
+    if host.is_empty() {
+        return Err(ApiError::BadRequest("registry url is empty".into()));
+    }
+
+    let config_dir =
+        tempfile::tempdir().map_err(|e| ApiError::Internal(format!("tempdir: {e}")))?;
+
+    let mut cmd = state.docker.cli_command();
+    cmd.args([
+        "--config",
+        config_dir.path().to_str().unwrap_or_default(),
+        "login",
+        "--password-stdin",
+        "--username",
+        &reg.username,
+        &host,
+    ]);
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child =
+        cmd.spawn().map_err(|e| ApiError::Internal(format!("docker login spawn failed: {e}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt as _;
+        let _ = stdin.write_all(reg.password.as_bytes()).await;
+        // stdin dropped here closes the pipe.
+    }
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| ApiError::Internal(format!("docker login failed: {e}")))?;
+
+    // Best-effort logout to avoid leaving state in the throwaway config dir.
+    let mut logout = state.docker.cli_command();
+    logout.args(["--config", config_dir.path().to_str().unwrap_or_default(), "logout", &host]);
+    let _ = logout.output().await;
+
+    if !output.status.success() {
+        // stderr from docker login contains no credentials.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Ok(Json(serde_json::json!({ "ok": false, "error": stderr.trim() })));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

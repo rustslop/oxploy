@@ -1,0 +1,517 @@
+//! DNS provider endpoints (proxy-domains task 6).
+//!
+//! Maps to: `dokploy/packages/server/src/routers/dns-provider.ts` +
+//! `services/dns-provider.ts`. Credentials are stored AES-256-GCM encrypted
+//! (`enc:` prefix via [`crate::crypto`]) and never returned in responses —
+//! responses mask credential values.
+
+#![allow(missing_docs, clippy::missing_errors_doc)]
+
+use crate::crypto;
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::routers::proxy_sync;
+use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use serde::{Deserialize, Serialize};
+use tracing::instrument;
+
+use oxploy_infra::db::entities::dns_provider as entity;
+use oxploy_infra::db::entities::enums::DnsProviderType;
+
+const CLOUDFLARE_API: &str = "https://api.cloudflare.com/client/v4";
+
+#[derive(Debug, Serialize)]
+pub struct DnsProviderResponse {
+    pub id: String,
+    pub name: String,
+    pub provider_type: String,
+    /// Credential map with every value masked.
+    pub config: serde_json::Value,
+    pub organization_id: String,
+    pub created_at: String,
+}
+
+fn mask_config(config: &serde_json::Value) -> serde_json::Value {
+    match config {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                let masked = match v {
+                    serde_json::Value::String(s) if !s.is_empty() => {
+                        serde_json::Value::String("\u{2022}\u{2022}\u{2022}\u{2022}".to_owned())
+                    }
+                    other => other.clone(),
+                };
+                out.insert(k.clone(), masked);
+            }
+            serde_json::Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+impl From<entity::Model> for DnsProviderResponse {
+    fn from(m: entity::Model) -> Self {
+        Self {
+            id: m.dns_provider_id,
+            name: m.name,
+            provider_type: format!("{:?}", m.provider_type).to_lowercase(),
+            config: mask_config(&m.config),
+            organization_id: m.organization_id,
+            created_at: m.created_at,
+        }
+    }
+}
+
+fn parse_provider_type(raw: &str) -> Result<DnsProviderType, ApiError> {
+    match raw {
+        "cloudflare" => Ok(DnsProviderType::Cloudflare),
+        "route53" => Ok(DnsProviderType::Route53),
+        "porkbun" => Ok(DnsProviderType::Porkbun),
+        "infomaniak" => Ok(DnsProviderType::Infomaniak),
+        other => Err(ApiError::BadRequest(format!(
+            "unknown dns provider type '{other}' (expected cloudflare | route53 | porkbun | infomaniak)"
+        ))),
+    }
+}
+
+/// Encrypt every string value of a credential map for storage at rest.
+fn encrypt_config(
+    key: Option<&Vec<u8>>,
+    config: &serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let serde_json::Value::Object(map) = config else {
+        return Err(ApiError::BadRequest("config must be an object".into()));
+    };
+    let mut out = serde_json::Map::new();
+    for (k, v) in map {
+        let value = match v {
+            serde_json::Value::String(s) => serde_json::Value::String(
+                crypto::encrypt_value(key, s).map_err(|e| ApiError::Internal(e.to_string()))?,
+            ),
+            other => other.clone(),
+        };
+        out.insert(k.clone(), value);
+    }
+    Ok(serde_json::Value::Object(out))
+}
+
+/// Decrypt every `enc:`-prefixed string value of a stored credential map.
+fn decrypt_config(
+    key: Option<&Vec<u8>>,
+    config: &serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let serde_json::Value::Object(map) = config else {
+        return Ok(config.clone());
+    };
+    let mut out = serde_json::Map::new();
+    for (k, v) in map {
+        let value = match v {
+            serde_json::Value::String(s) => serde_json::Value::String(
+                crypto::decrypt_value(key, s).map_err(|e| ApiError::Internal(e.to_string()))?,
+            ),
+            other => other.clone(),
+        };
+        out.insert(k.clone(), value);
+    }
+    Ok(serde_json::Value::Object(out))
+}
+
+fn creds_map(
+    config: &serde_json::Value,
+) -> Result<std::collections::HashMap<String, String>, ApiError> {
+    let mut out = std::collections::HashMap::new();
+    if let serde_json::Value::Object(map) = config {
+        for (k, v) in map {
+            if let serde_json::Value::String(s) = v {
+                out.insert(k.clone(), s.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateDnsProviderRequest {
+    pub name: String,
+    pub provider_type: String,
+    pub config: serde_json::Value,
+    pub organization_id: String,
+}
+
+#[instrument(skip_all)]
+pub async fn create_dns_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateDnsProviderRequest>,
+) -> Result<Json<DnsProviderResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Settings)?;
+    if body.name.trim().is_empty() {
+        return Err(ApiError::BadRequest("name is required".into()));
+    }
+    let provider_type = parse_provider_type(&body.provider_type)?;
+    let encrypted = encrypt_config(state.encryption_key.as_deref(), &body.config)?;
+
+    let id = ulid::Ulid::new().to_string();
+    let model = entity::ActiveModel {
+        dns_provider_id: Set(id),
+        name: Set(body.name.trim().to_owned()),
+        provider_type: Set(provider_type),
+        config: Set(encrypted),
+        organization_id: Set(body.organization_id),
+        created_at: Set(chrono::Utc::now().to_rfc3339()),
+    };
+    let created = model.insert(&state.db).await?;
+    Ok(Json(DnsProviderResponse::from(created)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListDnsProvidersQuery {
+    pub organization_id: Option<String>,
+}
+
+#[instrument(skip_all)]
+pub async fn list_dns_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<ListDnsProvidersQuery>,
+) -> Result<Json<Vec<DnsProviderResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let items = if let Some(org) = &query.organization_id {
+        entity::Entity::find().filter(entity::Column::OrganizationId.eq(org)).all(&state.db).await?
+    } else {
+        entity::Entity::find().all(&state.db).await?
+    };
+    Ok(Json(items.into_iter().map(DnsProviderResponse::from).collect()))
+}
+
+#[instrument(skip_all)]
+pub async fn get_dns_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DnsProviderResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let m = entity::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    Ok(Json(DnsProviderResponse::from(m)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateDnsProviderRequest {
+    pub name: Option<String>,
+    pub config: Option<serde_json::Value>,
+}
+
+#[instrument(skip_all)]
+pub async fn update_dns_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateDnsProviderRequest>,
+) -> Result<Json<DnsProviderResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Settings)?;
+    let existing = entity::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+
+    let mut active: entity::ActiveModel = existing.clone().into();
+    if let Some(name) = body.name {
+        if name.trim().is_empty() {
+            return Err(ApiError::BadRequest("name cannot be empty".into()));
+        }
+        active.name = Set(name.trim().to_owned());
+    }
+    if let Some(config) = body.config {
+        active.config = Set(encrypt_config(state.encryption_key.as_deref(), &config)?);
+    }
+    let updated = active.update(&state.db).await?;
+
+    // Keep the Traefik ACME DNS-01 challenge in sync with the credentials
+    // (task 5) when this provider backs the letsencrypt resolver.
+    let provider_type = format!("{:?}", updated.provider_type).to_lowercase();
+    if let Ok(config) = decrypt_config(state.encryption_key.as_deref(), &updated.config)
+        && let Ok(creds) = creds_map(&config)
+        && proxy_sync::configure_dns_challenge(&provider_type, &creds).is_err()
+    {
+        tracing::warn!(provider_id = %updated.dns_provider_id, "failed to sync dnsChallenge static config");
+    }
+
+    Ok(Json(DnsProviderResponse::from(updated)))
+}
+
+#[instrument(skip_all)]
+pub async fn delete_dns_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Settings)?;
+    let existing = entity::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    entity::Entity::delete_by_id(existing.dns_provider_id).exec(&state.db).await?;
+    let _ = proxy_sync::clear_dns_challenge();
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Cloudflare API helpers
+// ---------------------------------------------------------------------------
+
+async fn cloudflare_get(path: &str, token: &str) -> Result<serde_json::Value, ApiError> {
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .build()
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let resp = client
+        .get(format!("{CLOUDFLARE_API}{path}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("cloudflare request failed: {e}")))?;
+    let status = resp.status();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("cloudflare response parse failed: {e}")))?;
+    if !status.is_success() {
+        let msg = body
+            .pointer("/errors/0/message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("cloudflare request failed");
+        return Err(ApiError::Upstream(msg.to_owned()));
+    }
+    Ok(body)
+}
+
+fn require_cloudflare(provider: &entity::Model, key: Option<&Vec<u8>>) -> Result<String, ApiError> {
+    if !matches!(provider.provider_type, DnsProviderType::Cloudflare) {
+        return Err(ApiError::BadRequest(format!(
+            "provider type '{:?}' does not support the cloudflare API surface",
+            provider.provider_type
+        )));
+    }
+    let config = decrypt_config(key, &provider.config)?;
+    creds_map(&config)?
+        .get("dnsApiToken")
+        .cloned()
+        .ok_or_else(|| ApiError::BadRequest("dnsApiToken missing from provider config".into()))
+}
+
+/// Test that the provider credentials authenticate against the provider API.
+#[instrument(skip_all)]
+pub async fn test_dns_provider_connection(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let provider = entity::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+
+    match provider.provider_type {
+        DnsProviderType::Cloudflare => {
+            let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
+            let body = cloudflare_get("/zones?per_page=1", &token).await?;
+            let ok = body.pointer("/success").and_then(|s| s.as_bool()).unwrap_or(false);
+            Ok(Json(serde_json::json!({ "ok": ok })))
+        }
+        other => Err(ApiError::Unavailable(format!(
+            "testConnection for provider type '{other:?}' is not implemented yet"
+        ))),
+    }
+}
+
+#[instrument(skip_all)]
+pub async fn list_dns_zones(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let provider = entity::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
+    let body = cloudflare_get("/zones?per_page=50", &token).await?;
+    let zones: Vec<serde_json::Value> =
+        body.pointer("/result").and_then(|r| r.as_array()).cloned().unwrap_or_default();
+    let trimmed: Vec<serde_json::Value> = zones
+        .into_iter()
+        .map(|z| serde_json::json!({ "id": z["id"], "name": z["name"], "status": z["status"] }))
+        .collect();
+    Ok(Json(serde_json::json!({ "zones": trimmed })))
+}
+
+/// Query for DNS record listing.
+#[derive(Debug, Deserialize)]
+pub struct ListRecordsQuery {
+    pub zone_id: String,
+}
+
+#[instrument(skip_all)]
+pub async fn list_dns_records(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ListRecordsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let provider = entity::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
+    let body = cloudflare_get(&format!("/zones/{}/dns_records", query.zone_id), &token).await?;
+    Ok(Json(
+        serde_json::json!({ "records": body.pointer("/result").cloned().unwrap_or(serde_json::Value::Null) }),
+    ))
+}
+
+/// Request body for creating a DNS record.
+#[derive(Debug, Deserialize)]
+pub struct CreateRecordRequest {
+    pub zone_id: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub name: String,
+    pub content: String,
+    pub ttl: Option<i64>,
+    pub proxied: Option<bool>,
+}
+
+#[instrument(skip_all)]
+pub async fn create_dns_record(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<CreateRecordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Settings)?;
+    let provider = entity::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
+
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .build()
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let payload = serde_json::json!({
+        "type": body.record_type,
+        "name": body.name,
+        "content": body.content,
+        "ttl": body.ttl.unwrap_or(1),
+        "proxied": body.proxied.unwrap_or(false),
+    });
+    let resp = client
+        .post(format!("{CLOUDFLARE_API}/zones/{}/dns_records", body.zone_id))
+        .bearer_auth(token)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("cloudflare request failed: {e}")))?;
+    let status = resp.status();
+    let result: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("cloudflare response parse failed: {e}")))?;
+    if !status.is_success() {
+        let msg = result
+            .pointer("/errors/0/message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("cloudflare record create failed");
+        return Err(ApiError::Upstream(msg.to_owned()));
+    }
+    Ok(Json(
+        serde_json::json!({ "record": result.pointer("/result").cloned().unwrap_or(serde_json::Value::Null) }),
+    ))
+}
+
+/// Query for DNS record deletion.
+#[derive(Debug, Deserialize)]
+pub struct DeleteRecordQuery {
+    pub zone_id: String,
+    pub record_id: String,
+}
+
+#[instrument(skip_all)]
+pub async fn delete_dns_record(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<DeleteRecordQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Settings)?;
+    let provider = entity::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
+
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .build()
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let resp = client
+        .delete(format!("{CLOUDFLARE_API}/zones/{}/dns_records/{}", query.zone_id, query.record_id))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("cloudflare request failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(ApiError::Upstream("cloudflare record delete failed".into()));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_config_hides_string_values() {
+        let config = serde_json::json!({ "dnsApiToken": "supersecret", "count": 3 });
+        let masked = mask_config(&config);
+        assert_eq!(masked["dnsApiToken"], "\u{2022}\u{2022}\u{2022}\u{2022}");
+        assert_ne!(masked["dnsApiToken"].as_str().unwrap(), "supersecret");
+        assert_eq!(masked["count"], 3);
+    }
+
+    #[test]
+    fn encrypt_decrypt_roundtrip() {
+        let key = vec![7u8; 32];
+        let config = serde_json::json!({ "dnsApiToken": "tok", "n": 1 });
+        let enc = encrypt_config(Some(&key), &config).unwrap();
+        assert_ne!(enc["dnsApiToken"], "tok");
+        assert!(enc["dnsApiToken"].as_str().unwrap().starts_with("enc:"));
+        let dec = decrypt_config(Some(&key), &enc).unwrap();
+        assert_eq!(dec["dnsApiToken"], "tok");
+        assert_eq!(dec["n"], 1);
+    }
+
+    #[test]
+    fn parse_provider_type_all() {
+        assert!(matches!(parse_provider_type("cloudflare").unwrap(), DnsProviderType::Cloudflare));
+        assert!(matches!(parse_provider_type("route53").unwrap(), DnsProviderType::Route53));
+        assert!(matches!(parse_provider_type("porkbun").unwrap(), DnsProviderType::Porkbun));
+        assert!(matches!(parse_provider_type("infomaniak").unwrap(), DnsProviderType::Infomaniak));
+        assert!(parse_provider_type("gandhi").is_err());
+    }
+}

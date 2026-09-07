@@ -230,11 +230,11 @@ pub struct InviteMemberRequest {
 
 /// Invite a member by email.
 ///
-/// The invitation id doubles as the bearer token (upstream better-auth
-/// semantics); only the SHA-256-verifiable ULID-style id is stored. The
-/// invite URL is emailed when an SMTP channel is configured and also
-/// returned to the (owner/admin) caller so onboarding is possible without
-/// email.
+/// The invitation id IS the SHA-256 hash of the bearer token (upstream
+/// better-auth lookup semantics); the raw token exists only in the invite
+/// URL. The invite URL is emailed when an SMTP channel is configured and
+/// also returned to the (owner/admin) caller so onboarding is possible
+/// without email.
 #[instrument(skip_all)]
 pub async fn invite_member(
     auth: AuthUser,
@@ -268,7 +268,12 @@ pub async fn invite_member(
         return Err(ApiError::Forbidden("not a member of this organization".into()));
     }
 
-    // Token doubles as the invitation id; 7-day TTL.
+    // Only the SHA-256 hash of the token is stored (as the invitation id —
+    // better-auth lookup semantics); redemption hashes the presented token
+    // and looks up by hash, same shape as session tokens. Rows written
+    // before this hardening stored plaintext ids; a backfill would need a
+    // one-off script (punted — the table shipped in the same unreleased
+    // round as this fix).
     let token = oxploy_auth::generate_invitation_token();
     let now = chrono::Utc::now().naive_utc();
     let expires_at = chrono::DateTime::from_timestamp(
@@ -278,7 +283,7 @@ pub async fn invite_member(
     .map_or(now, |dt| dt.naive_utc());
 
     let invitation = invitation::ActiveModel {
-        id: Set(token.raw.clone()),
+        id: Set(oxploy_auth::hash_token(&token.raw)),
         organization_id: Set(id.clone()),
         email: Set(body.email.clone()),
         role: Set(Some(role)),
@@ -345,7 +350,13 @@ pub async fn remove_invitation(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_org_owner_or_admin(&auth, &state, &id).await?;
     use oxploy_infra::db::entities::invitation;
-    let res = invitation::Entity::delete_by_id(invitation_id.clone()).exec(&state.db).await?;
+    // Scoped to the path organization: an org owner/admin must not be able
+    // to delete another organization's invitations by raw id.
+    let res = invitation::Entity::delete_many()
+        .filter(invitation::Column::Id.eq(&invitation_id))
+        .filter(invitation::Column::OrganizationId.eq(&id))
+        .exec(&state.db)
+        .await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("invitation {invitation_id} not found")));
     }
@@ -375,7 +386,8 @@ pub async fn accept_invitation(
     body.validate()?;
     use oxploy_infra::db::entities::{invitation, member};
 
-    let invitation = invitation::Entity::find_by_id(&body.token)
+    // Look up by token hash — plaintext tokens are never stored.
+    let invitation = invitation::Entity::find_by_id(oxploy_auth::hash_token(body.token.trim()))
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::BadRequest("invalid or expired invitation".into()))?;

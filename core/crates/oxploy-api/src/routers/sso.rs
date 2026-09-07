@@ -142,8 +142,7 @@ pub async fn create_provider(
     }
 
     use oxploy_infra::db::entities::sso_provider;
-    let oidc_json =
-        serde_json::to_string(&body.oidc).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let oidc_json = encrypt_oidc_config(&body.oidc)?;
     let row = sso_provider::ActiveModel {
         id: Set(ulid::Ulid::new().to_string()),
         issuer: Set(body.issuer),
@@ -201,9 +200,7 @@ pub async fn update_provider(
         active.organization_id = Set(Some(organization_id));
     }
     if let Some(oidc) = body.oidc {
-        let oidc_json =
-            serde_json::to_string(&oidc).map_err(|e| ApiError::Internal(e.to_string()))?;
-        active.oidc_config = Set(Some(oidc_json));
+        active.oidc_config = Set(Some(encrypt_oidc_config(&oidc)?));
     }
     let updated = active.update(&state.db).await?;
     Ok(Json(SsoProviderResponse::from(updated)))
@@ -428,7 +425,61 @@ fn parse_oidc(
     let json = provider.oidc_config.as_deref().ok_or_else(|| {
         ApiError::Internal(format!("SSO provider {} has no OIDC config", provider.provider_id))
     })?;
-    serde_json::from_str(json).map_err(|e| ApiError::Internal(format!("corrupt OIDC config: {e}")))
+    let mut config: SsoOidcConfig = serde_json::from_str(json)
+        .map_err(|e| ApiError::Internal(format!("corrupt OIDC config: {e}")))?;
+    // Decrypt the client secret at use time only (never returned to clients).
+    config.client_secret = decrypt_secret(&config.client_secret)?;
+    Ok(config)
+}
+
+/// Marker prefix for AES-256-GCM-encrypted secret values.
+const ENC_PREFIX: &str = "enc:";
+
+/// Resolve the platform master key (`OXPLOY_DATA_KEY`, hex).
+fn data_key() -> Result<Vec<u8>, ApiError> {
+    let hex_key = std::env::var("OXPLOY_DATA_KEY").map_err(|_| {
+        ApiError::Internal("OXPLOY_DATA_KEY not set — cannot protect SSO secrets".into())
+    })?;
+    if hex_key.is_empty() {
+        return Err(ApiError::Internal(
+            "OXPLOY_DATA_KEY is empty — cannot protect SSO secrets".into(),
+        ));
+    }
+    oxploy_auth::encryption::parse_key(&hex_key).map_err(|e| ApiError::Internal(e.to_string()))
+}
+
+/// Serialize an OIDC config with the client secret encrypted at rest
+/// (CLAUDE.md: AES-256-GCM via OXPLOY_DATA_KEY).
+fn encrypt_oidc_config(config: &SsoOidcConfig) -> Result<String, ApiError> {
+    let key = data_key()?;
+    let mut sealed = config.clone();
+    sealed.client_secret = encrypt_secret_with(&key, &sealed.client_secret)?;
+    serde_json::to_string(&sealed).map_err(|e| ApiError::Internal(e.to_string()))
+}
+
+/// Decrypt an `enc:`-prefixed secret; values without the prefix are legacy
+/// plaintext rows (pre-hardening) passed through unchanged — a backfill
+/// migration is punted; re-saving the provider re-encrypts.
+fn decrypt_secret(value: &str) -> Result<String, ApiError> {
+    match value.strip_prefix(ENC_PREFIX) {
+        Some(ciphertext) => {
+            let key = data_key()?;
+            decrypt_secret_with(&key, ciphertext)
+        }
+        None => Ok(value.to_owned()),
+    }
+}
+
+/// Pure decrypt for the `enc:` ciphertext body (no env access).
+fn decrypt_secret_with(key: &[u8], ciphertext: &str) -> Result<String, ApiError> {
+    oxploy_auth::encryption::decrypt(key, ciphertext).map_err(|e| ApiError::Internal(e.to_string()))
+}
+
+/// Pure encrypt producing the `enc:`-prefixed stored form (no env access).
+fn encrypt_secret_with(key: &[u8], plaintext: &str) -> Result<String, ApiError> {
+    oxploy_auth::encryption::encrypt(key, plaintext)
+        .map(|c| format!("{ENC_PREFIX}{c}"))
+        .map_err(|e| ApiError::Internal(e.to_string()))
 }
 
 /// Auto-join a freshly created SSO user to the provider's organization with
@@ -793,6 +844,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(claims.email.as_deref(), Some("u@acme.com"));
+    }
+
+    #[test]
+    fn secret_roundtrip_with_explicit_key() {
+        let key = oxploy_auth::encryption::parse_key(&"00".repeat(32)).unwrap();
+        let sealed = encrypt_secret_with(&key, "s3cret").unwrap();
+        assert!(sealed.starts_with("enc:"));
+        assert_eq!(
+            decrypt_secret_with(&key, sealed.strip_prefix("enc:").unwrap()).unwrap(),
+            "s3cret"
+        );
+        // wrong key fails, never passes plaintext through
+        let other = oxploy_auth::encryption::parse_key(&"ff".repeat(32)).unwrap();
+        assert!(decrypt_secret_with(&other, sealed.strip_prefix("enc:").unwrap()).is_err());
+        // garbage ciphertext fails
+        assert!(decrypt_secret_with(&key, "garbage").is_err());
     }
 
     #[test]

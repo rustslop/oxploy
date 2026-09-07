@@ -51,23 +51,42 @@ pub async fn login(
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     body.validate()?;
     reject_enforced_sso(&state).await?;
-    let user_model = auth_service::find_user_by_email(&state.db, &body.email)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
+    let user_model = match auth_service::find_user_by_email(&state.db, &body.email).await? {
+        Some(u) => u,
+        None => {
+            // Unknown email: burn the same argon2 work so response timing
+            // does not reveal which emails are registered.
+            burn_password_work(&body.password);
+            return Err(ApiError::Unauthorized);
+        }
+    };
 
-    ensure_not_banned(&user_model)?;
+    let account =
+        match auth_service::find_credentials_account_by_user(&state.db, &user_model.id).await? {
+            Some(a) => a,
+            None => {
+                burn_password_work(&body.password);
+                return Err(ApiError::Unauthorized);
+            }
+        };
 
-    let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-
-    let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
+    let password_hash = match account.password {
+        Some(h) => h,
+        None => {
+            burn_password_work(&body.password);
+            return Err(ApiError::Unauthorized);
+        }
+    };
     let valid =
         verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
 
     if !valid {
         return Err(ApiError::Unauthorized);
     }
+
+    // Ban status is only revealed AFTER valid credentials — otherwise the
+    // 403-vs-401 split would leak whether an arbitrary email is banned.
+    ensure_not_banned(&user_model)?;
 
     // Check if 2FA is enabled
     if user_model.two_factor_enabled == Some(true) {
@@ -107,6 +126,35 @@ async fn reject_enforced_sso(state: &AppState) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+/// Uniform failure for 2FA-challenge misses: burns comparable argon2 work
+/// (recovery-code branch) so user presence is not timing-observable.
+fn challenge_miss(code: &str) -> ApiError {
+    static DUMMY_HASHES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        (0..3)
+            .map(|_| oxploy_auth::hash_password("oxploy-timing-equalizer").unwrap_or_default())
+            .collect()
+    });
+    for hash in DUMMY_HASHES.iter() {
+        if !hash.is_empty() {
+            let _ = verify_password(code, hash);
+        }
+    }
+    ApiError::Unauthorized
+}
+
+/// Pre-computed argon2id hash used to equalize timing on user-miss paths.
+static DUMMY_PASSWORD_HASH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    oxploy_auth::hash_password("oxploy-timing-equalizer").unwrap_or_else(|_| String::new())
+});
+
+/// Run a dummy argon2 verification so failed lookups cost the same as real
+/// ones (anti-enumeration; the result is deliberately discarded).
+fn burn_password_work(password: &str) {
+    if !DUMMY_PASSWORD_HASH.is_empty() {
+        let _ = verify_password(password, &DUMMY_PASSWORD_HASH);
+    }
 }
 
 /// Reject banned users with a uniform error (no reason leakage).
@@ -348,22 +396,20 @@ pub async fn challenge_2fa(
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     body.validate()?;
     reject_enforced_sso(&state).await?;
-    let user_model = auth_service::find_user_by_email(&state.db, &body.email)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-
-    ensure_not_banned(&user_model)?;
-
-    if user_model.two_factor_enabled != Some(true) {
-        return Err(ApiError::Unauthorized);
-    }
-
-    let tf = auth_service::find_two_factor_by_user(&state.db, &user_model.id)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
+    let (user_model, tf) = match auth_service::find_user_by_email(&state.db, &body.email).await? {
+        Some(u) if u.two_factor_enabled == Some(true) => {
+            match auth_service::find_two_factor_by_user(&state.db, &u.id).await? {
+                Some(tf) => (u, tf),
+                None => return Err(challenge_miss(&body.code)),
+            }
+        }
+        _ => return Err(challenge_miss(&body.code)),
+    };
 
     // Try TOTP code
     if verify_totp(&tf.secret, &body.code).unwrap_or(false) {
+        // Ban status only after the code proves credential possession.
+        ensure_not_banned(&user_model)?;
         return create_session_and_cookie(&state, &headers, user_model.id).await;
     }
 
@@ -371,6 +417,7 @@ pub async fn challenge_2fa(
     let hashed_codes: Vec<String> = serde_json::from_str(&tf.backup_codes).unwrap_or_default();
     for hash in &hashed_codes {
         if verify_password(&body.code, hash).unwrap_or(false) {
+            ensure_not_banned(&user_model)?;
             return create_session_and_cookie(&state, &headers, user_model.id).await;
         }
     }

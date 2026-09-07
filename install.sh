@@ -318,29 +318,55 @@ resolve_update_image() {
 }
 
 # ── Install: Docker Compose mode ────────────────────────────────────────
+#
+# Credentials mirror the standalone path: the canonical at-rest key lives in
+# the shared 0600 "$DATA_KEY_FILE" under $DATA_DIR (generate-once, marker-
+# guarded), and $COMPOSE_ENV_FILE carries a COPY of the key because compose
+# files receive it via ${OXPLOY_DATA_KEY} interpolation from --env-file.
 
 install_compose() {
     cd "$SCRIPT_DIR"
 
     check_ports
 
-    # Reuse persisted credentials on reinstall (never regenerate a data key).
+    # Config root first — the canonical key file and the keyed marker are
+    # persisted here (shared with the standalone path, one key per host).
+    if [ ! -d "$DATA_DIR" ]; then
+        sudo mkdir -p "$DATA_DIR"
+    fi
+
+    # Reuse persisted credentials on reinstall (never regenerate a data key):
+    # $ENV_FILE carries the keyed marker, $COMPOSE_ENV_FILE the compose creds.
+    if [ -f "$ENV_FILE" ]; then
+        load_env_file "$ENV_FILE"
+    fi
     if [ -f "$COMPOSE_ENV_FILE" ]; then
         load_env_file "$COMPOSE_ENV_FILE"
     fi
-    if [ -z "${OXPLOY_DATA_KEY:-}" ]; then
-        OXPLOY_DATA_KEY="$(gen_secret 32)"
-        info "Generated a new OXPLOY_DATA_KEY (AES-256-GCM at-rest encryption)."
-    fi
+    # env > existing key file > marker loud-refusal > generate (shared with
+    # standalone; saves the canonical key file).
+    resolve_data_key_install
+
     if [ -z "${OXPLOY_SECRET:-}" ]; then
         OXPLOY_SECRET="$(gen_secret 32)"
     fi
-    # Persist for updates; compose picks it up via --env-file. The compose
-    # service must pass it through as OXPLOY_DATA_KEY=${OXPLOY_DATA_KEY}.
+    # Compose receives the key via ${OXPLOY_DATA_KEY} interpolation from
+    # --env-file — the deployed compose file(s) must reference it
+    # (docker-compose*.yml oxploy service environment).
     save_env_file "$COMPOSE_ENV_FILE" \
         "OXPLOY_SECRET=$OXPLOY_SECRET" \
         "OXPLOY_DATA_KEY=$OXPLOY_DATA_KEY" \
         "OXPLOY_IMAGE=$OXPLOY_IMAGE"
+    # Keyed marker survives the loss of $COMPOSE_ENV_FILE. Any standalone
+    # fields loaded above are persisted back so a compose install on a host
+    # that also has (or later needs) a standalone install never destroys its
+    # credential record.
+    marker_args=("OXPLOY_KEYED=1" "OXPLOY_PORT=$OXPLOY_PORT")
+    if [ -n "${DATABASE_URL:-}" ]; then marker_args+=("DATABASE_URL=$DATABASE_URL"); fi
+    if [ -n "${OXPLOY_SECRET:-}" ]; then marker_args+=("OXPLOY_SECRET=$OXPLOY_SECRET"); fi
+    if [ -n "${PG_PASSWORD:-}" ]; then marker_args+=("PG_PASSWORD=$PG_PASSWORD"); fi
+    if [ -n "${OXPLOY_IMAGE:-}" ]; then marker_args+=("OXPLOY_IMAGE=$OXPLOY_IMAGE"); fi
+    save_env_file "$ENV_FILE" "${marker_args[@]}"
 
     info "Building and starting services..."
     docker compose --env-file "$COMPOSE_ENV_FILE" up -d --build
@@ -364,11 +390,12 @@ install_compose() {
     echo -e "${BOLD}Oxploy is running!${NC}"
     echo ""
     echo "  URL:    http://localhost:${OXPLOY_PORT}"
-    echo "  Secret: saved 0600 in ${COMPOSE_ENV_FILE} (incl. OXPLOY_DATA_KEY)"
+    echo "  Secret + key: saved 0600 in ${COMPOSE_ENV_FILE}"
+    echo "  At-rest key (canonical 0600): $DATA_KEY_FILE"
     echo ""
     echo "Open the URL to create your admin account."
     echo "Upgrade later with: ./install.sh update"
-    echo "Rotate the at-rest key with 'oxploy migrate-secret' BEFORE editing ${COMPOSE_ENV_FILE}."
+    echo "Rotate the at-rest key with 'oxploy migrate-secret' BEFORE editing ${COMPOSE_ENV_FILE} / ${DATA_KEY_FILE}."
 }
 
 # ── Install: standalone mode ────────────────────────────────────────────
@@ -445,9 +472,20 @@ install_standalone() {
 
 update_compose() {
     cd "$SCRIPT_DIR"
+    # Marker first (it survives the loss of $COMPOSE_ENV_FILE), then compose
+    # credentials.
+    if [ -f "$ENV_FILE" ]; then
+        load_env_file "$ENV_FILE"
+    fi
+    if [ "${OXPLOY_KEYED:-}" = "1" ] && [ ! -f "$COMPOSE_ENV_FILE" ]; then
+        error "Refusing to update: keyed compose install (OXPLOY_KEYED=1 in $ENV_FILE) but $COMPOSE_ENV_FILE is missing. Restore it (it must contain OXPLOY_DATA_KEY, e.g. from $DATA_KEY_FILE) or reinstall — recreating the stack without the key would make every encrypted value unreadable."
+    fi
     if [ -f "$COMPOSE_ENV_FILE" ]; then
         load_env_file "$COMPOSE_ENV_FILE"
     fi
+    # env > canonical key file > marker loud-refusal > legacy warn (shared
+    # with the standalone path).
+    resolve_data_key_update
     resolve_update_image
     info "Using image ${OXPLOY_IMAGE}..."
     if [ -f "$COMPOSE_ENV_FILE" ]; then

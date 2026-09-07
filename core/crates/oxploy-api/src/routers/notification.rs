@@ -99,6 +99,32 @@ pub struct CreateNotificationRequest {
     pub service_type: Option<String>,
     #[garde(skip)]
     pub service_id: Option<String>,
+    // Per-event flags accepted at create time (notifications-git task 8 —
+    // previously only settable via PATCH after creation).
+    #[serde(default)]
+    #[garde(skip)]
+    pub app_deploy: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    pub app_build_error: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    pub database_backup: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    pub volume_backup: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    pub dokploy_restart: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    pub dokploy_backup: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    pub docker_cleanup: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    pub server_threshold: bool,
 }
 
 /// Create a new notification.
@@ -135,6 +161,21 @@ pub async fn create_notification(
         org_id,
     )
     .await?;
+
+    // Persist the create-time event flags (second pass — the create service
+    // predates them; notifications-git task 8).
+    let mut active: oxploy_infra::db::entities::notification::ActiveModel = notification.into();
+    active.app_deploy = Set(body.app_deploy);
+    active.app_build_error = Set(body.app_build_error);
+    active.database_backup = Set(body.database_backup);
+    active.volume_backup = Set(body.volume_backup);
+    active.dokploy_restart = Set(body.dokploy_restart);
+    active.dokploy_backup = Set(body.dokploy_backup);
+    active.docker_cleanup = Set(body.docker_cleanup);
+    active.server_threshold = Set(body.server_threshold);
+    let notification = sea_orm::ActiveModelTrait::update(active, &state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to save event flags: {e}")))?;
 
     Ok(Json(NotificationResponse::from(notification)))
 }
@@ -259,6 +300,17 @@ pub async fn test_notification(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
 
+    run_test_notification(&state, notification, id).await
+}
+
+/// Shared per-channel test dispatch — also driven by the test-all endpoint
+/// (notifications-git task 10 / master-plan B17).
+#[instrument(skip_all)]
+async fn run_test_notification(
+    state: &AppState,
+    notification: oxploy_infra::db::entities::notification::Model,
+    id: String,
+) -> Result<Json<serde_json::Value>, ApiError> {
     let notification_type_str = format!("{:?}", notification.notification_type).to_lowercase();
 
     use oxploy_infra::db::entities::{
@@ -473,6 +525,95 @@ pub async fn test_notification(
             }
         }
     }
+}
+
+/// Send a test notification to every configured channel
+/// (notifications-git task 10; master-plan B17 test-all).
+#[instrument(skip_all)]
+pub async fn test_all_notifications(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Notification)?;
+    let all = oxploy_infra::db::services::infra::find_all_notifications(&state.db).await?;
+
+    let mut results = Vec::with_capacity(all.len());
+    let mut sent = 0usize;
+    for n in all {
+        let id = n.notification_id.clone();
+        let outcome = run_test_notification(&state, n, id).await?;
+        let value = outcome.0;
+        if value.get("sent").and_then(|v| v.as_bool()).unwrap_or(false) {
+            sent += 1;
+        }
+        results.push(value);
+    }
+
+    Ok(Json(serde_json::json!({
+        "total": results.len(),
+        "sent": sent,
+        "failed": results.len() - sent,
+        "results": results,
+    })))
+}
+
+/// Body for the public threshold receiver webhook (notifications-git task
+/// 10; master-plan B9 — external monitors post threshold breaches here and
+/// oxploy fans them out to server-threshold-subscribed channels).
+#[derive(Debug, Deserialize)]
+pub struct ThresholdReceiverRequest {
+    /// Display name of the monitored server.
+    pub server_name: String,
+    /// Metric that crossed its threshold (e.g. "cpu", "memory").
+    pub metric: String,
+    /// Observed value (percent for cpu/memory).
+    pub value: f64,
+    /// Configured threshold the value crossed.
+    pub threshold: f64,
+}
+
+/// Public incoming webhook for threshold alerts.
+///
+/// Unauthenticated by design (external monitoring agents cannot hold
+/// sessions) but rate-limited per IP (CLAUDE.md hard rule 13) and body-size
+/// limited at the router. Payloads contain no secrets.
+#[instrument(skip_all)]
+pub async fn receive_threshold_alert(
+    State(state): State<AppState>,
+    Json(body): Json<ThresholdReceiverRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if body.server_name.len() > 255 || body.metric.len() > 64 {
+        return Err(ApiError::BadRequest(
+            "server_name must be <=255 chars and metric <=64 chars".to_owned(),
+        ));
+    }
+    let message = oxploy_notifications::types::NotificationMessage {
+        title: "Server threshold alert".into(),
+        body: format!(
+            "{}: {} is at {:.1}% (threshold {:.1}%)",
+            body.server_name, body.metric, body.value, body.threshold
+        ),
+        severity: if body.value >= body.threshold {
+            oxploy_notifications::types::Severity::Error
+        } else {
+            oxploy_notifications::types::Severity::Warn
+        },
+        url: None,
+        fields: std::collections::BTreeMap::new(),
+    };
+    let report = oxploy_notifications::fanout::dispatch_event(
+        &state.db,
+        oxploy_notifications::NotificationEvent::ServerThreshold,
+        &message,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("threshold fan-out failed: {e}")))?;
+
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "subscribed": report.subscribed,
+        "delivered": report.delivered,
+    })))
 }
 
 /// List available notification channel types.

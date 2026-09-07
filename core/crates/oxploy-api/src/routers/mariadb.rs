@@ -18,6 +18,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tracing::instrument;
 
+/// Container path of the engine's data directory (databases-backups task 1:
+/// the `{app}-data` named volume is bound here so data survives redeploys).
+const DATA_VOLUME_PATH: &str = "/var/lib/mysql";
+
+/// Container-internal listen port (databases-backups task 6: publish target
+/// when an external port is configured).
+const INTERNAL_PORT: u16 = 3306;
+
 /// Response for MariaDB resources.
 #[derive(Debug, Serialize)]
 pub struct MariadbResponse {
@@ -200,9 +208,29 @@ async fn deploy_mariadb_impl(
     labels.insert("com.oxploy.type".into(), "mariadb".into());
     labels.insert("com.oxploy.serviceId".into(), id.to_owned());
 
+    // databases-backups task 1/6: bind the persistent data volume, attach
+    // the shared dokploy-network (so app -> DB DNS resolves), and publish
+    // the external port on the host when one is configured.
+    let port_bindings: Vec<(u16, u16, &str)> = item
+        .external_port
+        .and_then(|p| u16::try_from(p).ok())
+        .map(|p| vec![(p, INTERNAL_PORT, "tcp")])
+        .unwrap_or_default();
+    let binds = vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)];
+    #[allow(clippy::redundant_clone)]
     match state
         .docker
-        .create_and_start(&item.app_name, &item.docker_image, env.clone(), labels.clone())
+        .create_and_start_full(
+            &item.app_name,
+            &item.docker_image,
+            env.clone(),
+            labels.clone(),
+            binds,
+            port_bindings.clone(),
+            Some("dokploy-network"),
+            None,
+            vec![],
+        )
         .await
     {
         Ok(container_id) => {
@@ -238,7 +266,20 @@ async fn deploy_mariadb_impl(
                 return Err(ApiError::Upstream(format!("failed to deploy MariaDB container: {e}")));
             }
             state.docker.remove_container(&item.app_name, true).await?;
-            state.docker.create_and_start(&item.app_name, &item.docker_image, env, labels).await?;
+            state
+                .docker
+                .create_and_start_full(
+                    &item.app_name,
+                    &item.docker_image,
+                    env,
+                    labels,
+                    vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)],
+                    port_bindings,
+                    Some("dokploy-network"),
+                    None,
+                    vec![],
+                )
+                .await?;
             oxploy_infra::db::services::infra::update_mariadb_status(
                 &state.db,
                 id,
@@ -330,12 +371,37 @@ pub async fn save_connection_mariadb(
     Json(body): Json<SaveConnectionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Database)?;
+    // databases-backups task 6 (upstream postgres.ts:195-227): validate the
+    // port range, reject ports already published by an application, then
+    // redeploy so the published port actually takes effect.
+    if let Some(port) = body.external_port
+        && !(1..=65535).contains(&port)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "external port {port} must be between 1 and 65535"
+        )));
+    }
+    if let Some(port) = body.external_port {
+        use oxploy_infra::db::entities::port;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let in_use = port::Entity::find()
+            .filter(port::Column::PublishedPort.eq(port))
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("port conflict check failed: {e}")))?;
+        if in_use.is_some() {
+            return Err(ApiError::BadRequest(format!("port {port} is already in use")));
+        }
+    }
     oxploy_infra::db::services::infra::update_mariadb_external_port(
         &state.db,
         &id,
         body.external_port,
     )
     .await?;
+    if body.external_port.is_some() {
+        let _ = deploy_mariadb_impl(&state, &id).await?;
+    }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
 
@@ -559,6 +625,11 @@ pub async fn reload(
 pub struct ReadLogsParams {
     #[serde(default = "default_tail")]
     pub tail: u64,
+    /// Only return log lines emitted after this UNIX timestamp
+    /// (databases-backups task 8; upstream postgres.ts `since` param).
+    pub since: Option<i64>,
+    /// Case-insensitive substring filter (upstream `search` param).
+    pub search: Option<String>,
 }
 
 fn default_tail() -> u64 {
@@ -576,7 +647,7 @@ pub async fn read_logs(
     let db_entry = oxploy_infra::db::services::infra::find_mariadb_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mariadb {id} not found")))?;
-    let log_stream = state.docker.container_logs(&db_entry.app_name, params.tail, None);
+    let log_stream = state.docker.container_logs(&db_entry.app_name, params.tail, params.since);
     use futures::StreamExt;
     let logs: Vec<String> = log_stream
         .filter_map(|item| async move {
@@ -588,7 +659,17 @@ pub async fn read_logs(
         .take(500)
         .collect()
         .await;
-    Ok(Json(serde_json::json!({"logs": logs.join("")})))
+    let mut logs = logs.join("");
+    // databases-backups task 8: case-insensitive search filter.
+    if let Some(term) = params.search.as_deref().filter(|t| !t.is_empty()) {
+        let lower = term.to_lowercase();
+        logs = logs
+            .lines()
+            .filter(|l| l.to_lowercase().contains(&lower))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    Ok(Json(serde_json::json!({ "logs": logs })))
 }
 
 /// Move the MariaDB database to a different environment.
@@ -640,6 +721,92 @@ pub async fn search(
     let items: Vec<MariadbResponse> = filtered.into_iter().map(MariadbResponse::from).collect();
     let total = items.len();
     Ok(Json(serde_json::json!({"items": items, "total": total})))
+}
+
+// ---------------------------------------------------------------------------
+// Update mutation (databases-backups task 7; upstream postgres.ts:395)
+// ---------------------------------------------------------------------------
+
+/// Request body for updating a Mariadb service.
+#[derive(Debug, Deserialize)]
+pub struct UpdateMariadbRequest {
+    /// Database name.
+    pub database_name: Option<String>,
+    /// Database login user.
+    pub database_user: Option<String>,
+    /// Docker image to run.
+    pub docker_image: Option<String>,
+    /// Free-form description.
+    pub description: Option<String>,
+    /// Container entrypoint override.
+    pub command: Option<String>,
+    /// Extra container args.
+    pub args: Option<Vec<String>>,
+    /// Soft memory reservation (Docker format, e.g. "256m").
+    pub memory_reservation: Option<String>,
+    /// Hard memory limit (Docker format, e.g. "512m").
+    pub memory_limit: Option<String>,
+    /// Soft CPU reservation (e.g. "0.25").
+    pub cpu_reservation: Option<String>,
+    /// Hard CPU limit (e.g. "0.50").
+    pub cpu_limit: Option<String>,
+    /// Redeploy after persisting the changes.
+    #[serde(default)]
+    pub redeploy: bool,
+}
+
+/// Update a Mariadb service (image, database, resources) and optionally
+/// redeploy so the changes take effect.
+#[instrument(skip_all)]
+pub async fn update_mariadb(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateMariadbRequest>,
+) -> Result<Json<MariadbResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Database)?;
+    let existing = oxploy_infra::db::services::infra::find_mariadb_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mariadb {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::mariadb::ActiveModel = existing.into();
+    if let Some(v) = body.database_name {
+        active.database_name = sea_orm::Set(v);
+    }
+    if let Some(v) = body.database_user {
+        active.database_user = sea_orm::Set(v);
+    }
+    if let Some(v) = body.docker_image {
+        active.docker_image = sea_orm::Set(v);
+    }
+    if let Some(v) = body.description {
+        active.description = sea_orm::Set(Some(v));
+    }
+    if let Some(v) = body.command {
+        active.command = sea_orm::Set(Some(v));
+    }
+    if let Some(v) = body.args {
+        active.args = sea_orm::Set(Some(serde_json::json!(v)));
+    }
+    if let Some(v) = body.memory_reservation {
+        active.memory_reservation = sea_orm::Set(Some(v));
+    }
+    if let Some(v) = body.memory_limit {
+        active.memory_limit = sea_orm::Set(Some(v));
+    }
+    if let Some(v) = body.cpu_reservation {
+        active.cpu_reservation = sea_orm::Set(Some(v));
+    }
+    if let Some(v) = body.cpu_limit {
+        active.cpu_limit = sea_orm::Set(Some(v));
+    }
+    let updated = sea_orm::ActiveModelTrait::update(active, &state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to update mariadb: {e}")))?;
+    if body.redeploy {
+        let _ = deploy_mariadb_impl(&state, &id).await?;
+    }
+    Ok(Json(MariadbResponse::from(updated)))
 }
 
 #[cfg(test)]

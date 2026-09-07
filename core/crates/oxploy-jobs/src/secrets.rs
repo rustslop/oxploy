@@ -1,0 +1,54 @@
+//! Secret-at-rest decryption for job workers.
+//!
+//! Mirrors the `enc:`-prefix semantics of `oxploy-api::crypto` so job
+//! workers (backup scheduler, restore) can decrypt stored S3 / database
+//! credentials without depending on the API crate. The key is read from
+//! `OXPLOY_DATA_KEY` (hex-encoded 32 bytes) on each use, so live key
+//! rotation is picked up without a restart.
+//!
+//! Maps to: dokploy/packages/server/src/utils/encryption.ts (decrypt path)
+
+const ENC_PREFIX: &str = "enc:";
+
+/// Environment variable holding the hex-encoded AES-256 key.
+const DATA_KEY_ENV: &str = "OXPLOY_DATA_KEY";
+
+/// Decrypt a stored field value using the key from `OXPLOY_DATA_KEY`.
+///
+/// Values without the `enc:` prefix are returned unchanged (gradual
+/// migration from plaintext). When no key is configured, `enc:`-prefixed
+/// ciphertext cannot be decrypted and an error is returned — callers
+/// should treat that as a configuration problem, not a data problem.
+///
+/// # Errors
+///
+/// Returns the underlying [`oxploy_auth::AuthError`] when the key is
+/// missing/invalid or the ciphertext cannot be decrypted.
+pub fn decrypt_stored(value: &str) -> Result<String, oxploy_auth::AuthError> {
+    let Some(ciphertext) = value.strip_prefix(ENC_PREFIX) else {
+        return Ok(value.to_owned());
+    };
+    let hex = std::env::var(DATA_KEY_ENV).unwrap_or_default();
+    if hex.is_empty() {
+        return Err(oxploy_auth::AuthError::Encryption {
+            reason: format!("{DATA_KEY_ENV} is not set; cannot decrypt stored secret"),
+        });
+    }
+    let key = oxploy_auth::parse_key(&hex)?;
+    oxploy_auth::decrypt(&key, ciphertext)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_passes_through() {
+        assert_eq!(decrypt_stored("plain").unwrap_or_default(), "plain");
+    }
+
+    // The `enc:`-prefix + missing-key paths are not unit-tested: asserting
+    // them requires mutating process-global env vars, which is `unsafe` in
+    // edition 2024 and denied crate-wide (`unsafe_code`). The round-trip is
+    // covered by oxploy-auth's own encrypt/decrypt tests.
+}

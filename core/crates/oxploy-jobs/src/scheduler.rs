@@ -85,7 +85,118 @@ impl JobScheduler {
             }
         }
 
+        // Scheduled backups (databases-backups task 3): backup rows carry
+        // their own cron + enabled flag, separate from the schedule table.
+        match self.register_backup_crons().await {
+            Ok(n) => info!(backup_crons = n, "registered scheduled backups"),
+            Err(e) => warn!(error = %e, "failed to register scheduled backups"),
+        }
+
         Ok(count)
+    }
+
+    /// Load all enabled, cron-scheduled backups and register them.
+    ///
+    /// Backups with an empty `schedule` string are manual-only and never
+    /// fire. Registered jobs re-read the backup row at fire time so live
+    /// edits (destination, retention, enable/disable via the API +
+    /// [`Self::upsert_backup_cron`]) are honored.
+    pub async fn register_backup_crons(&self) -> Result<usize, JobError> {
+        use oxploy_infra::db::entities::backup;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+        let rows = backup::Entity::find()
+            .filter(backup::Column::Enabled.eq(true))
+            .filter(backup::Column::Schedule.ne(""))
+            .all(&self.db)
+            .await
+            .map_err(JobError::Database)?;
+
+        let count = rows.len();
+        for record in &rows {
+            if let Err(e) = self.add_backup_cron(record).await {
+                warn!(
+                    backup_id = %record.backup_id,
+                    cron = %record.schedule,
+                    error = %e,
+                    "failed to register scheduled backup"
+                );
+            }
+        }
+        Ok(count)
+    }
+
+    /// Add or update a backup cron at runtime (called from backup CRUD).
+    ///
+    /// Disabled backups or empty schedules just remove the cron.
+    #[instrument(skip(self))]
+    pub async fn upsert_backup_cron(
+        &self,
+        record: &oxploy_infra::db::entities::backup::Model,
+    ) -> Result<(), JobError> {
+        self.remove_backup_cron(&record.backup_id).await.ok();
+        if record.enabled.unwrap_or(false) && !record.schedule.is_empty() {
+            self.add_backup_cron(record).await?;
+        }
+        Ok(())
+    }
+
+    /// Remove a backup cron at runtime (called from backup delete).
+    #[instrument(skip(self))]
+    pub async fn remove_backup_cron(&self, backup_id: &str) -> Result<(), JobError> {
+        self.remove_schedule(&format!("backup:{backup_id}")).await
+    }
+
+    /// Register one backup row as a cron job keyed `backup:{id}`.
+    async fn add_backup_cron(
+        &self,
+        record: &oxploy_infra::db::entities::backup::Model,
+    ) -> Result<(), JobError> {
+        let cron_expr = record.schedule.clone();
+        let backup_id = record.backup_id.clone();
+        let closure_backup_id = backup_id.clone();
+        let db = self.db.clone();
+
+        let job = Job::new_async(&cron_expr, move |_uuid, _l| {
+            let db = db.clone();
+            let backup_id = closure_backup_id.clone();
+            Box::pin(async move {
+                // Re-read the row at fire time: edits to destination,
+                // retention or enabled land without re-registering.
+                let record = match oxploy_infra::db::services::infra::find_backup_by_id(&db, &backup_id)
+                    .await
+                {
+                    Ok(Some(r)) if r.enabled.unwrap_or(false) => r,
+                    Ok(_) => {
+                        info!(backup_id = %backup_id, "scheduled backup disabled or deleted, skipping");
+                        return;
+                    }
+                    Err(e) => {
+                        error!(backup_id = %backup_id, error = %e, "failed to load scheduled backup");
+                        return;
+                    }
+                };
+                match crate::backup::run_backup_by_record(&db, record).await {
+                    Ok(result) => info!(
+                        backup_id = %backup_id,
+                        s3_key = %result.s3_key,
+                        size_bytes = result.size_bytes,
+                        "scheduled backup completed"
+                    ),
+                    Err(e) => error!(backup_id = %backup_id, error = %e, "scheduled backup failed"),
+                }
+            })
+        })
+        .map_err(|e| JobError::Other(format!("invalid backup cron '{cron_expr}': {e}")))?;
+
+        let job_id = job.guid();
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add backup cron {backup_id}: {e}")))?;
+        self.job_ids.write().await.insert(format!("backup:{backup_id}"), job_id);
+        info!(backup_id = %backup_id, job_id = %job_id, cron = %cron_expr, "registered backup cron");
+        Ok(())
     }
 
     /// Start the scheduler (begins firing cron jobs).

@@ -78,6 +78,22 @@ pub async fn run_backup(
 
     info!(s3_key = %s3_key, "backup uploaded to S3");
 
+    // databases-backups task 12: a web-server backup may also export the
+    // AES data-encryption key (upstream includeEncryptionKey) so restores on
+    // a fresh host can decrypt secrets at rest. Stored as a sibling object
+    // next to the dump.
+    if job.backup_type == "web-server" && job.include_encryption_key {
+        if let Ok(key_hex) = std::env::var("OXPLOY_DATA_KEY") {
+            let key_key = s3_key.replace(".dump", ".key.txt");
+            match s3.put_object(&key_key, key_hex.as_bytes()).await {
+                Ok(()) => info!(s3_key = %key_key, "exported encryption key alongside backup"),
+                Err(e) => warn!(s3_key = %key_key, error = %e, "failed to export encryption key"),
+            }
+        } else {
+            warn!("OXPLOY_DATA_KEY not set; skipping encryption-key export");
+        }
+    }
+
     // 5. Rotate old backups
     if let Some(keep) = job.keep_latest_count
         && keep > 0
@@ -113,6 +129,209 @@ pub async fn run_backup(
     crate::notify_event(db, event, message).await;
 
     Ok(BackupResult { backup_id: job.backup_id, s3_key, size_bytes })
+}
+
+// ---------------------------------------------------------------------------
+// Record-driven execution (scheduler path)
+// ---------------------------------------------------------------------------
+
+/// Execute a backup directly from its `backup` table row.
+///
+/// This is the scheduled-backup entry point (databases-backups task 3): the
+/// scheduler fires a cron per enabled backup row and re-reads the row at
+/// fire time so live edits (destination, retention) are honored without
+/// re-registering. Resolves the destination (S3 credentials decrypted via
+/// [`crate::secrets`]), the engine credentials from the linked FK entity,
+/// then runs the standard [`run_backup`] pipeline (which also fires the
+/// per-type notification event — no double notify here).
+///
+/// # Errors
+///
+/// Returns a [`JobError`] when the backup row references a missing
+/// destination/engine entity or the backup pipeline itself fails.
+#[instrument(skip(db), fields(backup_id = %record.backup_id))]
+pub async fn run_backup_by_record(
+    db: &DatabaseConnection,
+    record: oxploy_infra::db::entities::backup::Model,
+) -> JobResult<BackupResult> {
+    use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
+    use oxploy_infra::db::services::infra::{
+        find_libsql_by_id, find_mariadb_by_id, find_mongo_by_id, find_mysql_by_id,
+        find_postgres_by_id,
+    };
+
+    let backup_id = record.backup_id.clone();
+
+    // 1. Destination + decrypted S3 credentials.
+    let destination = find_destination_by_id(db, &record.destination_id)
+        .await
+        .map_err(JobError::Database)?
+        .ok_or_else(|| JobError::NotFound {
+            resource_type: "destination".to_owned(),
+            id: record.destination_id.clone(),
+        })?;
+    let access_key = crate::secrets::decrypt_stored(&destination.access_key)
+        .map_err(|e| JobError::Other(format!("failed to decrypt destination access key: {e}")))?;
+    let secret_key = crate::secrets::decrypt_stored(&destination.secret_access_key)
+        .map_err(|e| JobError::Other(format!("failed to decrypt destination secret key: {e}")))?;
+    let endpoint =
+        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
+    let s3 = S3Service::new(
+        endpoint,
+        &destination.region,
+        &destination.bucket,
+        &access_key,
+        &secret_key,
+    )
+    .await
+    .map_err(JobError::S3)?;
+
+    // 2. Engine credentials + naming from the linked FK entity.
+    let mut database_user = None;
+    let mut database_password = None;
+    let mut service_name = record.service_name.clone();
+    let database = record.database.clone();
+    if service_name.is_none() {
+        service_name = Some(record.app_name.clone());
+    }
+
+    let database_type = match record.database_type {
+        DatabaseType::Postgres => {
+            if let Some(pg_id) = record.postgres_id.as_deref() {
+                let pg = find_postgres_by_id(db, pg_id)
+                    .await
+                    .map_err(JobError::Database)?
+                    .ok_or_else(|| JobError::NotFound {
+                        resource_type: "postgres".to_owned(),
+                        id: pg_id.to_owned(),
+                    })?;
+                database_user = Some(pg.database_user);
+                database_password =
+                    Some(crate::secrets::decrypt_stored(&pg.database_password).map_err(|e| {
+                        JobError::Other(format!("failed to decrypt postgres password: {e}"))
+                    })?);
+                service_name = Some(pg.app_name);
+            }
+            "postgres"
+        }
+        DatabaseType::Mysql => {
+            if let Some(id) = record.mysql_id.as_deref() {
+                let mysql = find_mysql_by_id(db, id)
+                    .await
+                    .map_err(JobError::Database)?
+                    .ok_or_else(|| JobError::NotFound {
+                        resource_type: "mysql".to_owned(),
+                        id: id.to_owned(),
+                    })?;
+                database_user = Some(String::new());
+                database_password =
+                    Some(crate::secrets::decrypt_stored(&mysql.database_root_password).map_err(
+                        |e| JobError::Other(format!("failed to decrypt mysql password: {e}")),
+                    )?);
+                service_name = Some(mysql.app_name);
+            }
+            "mysql"
+        }
+        DatabaseType::Mariadb => {
+            if let Some(id) = record.mariadb_id.as_deref() {
+                let mariadb = find_mariadb_by_id(db, id)
+                    .await
+                    .map_err(JobError::Database)?
+                    .ok_or_else(|| JobError::NotFound {
+                        resource_type: "mariadb".to_owned(),
+                        id: id.to_owned(),
+                    })?;
+                database_user = Some(mariadb.database_user);
+                database_password =
+                    Some(crate::secrets::decrypt_stored(&mariadb.database_password).map_err(
+                        |e| JobError::Other(format!("failed to decrypt mariadb password: {e}")),
+                    )?);
+                service_name = Some(mariadb.app_name);
+            }
+            "mariadb"
+        }
+        DatabaseType::Mongo => {
+            if let Some(id) = record.mongo_id.as_deref() {
+                let mongo = find_mongo_by_id(db, id)
+                    .await
+                    .map_err(JobError::Database)?
+                    .ok_or_else(|| JobError::NotFound {
+                        resource_type: "mongo".to_owned(),
+                        id: id.to_owned(),
+                    })?;
+                database_user = Some(mongo.database_user);
+                database_password =
+                    Some(crate::secrets::decrypt_stored(&mongo.database_password).map_err(
+                        |e| JobError::Other(format!("failed to decrypt mongo password: {e}")),
+                    )?);
+                service_name = Some(mongo.app_name);
+            }
+            "mongo"
+        }
+        DatabaseType::Libsql => {
+            if let Some(id) = record.libsql_id.as_deref() {
+                let libsql = find_libsql_by_id(db, id)
+                    .await
+                    .map_err(JobError::Database)?
+                    .ok_or_else(|| JobError::NotFound {
+                        resource_type: "libsql".to_owned(),
+                        id: id.to_owned(),
+                    })?;
+                service_name = Some(libsql.app_name);
+            }
+            "libsql"
+        }
+        DatabaseType::WebServer => "web-server",
+    };
+
+    let backup_type = match record.backup_type {
+        BackupType::Compose => "compose",
+        BackupType::Database => {
+            if database_type == "web-server" {
+                "web-server"
+            } else {
+                "database"
+            }
+        }
+    };
+
+    // databases-backups task 11: compose-service DB dump mode — when the
+    // row has no linked engine entity, dump credentials may travel in the
+    // metadata JSON (`databaseUser` / `databasePassword`).
+    let creds_missing = database_user.is_none() || database_password.is_none();
+    if creds_missing
+        && let Some(meta) = record.metadata.as_ref()
+        && let (Some(u), Some(p)) = (
+            meta.get("databaseUser").and_then(|v| v.as_str()),
+            meta.get("databasePassword").and_then(|v| v.as_str()),
+        )
+    {
+        database_user = Some(u.to_owned());
+        // Stored encrypted at rest by the API (enc: prefix) — values without
+        // the prefix pass through unchanged.
+        database_password =
+            Some(crate::secrets::decrypt_stored(p).map_err(|e| {
+                JobError::Other(format!("failed to decrypt metadata password: {e}"))
+            })?);
+    }
+
+    let job = BackupJob {
+        backup_id,
+        destination_id: record.destination_id,
+        app_name: record.app_name,
+        database_type: database_type.to_owned(),
+        service_name: service_name.unwrap_or_default(),
+        database,
+        prefix: record.prefix,
+        keep_latest_count: record.keep_latest_count,
+        backup_type: backup_type.to_owned(),
+        database_user,
+        database_password,
+        data_dir: None,
+        include_encryption_key: record.include_encryption_key,
+    };
+
+    run_backup(db, &s3, job).await
 }
 
 // ---------------------------------------------------------------------------
@@ -536,6 +755,7 @@ mod tests {
             database_user: None,
             database_password: None,
             data_dir: None,
+            include_encryption_key: false,
         }
     }
 

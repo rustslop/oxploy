@@ -19,6 +19,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::BackupType;
+use oxploy_infra::db::services::core::find_compose_by_id;
 use oxploy_infra::db::services::infra::{
     find_backup_by_id, find_destination_by_id, find_libsql_by_id, find_mariadb_by_id,
     find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
@@ -79,14 +80,31 @@ pub async fn list_backups(
 pub struct CreateBackupRequest {
     #[garde(length(min = 1, max = 255))]
     pub service_type: String,
-    #[garde(length(min = 1, max = 255))]
+    /// Upstream sends an empty string for compose/web-server backups; treat
+    /// blank as "no linked engine entity".
+    #[garde(length(max = 255))]
     pub service_id: String,
     #[garde(length(max = 255))]
     pub database: Option<String>,
     #[garde(length(max = 255))]
     pub schedule: Option<String>,
+    /// Retention count; accepted under both the upstream `retention` name
+    /// and the storage name `keep_latest_count` (databases-backups task 5).
     #[garde(skip)]
+    #[serde(alias = "keep_latest_count", alias = "keepLatestCount")]
     pub retention: Option<i32>,
+    /// Existing destination to back up to. When absent, inline S3
+    /// credentials below are used to create one (databases-backups task 2).
+    #[garde(skip)]
+    pub destination_id: Option<String>,
+    /// Target service inside the compose project (databases-backups task 11:
+    /// compose dump mode targets `{app}_{service}_*` volumes only).
+    #[garde(length(max = 255))]
+    pub service_name: Option<String>,
+    /// Opaque driver metadata persisted on the backup row (task 11:
+    /// compose-DB dump credentials travel here, encrypted client-side).
+    #[garde(skip)]
+    pub metadata: Option<serde_json::Value>,
     #[garde(length(max = 255))]
     pub bucket: Option<String>,
     #[garde(length(max = 255))]
@@ -110,31 +128,287 @@ pub async fn create_backup(
     body.validate()?;
     use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
 
-    let backup_type = match body.service_type.as_str() {
-        "compose" => BackupType::Compose,
-        _ => BackupType::Database,
-    };
-    let database_type = match body.service_type.as_str() {
-        "postgres" => DatabaseType::Postgres,
-        "mariadb" => DatabaseType::Mariadb,
-        "mysql" => DatabaseType::Mysql,
-        "mongo" => DatabaseType::Mongo,
-        _ => DatabaseType::Postgres,
+    let service_type = body.service_type.as_str();
+    let (backup_type, database_type) = match service_type {
+        "compose" => (BackupType::Compose, DatabaseType::WebServer),
+        "web-server" => (BackupType::Database, DatabaseType::WebServer),
+        "postgres" => (BackupType::Database, DatabaseType::Postgres),
+        "mariadb" => (BackupType::Database, DatabaseType::Mariadb),
+        "mysql" => (BackupType::Database, DatabaseType::Mysql),
+        "mongo" => (BackupType::Database, DatabaseType::Mongo),
+        "libsql" => (BackupType::Database, DatabaseType::Libsql),
+        other => {
+            return Err(ApiError::BadRequest(format!(
+                "unknown service_type '{other}' (expected postgres, mariadb, mysql, mongo, libsql, compose or web-server)"
+            )));
+        }
     };
 
-    let backup = oxploy_infra::db::services::infra::create_backup(
+    // Destination resolution (databases-backups task 2): inline credentials
+    // create a destination; otherwise an existing destination_id is required.
+    let destination_id = if body.bucket.as_deref().is_some_and(|b| !b.is_empty()) {
+        let access_key = body.access_key.clone().unwrap_or_default();
+        let secret_key = body.secret_key.clone().unwrap_or_default();
+        if access_key.is_empty() || secret_key.is_empty() {
+            return Err(ApiError::BadRequest(
+                "bucket provided: access_key and secret_key are required".to_owned(),
+            ));
+        }
+        let enc_access = crate::crypto::encrypt_value(state.encryption_key.as_deref(), &access_key)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let enc_secret = crate::crypto::encrypt_value(state.encryption_key.as_deref(), &secret_key)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let created = oxploy_infra::db::services::infra::create_destination(
+            &state.db,
+            format!("{service_type}-backup-{}", body.service_id),
+            enc_access,
+            enc_secret,
+            body.bucket.clone().unwrap_or_default(),
+            body.region.clone().unwrap_or_else(|| "auto".to_owned()),
+            body.endpoint.clone().unwrap_or_default(),
+            auth.resolve_organization_id(&state.db).await,
+        )
+        .await?;
+        created.destination_id
+    } else if let Some(dest_id) = body.destination_id.as_deref().filter(|d| !d.is_empty()) {
+        oxploy_infra::db::services::infra::find_destination_by_id(&state.db, dest_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("destination {dest_id} not found")))?
+            .destination_id
+    } else {
+        return Err(ApiError::BadRequest(
+            "either destination_id or inline bucket/access_key/secret_key credentials are required"
+                .to_owned(),
+        ));
+    };
+
+    // Resolve the linked engine entity: real app_name, service container
+    // name, default database, and the engine FK column (task 2 — previously
+    // destination_id was set to service_id and no FK column was written).
+    let mut app_name = service_type.to_owned();
+    let mut service_name = None;
+    let mut database = body.database.clone().unwrap_or_default();
+    let (postgres_id, mysql_id, mariadb_id, mongo_id, libsql_id, compose_id) = match service_type {
+        "postgres" => {
+            let id = body.service_id.trim();
+            if id.is_empty() {
+                return Err(ApiError::BadRequest("service_id is required".to_owned()));
+            }
+            let pg = find_postgres_by_id(&state.db, id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
+            app_name.clone_from(&pg.app_name);
+            service_name = Some(pg.app_name);
+            if database.is_empty() {
+                database.clone_from(&pg.database_name);
+            }
+            (Some(pg.postgres_id), None, None, None, None, None)
+        }
+        "mysql" => {
+            let id = body.service_id.trim();
+            if id.is_empty() {
+                return Err(ApiError::BadRequest("service_id is required".to_owned()));
+            }
+            let m = find_mysql_by_id(&state.db, id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("mysql {id} not found")))?;
+            app_name.clone_from(&m.app_name);
+            service_name = Some(m.app_name);
+            if database.is_empty() {
+                database.clone_from(&m.database_name);
+            }
+            (None, Some(m.mysql_id), None, None, None, None)
+        }
+        "mariadb" => {
+            let id = body.service_id.trim();
+            if id.is_empty() {
+                return Err(ApiError::BadRequest("service_id is required".to_owned()));
+            }
+            let m = find_mariadb_by_id(&state.db, id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("mariadb {id} not found")))?;
+            app_name.clone_from(&m.app_name);
+            service_name = Some(m.app_name);
+            if database.is_empty() {
+                database.clone_from(&m.database_name);
+            }
+            (None, None, Some(m.mariadb_id), None, None, None)
+        }
+        "mongo" => {
+            let id = body.service_id.trim();
+            if id.is_empty() {
+                return Err(ApiError::BadRequest("service_id is required".to_owned()));
+            }
+            let m = find_mongo_by_id(&state.db, id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
+            app_name.clone_from(&m.app_name);
+            service_name = Some(m.app_name);
+            if database.is_empty() {
+                database.clone_from(&m.name);
+            }
+            (None, None, None, Some(m.mongo_id), None, None)
+        }
+        "libsql" => {
+            let id = body.service_id.trim();
+            if id.is_empty() {
+                return Err(ApiError::BadRequest("service_id is required".to_owned()));
+            }
+            let m = find_libsql_by_id(&state.db, id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;
+            app_name.clone_from(&m.app_name);
+            service_name = Some(m.app_name);
+            if database.is_empty() {
+                database.clone_from(&m.name);
+            }
+            (None, None, None, None, Some(m.libsql_id), None)
+        }
+        "compose" => {
+            let id = body.service_id.trim();
+            if id.is_empty() {
+                (None, None, None, None, None, None)
+            } else {
+                match find_compose_by_id(&state.db, id).await? {
+                    Some(c) => {
+                        app_name.clone_from(&c.app_name);
+                        (None, None, None, None, None, Some(c.compose_id))
+                    }
+                    None => {
+                        return Err(ApiError::NotFound(format!("compose {id} not found")));
+                    }
+                }
+            }
+        }
+        _ => (None, None, None, None, None, None),
+    };
+
+    let created = oxploy_infra::db::services::infra::create_backup(
         &state.db,
-        body.service_id.clone(),
+        app_name.clone(),
         body.schedule.clone().unwrap_or_default(),
-        body.database.clone().unwrap_or_default(),
+        database,
         String::new(),
-        body.service_id.clone(),
+        destination_id,
         backup_type,
         database_type,
     )
     .await?;
 
+    // Second pass: write the FK columns + retention (the create service does
+    // not take them; db/services edits are outside this area's scope).
+    use oxploy_infra::db::entities::backup as backup_entity;
+    let mut active: backup_entity::ActiveModel = created.into();
+    active.postgres_id = sea_orm::Set(postgres_id);
+    active.mysql_id = sea_orm::Set(mysql_id);
+    active.mariadb_id = sea_orm::Set(mariadb_id);
+    active.mongo_id = sea_orm::Set(mongo_id);
+    active.libsql_id = sea_orm::Set(libsql_id);
+    active.compose_id = sea_orm::Set(compose_id);
+    if service_name.is_none() {
+        service_name = body.service_name.clone().filter(|s| !s.is_empty());
+    }
+    active.service_name = sea_orm::Set(service_name);
+    active.keep_latest_count = sea_orm::Set(body.retention);
+    // Security: a plaintext dump password inside metadata would sit
+    // unencrypted in the backup row — encrypt it at rest (the job side
+    // decrypts via the `enc:` prefix, see jobs::secrets::decrypt_stored).
+    let metadata = match body.metadata {
+        Some(mut meta) => {
+            if let Some(pw) = meta.get("databasePassword").and_then(|v| v.as_str()) {
+                let enc = crate::crypto::encrypt_value(state.encryption_key.as_deref(), pw)
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                meta.as_object_mut().map(|m| {
+                    m.insert("databasePassword".to_owned(), serde_json::Value::String(enc))
+                });
+            }
+            Some(meta)
+        }
+        None => None,
+    };
+    active.metadata = sea_orm::Set(metadata);
+    use sea_orm::ActiveModelTrait;
+    let backup = active.update(&state.db).await?;
+
+    // Register the cron for scheduled backups (task 3).
+    notify_scheduler_backup_upsert(&state, &backup).await;
+
     Ok(Json(BackupResponse::from(backup)))
+}
+
+/// Request body for updating a backup configuration
+/// (databases-backups task 4).
+#[derive(Debug, Deserialize)]
+pub struct UpdateBackupRequest {
+    pub schedule: Option<String>,
+    pub enabled: Option<bool>,
+    #[serde(alias = "keepLatestCount")]
+    pub keep_latest_count: Option<i32>,
+    pub destination_id: Option<String>,
+    pub prefix: Option<String>,
+    pub database: Option<String>,
+}
+
+/// Update a backup configuration (schedule/enabled/retention/destination)
+/// and reschedule the live cron (databases-backups task 4).
+#[instrument(skip_all)]
+pub async fn update_backup(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateBackupRequest>,
+) -> Result<Json<BackupResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Backup)?;
+    let existing = find_backup_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {id} not found")))?;
+
+    if let Some(dest_id) = body.destination_id.as_deref().filter(|d| !d.is_empty()) {
+        oxploy_infra::db::services::infra::find_destination_by_id(&state.db, dest_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("destination {dest_id} not found")))?;
+    }
+
+    let mut active: oxploy_infra::db::entities::backup::ActiveModel = existing.into();
+    if let Some(schedule) = body.schedule {
+        active.schedule = sea_orm::Set(schedule);
+    }
+    if let Some(enabled) = body.enabled {
+        active.enabled = sea_orm::Set(Some(enabled));
+    }
+    if let Some(keep) = body.keep_latest_count {
+        active.keep_latest_count = sea_orm::Set(Some(keep));
+    }
+    if let Some(dest_id) = body.destination_id.filter(|d| !d.is_empty()) {
+        active.destination_id = sea_orm::Set(dest_id);
+    }
+    if let Some(prefix) = body.prefix {
+        active.prefix = sea_orm::Set(prefix);
+    }
+    if let Some(database) = body.database {
+        active.database = sea_orm::Set(database);
+    }
+    use sea_orm::ActiveModelTrait;
+    let updated = active.update(&state.db).await?;
+
+    notify_scheduler_backup_upsert(&state, &updated).await;
+    Ok(Json(BackupResponse::from(updated)))
+}
+
+/// Tell the scheduler a backup row changed (upsert or remove its cron).
+async fn notify_scheduler_backup_upsert(
+    state: &AppState,
+    backup: &oxploy_infra::db::entities::backup::Model,
+) {
+    if let Some(ref scheduler) = state.scheduler {
+        if let Err(e) = scheduler.upsert_backup_cron(backup).await {
+            tracing::warn!(
+                backup_id = %backup.backup_id,
+                error = %e,
+                "failed to notify scheduler of backup upsert"
+            );
+        }
+    }
 }
 
 /// Get a backup by ID.
@@ -160,6 +434,11 @@ pub async fn delete_backup(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Backup)?;
     oxploy_infra::db::services::infra::delete_backup(&state.db, &id).await?;
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.remove_backup_cron(&id).await
+    {
+        tracing::warn!(backup_id = %id, error = %e, "failed to notify scheduler of backup delete");
+    }
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -317,6 +596,16 @@ pub async fn restore_compose_volume(
     Json(body): Json<ComposeRestoreRequest>,
 ) -> Result<Json<RestoreResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
+
+    // Anti-traversal guard (same discipline as backup paths): the volume
+    // name is interpolated into a `docker run -v {name}:/volume_data` mount,
+    // so only Docker volume names ([A-Za-z0-9][A-Za-z0-9_.-]*) are accepted.
+    if !is_valid_docker_volume_name(&body.volume_name) {
+        return Err(ApiError::BadRequest(format!(
+            "invalid volume name '{}': must start alphanumeric and contain only letters, digits, '_', '.' or '-'",
+            body.volume_name
+        )));
+    }
 
     // 1. Load backup record
     let backup = find_backup_by_id(&state.db, &backup_id)
@@ -910,34 +1199,34 @@ pub async fn list_backup_files(
     .await
     .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
 
-    let all_keys = s3
-        .list_objects(&base_prefix)
+    let objects = s3
+        .list_objects_with_sizes(&base_prefix)
         .await
         .map_err(|e| ApiError::Upstream(format!("failed to list S3 objects: {e}")))?;
 
     // Apply search filter if provided.
     let search_term = params.search.as_deref().unwrap_or("").to_lowercase();
-    let filtered: Vec<BackupFileEntry> = all_keys
+    let filtered: Vec<BackupFileEntry> = objects
         .iter()
-        .filter(|key| {
+        .filter(|obj| {
             if search_term.is_empty() {
                 return true;
             }
-            key.to_lowercase().contains(&search_term)
+            obj.key.to_lowercase().contains(&search_term)
         })
-        .map(|key| {
-            let name = key.rsplit('/').next().unwrap_or(key).to_owned();
+        .map(|obj| {
+            let name = obj.key.rsplit('/').next().unwrap_or(obj.key.as_str()).to_owned();
             BackupFileEntry {
-                path: key.clone(),
+                path: obj.key.clone(),
                 name,
-                size: 0, // S3 list_objects only returns keys, not sizes
-                is_dir: key.ends_with('/'),
+                size: obj.size_bytes,
+                is_dir: obj.key.ends_with('/'),
             }
         })
         .take(100)
         .collect();
 
-    let total = all_keys.len();
+    let total = objects.len();
 
     Ok(Json(ListBackupFilesResponse { files: filtered, total }))
 }
@@ -1099,6 +1388,13 @@ fn backup_type_to_str(backup_type: &BackupType) -> &'static str {
     }
 }
 
+/// Validate a Docker volume name (anti-traversal for volume restores).
+fn is_valid_docker_volume_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+}
+
 /// Load a backup record, returning 404 if not found.
 async fn load_backup_for_manual_run(
     state: &AppState,
@@ -1144,6 +1440,18 @@ fn spawn_backup_job(
     let data_dir = Some(state.config.data_dir.clone());
 
     tokio::spawn(async move {
+        // Deployment audit record so manual backups surface in the
+        // deployments UI (databases-backups task 10).
+        let deployment = oxploy_infra::db::services::core::create_deployment(
+            &db,
+            format!("Backup: {app_name}"),
+            format!("/etc/oxploy/logs/backups/{backup_id}.log"),
+            None,
+            None,
+        )
+        .await
+        .ok();
+
         // Resolve the engine credentials for the dump command
         // (wiring-fixes task 10: pg_dump -U postgres / mysqldump without a
         // password were hardcoded).
@@ -1231,9 +1539,23 @@ fn spawn_backup_job(
             database_user,
             database_password,
             data_dir,
+            include_encryption_key: backup.include_encryption_key,
         };
 
-        match oxploy_jobs::backup::run_backup(&db, &s3, job).await {
+        let outcome = oxploy_jobs::backup::run_backup(&db, &s3, job).await;
+        if let Some(ref dep) = deployment {
+            let status = match &outcome {
+                Ok(_) => oxploy_infra::db::entities::enums::DeploymentStatus::Done,
+                Err(_) => oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+            };
+            let _ = oxploy_infra::db::services::core::update_deployment_status(
+                &db,
+                &dep.deployment_id,
+                status,
+            )
+            .await;
+        }
+        match outcome {
             Ok(result) => {
                 tracing::info!(
                     backup_id = %backup_id,
@@ -1257,6 +1579,38 @@ mod tests {
     // =========================================================================
     // BackupResponse (Serialize)
     // =========================================================================
+
+    #[test]
+    fn update_backup_request_accepts_storage_and_camel_names() {
+        let storage: UpdateBackupRequest =
+            serde_json::from_str(r#"{"keep_latest_count": 3}"#).unwrap();
+        assert_eq!(storage.keep_latest_count, Some(3));
+        let camel: UpdateBackupRequest = serde_json::from_str(r#"{"keepLatestCount": 5}"#).unwrap();
+        assert_eq!(camel.keep_latest_count, Some(5));
+    }
+
+    #[test]
+    fn create_backup_request_accepts_retention_aliases() {
+        let storage: CreateBackupRequest =
+            serde_json::from_str(r#"{"service_type":"postgres","service_id":"x","retention":4}"#)
+                .unwrap();
+        assert_eq!(storage.retention, Some(4));
+        let keep: CreateBackupRequest = serde_json::from_str(
+            r#"{"service_type":"postgres","service_id":"x","keep_latest_count":9}"#,
+        )
+        .unwrap();
+        assert_eq!(keep.retention, Some(9));
+    }
+
+    #[test]
+    fn docker_volume_name_guard() {
+        assert!(is_valid_docker_volume_name("myapp_web_data"));
+        assert!(is_valid_docker_volume_name("a-b.c_d"));
+        assert!(!is_valid_docker_volume_name("")); // empty
+        assert!(!is_valid_docker_volume_name("/etc/passwd"));
+        assert!(!is_valid_docker_volume_name("../escape"));
+        assert!(!is_valid_docker_volume_name("-leading"));
+    }
 
     #[test]
     fn backup_response_serialize_full() {
@@ -1459,6 +1813,9 @@ mod tests {
             secret_key: Some("secret".to_string()),
             endpoint: Some("https://s3.example.com".to_string()),
             region: Some("us-east-1".to_string()),
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1476,12 +1833,15 @@ mod tests {
             secret_key: None,
             endpoint: None,
             region: None,
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
         assert!(req.validate().is_err());
     }
 
     #[test]
-    fn create_backup_request_validate_empty_service_id_fails() {
+    fn create_backup_request_validate_empty_service_id_allowed() {
         let req = CreateBackupRequest {
             service_type: "postgres".to_string(),
             service_id: String::new(),
@@ -1493,8 +1853,13 @@ mod tests {
             secret_key: None,
             endpoint: None,
             region: None,
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
-        assert!(req.validate().is_err());
+        // databases-backups task 2: empty service_id is now VALID — upstream
+        // sends "" for compose/web-server backups (no linked engine entity).
+        assert!(req.validate().is_ok());
     }
 
     #[test]
@@ -1510,6 +1875,9 @@ mod tests {
             secret_key: None,
             endpoint: None,
             region: None,
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1527,6 +1895,9 @@ mod tests {
             secret_key: None,
             endpoint: None,
             region: None,
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1544,6 +1915,9 @@ mod tests {
             secret_key: None,
             endpoint: None,
             region: None,
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1561,6 +1935,9 @@ mod tests {
             secret_key: None,
             endpoint: None,
             region: None,
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1578,6 +1955,9 @@ mod tests {
             secret_key: None,
             endpoint: None,
             region: None,
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1595,6 +1975,9 @@ mod tests {
             secret_key: None,
             endpoint: Some("a".repeat(1001)),
             region: None,
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1613,6 +1996,9 @@ mod tests {
             secret_key: None,
             endpoint: None,
             region: None,
+            destination_id: None,
+            service_name: None,
+            metadata: None,
         };
         assert!(req.validate().is_ok());
     }

@@ -4428,6 +4428,7 @@ dependencies = [
  "chrono",
  "futures",
  "insta",
+ "oxploy-auth",
  "oxploy-domain",
  "oxploy-infra",
  "oxploy-notifications",

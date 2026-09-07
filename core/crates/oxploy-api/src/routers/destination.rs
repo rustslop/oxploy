@@ -122,6 +122,126 @@ pub async fn get_destination(
     Ok(Json(DestinationResponse::from(destination)))
 }
 
+/// Request body for updating a destination (databases-backups task 13;
+/// upstream routers/destination.ts:150).
+#[derive(Debug, Deserialize)]
+pub struct UpdateDestinationRequest {
+    pub name: Option<String>,
+    /// Storage provider label (e.g. "aws", "r2", "minio").
+    pub provider: Option<String>,
+    pub bucket: Option<String>,
+    pub region: Option<String>,
+    pub endpoint: Option<String>,
+    /// Extra S3 client flags (opaque JSON, upstream additionalFlags).
+    pub additional_flags: Option<serde_json::Value>,
+    /// Rotated credentials; when omitted the stored ones are kept.
+    pub access_key: Option<String>,
+    pub secret_access_key: Option<String>,
+}
+
+/// Update a destination by ID.
+#[instrument(skip_all)]
+pub async fn update_destination(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateDestinationRequest>,
+) -> Result<Json<DestinationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Destination)?;
+    let existing = oxploy_infra::db::services::infra::find_destination_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::destination::ActiveModel = existing.into();
+    if let Some(v) = body.name {
+        active.name = sea_orm::Set(v);
+    }
+    if let Some(v) = body.provider {
+        active.provider = sea_orm::Set(if v.is_empty() { None } else { Some(v) });
+    }
+    if let Some(v) = body.bucket {
+        active.bucket = sea_orm::Set(v);
+    }
+    if let Some(v) = body.region {
+        active.region = sea_orm::Set(v);
+    }
+    if let Some(v) = body.endpoint {
+        active.endpoint = sea_orm::Set(v);
+    }
+    if let Some(v) = body.additional_flags {
+        active.additional_flags = sea_orm::Set(Some(v));
+    }
+    if let Some(v) = body.access_key.filter(|k| !k.is_empty()) {
+        let enc = crypto::encrypt_value(state.encryption_key.as_deref(), &v)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        active.access_key = sea_orm::Set(enc);
+    }
+    if let Some(v) = body.secret_access_key.filter(|k| !k.is_empty()) {
+        let enc = crypto::encrypt_value(state.encryption_key.as_deref(), &v)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        active.secret_access_key = sea_orm::Set(enc);
+    }
+    let updated = sea_orm::ActiveModelTrait::update(active, &state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to update destination: {e}")))?;
+    Ok(Json(DestinationResponse::from(updated)))
+}
+
+/// Request body for testing unsaved destination credentials
+/// (databases-backups task 13; upstream routers/destination.ts:25 —
+/// testConnection runs against the *request* credentials pre-save).
+#[derive(Debug, Deserialize, Validate)]
+pub struct TestDestinationRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub access_key: String,
+    #[garde(length(min = 1, max = 255))]
+    pub secret_access_key: String,
+    #[garde(length(min = 1, max = 255))]
+    pub bucket: String,
+    #[garde(length(min = 1, max = 255))]
+    pub region: String,
+    #[garde(length(max = 1000))]
+    pub endpoint: String,
+}
+
+/// Test S3 connectivity with pre-save credentials (nothing is persisted).
+#[instrument(skip_all)]
+pub async fn test_destination_unsaved(
+    auth: AuthUser,
+    State(_state): State<AppState>,
+    Json(body): Json<TestDestinationRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Destination)?;
+    body.validate()?;
+    let endpoint_opt = if body.endpoint.is_empty() { None } else { Some(body.endpoint.as_str()) };
+    // Credentials stay in memory only — never logged, never persisted.
+    let s3 = oxploy_infra::s3::S3Service::new(
+        endpoint_opt,
+        &body.region,
+        &body.bucket,
+        &body.access_key,
+        &body.secret_access_key,
+    )
+    .await
+    .map_err(|e| ApiError::Upstream(format!("S3 configuration error: {e}")))?;
+
+    let objects = s3
+        .list_objects("")
+        .await
+        .map_err(|e| ApiError::Upstream(format!("S3 connectivity test failed: {e}")))?;
+
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": format!(
+            "Successfully connected to S3 bucket '{}' (region: {}). Found {} objects.",
+            body.bucket, body.region, objects.len()
+        ),
+        "bucket": body.bucket,
+        "region": body.region,
+        "objects_count": objects.len(),
+    })))
+}
+
 /// Delete a destination by ID.
 #[instrument(skip_all)]
 pub async fn delete_destination(

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 oxploy-domain = { path = "../oxploy-domain" }
 oxploy-infra = { path = "../oxploy-infra" }
+oxploy-auth = { path = "../oxploy-auth" }
 oxploy-providers = { path = "../oxploy-providers" }
 oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-notifications = { path = "../oxploy-notifications" }

@@ -8,4 +8,6 @@
 pub mod deploy;
 pub mod types;
 
-pub use types::{ConnectionInfo, DatabaseConfig, DatabaseType};
+pub use types::{
+    ConnectionInfo, DatabaseConfig, DatabaseType, engine_internal_port, engine_volume_path,
+};

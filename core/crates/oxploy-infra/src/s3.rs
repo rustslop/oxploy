@@ -77,6 +77,14 @@ pub enum S3Error {
 // ---------------------------------------------------------------------------
 // S3Service
 // ---------------------------------------------------------------------------
+/// A listed S3 object with its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectInfo {
+    /// Full object key.
+    pub key: String,
+    /// Object size in bytes.
+    pub size_bytes: u64,
+}
 
 /// S3-compatible object storage service.
 ///
@@ -218,6 +226,31 @@ impl S3Service {
             response.contents().iter().filter_map(|obj| obj.key().map(|k| k.to_owned())).collect();
 
         Ok(keys)
+    }
+
+    /// List objects under the given prefix, including sizes.
+    ///
+    /// Used by the backup-file listing endpoint (databases-backups task 8)
+    /// so the UI can show backup sizes without per-object HEAD requests.
+    /// Returns `(key, size_bytes)` pairs sorted by key.
+    #[instrument(skip(self), fields(prefix, bucket = %self.bucket))]
+    pub async fn list_objects_with_sizes(&self, prefix: &str) -> Result<Vec<ObjectInfo>, S3Error> {
+        let response =
+            self.client.list_objects_v2().bucket(&self.bucket).prefix(prefix).send().await?;
+
+        let mut objects: Vec<ObjectInfo> = response
+            .contents()
+            .iter()
+            .filter_map(|obj| {
+                let key = obj.key()?;
+                Some(ObjectInfo {
+                    key: key.to_owned(),
+                    size_bytes: u64::try_from(obj.size().unwrap_or(0)).unwrap_or(0),
+                })
+            })
+            .collect();
+        objects.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(objects)
     }
 
     /// Copy an object within the same bucket.

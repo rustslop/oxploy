@@ -268,18 +268,17 @@
 
 	function openEdit(notif: Notification) {
 		editingNotif = notif;
-		// The backend list response does not currently expose per-flag state,
-		// so the dialog opens with the stored defaults and PATCHes only the
-		// toggles the user sets (documented as a backend gap in STATE.md).
+		// Prefill from the GET's 8 event-flag bools so a save roundtrips the
+		// actual stored values (never defaults — backend-gaps round 28).
 		editFlags = {
-			app_deploy: notif.app_deploy ?? false,
-			app_build_error: notif.app_build_error ?? false,
-			database_backup: notif.database_backup ?? false,
-			volume_backup: notif.volume_backup ?? false,
-			dokploy_restart: notif.dokploy_restart ?? false,
-			dokploy_backup: notif.dokploy_backup ?? false,
-			docker_cleanup: notif.docker_cleanup ?? false,
-			server_threshold: notif.server_threshold ?? false,
+			app_deploy: notif.app_deploy,
+			app_build_error: notif.app_build_error,
+			database_backup: notif.database_backup,
+			volume_backup: notif.volume_backup,
+			dokploy_restart: notif.dokploy_restart,
+			dokploy_backup: notif.dokploy_backup,
+			docker_cleanup: notif.docker_cleanup,
+			server_threshold: notif.server_threshold,
 		};
 		editOpen = true;
 	}

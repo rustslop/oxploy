@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { Globe, Plus, Trash2, PlugZap, Globe2, X, Loader2 } from "lucide-svelte";
+	import { Globe, Loader2, PlugZap, Trash2, X, Plus, Globe2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -16,6 +16,10 @@
 	type DnsZone,
 	} from "$lib/api/client";
 
+	// Mirrors dokploy/components/dashboard/settings/dns/show-dns-providers.tsx.
+	// Divergences (logged in docs/ui-divergence.md): generic Globe icon
+	// instead of per-brand SVGs; zones shown in a dialog instead of a detail
+	// route; Test-connection action added (backend capability upstream lacks).
 	const providers = useQuery(() => dnsProvidersApi.list());
 
 	let createOpen = $state(false);
@@ -69,8 +73,7 @@
 	async function handleTest(provider: DnsProvider) {
 		testingId = provider.id;
 		try {
-			const result = await dnsProvidersApi.testConnection(provider.id);
-			testResults[provider.id] = result;
+			testResults[provider.id] = await dnsProvidersApi.testConnection(provider.id);
 		} catch (e) {
 			testResults[provider.id] = { ok: false };
 			console.error("DNS provider test failed", e);
@@ -86,8 +89,7 @@
 		zones = [];
 		zonesError = null;
 		try {
-			const result = await dnsProvidersApi.zones(provider.id);
-			zones = result.zones;
+			zones = (await dnsProvidersApi.zones(provider.id)).zones;
 		} catch (e) {
 			zonesError = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -95,29 +97,32 @@
 		}
 	}
 
+	const providerLabels: Record<string, string> = {
+		cloudflare: "Cloudflare",
+		route53: "AWS Route53",
+		porkbun: "Porkbun",
+		infomaniak: "Infomaniak",
+	};
+
 	const typeHint: Record<string, string> = {
 		cloudflare: "e.g. api_token",
 		route53: "e.g. access_key_id / secret_access_key",
 		porkbun: "e.g. api_key / secret_api_key",
 		infomaniak: "e.g. api_token",
 	};
-
-	const typeLabel: Record<string, string> = {
-		cloudflare: "Cloudflare",
-		route53: "Route53",
-		porkbun: "Porkbun",
-		infomaniak: "Infomaniak",
-	};
 </script>
 
-<div class="w-full">
-	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
-		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6 h-full">
-			<div class="flex items-center justify-between">
-				<div class="flex flex-col gap-1">
-					<h1 class="text-2xl font-semibold tracking-tight">DNS Providers</h1>
+<div class="w-full max-w-5xl mx-auto">
+	<Card class="h-full bg-sidebar p-2.5 rounded-xl">
+		<div class="rounded-xl bg-background shadow-md">
+			<div class="flex flex-wrap items-center justify-between gap-4 p-6">
+				<div class="flex-1 p-0 flex flex-col gap-1.5">
+					<h1 class="text-xl font-semibold flex flex-row gap-2">
+						<Globe class="size-6 text-muted-foreground self-center" />
+						DNS Providers
+					</h1>
 					<p class="text-sm text-muted-foreground">
-						Connect DNS providers for domain validation and DNS-01 certificates.
+						Connect a DNS provider so Oxploy can create the A/CNAME record for a domain instead of you setting it up by hand.
 					</p>
 				</div>
 				<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
@@ -147,7 +152,7 @@
 									bind:value={newType}
 								>
 									{#each DNS_PROVIDER_TYPES as t (t)}
-										<option value={t}>{typeLabel[t] ?? t}</option>
+										<option value={t}>{providerLabels[t] ?? t}</option>
 									{/each}
 								</select>
 							</div>
@@ -180,58 +185,77 @@
 				</Dialog>
 			</div>
 
-			{#if providers.isLoading}
-				<div class="animate-pulse flex flex-col gap-3">
-					{#each Array(3) as _}
-						<div class="h-20 bg-muted rounded-lg"></div>
-					{/each}
-				</div>
-			{:else if !providers.data?.length}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<Globe class="size-10 text-muted-foreground/40" />
-					<p class="text-sm text-muted-foreground">No DNS providers configured.</p>
-				</div>
-			{:else}
-				<div class="flex flex-col gap-3">
-					{#each providers.data as provider (provider.id)}
-						<div class="rounded-xl border bg-transparent hover:bg-border/50 transition-colors p-5 flex items-center justify-between">
-							<div class="flex items-center gap-4">
-								<div class="size-10 rounded-lg bg-muted flex items-center justify-center">
-									<Globe class="size-5 text-muted-foreground" />
-								</div>
-								<div class="flex flex-col">
-									<span class="text-sm font-medium">{provider.name}</span>
-									<span class="text-xs px-1.5 py-0.5 rounded-full w-fit mt-1 bg-blue-100 text-blue-700">
-										{typeLabel[provider.provider_type] ?? provider.provider_type}
+			<div class="flex min-h-[60vh] flex-col gap-4 border-t py-8 px-6">
+				{#if providers.isLoading}
+					<div class="flex flex-1 flex-row items-center justify-center gap-2 text-sm text-muted-foreground">
+						<span>Loading...</span>
+						<Loader2 class="animate-spin size-4" />
+					</div>
+				{:else if providers.data?.length === 0}
+					<div class="flex min-h-[50vh] flex-col items-center justify-center gap-3">
+						<Globe class="size-8 text-muted-foreground" />
+						<span class="font-medium text-muted-foreground">No DNS providers connected</span>
+						<span class="max-w-sm text-center text-sm text-muted-foreground">
+							Add Cloudflare or Route53 credentials to manage domain records without leaving Oxploy.
+						</span>
+					</div>
+				{:else}
+					<ul class="flex flex-col gap-2">
+						{#each providers.data ?? [] as provider (provider.id)}
+							<li class="group relative flex items-center gap-3 rounded-lg border bg-background px-4 py-3 transition-colors duration-150 ease-out hover:border-foreground/20 hover:bg-muted/50 focus-within:border-ring">
+								<Globe class="size-7 shrink-0 text-muted-foreground" />
+								<div class="flex min-w-0 flex-col gap-0.5">
+									<span class="truncate text-sm font-medium">{provider.name}</span>
+									<span class="text-xs text-muted-foreground">
+										{providerLabels[provider.provider_type] ?? provider.provider_type}
 									</span>
 								</div>
-							</div>
-							<div class="flex items-center gap-2">
-								{#if testResults[provider.id]}
-									<span class="text-xs {testResults[provider.id].ok ? 'text-emerald-600' : 'text-red-600'}">
-										{testResults[provider.id].ok ? "Connected" : "Failed"}
-									</span>
-								{/if}
-								<Button variant="outline" size="sm" onclick={() => openZones(provider)}>
-									<Globe2 class="size-4" />
-									Zones
-								</Button>
-								<Button variant="outline" size="sm" onclick={() => handleTest(provider)} disabled={testingId === provider.id}>
-									{#if testingId === provider.id}
-										<Loader2 class="size-4 animate-spin" />
-									{:else}
-										<PlugZap class="size-4" />
+								<div class="relative z-10 ml-auto flex flex-row items-center gap-1">
+									{#if testResults[provider.id]}
+										<span class="text-xs mr-1 {testResults[provider.id].ok ? 'text-emerald-600' : 'text-red-600'}">
+											{testResults[provider.id].ok ? "Connected" : "Failed"}
+										</span>
 									{/if}
-									Test
-								</Button>
-								<Button variant="ghost" size="icon" class="size-8" onclick={() => (deleting = provider)} aria-label="Delete DNS provider">
-									<Trash2 class="size-4 text-destructive" />
-								</Button>
-							</div>
-						</div>
-					{/each}
-				</div>
-			{/if}
+									<Button
+										variant="ghost"
+										size="icon"
+										class="text-muted-foreground"
+										onclick={() => openZones(provider)}
+										aria-label="View zones for {provider.name}"
+										title="View zones"
+									>
+										<Globe2 class="size-4" />
+									</Button>
+									<Button
+										variant="ghost"
+										size="icon"
+										class="text-muted-foreground"
+										onclick={() => handleTest(provider)}
+										disabled={testingId === provider.id}
+										aria-label="Test connection for {provider.name}"
+										title="Test connection"
+									>
+										{#if testingId === provider.id}
+											<Loader2 class="size-4 animate-spin" />
+										{:else}
+											<PlugZap class="size-4" />
+										{/if}
+									</Button>
+									<Button
+										variant="ghost"
+										size="icon"
+										class="text-muted-foreground hover:bg-red-500/10 hover:text-red-500"
+										onclick={() => (deleting = provider)}
+										aria-label="Delete provider"
+									>
+										<Trash2 class="size-4" />
+									</Button>
+								</div>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
 		</div>
 	</Card>
 </div>
@@ -241,7 +265,7 @@
 		<DialogHeader>
 			<DialogTitle>Delete DNS Provider</DialogTitle>
 			<DialogDescription>
-				Are you sure you want to delete "{deleting?.name}"? Certificates using it for DNS-01 challenges will stop renewing.
+				Domains that rely on this provider to manage their records will need to be updated manually. Are you sure?
 			</DialogDescription>
 		</DialogHeader>
 		<DialogFooter>

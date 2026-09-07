@@ -547,7 +547,11 @@ export const serversApi = {
 	testConnection: (id: string) =>
 		apiFetch<{ ok: boolean; docker_version: string | null }>(`/servers/${id}/test`, { method: "POST" }),
 
-	// Per-server builds concurrency (servers-monitoring task 6)
+	// Per-server builds concurrency (servers-monitoring task 6; GET added in
+	// backend-gaps round 28)
+	getBuildsConcurrency: (id: string) =>
+		apiFetch<{ serverId: string; buildsConcurrency: number }>(`/servers/${id}/builds-concurrency`),
+
 	updateBuildsConcurrency: (id: string, buildsConcurrency: number) =>
 		apiFetch<{ buildsConcurrency: number }>(`/servers/${id}/builds-concurrency`, {
 			method: "PATCH",
@@ -797,14 +801,17 @@ export interface Notification {
 	id: string;
 	name: string;
 	notification_type: string;
-	app_deploy?: boolean;
-	app_build_error?: boolean;
-	database_backup?: boolean;
-	volume_backup?: boolean;
-	dokploy_restart?: boolean;
-	dokploy_backup?: boolean;
-	docker_cleanup?: boolean;
-	server_threshold?: boolean;
+	/** Per-event flags — present on every list/detail/PATCH response
+	 * (backend-gaps round 28). Required so the edit dialog always prefills
+	 * actual values, never defaults. */
+	app_deploy: boolean;
+	app_build_error: boolean;
+	database_backup: boolean;
+	volume_backup: boolean;
+	dokploy_restart: boolean;
+	dokploy_backup: boolean;
+	docker_cleanup: boolean;
+	server_threshold: boolean;
 	created_at: string;
 }
 
@@ -1466,8 +1473,11 @@ export const serverSettingsApi = {
 			method: "POST",
 		}),
 
-	// Global builds concurrency (servers-monitoring task 6). Note: the backend
-	// exposes no GET for the current value — the PATCH response returns it.
+	// Global builds concurrency (servers-monitoring task 6). GET added in
+	// backend-gaps round 28 — same shape as the setter response.
+	getBuildsConcurrency: () =>
+		apiFetch<{ buildsConcurrency: number }>("/settings/builds-concurrency"),
+
 	updateBuildsConcurrency: (buildsConcurrency: number) =>
 		apiFetch<{ buildsConcurrency: number }>("/settings/builds-concurrency", {
 			method: "POST",

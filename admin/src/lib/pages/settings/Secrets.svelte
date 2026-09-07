@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { Lock, Plus, Trash2, PlugZap, KeyRound, X, Loader2 } from "lucide-svelte";
+	import { Loader2, Trash2, PlugZap, KeyRound, X, Plus, Vault } from "lucide-svelte";
+	import { Badge } from "$lib/components/ui/badge";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -15,6 +16,11 @@
 	type VaultProvider,
 	} from "$lib/api/client";
 
+	// Mirrors dokploy/components/dashboard/settings/vault/show-vault-providers.tsx.
+	// Divergences (logged in docs/ui-divergence.md): generic Vault icon
+	// instead of per-brand SVGs; assignment badge reflects the raw
+	// assignments JSON (no assignments UI yet); Test/Secret-names actions
+	// added (backend capabilities upstream lacks on this page).
 	const providers = useQuery(() => vaultProvidersApi.list());
 
 	let createOpen = $state(false);
@@ -68,8 +74,7 @@
 	async function handleTest(provider: VaultProvider) {
 		testingId = provider.id;
 		try {
-			const result = await vaultProvidersApi.testConnection(provider.id);
-			testResults[provider.id] = result;
+			testResults[provider.id] = await vaultProvidersApi.testConnection(provider.id);
 		} catch (e) {
 			testResults[provider.id] = { ok: false };
 			console.error("Vault provider test failed", e);
@@ -85,8 +90,7 @@
 		secretNames = [];
 		secretsError = null;
 		try {
-			const result = await vaultProvidersApi.secretNames(provider.id);
-			secretNames = result.names;
+			secretNames = (await vaultProvidersApi.secretNames(provider.id)).names;
 		} catch (e) {
 			secretsError = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -94,7 +98,12 @@
 		}
 	}
 
-	const typeLabel: Record<string, string> = {
+	function assignmentCount(provider: VaultProvider): number {
+		if (Array.isArray(provider.assignments)) return provider.assignments.length;
+		return 0;
+	}
+
+	const providerLabels: Record<string, string> = {
 		hashicorp: "HashiCorp Vault",
 		infisical: "Infisical",
 		aws: "AWS Secrets Manager",
@@ -116,138 +125,173 @@
 </script>
 
 <div class="w-full">
-	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
-		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6 h-full">
-			<div class="flex items-center justify-between">
-				<div class="flex flex-col gap-1">
-					<h1 class="text-2xl font-semibold tracking-tight">Secrets</h1>
-					<p class="text-sm text-muted-foreground">
-						Connect vault providers to reference external secrets at deploy time.
-					</p>
-				</div>
-				<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
-					<DialogTrigger>
-						<Button>
+	<Card class="h-full bg-sidebar p-2.5 rounded-xl max-w-5xl mx-auto">
+		<div class="rounded-xl bg-background shadow-md">
+			<div class="flex flex-col gap-1.5 p-6">
+				<h1 class="text-xl font-semibold flex flex-row gap-2">
+					<Vault class="size-6 text-muted-foreground self-center" />
+					Secrets Providers
+				</h1>
+				<p class="text-sm text-muted-foreground">
+					Connect external secret managers and reference their secrets in environment variables with
+					<code class="font-mono">&#36;&#123;&#123;vault.&lt;name&gt;.&lt;secret&gt;&#125;&#125;</code>
+				</p>
+			</div>
+			<div class="flex flex-col gap-2 py-8 px-6 border-t">
+				{#if providers.isLoading}
+					<div class="flex flex-row gap-2 items-center justify-center text-sm text-muted-foreground min-h-[25vh]">
+						<span>Loading...</span>
+						<Loader2 class="animate-spin size-4" />
+					</div>
+				{:else if providers.data?.length === 0}
+					<div class="flex flex-col items-center gap-3 min-h-[25vh] justify-center">
+						<Vault class="size-8 self-center text-muted-foreground" />
+						<span class="text-base text-muted-foreground text-center">You don't have any secrets providers configured</span>
+						<Button onclick={() => (createOpen = true)}>
 							<Plus class="size-4" />
 							Add Provider
 						</Button>
-					</DialogTrigger>
-					<DialogContent class="sm:max-w-md">
-						<DialogHeader>
-							<DialogTitle>Add Vault Provider</DialogTitle>
-							<DialogDescription>
-								Credentials are encrypted at rest and never displayed again.
-							</DialogDescription>
-						</DialogHeader>
-						<div class="flex flex-col gap-4 py-4">
-							<div class="flex flex-col gap-2">
-								<Label for="vault-name">Name</Label>
-								<Input id="vault-name" placeholder="prod-vault" bind:value={newName} />
-							</div>
-							<div class="flex flex-col gap-2">
-								<Label for="vault-type">Type</Label>
-								<select
-									id="vault-type"
-									class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 h-8 rounded-lg border bg-transparent px-2.5 py-1 text-base transition-colors md:text-sm w-full min-w-0 outline-none"
-									bind:value={newType}
-									onchange={() => (credRows = (typeDefaults[newType] ?? [{ key: "", value: "" }]).map((r) => ({ ...r })))}
-								>
-									{#each VAULT_PROVIDER_TYPES as t (t)}
-										<option value={t}>{typeLabel[t] ?? t}</option>
-									{/each}
-								</select>
-							</div>
-							<div class="flex flex-col gap-2">
-								<Label>Credentials</Label>
-								{#each credRows as row, i (i)}
-									<div class="flex items-center gap-2">
-										<Input placeholder="key" bind:value={row.key} aria-label="Credential key" />
-										<Input type="password" placeholder="value" bind:value={row.value} aria-label="Credential value" />
-										<Button variant="ghost" size="icon" class="size-8" onclick={() => (credRows = credRows.filter((_, j) => j !== i))} aria-label="Remove credential row">
-											<X class="size-4" />
-										</Button>
-									</div>
-								{/each}
-								<Button variant="outline" size="sm" class="w-fit" onclick={() => (credRows = [...credRows, { key: "", value: "" }])}>
-									<Plus class="size-4" />
-									Add credential
-								</Button>
-							</div>
-						</div>
-						<DialogFooter>
-							<DialogClose>
-								<Button variant="outline">Cancel</Button>
-							</DialogClose>
-							<Button onclick={() => createMut.mutate()} disabled={!newName.trim() || createMut.isPending}>
-								{createMut.isPending ? "Adding..." : "Add Provider"}
-							</Button>
-						</DialogFooter>
-					</DialogContent>
-				</Dialog>
-			</div>
+					</div>
+				{:else}
+					<div class="flex flex-col gap-4 min-h-[25vh]">
+						<div class="flex flex-col gap-4 rounded-lg">
+							{#each providers.data ?? [] as provider (provider.id)}
+								<div class="flex items-center justify-between bg-sidebar p-1 w-full rounded-lg">
+									<div class="flex items-center justify-between p-3.5 rounded-lg bg-background border w-full">
+										<div class="flex flex-row items-center gap-3">
+											<Vault class="size-7 shrink-0 text-muted-foreground" />
+											<div class="flex gap-2 flex-col">
+												<span class="text-sm font-medium">{provider.name}</span>
+												<div class="flex flex-row gap-2 items-center">
+													{#if assignmentCount(provider) === 0}
+														<Badge variant="destructive">Not assigned</Badge>
+													{:else}
+														<Badge variant="secondary">
+															{assignmentCount(provider)} {assignmentCount(provider) === 1 ? "project" : "projects"}
+														</Badge>
+													{/if}
+													<Badge variant="outline">
+														{providerLabels[provider.provider_type] ?? provider.provider_type}
+													</Badge>
+													<span class="text-xs text-muted-foreground font-mono">
+														&#36;&#36;&#123;vault.{provider.name}.…&#125;&#125;
+													</span>
+												</div>
+											</div>
+										</div>
 
-			{#if providers.isLoading}
-				<div class="animate-pulse flex flex-col gap-3">
-					{#each Array(3) as _}
-						<div class="h-20 bg-muted rounded-lg"></div>
-					{/each}
-				</div>
-			{:else if !providers.data?.length}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<Lock class="size-10 text-muted-foreground/40" />
-					<p class="text-sm text-muted-foreground">No vault providers configured.</p>
-				</div>
-			{:else}
-				<div class="flex flex-col gap-3">
-					{#each providers.data as provider (provider.id)}
-						<div class="rounded-xl border bg-transparent hover:bg-border/50 transition-colors p-5 flex items-center justify-between">
-							<div class="flex items-center gap-4">
-								<div class="size-10 rounded-lg bg-muted flex items-center justify-center">
-									<Lock class="size-5 text-muted-foreground" />
+										<div class="flex flex-row gap-1">
+											{#if testResults[provider.id]}
+												<span class="text-xs self-center mr-1 {testResults[provider.id].ok ? 'text-emerald-600' : 'text-red-600'}">
+													{testResults[provider.id].ok ? "Connected" : "Failed"}
+												</span>
+											{/if}
+											<Button
+												variant="ghost"
+												size="icon"
+												class="text-muted-foreground"
+												onclick={() => openSecrets(provider)}
+												aria-label="List secret names for {provider.name}"
+												title="Secret names"
+											>
+												<KeyRound class="size-4" />
+											</Button>
+											<Button
+												variant="ghost"
+												size="icon"
+												class="text-muted-foreground"
+												onclick={() => handleTest(provider)}
+												disabled={testingId === provider.id}
+												aria-label="Test connection for {provider.name}"
+												title="Test connection"
+											>
+												{#if testingId === provider.id}
+													<Loader2 class="size-4 animate-spin" />
+												{:else}
+													<PlugZap class="size-4" />
+												{/if}
+											</Button>
+											<Button
+												variant="ghost"
+												size="icon"
+												class="group hover:bg-red-500/10"
+												onclick={() => (deleting = provider)}
+												aria-label="Delete secrets provider"
+											>
+												<Trash2 class="size-4 text-red-500" />
+											</Button>
+										</div>
+									</div>
 								</div>
-								<div class="flex flex-col">
-									<span class="text-sm font-medium">{provider.name}</span>
-									<span class="text-xs px-1.5 py-0.5 rounded-full w-fit mt-1 bg-teal-100 text-teal-700">
-										{typeLabel[provider.provider_type] ?? provider.provider_type}
-									</span>
-								</div>
-							</div>
-							<div class="flex items-center gap-2">
-								{#if testResults[provider.id]}
-									<span class="text-xs {testResults[provider.id].ok ? 'text-emerald-600' : 'text-red-600'}">
-										{testResults[provider.id].ok ? "Connected" : "Failed"}
-									</span>
-								{/if}
-								<Button variant="outline" size="sm" onclick={() => openSecrets(provider)}>
-									<KeyRound class="size-4" />
-									Secrets
-								</Button>
-								<Button variant="outline" size="sm" onclick={() => handleTest(provider)} disabled={testingId === provider.id}>
-									{#if testingId === provider.id}
-										<Loader2 class="size-4 animate-spin" />
-									{:else}
-										<PlugZap class="size-4" />
-									{/if}
-									Test
-								</Button>
-								<Button variant="ghost" size="icon" class="size-8" onclick={() => (deleting = provider)} aria-label="Delete vault provider">
-									<Trash2 class="size-4 text-destructive" />
-								</Button>
-							</div>
+							{/each}
 						</div>
-					{/each}
-				</div>
-			{/if}
+					</div>
+				{/if}
+			</div>
 		</div>
 	</Card>
 </div>
 
+<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Add Vault Provider</DialogTitle>
+			<DialogDescription>
+				Credentials are encrypted at rest and never displayed again.
+			</DialogDescription>
+		</DialogHeader>
+		<div class="flex flex-col gap-4 py-4">
+			<div class="flex flex-col gap-2">
+				<Label for="vault-name">Name</Label>
+				<Input id="vault-name" placeholder="prod-vault" bind:value={newName} />
+			</div>
+			<div class="flex flex-col gap-2">
+				<Label for="vault-type">Type</Label>
+				<select
+					id="vault-type"
+					class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 h-8 rounded-lg border bg-transparent px-2.5 py-1 text-base transition-colors md:text-sm w-full min-w-0 outline-none"
+					bind:value={newType}
+					onchange={() => (credRows = (typeDefaults[newType] ?? [{ key: "", value: "" }]).map((r) => ({ ...r })))}
+				>
+					{#each VAULT_PROVIDER_TYPES as t (t)}
+						<option value={t}>{providerLabels[t] ?? t}</option>
+					{/each}
+				</select>
+			</div>
+			<div class="flex flex-col gap-2">
+				<Label>Credentials</Label>
+				{#each credRows as row, i (i)}
+					<div class="flex items-center gap-2">
+						<Input placeholder="key" bind:value={row.key} aria-label="Credential key" />
+						<Input type="password" placeholder="value" bind:value={row.value} aria-label="Credential value" />
+						<Button variant="ghost" size="icon" class="size-8" onclick={() => (credRows = credRows.filter((_, j) => j !== i))} aria-label="Remove credential row">
+							<X class="size-4" />
+						</Button>
+					</div>
+				{/each}
+				<Button variant="outline" size="sm" class="w-fit" onclick={() => (credRows = [...credRows, { key: "", value: "" }])}>
+					<Plus class="size-4" />
+					Add credential
+				</Button>
+			</div>
+		</div>
+		<DialogFooter>
+			<DialogClose>
+				<Button variant="outline">Cancel</Button>
+			</DialogClose>
+			<Button onclick={() => createMut.mutate()} disabled={!newName.trim() || createMut.isPending}>
+				{createMut.isPending ? "Adding..." : "Add Provider"}
+			</Button>
+		</DialogFooter>
+	</DialogContent>
+</Dialog>
+
 <Dialog open={deleting !== null} onOpenChange={(v) => { if (!v) deleting = null; }}>
 	<DialogContent>
 		<DialogHeader>
-			<DialogTitle>Delete Vault Provider</DialogTitle>
+			<DialogTitle>Delete Secrets Provider</DialogTitle>
 			<DialogDescription>
-				Are you sure you want to delete "{deleting?.name}"? Services referencing its secrets will fail to resolve them.
+				Deployments referencing this provider will fail. Are you sure?
 			</DialogDescription>
 		</DialogHeader>
 		<DialogFooter>

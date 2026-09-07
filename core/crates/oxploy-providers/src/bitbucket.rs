@@ -81,6 +81,9 @@ pub struct BitbucketClient {
     pub username: String,
     /// App password.
     pub app_password: String,
+    /// API token (Bearer) — preferred over the deprecated app-password flow
+    /// (notifications-git task 9).
+    pub api_token: Option<String>,
     /// HTTP client.
     client: reqwest::Client,
 }
@@ -89,10 +92,31 @@ impl BitbucketClient {
     /// Create a new Bitbucket client authenticated with username + app password.
     pub fn new(username: &str, app_password: &str) -> Self {
         let client = reqwest::Client::builder().build().unwrap_or_else(|_| reqwest::Client::new());
-        Self { username: username.to_owned(), app_password: app_password.to_owned(), client }
+        Self {
+            username: username.to_owned(),
+            app_password: app_password.to_owned(),
+            api_token: None,
+            client,
+        }
+    }
+
+    /// Create a Bitbucket client authenticated with an API token
+    /// (Bearer) — the replacement for the deprecated app-password flow
+    /// (notifications-git task 9, git-provider.ts:73).
+    pub fn with_api_token(api_token: &str) -> Self {
+        let client = reqwest::Client::builder().build().unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            username: String::new(),
+            app_password: String::new(),
+            api_token: Some(api_token.to_owned()),
+            client,
+        }
     }
 
     fn auth_header(&self) -> String {
+        if let Some(token) = &self.api_token {
+            return format!("Bearer {token}");
+        }
         let credentials = format!("{}:{}", self.username, self.app_password);
         let encoded =
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, credentials);

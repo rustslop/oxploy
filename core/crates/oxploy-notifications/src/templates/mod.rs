@@ -167,6 +167,17 @@ Hello, your Oxploy server was restarted.
 <tr><td style="font-weight:700;vertical-align:top;width:120px;">Date:</td><td>{{ date }}</td></tr>
 </table>"#;
 
+/// Server resource-threshold alert email content (notifications-git task 1).
+const SERVER_THRESHOLD_CONTENT: &str = r#"<h2 style="color:#09090b;font-size:22px;font-weight:600;margin:0 0 8px 0;">Server Alert: {{ server_name }}</h2>
+<p style="color:#71717a;font-size:14px;line-height:22px;margin:0 0 24px 0;">
+Hello, your server <strong style="color:#09090b;">{{ server_name }}</strong> exceeded one or
+more configured resource thresholds.
+</p>
+<table cellpadding="6" cellspacing="0" style="background-color:#FEF2F2;border-radius:8px;padding:8px;font-size:14px;color:#09090b;line-height:20px;margin:0 0 16px 0;width:100%;">
+<tr><td style="font-weight:700;vertical-align:top;width:120px;">Alerts:</td><td>{{ alerts }}</td></tr>
+<tr><td style="font-weight:700;vertical-align:top;width:120px;">Date:</td><td>{{ date }}</td></tr>
+</table>"#;
+
 /// Invitation email content.
 const INVITATION_CONTENT: &str = r#"<h2 style="color:#09090b;font-size:22px;font-weight:600;margin:0 0 8px 0;">You've been invited to join {{ organization_name }}</h2>
 <p style="color:#71717a;font-size:14px;line-height:22px;margin:0 0 24px 0;">
@@ -249,6 +260,8 @@ pub enum EmailTemplate {
     VerifyEmail,
     /// Volume backup (success or failure).
     VolumeBackup,
+    /// Server resource threshold exceeded (notifications-git task 1).
+    ServerThreshold,
 }
 
 impl EmailTemplate {
@@ -265,6 +278,7 @@ impl EmailTemplate {
             Self::Invitation => "invitation",
             Self::VerifyEmail => "verify_email",
             Self::VolumeBackup => "volume_backup",
+            Self::ServerThreshold => "server_threshold",
         }
     }
 
@@ -281,6 +295,7 @@ impl EmailTemplate {
             Self::Invitation => "You've been invited to join {{ organization_name }}",
             Self::VerifyEmail => "Verify your email address",
             Self::VolumeBackup => "Volume backup for {{ application_name }}",
+            Self::ServerThreshold => "Server alert: {{ server_name }}",
         }
     }
 }
@@ -333,6 +348,8 @@ impl EmailRenderer {
             .map_err(|e| NotificationError::template("email", e.to_string()))?;
         env.add_template("volume_backup", VOLUME_BACKUP_CONTENT)
             .map_err(|e| NotificationError::template("email", e.to_string()))?;
+        env.add_template("server_threshold", SERVER_THRESHOLD_CONTENT)
+            .map_err(|e| NotificationError::template("email", e.to_string()))?;
 
         // Also register the base layout for optional direct use.
         env.add_template("base_layout", BASE_LAYOUT)
@@ -374,6 +391,7 @@ impl EmailRenderer {
             EmailTemplate::Invitation => "Invitation".into(),
             EmailTemplate::VerifyEmail => "Verify email".into(),
             EmailTemplate::VolumeBackup => "Volume backup".into(),
+            EmailTemplate::ServerThreshold => "Server alert".into(),
         });
         layout_vars.insert("title".into(), title);
         layout_vars.insert("content".into(), content);

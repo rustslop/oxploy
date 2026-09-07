@@ -87,6 +87,31 @@ pub async fn run_backup(
 
     info!(backup_id = %job.backup_id, "backup completed successfully");
 
+    // Notification fan-out (notifications-git task 1): the backup type
+    // decides which event flag is honored — compose volumes, web-server
+    // (dokploy) backups, and database dumps each have their own flag.
+    let (event, message) = if job.backup_type == "compose" {
+        (
+            oxploy_notifications::NotificationEvent::VolumeBackup,
+            oxploy_notifications::fanout::volume_backup_message(&job.app_name, &s3_key, size_bytes),
+        )
+    } else if job.backup_type == "web-server" {
+        (
+            oxploy_notifications::NotificationEvent::ServerBackup,
+            oxploy_notifications::fanout::server_backup_message(&s3_key, size_bytes),
+        )
+    } else {
+        (
+            oxploy_notifications::NotificationEvent::DatabaseBackup,
+            oxploy_notifications::fanout::database_backup_message(
+                &job.app_name,
+                &s3_key,
+                size_bytes,
+            ),
+        )
+    };
+    crate::notify_event(db, event, message).await;
+
     Ok(BackupResult { backup_id: job.backup_id, s3_key, size_bytes })
 }
 

@@ -12,6 +12,21 @@ pub mod layer;
 pub mod restore;
 pub mod scheduler;
 
+/// Fire-and-forget notification fan-out for job completion events
+/// (notifications-git task 1).
+///
+/// Job outcomes must never fail because a notification channel is down —
+/// errors are logged and swallowed.
+pub async fn notify_event(
+    db: &sea_orm::DatabaseConnection,
+    event: oxploy_notifications::NotificationEvent,
+    message: oxploy_notifications::NotificationMessage,
+) {
+    if let Err(e) = oxploy_notifications::fanout::dispatch_event(db, event, &message).await {
+        tracing::warn!(event = event.as_str(), error = %e, "notification fan-out failed");
+    }
+}
+
 /// Job execution error type.
 #[derive(Debug, thiserror::Error)]
 pub enum JobError {

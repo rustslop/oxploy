@@ -207,8 +207,30 @@ pub async fn run_application_deploy(
     info!("starting application deployment");
 
     let deployment_id = job.deployment_id.clone();
+    let app_name = job.app_name.clone();
 
     let result = run_application_deploy_inner(db, docker, job).await;
+
+    // Notification fan-out (notifications-git task 1): success → app deploy,
+    // failure → build error. Never blocks or fails the deploy.
+    match &result {
+        Ok(res) => {
+            crate::notify_event(
+                db,
+                oxploy_notifications::NotificationEvent::AppDeploy,
+                oxploy_notifications::fanout::app_deploy_message(&app_name, Some(&res.image)),
+            )
+            .await;
+        }
+        Err(e) => {
+            crate::notify_event(
+                db,
+                oxploy_notifications::NotificationEvent::AppBuildError,
+                oxploy_notifications::fanout::app_build_error_message(&app_name, &e.to_string()),
+            )
+            .await;
+        }
+    }
 
     if let Err(ref e) = result {
         warn!(error = %e, "application deployment failed, updating status");
@@ -477,6 +499,37 @@ async fn run_application_deploy_inner(
     app_name = %job.app_name,
 ))]
 pub async fn run_compose_deploy(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    job: ComposeDeployJob,
+) -> JobResult<ComposeDeployResult> {
+    let app_name = job.app_name.clone();
+    let result = run_compose_deploy_inner(db, docker, job).await;
+
+    // Notification fan-out (notifications-git task 1).
+    match &result {
+        Ok(_) => {
+            crate::notify_event(
+                db,
+                oxploy_notifications::NotificationEvent::AppDeploy,
+                oxploy_notifications::fanout::app_deploy_message(&app_name, None),
+            )
+            .await;
+        }
+        Err(e) => {
+            crate::notify_event(
+                db,
+                oxploy_notifications::NotificationEvent::AppBuildError,
+                oxploy_notifications::fanout::app_build_error_message(&app_name, &e.to_string()),
+            )
+            .await;
+        }
+    }
+
+    result
+}
+
+async fn run_compose_deploy_inner(
     db: &DatabaseConnection,
     docker: &DockerClient,
     job: ComposeDeployJob,

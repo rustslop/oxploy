@@ -146,7 +146,9 @@ mod tests {
     fn config_not_found_with_special_chars() {
         let path = PathBuf::from("/tmp/config (copy).yml");
         let err = ProxyError::ConfigNotFound(path.clone());
-        assert!(matches!(err, ProxyError::ConfigNotFound(ref p) if p.to_string_lossy().contains("(copy)")));
+        assert!(
+            matches!(err, ProxyError::ConfigNotFound(ref p) if p.to_string_lossy().contains("(copy)"))
+        );
     }
 
     #[test]

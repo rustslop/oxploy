@@ -1,0 +1,525 @@
+//! Event → channel fan-out service (notifications-git task 1).
+//!
+//! Maps to: dokploy/packages/server/src/services/notifications.ts
+//!
+//! Loads every configured notification row, filters it by the per-event
+//! boolean flags stored on the `notification` table, builds a sender for
+//! the row's linked channel sub-table, and sends the message to every
+//! matching channel. Delivery failures are logged and skipped — a broken
+//! channel must never fail the deploy/backup/cleanup job that raised the
+//! event.
+
+use sea_orm::{DatabaseConnection, EntityTrait};
+
+use tracing::instrument;
+
+use crate::error::NotificationError;
+use crate::types::{NotificationChannel, NotificationEvent, NotificationMessage, Severity};
+
+use oxploy_infra::db::entities::{
+    custom_notification, discord, email_notification, enums, gotify, lark, mattermost,
+    notification, ntfy, pushover, resend, slack, teams, telegram,
+};
+
+/// Result of one fan-out dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FanoutReport {
+    /// Channels subscribed to the event.
+    pub subscribed: usize,
+    /// Channels the message was successfully delivered to.
+    pub delivered: usize,
+}
+
+/// Returns `true` when the notification row has the flag for `event` set.
+#[must_use]
+pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool {
+    match event {
+        NotificationEvent::AppDeploy => n.app_deploy,
+        NotificationEvent::AppBuildError => n.app_build_error,
+        NotificationEvent::DatabaseBackup => n.database_backup,
+        NotificationEvent::VolumeBackup => n.volume_backup,
+        NotificationEvent::ServerBackup => n.dokploy_backup,
+        NotificationEvent::ServerRestart => n.dokploy_restart,
+        NotificationEvent::DockerCleanup => n.docker_cleanup,
+        NotificationEvent::ServerThreshold => n.server_threshold,
+    }
+}
+
+/// Dispatch `message` to every channel subscribed to `event`.
+///
+/// Best-effort: per-channel failures are logged and do not propagate.
+/// Only a database read failure aborts the whole fan-out (returns `Err`).
+///
+/// # Errors
+///
+/// Returns [`NotificationError`] when the notification table cannot be read.
+#[instrument(skip(db, message), fields(event = event.as_str()))]
+pub async fn dispatch_event(
+    db: &DatabaseConnection,
+    event: NotificationEvent,
+    message: &NotificationMessage,
+) -> Result<FanoutReport, NotificationError> {
+    let rows = notification::Entity::find().all(db).await.map_err(|e| {
+        NotificationError::config("notification", format!("failed to load channels: {e}"))
+    })?;
+
+    let subscribed: Vec<&notification::Model> =
+        rows.iter().filter(|n| event_enabled(n, event)).collect();
+
+    let mut report = FanoutReport { subscribed: subscribed.len(), delivered: 0 };
+
+    for n in subscribed {
+        match register_and_send(db, n, message).await {
+            Ok(()) => report.delivered += 1,
+            Err(e) => {
+                tracing::warn!(
+                    notification_id = %n.notification_id,
+                    channel = ?n.notification_type,
+                    error = %e,
+                    "notification fan-out delivery failed"
+                );
+            }
+        }
+    }
+
+    if report.subscribed > 0 {
+        tracing::info!(
+            event = event.as_str(),
+            subscribed = report.subscribed,
+            delivered = report.delivered,
+            "notification fan-out complete"
+        );
+    }
+
+    Ok(report)
+}
+
+/// Build a sender for one notification row and send the message through it.
+async fn register_and_send(
+    db: &DatabaseConnection,
+    n: &notification::Model,
+    message: &NotificationMessage,
+) -> Result<(), NotificationError> {
+    let name = n.name.as_str();
+    let mut dispatcher = crate::dispatcher::NotificationDispatcher::new();
+
+    let channel: NotificationChannel = match n.notification_type {
+        enums::NotificationType::Slack => {
+            let Some(fk) = n.slack_id.as_deref() else {
+                return Err(NotificationError::config("slack", "slack channel not linked"));
+            };
+            let row = slack::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("slack", e.to_string()))?
+                .ok_or_else(|| NotificationError::config("slack", "slack config not found"))?;
+            dispatcher.register_slack(name, row.webhook_url, row.channel)?;
+            NotificationChannel::Slack
+        }
+        enums::NotificationType::Telegram => {
+            let Some(fk) = n.telegram_id.as_deref() else {
+                return Err(NotificationError::config("telegram", "telegram channel not linked"));
+            };
+            let row = telegram::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("telegram", e.to_string()))?
+                .ok_or_else(|| {
+                    NotificationError::config("telegram", "telegram config not found")
+                })?;
+            dispatcher.register_telegram(
+                name,
+                row.bot_token,
+                row.chat_id,
+                row.message_thread_id,
+            )?;
+            NotificationChannel::Telegram
+        }
+        enums::NotificationType::Discord => {
+            let Some(fk) = n.discord_id.as_deref() else {
+                return Err(NotificationError::config("discord", "discord channel not linked"));
+            };
+            let row = discord::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("discord", e.to_string()))?
+                .ok_or_else(|| NotificationError::config("discord", "discord config not found"))?;
+            dispatcher.register_discord(name, row.webhook_url)?;
+            NotificationChannel::Discord
+        }
+        enums::NotificationType::Email => {
+            let Some(fk) = n.email_id.as_deref() else {
+                return Err(NotificationError::config("email", "email channel not linked"));
+            };
+            let row = email_notification::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("email", e.to_string()))?
+                .ok_or_else(|| NotificationError::config("email", "email config not found"))?;
+            let config = crate::channels::EmailConfig {
+                smtp_server: row.smtp_server,
+                smtp_port: u16::try_from(row.smtp_port).unwrap_or(25),
+                username: row.username,
+                password: row.password,
+                from_address: row.from_address,
+                to_addresses: parse_json_addresses(&row.to_addresses),
+            };
+            dispatcher.register_email(name, config)?;
+            NotificationChannel::Email
+        }
+        enums::NotificationType::Resend => {
+            let Some(fk) = n.resend_id.as_deref() else {
+                return Err(NotificationError::config("resend", "resend channel not linked"));
+            };
+            let row = resend::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("resend", e.to_string()))?
+                .ok_or_else(|| NotificationError::config("resend", "resend config not found"))?;
+            dispatcher.register_resend(
+                name,
+                row.api_key,
+                row.from_address,
+                parse_json_addresses(&row.to_addresses),
+            )?;
+            NotificationChannel::Resend
+        }
+        enums::NotificationType::Gotify => {
+            let Some(fk) = n.gotify_id.as_deref() else {
+                return Err(NotificationError::config("gotify", "gotify channel not linked"));
+            };
+            let row = gotify::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("gotify", e.to_string()))?
+                .ok_or_else(|| NotificationError::config("gotify", "gotify config not found"))?;
+            dispatcher.register_gotify(name, row.server_url, row.app_token, row.priority)?;
+            NotificationChannel::Gotify
+        }
+        enums::NotificationType::Ntfy => {
+            let Some(fk) = n.ntfy_id.as_deref() else {
+                return Err(NotificationError::config("ntfy", "ntfy channel not linked"));
+            };
+            let row = ntfy::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("ntfy", e.to_string()))?
+                .ok_or_else(|| NotificationError::config("ntfy", "ntfy config not found"))?;
+            dispatcher.register_ntfy(
+                name,
+                row.server_url,
+                row.topic,
+                row.access_token,
+                row.priority,
+            )?;
+            NotificationChannel::Ntfy
+        }
+        enums::NotificationType::Mattermost => {
+            let Some(fk) = n.mattermost_id.as_deref() else {
+                return Err(NotificationError::config(
+                    "mattermost",
+                    "mattermost channel not linked",
+                ));
+            };
+            let row = mattermost::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("mattermost", e.to_string()))?
+                .ok_or_else(|| {
+                    NotificationError::config("mattermost", "mattermost config not found")
+                })?;
+            dispatcher.register_mattermost_with_identity(
+                name,
+                row.webhook_url,
+                row.channel,
+                row.username,
+            )?;
+            NotificationChannel::Mattermost
+        }
+        enums::NotificationType::Lark => {
+            let Some(fk) = n.lark_id.as_deref() else {
+                return Err(NotificationError::config("lark", "lark channel not linked"));
+            };
+            let row = lark::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("lark", e.to_string()))?
+                .ok_or_else(|| NotificationError::config("lark", "lark config not found"))?;
+            dispatcher.register_lark(name, row.webhook_url)?;
+            NotificationChannel::Lark
+        }
+        enums::NotificationType::Teams => {
+            let Some(fk) = n.teams_id.as_deref() else {
+                return Err(NotificationError::config("teams", "teams channel not linked"));
+            };
+            let row = teams::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("teams", e.to_string()))?
+                .ok_or_else(|| NotificationError::config("teams", "teams config not found"))?;
+            dispatcher.register_teams(name, row.webhook_url)?;
+            NotificationChannel::Teams
+        }
+        enums::NotificationType::Pushover => {
+            let Some(fk) = n.pushover_id.as_deref() else {
+                return Err(NotificationError::config("pushover", "pushover channel not linked"));
+            };
+            let row = pushover::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("pushover", e.to_string()))?
+                .ok_or_else(|| {
+                    NotificationError::config("pushover", "pushover config not found")
+                })?;
+            dispatcher.register_pushover(
+                name,
+                row.user_key,
+                row.api_token,
+                row.priority,
+                row.retry,
+                row.expire,
+            )?;
+            NotificationChannel::Pushover
+        }
+        enums::NotificationType::Custom => {
+            let Some(fk) = n.custom_id.as_deref() else {
+                return Err(NotificationError::config("custom", "custom channel not linked"));
+            };
+            let row = custom_notification::Entity::find_by_id(fk)
+                .one(db)
+                .await
+                .map_err(|e| NotificationError::config("custom", e.to_string()))?
+                .ok_or_else(|| NotificationError::config("custom", "custom config not found"))?;
+            let headers = row
+                .headers
+                .as_ref()
+                .and_then(|h| h.as_object())
+                .map(|obj| {
+                    obj.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            dispatcher.register_webhook(name, row.endpoint, headers)?;
+            NotificationChannel::Webhook
+        }
+    };
+
+    dispatcher.send_to(channel, name, message).await
+}
+
+/// Parse an address list stored as either a JSON array or a comma string.
+fn parse_json_addresses(value: &serde_json::Value) -> Vec<String> {
+    if let serde_json::Value::Array(arr) = value {
+        arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()
+    } else if let Some(s) = value.as_str() {
+        s.split(',').map(|s| s.trim().to_string()).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Message builders (notifications-git task 1; mirror upstream
+// utils/notifications/*.ts payloads)
+// ---------------------------------------------------------------------------
+
+/// Deploy/build success message (`build-success.ts`).
+#[must_use]
+pub fn app_deploy_message(app_name: &str, image: Option<&str>) -> NotificationMessage {
+    NotificationMessage::new(
+        "App Deploy",
+        format!("Application \"{app_name}\" deployed successfully"),
+    )
+    .severity(Severity::Info)
+    .field("app", app_name.to_owned())
+    .field("event", NotificationEvent::AppDeploy.as_str().to_owned())
+    .field_opt("image", image.map(str::to_owned))
+}
+
+/// Deploy/build failure message (`build-error.ts`).
+#[must_use]
+pub fn app_build_error_message(app_name: &str, error: &str) -> NotificationMessage {
+    NotificationMessage::new(
+        "Build Error",
+        format!("Application \"{app_name}\" failed to deploy:\n{error}"),
+    )
+    .severity(Severity::Error)
+    .field("app", app_name.to_owned())
+    .field("event", NotificationEvent::AppBuildError.as_str().to_owned())
+}
+
+/// Database backup completion message (`database-backup.ts`).
+#[must_use]
+pub fn database_backup_message(
+    app_name: &str,
+    s3_key: &str,
+    size_bytes: u64,
+) -> NotificationMessage {
+    NotificationMessage::new(
+        "Database Backup",
+        format!("Database backup for \"{app_name}\" completed ({s3_key}, {size_bytes} bytes)"),
+    )
+    .severity(Severity::Info)
+    .field("app", app_name.to_owned())
+    .field("event", NotificationEvent::DatabaseBackup.as_str().to_owned())
+}
+
+/// Compose volume backup completion message (`volume-backup.ts`).
+#[must_use]
+pub fn volume_backup_message(app_name: &str, s3_key: &str, size_bytes: u64) -> NotificationMessage {
+    NotificationMessage::new(
+        "Volume Backup",
+        format!("Volume backup for \"{app_name}\" completed ({s3_key}, {size_bytes} bytes)"),
+    )
+    .severity(Severity::Info)
+    .field("app", app_name.to_owned())
+    .field("event", NotificationEvent::VolumeBackup.as_str().to_owned())
+}
+
+/// Web-server (dokploy) backup completion message (`dokploy-backup.ts`).
+#[must_use]
+pub fn server_backup_message(s3_key: &str, size_bytes: u64) -> NotificationMessage {
+    NotificationMessage::new(
+        "Server Backup",
+        format!("Oxploy instance backup completed ({s3_key}, {size_bytes} bytes)"),
+    )
+    .severity(Severity::Info)
+    .field("event", NotificationEvent::ServerBackup.as_str().to_owned())
+}
+
+/// Docker cleanup completion message (`docker-cleanup.ts`).
+#[must_use]
+pub fn docker_cleanup_message(
+    containers_removed: usize,
+    images_removed: usize,
+    bytes_freed: u64,
+) -> NotificationMessage {
+    NotificationMessage::new(
+        "Docker Cleanup",
+        format!(
+            "Docker cleanup removed {containers_removed} container(s) and {images_removed} image(s), \
+             freeing {bytes_freed} bytes"
+        ),
+    )
+    .severity(Severity::Info)
+    .field("event", NotificationEvent::DockerCleanup.as_str().to_owned())
+}
+
+/// Server restart message (`dokploy-restart.ts`).
+#[must_use]
+pub fn server_restart_message() -> NotificationMessage {
+    NotificationMessage::new("Server Restart", "The Oxploy web server has restarted")
+        .severity(Severity::Info)
+        .field("event", NotificationEvent::ServerRestart.as_str().to_owned())
+}
+
+impl NotificationMessage {
+    /// Add a field only when `value` is `Some`.
+    fn field_opt(mut self, key: &str, value: Option<String>) -> Self {
+        if let Some(v) = value {
+            self.fields.insert(key.to_owned(), v);
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn notification_row() -> notification::Model {
+        notification::Model {
+            notification_id: "n1".into(),
+            name: "ops".into(),
+            app_deploy: true,
+            app_build_error: false,
+            database_backup: true,
+            volume_backup: false,
+            dokploy_restart: true,
+            dokploy_backup: false,
+            docker_cleanup: false,
+            server_threshold: false,
+            notification_type: enums::NotificationType::Slack,
+            created_at: String::new(),
+            updated_at: String::new(),
+            slack_id: None,
+            telegram_id: None,
+            discord_id: None,
+            email_id: None,
+            resend_id: None,
+            gotify_id: None,
+            ntfy_id: None,
+            mattermost_id: None,
+            custom_id: None,
+            lark_id: None,
+            pushover_id: None,
+            teams_id: None,
+            organization_id: "org1".into(),
+        }
+    }
+
+    #[test]
+    fn event_enabled_maps_every_flag() {
+        let row = notification_row();
+        assert!(event_enabled(&row, NotificationEvent::AppDeploy));
+        assert!(!event_enabled(&row, NotificationEvent::AppBuildError));
+        assert!(event_enabled(&row, NotificationEvent::DatabaseBackup));
+        assert!(!event_enabled(&row, NotificationEvent::VolumeBackup));
+        assert!(!event_enabled(&row, NotificationEvent::ServerBackup));
+        assert!(event_enabled(&row, NotificationEvent::ServerRestart));
+        assert!(!event_enabled(&row, NotificationEvent::DockerCleanup));
+        assert!(!event_enabled(&row, NotificationEvent::ServerThreshold));
+    }
+
+    #[test]
+    fn app_deploy_message_fields() {
+        let msg = app_deploy_message("web", Some("img:1"));
+        assert_eq!(msg.title, "App Deploy");
+        assert_eq!(msg.severity, Severity::Info);
+        assert_eq!(msg.fields.get("app").unwrap(), "web");
+        assert_eq!(msg.fields.get("event").unwrap(), "app_deploy");
+        assert_eq!(msg.fields.get("image").unwrap(), "img:1");
+    }
+
+    #[test]
+    fn app_build_error_message_is_error_severity() {
+        let msg = app_build_error_message("web", "boom");
+        assert_eq!(msg.severity, Severity::Error);
+        assert_eq!(msg.fields.get("event").unwrap(), "app_build_error");
+        assert!(msg.body.contains("boom"));
+    }
+
+    #[test]
+    fn backup_messages_carry_event_and_key() {
+        let db = database_backup_message("pg", "backups/pg/x.dump", 42);
+        assert_eq!(db.fields.get("event").unwrap(), "database_backup");
+        assert!(db.body.contains("x.dump"));
+
+        let vol = volume_backup_message("compose", "vols.tar", 7);
+        assert_eq!(vol.fields.get("event").unwrap(), "volume_backup");
+
+        let srv = server_backup_message("srv.dump", 9);
+        assert_eq!(srv.fields.get("event").unwrap(), "server_backup");
+    }
+
+    #[test]
+    fn cleanup_and_restart_messages() {
+        let c = docker_cleanup_message(1, 2, 3);
+        assert_eq!(c.fields.get("event").unwrap(), "docker_cleanup");
+        assert!(c.body.contains("1 container"));
+
+        let r = server_restart_message();
+        assert_eq!(r.fields.get("event").unwrap(), "server_restart");
+    }
+
+    #[test]
+    fn parse_json_addresses_array_and_string() {
+        let arr = serde_json::json!(["a@x.com", "b@x.com"]);
+        assert_eq!(parse_json_addresses(&arr).len(), 2);
+        let s = serde_json::json!("a@x.com, b@x.com");
+        assert_eq!(parse_json_addresses(&s), vec!["a@x.com", "b@x.com"]);
+        assert!(parse_json_addresses(&serde_json::Value::Null).is_empty());
+    }
+}

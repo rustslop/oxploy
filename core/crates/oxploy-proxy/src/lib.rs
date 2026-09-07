@@ -414,23 +414,15 @@ mod tests {
 
     #[test]
     fn label_input_https_false() {
-        let input = ProxyLabelInput {
-            app_name: "a".into(),
-            domain: "d".into(),
-            port: 8080,
-            https: false,
-        };
+        let input =
+            ProxyLabelInput { app_name: "a".into(), domain: "d".into(), port: 8080, https: false };
         assert!(!input.https);
     }
 
     #[test]
     fn label_input_clone() {
-        let input = ProxyLabelInput {
-            app_name: "a".into(),
-            domain: "d".into(),
-            port: 80,
-            https: true,
-        };
+        let input =
+            ProxyLabelInput { app_name: "a".into(), domain: "d".into(), port: 80, https: true };
         let cloned = input.clone();
         assert_eq!(cloned.port, input.port);
     }
@@ -478,55 +470,35 @@ mod tests {
 
     #[test]
     fn app_config_single_domain() {
-        let config = ProxyAppConfig {
-            domains: vec!["app.dev".into()],
-            port: 3000,
-            https: false,
-        };
+        let config = ProxyAppConfig { domains: vec!["app.dev".into()], port: 3000, https: false };
         assert_eq!(config.domains.len(), 1);
         assert!(!config.https);
     }
 
     #[test]
     fn app_config_empty_domains() {
-        let config = ProxyAppConfig {
-            domains: vec![],
-            port: 0,
-            https: false,
-        };
+        let config = ProxyAppConfig { domains: vec![], port: 0, https: false };
         assert!(config.domains.is_empty());
         assert_eq!(config.port, 0);
     }
 
     #[test]
     fn app_config_clone() {
-        let config = ProxyAppConfig {
-            domains: vec!["a.com".into()],
-            port: 443,
-            https: true,
-        };
+        let config = ProxyAppConfig { domains: vec!["a.com".into()], port: 443, https: true };
         let cloned = config.clone();
         assert_eq!(cloned.domains, config.domains);
     }
 
     #[test]
     fn app_config_debug() {
-        let config = ProxyAppConfig {
-            domains: vec!["x.io".into()],
-            port: 9090,
-            https: true,
-        };
+        let config = ProxyAppConfig { domains: vec!["x.io".into()], port: 9090, https: true };
         let dbg = format!("{config:?}");
         assert!(dbg.contains("x.io"));
     }
 
     #[test]
     fn app_config_port_boundary() {
-        let config = ProxyAppConfig {
-            domains: vec![],
-            port: 65535,
-            https: false,
-        };
+        let config = ProxyAppConfig { domains: vec![], port: 65535, https: false };
         assert_eq!(config.port, 65535);
     }
 
@@ -611,11 +583,7 @@ mod tests {
     #[test]
     fn trait_object_write_app_config_ok() {
         let proxy = MockProxy;
-        let config = ProxyAppConfig {
-            domains: vec!["a.com".into()],
-            port: 80,
-            https: true,
-        };
+        let config = ProxyAppConfig { domains: vec!["a.com".into()], port: 80, https: true };
         assert!(proxy.write_app_config(Path::new("/tmp"), "app", &config).is_ok());
     }
 

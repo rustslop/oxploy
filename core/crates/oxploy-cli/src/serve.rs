@@ -275,9 +275,7 @@ mod tests {
         let mut full = vec!["oxploy", "serve"];
         full.extend_from_slice(args);
         match crate::Cli::try_parse_from(full)? {
-            crate::Cli {
-                command: crate::Commands::Serve(a),
-            } => Ok(a),
+            crate::Cli { command: crate::Commands::Serve(a) } => Ok(a),
             _ => unreachable!("parsed serve but got a different command"),
         }
     }
@@ -297,12 +295,18 @@ mod tests {
     #[test]
     fn serve_args_all_flags_via_cli() {
         let args = parse_serve(&[
-            "--bind", "1.2.3.4:9000",
-            "--database-url", "postgres://a:b@c:5432/d",
-            "--secret", "my-secret",
-            "--data-dir", "/data",
-            "--admin-dir", "/admin",
-            "--admin-url", "https://oxploy.example.com",
+            "--bind",
+            "1.2.3.4:9000",
+            "--database-url",
+            "postgres://a:b@c:5432/d",
+            "--secret",
+            "my-secret",
+            "--data-dir",
+            "/data",
+            "--admin-dir",
+            "/admin",
+            "--admin-url",
+            "https://oxploy.example.com",
             "--no-setup",
         ])
         .expect("should parse");

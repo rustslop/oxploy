@@ -78,8 +78,9 @@ impl client::Handler for ClientHandler {
 
         // First connection: trust and store.
         if let Some(parent) = self.known_hosts_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| InfraError::ssh_msg(format!("Failed to create known_hosts dir: {e}")))?;
+            std::fs::create_dir_all(parent).map_err(|e| {
+                InfraError::ssh_msg(format!("Failed to create known_hosts dir: {e}"))
+            })?;
         }
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -219,10 +220,7 @@ impl SshClient {
         let channel =
             self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
+        channel.request_subsystem(true, "sftp").await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         let sftp = SftpSession::new(channel.into_stream())
             .await
@@ -239,10 +237,7 @@ impl SshClient {
         let channel =
             self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
+        channel.request_subsystem(true, "sftp").await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         let sftp = SftpSession::new(channel.into_stream())
             .await

@@ -148,16 +148,21 @@ pub async fn list_repositories(
             _ => continue,
         };
 
-        let username = match &bb_config.bitbucket_username {
-            Some(u) => u.clone(),
-            None => continue,
+        // API-token auth is preferred; the app-password flow is deprecated
+        // upstream (notifications-git task 9).
+        let client = if let Some(token) = bb_config.api_token.as_deref().filter(|t| !t.is_empty()) {
+            oxploy_providers::bitbucket::BitbucketClient::with_api_token(token)
+        } else {
+            let username = match &bb_config.bitbucket_username {
+                Some(u) => u.clone(),
+                None => continue,
+            };
+            let app_password = match &bb_config.app_password {
+                Some(p) => p.clone(),
+                None => continue,
+            };
+            oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password)
         };
-        let app_password = match &bb_config.app_password {
-            Some(p) => p.clone(),
-            None => continue,
-        };
-
-        let client = oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password);
         let workspace = bb_config.bitbucket_workspace_name.as_deref();
 
         match client
@@ -226,14 +231,17 @@ pub async fn list_branches(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound("Bitbucket config not found for this provider".into()))?;
 
-    let username = bb_config
-        .bitbucket_username
-        .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no username".into()))?;
-    let app_password = bb_config
-        .app_password
-        .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no app password".into()))?;
-
-    let client = oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password);
+    let client = if let Some(token) = bb_config.api_token.as_deref().filter(|t| !t.is_empty()) {
+        oxploy_providers::bitbucket::BitbucketClient::with_api_token(token)
+    } else {
+        let username = bb_config
+            .bitbucket_username
+            .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no username".into()))?;
+        let app_password = bb_config
+            .app_password
+            .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no app password".into()))?;
+        oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password)
+    };
 
     match client.list_branches(&params.repo).await {
         Ok(branches) => {
@@ -298,17 +306,18 @@ pub async fn refresh_token(
 
 /// Handle incoming Bitbucket webhooks.
 ///
-/// Receives raw webhook payload from Bitbucket, parses the event using the
-/// provider library, and triggers a deploy for matching applications on push.
+/// Public endpoint (no session auth — git servers cannot authenticate;
+/// notifications-git task 2). Bitbucket signs payloads with a request-
+/// body HMAC, but the oxploy `bitbucket` entity has no column to store
+/// that secret yet, so signature verification is deferred until a
+/// migration adds one (declared punt); `[skip ci]` commit messages and
+/// watch-path gating are honored.
 #[instrument(skip_all)]
 pub async fn bitbucket_webhook(
     State(state): State<AppState>,
-    auth: AuthUser,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-
     let event =
         oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(&headers, &body, None)
             .map_err(|e| ApiError::BadRequest(format!("Invalid Bitbucket webhook: {e}")))?;
@@ -328,6 +337,7 @@ pub async fn bitbucket_webhook(
     }
 
     let full_name = &event.repository;
+    // Bitbucket push changes carry the bare branch name in `new.name`.
     let branch = event.r#ref.as_deref().unwrap_or("");
 
     if full_name.is_empty() {
@@ -337,107 +347,46 @@ pub async fn bitbucket_webhook(
         })));
     }
 
-    let parts: Vec<&str> = full_name.splitn(2, '/').collect();
-    let (payload_owner, payload_repo) = if parts.len() == 2 {
-        (parts[0], parts[1])
-    } else {
+    let Some((payload_owner, payload_repo)) = full_name.split_once('/') else {
         return Ok(Json(serde_json::json!({
             "status": "ignored",
             "message": "Invalid repository format",
         })));
     };
 
-    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
-    let matching: Vec<_> = apps
-        .into_iter()
-        .filter(|app| {
-            let repo_match = app.owner.as_deref() == Some(payload_owner)
-                && app.repository.as_deref() == Some(payload_repo);
-            let branch_match = app.branch.as_deref() == Some(branch);
-            repo_match && branch_match
-        })
-        .collect();
+    // Skip-ci keyword gate (task 2).
+    let commit_message = oxploy_providers::webhook::push_commit_message(
+        oxploy_providers::webhook::GitProvider::Bitbucket,
+        &event.raw_body,
+    );
+    if oxploy_providers::webhook::has_skip_keyword(&commit_message) {
+        return Ok(Json(serde_json::json!({
+            "status": "skipped",
+            "message": "Deployment skipped: commit message contains skip keyword",
+        })));
+    }
 
-    if matching.is_empty() {
+    // Watch-path gating (task 3).
+    let changed_files = oxploy_providers::webhook::push_changed_files(
+        oxploy_providers::webhook::GitProvider::Bitbucket,
+        &event.raw_body,
+    );
+
+    let triggered = super::git_provider::spawn_matching_deploys(
+        &state,
+        "Bitbucket",
+        payload_owner,
+        payload_repo,
+        branch,
+        &changed_files,
+    )
+    .await?;
+
+    if triggered.is_empty() {
         return Ok(Json(serde_json::json!({
             "status": "ignored",
             "message": format!("No applications found for {full_name} branch {branch}"),
         })));
-    }
-
-    let mut triggered = Vec::new();
-
-    for app in matching {
-        let app_name = app.app_name.clone();
-
-        let deployment = oxploy_infra::db::services::core::create_deployment(
-            &state.db,
-            format!("Bitbucket push to {branch}"),
-            format!("/etc/oxploy/logs/{app_name}/deploy.log"),
-            Some(app.application_id.clone()),
-            None,
-        )
-        .await;
-
-        if let Ok(deployment) = deployment {
-            let build_type: oxploy_domain::types::BuildType = app.build_type.into();
-            let job = oxploy_jobs::job::DeployJob {
-                deployment_id: deployment.deployment_id.clone(),
-                application_id: app.application_id.clone(),
-                environment_id: app.environment_id.clone(),
-                build_type,
-                source_type: format!("{:?}", app.source_type).to_lowercase(),
-                docker_image: app.docker_image.clone(),
-                registry_url: app.registry_url.clone(),
-                registry_id: app.registry_id.clone(),
-                repository: app.repository.clone(),
-                owner: app.owner.clone(),
-                branch: app.branch.clone(),
-                build_path: app.build_path.clone(),
-                dockerfile: app.dockerfile.clone(),
-                docker_build_stage: app.docker_build_stage.clone(),
-                build_args: app.build_args.clone(),
-                build_secrets: app.build_secrets.clone(),
-                command: app.command.clone(),
-                args: app.args.as_ref().map(|v| v.to_string()),
-                replicas: app.replicas,
-                enable_submodules: app.enable_submodules,
-                clean_cache: app.clean_cache,
-                app_name: app.app_name.clone(),
-                server_id: app.server_id.clone(),
-                internal_port: None,
-                is_preview: false,
-                preview_deployment_id: None,
-                log_path: deployment.log_path.clone(),
-                ssh_key_path: None,
-                git_token: None,
-                gitea_url: None,
-            };
-
-            let db = state.db.clone();
-            let docker = state.docker.clone();
-            let dep_id = deployment.deployment_id.clone();
-            tokio::spawn(async move {
-                let deploy_future =
-                    Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
-                match deploy_future.await {
-                    Ok(_) => {
-                        tracing::info!(deployment_id = %dep_id, "Bitbucket webhook deploy completed");
-                    }
-                    Err(e) => {
-                        tracing::error!(deployment_id = %dep_id, error = %e, "Bitbucket webhook deploy failed");
-                        let _ = oxploy_infra::db::services::core::update_deployment_status(
-                            &db,
-                            &dep_id,
-                            oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                        )
-                        .await;
-                    }
-                }
-            });
-
-            triggered.push(app_name);
-        }
     }
 
     Ok(Json(serde_json::json!({

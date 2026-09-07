@@ -101,6 +101,7 @@ impl JobScheduler {
     /// fire. Registered jobs re-read the backup row at fire time so live
     /// edits (destination, retention, enable/disable via the API +
     /// [`Self::upsert_backup_cron`]) are honored.
+    #[instrument(skip(self))]
     pub async fn register_backup_crons(&self) -> Result<usize, JobError> {
         use oxploy_infra::db::entities::backup;
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -742,6 +743,56 @@ async fn dispatch_local_command(schedule_id: &str, command: &str) -> JobResult<(
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// Validate a cron expression exactly as scheduler registration parses it.
+///
+/// `tokio-cron-scheduler` requires the seconds field (6/7-field syntax,
+/// e.g. `"0 0 2 * * *"`), so plain 5-field crontab entries are rejected.
+/// An empty expression means "manual-only" and is always valid.
+///
+/// Used by the backup API so invalid schedules fail with 400 (RFC 9457) at
+/// request time instead of persisting a cron that silently never fires
+/// (judge databases-backups round 14, LOW finding).
+///
+/// # Errors
+///
+/// Returns a human-readable message when the expression cannot be parsed.
+pub fn validate_cron_expression(expression: &str) -> Result<(), String> {
+    if expression.trim().is_empty() {
+        return Ok(());
+    }
+    Job::new_async(expression, |_uuid, _l| Box::pin(async {}))
+        .map_err(|e| {
+            format!(
+                "invalid cron expression '{expression}' (6/7-field syntax with seconds required, e.g. '0 0 2 * * *'): {e}"
+            )
+        })
+        .map(|_| ())
+}
+
+#[cfg(test)]
+mod cron_validation_tests {
+    use super::validate_cron_expression;
+
+    #[test]
+    fn accepts_six_and_seven_field_crons() {
+        assert!(validate_cron_expression("0 */5 * * * *").is_ok());
+        assert!(validate_cron_expression("0 0 2 * * * 2030").is_ok());
+    }
+
+    #[test]
+    fn rejects_five_field_and_garbage() {
+        // tokio-cron-scheduler requires the seconds field.
+        assert!(validate_cron_expression("0 2 * * *").is_err());
+        assert!(validate_cron_expression("not a cron").is_err());
+    }
+
+    #[test]
+    fn empty_means_manual_only_and_is_valid() {
+        assert!(validate_cron_expression("").is_ok());
+        assert!(validate_cron_expression("   ").is_ok());
+    }
+}
 
 #[cfg(test)]
 mod tests {

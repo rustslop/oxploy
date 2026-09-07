@@ -84,7 +84,12 @@ pub async fn run_backup(
     // next to the dump.
     if job.backup_type == "web-server" && job.include_encryption_key {
         if let Ok(key_hex) = std::env::var("OXPLOY_DATA_KEY") {
-            let key_key = s3_key.replace(".dump", ".key.txt");
+            // strip_suffix (not str::replace) so only the extension changes even if
+            // ".dump" appears in the prefix/app name.
+            let key_key = s3_key
+                .strip_suffix(".dump")
+                .map(|stem| format!("{stem}.key.txt"))
+                .unwrap_or_else(|| format!("{s3_key}.key.txt"));
             match s3.put_object(&key_key, key_hex.as_bytes()).await {
                 Ok(()) => info!(s3_key = %key_key, "exported encryption key alongside backup"),
                 Err(e) => warn!(s3_key = %key_key, error = %e, "failed to export encryption key"),

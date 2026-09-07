@@ -126,6 +126,296 @@ pub async fn delete_git_provider(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+// ---------------------------------------------------------------------------
+// Shared webhook plumbing (notifications-git tasks 2–3)
+// ---------------------------------------------------------------------------
+
+/// Find applications matching a pushed repository/branch and spawn background
+/// deploys for each, honoring watch paths
+/// (`oxploy_domain::watch_paths::should_deploy_json`, notifications-git task 3).
+///
+/// Shared by all four git webhook receivers. Returns the app names deployed.
+pub(crate) async fn spawn_matching_deploys(
+    state: &AppState,
+    provider_label: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    changed_files: &[String],
+) -> Result<Vec<String>, ApiError> {
+    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let matching: Vec<_> = apps
+        .into_iter()
+        .filter(|app| {
+            app.owner.as_deref() == Some(owner)
+                && app.repository.as_deref() == Some(repo)
+                && app.branch.as_deref() == Some(branch)
+        })
+        .collect();
+    spawn_deploys_for_apps(state, provider_label, matching, changed_files).await
+}
+
+/// Variant for events that carry no branch (e.g. GitHub `registry_package`):
+/// deploys every application watching the repository regardless of branch.
+pub(crate) async fn spawn_matching_deploys_any_branch(
+    state: &AppState,
+    provider_label: &str,
+    owner: &str,
+    repo: &str,
+) -> Result<Vec<String>, ApiError> {
+    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let matching: Vec<_> = apps
+        .into_iter()
+        .filter(|app| {
+            app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo)
+        })
+        .collect();
+    spawn_deploys_for_apps(state, provider_label, matching, &[]).await
+}
+
+/// Spawn deploys for the given applications with watch-path gating.
+async fn spawn_deploys_for_apps(
+    state: &AppState,
+    provider_label: &str,
+    matching: Vec<oxploy_infra::db::entities::application::Model>,
+    changed_files: &[String],
+) -> Result<Vec<String>, ApiError> {
+    let mut triggered = Vec::new();
+    for app in matching {
+        // Watch-path gating: a push that touches no watched path is skipped.
+        if !oxploy_domain::watch_paths::should_deploy_json(&app.watch_paths, changed_files) {
+            tracing::info!(
+                application_id = %app.application_id,
+                "webhook push skipped: no changed file matches watch paths"
+            );
+            continue;
+        }
+
+        let app_name = app.app_name.clone();
+        let deployment = oxploy_infra::db::services::core::create_deployment(
+            &state.db,
+            format!("{provider_label} push to {}", app.branch.as_deref().unwrap_or("default")),
+            format!("/etc/oxploy/logs/{app_name}/deploy.log"),
+            Some(app.application_id.clone()),
+            None,
+        )
+        .await?;
+
+        let build_type: oxploy_domain::types::BuildType = app.build_type.into();
+        let job = oxploy_jobs::job::DeployJob {
+            deployment_id: deployment.deployment_id.clone(),
+            application_id: app.application_id.clone(),
+            environment_id: app.environment_id.clone(),
+            build_type,
+            source_type: format!("{:?}", app.source_type).to_lowercase(),
+            docker_image: app.docker_image.clone(),
+            registry_url: app.registry_url.clone(),
+            registry_id: app.registry_id.clone(),
+            repository: app.repository.clone(),
+            owner: app.owner.clone(),
+            branch: app.branch.clone(),
+            build_path: app.build_path.clone(),
+            dockerfile: app.dockerfile.clone(),
+            docker_build_stage: app.docker_build_stage.clone(),
+            build_args: app.build_args.clone(),
+            build_secrets: app.build_secrets.clone(),
+            command: app.command.clone(),
+            args: app.args.as_ref().map(|v| v.to_string()),
+            replicas: app.replicas,
+            enable_submodules: app.enable_submodules,
+            clean_cache: app.clean_cache,
+            app_name: app.app_name.clone(),
+            server_id: app.server_id.clone(),
+            internal_port: None, // re-resolved from the ports table by the job
+            is_preview: false,
+            preview_deployment_id: None,
+            log_path: deployment.log_path.clone(),
+            ssh_key_path: None,
+            git_token: None,
+            gitea_url: None,
+        };
+
+        let db = state.db.clone();
+        let docker = state.docker.clone();
+        let event_bus = state.event_bus.clone();
+        let dep_id = deployment.deployment_id.clone();
+        let evt_app_name = app_name.clone();
+        tokio::spawn(async move {
+            event_bus
+                .broadcast(
+                    serde_json::json!({
+                        "type": "deploy_start",
+                        "deploymentId": dep_id,
+                        "app": evt_app_name,
+                    })
+                    .to_string(),
+                )
+                .await;
+            let deploy_future =
+                Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
+            match deploy_future.await {
+                Ok(_) => {
+                    tracing::info!(deployment_id = %dep_id, "webhook deploy completed");
+                    event_bus
+                        .broadcast(
+                            serde_json::json!({
+                                "type": "deploy_done",
+                                "deploymentId": dep_id,
+                                "app": evt_app_name,
+                            })
+                            .to_string(),
+                        )
+                        .await;
+                }
+                Err(e) => {
+                    tracing::error!(deployment_id = %dep_id, error = %e, "webhook deploy failed");
+                    if let Err(status_err) =
+                        oxploy_infra::db::services::core::update_deployment_status(
+                            &db,
+                            &dep_id,
+                            oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                        )
+                        .await
+                    {
+                        tracing::error!(
+                            deployment_id = %dep_id,
+                            error = %status_err,
+                            "failed to mark deployment as Error"
+                        );
+                    }
+                    event_bus
+                        .broadcast(
+                            serde_json::json!({
+                                "type": "deploy_error",
+                                "deploymentId": dep_id,
+                                "app": evt_app_name,
+                                "error": e.to_string(),
+                            })
+                            .to_string(),
+                        )
+                        .await;
+                }
+            }
+        });
+
+        triggered.push(app_name);
+    }
+
+    Ok(triggered)
+}
+
+/// Spawn a preview deployment for a pull-request webhook
+/// (notifications-git task 6).
+///
+/// Mirrors the authed `preview_deploy` flow: creates the preview record +
+/// deployment and builds the PR branch as the generated preview subdomain.
+/// Only fires for applications with preview deployments enabled.
+pub(crate) async fn spawn_matching_previews(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+    base_branch: &str,
+    pr_number: u64,
+    pr_branch: &str,
+    pr_title: &str,
+    pr_url: &str,
+) -> Result<Vec<String>, ApiError> {
+    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let matching: Vec<_> = apps
+        .into_iter()
+        .filter(|app| {
+            app.is_preview_deployments_active == Some(true)
+                && app.owner.as_deref() == Some(owner)
+                && app.repository.as_deref() == Some(repo)
+                && app.branch.as_deref() == Some(base_branch)
+        })
+        .collect();
+
+    let mut triggered = Vec::new();
+    for app in matching {
+        let subdomain =
+            oxploy_domain::preview::generate_preview_subdomain(&app.app_name, pr_number);
+
+        let preview = oxploy_infra::db::services::infra::create_preview_deployment(
+            &state.db,
+            pr_branch.to_owned(),
+            pr_number.to_string(),
+            pr_number.to_string(),
+            pr_url.to_owned(),
+            String::new(),
+            pr_title.to_owned(),
+            subdomain.clone(),
+            app.application_id.clone(),
+        )
+        .await?;
+
+        let deployment = oxploy_infra::db::services::core::create_deployment(
+            &state.db,
+            format!("preview-deploy-{subdomain}"),
+            format!("/var/lib/oxploy/deployments/{}/log", preview.preview_deployment_id),
+            Some(app.application_id.clone()),
+            None,
+        )
+        .await?;
+
+        let job = oxploy_jobs::job::DeployJob {
+            deployment_id: deployment.deployment_id.clone(),
+            application_id: app.application_id.clone(),
+            environment_id: app.environment_id.clone(),
+            build_type: app.build_type.into(),
+            source_type: format!("{:?}", app.source_type).to_lowercase(),
+            docker_image: app.docker_image.clone(),
+            registry_url: app.registry_url.clone(),
+            registry_id: app.registry_id.clone(),
+            repository: app.repository.clone(),
+            owner: app.owner.clone(),
+            branch: Some(pr_branch.to_owned()),
+            build_path: app.build_path.clone(),
+            dockerfile: app.dockerfile.clone(),
+            docker_build_stage: app.docker_build_stage.clone(),
+            build_args: app.preview_build_args.clone().or_else(|| app.build_args.clone()),
+            build_secrets: app.preview_build_secrets.clone().or_else(|| app.build_secrets.clone()),
+            command: app.command.clone(),
+            args: app.args.as_ref().map(|v| v.to_string()),
+            replicas: 1,
+            enable_submodules: app.enable_submodules,
+            clean_cache: app.clean_cache,
+            app_name: subdomain.clone(),
+            server_id: app.server_id.clone(),
+            internal_port: app.preview_port,
+            is_preview: true,
+            preview_deployment_id: Some(preview.preview_deployment_id.clone()),
+            log_path: deployment.log_path.clone(),
+            ssh_key_path: None,
+            git_token: None,
+            gitea_url: None,
+        };
+
+        let db = state.db.clone();
+        let docker = state.docker.clone();
+        let preview_id = preview.preview_deployment_id.clone();
+        let preview_subdomain = subdomain.clone();
+        tokio::spawn(async move {
+            match Box::pin(oxploy_jobs::deploy::run_preview_deploy(&db, &docker, job)).await {
+                Ok(result) => {
+                    tracing::info!(
+                        preview_id = %preview_id,
+                        image = %result.image,
+                        "PR webhook preview deploy completed"
+                    );
+                }
+                Err(e) => {
+                    tracing::error!(preview_id = %preview_id, error = %e, "PR webhook preview deploy failed");
+                }
+            }
+        });
+
+        triggered.push(preview_subdomain);
+    }
+
+    Ok(triggered)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

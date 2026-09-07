@@ -22,9 +22,14 @@ use crate::job::{CleanupJob, CleanupResult};
 
 /// Execute Docker resource cleanup for a server.
 ///
-/// Removes old containers and images to free disk space.
-#[instrument(skip(docker), fields(server_id = %job.server_id))]
-pub async fn run_cleanup(docker: &DockerClient, job: CleanupJob) -> JobResult<CleanupResult> {
+/// Removes old containers and images to free disk space. On success the
+/// `docker_cleanup` notification event fires (notifications-git task 1).
+#[instrument(skip(db, docker), fields(server_id = %job.server_id))]
+pub async fn run_cleanup(
+    db: &sea_orm::DatabaseConnection,
+    docker: &DockerClient,
+    job: CleanupJob,
+) -> JobResult<CleanupResult> {
     info!(
         prune_dangling = job.prune_dangling,
         min_age_hours = job.min_age_hours,
@@ -92,7 +97,21 @@ pub async fn run_cleanup(docker: &DockerClient, job: CleanupJob) -> JobResult<Cl
 
     info!(containers_removed, images_removed, bytes_freed, "Docker cleanup completed");
 
-    Ok(CleanupResult { server_id: job.server_id, images_removed, containers_removed, bytes_freed })
+    let result =
+        CleanupResult { server_id: job.server_id, images_removed, containers_removed, bytes_freed };
+
+    crate::notify_event(
+        db,
+        oxploy_notifications::NotificationEvent::DockerCleanup,
+        oxploy_notifications::fanout::docker_cleanup_message(
+            result.containers_removed,
+            result.images_removed,
+            result.bytes_freed,
+        ),
+    )
+    .await;
+
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------

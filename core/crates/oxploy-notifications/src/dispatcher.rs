@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use tracing::instrument;
 
 use crate::channels::{
-    DiscordSender, EmailConfig, EmailSender, GotifySender, NotificationSender, NtfySender,
-    PushoverSender, ResendSender, SlackSender, TelegramSender, WebhookSender,
+    DiscordSender, EmailConfig, EmailSender, GotifySender, LarkSender, MattermostSender,
+    NotificationSender, NtfySender, PushoverSender, ResendSender, SlackSender, TeamsSender,
+    TelegramSender, WebhookSender,
 };
 use crate::error::NotificationError;
 use crate::types::{NotificationChannel, NotificationMessage};
@@ -201,7 +202,7 @@ impl NotificationDispatcher {
         Ok(())
     }
 
-    /// Register a Mattermost incoming webhook sender.
+    /// Register a Mattermost incoming webhook sender (native payload).
     ///
     /// # Errors
     ///
@@ -211,17 +212,29 @@ impl NotificationDispatcher {
         name: impl Into<String>,
         webhook_url: impl Into<String>,
     ) -> Result<(), NotificationError> {
-        let webhook_url = webhook_url.into();
-        if webhook_url.is_empty() {
-            return Err(NotificationError::config("mattermost", "webhook URL is empty"));
-        }
-        let headers = std::collections::BTreeMap::new();
-        let sender = WebhookSender::new(self.http_client.clone(), webhook_url, headers)?;
+        self.register_mattermost_with_identity(name, webhook_url, None::<String>, None::<String>)
+    }
+
+    /// Register a Mattermost sender with an explicit channel/username
+    /// override (notifications-git task 7 — native Mattermost payload).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the webhook URL is empty.
+    pub fn register_mattermost_with_identity(
+        &mut self,
+        name: impl Into<String>,
+        webhook_url: impl Into<String>,
+        channel: Option<impl Into<String>>,
+        username: Option<impl Into<String>>,
+    ) -> Result<(), NotificationError> {
+        let sender =
+            MattermostSender::new(self.http_client.clone(), webhook_url, channel, username)?;
         self.register(NotificationChannel::Mattermost, name, Box::new(sender));
         Ok(())
     }
 
-    /// Register a Lark/Feishu webhook sender.
+    /// Register a Lark/Feishu webhook sender (native interactive card).
     ///
     /// # Errors
     ///
@@ -231,17 +244,12 @@ impl NotificationDispatcher {
         name: impl Into<String>,
         webhook_url: impl Into<String>,
     ) -> Result<(), NotificationError> {
-        let webhook_url = webhook_url.into();
-        if webhook_url.is_empty() {
-            return Err(NotificationError::config("lark", "webhook URL is empty"));
-        }
-        let headers = std::collections::BTreeMap::new();
-        let sender = WebhookSender::new(self.http_client.clone(), webhook_url, headers)?;
+        let sender = LarkSender::new(self.http_client.clone(), webhook_url)?;
         self.register(NotificationChannel::Lark, name, Box::new(sender));
         Ok(())
     }
 
-    /// Register a Microsoft Teams webhook sender.
+    /// Register a Microsoft Teams webhook sender (native MessageCard).
     ///
     /// # Errors
     ///
@@ -251,12 +259,7 @@ impl NotificationDispatcher {
         name: impl Into<String>,
         webhook_url: impl Into<String>,
     ) -> Result<(), NotificationError> {
-        let webhook_url = webhook_url.into();
-        if webhook_url.is_empty() {
-            return Err(NotificationError::config("teams", "webhook URL is empty"));
-        }
-        let headers = std::collections::BTreeMap::new();
-        let sender = WebhookSender::new(self.http_client.clone(), webhook_url, headers)?;
+        let sender = TeamsSender::new(self.http_client.clone(), webhook_url)?;
         self.register(NotificationChannel::Teams, name, Box::new(sender));
         Ok(())
     }

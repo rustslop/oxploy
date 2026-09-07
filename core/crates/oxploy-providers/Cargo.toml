@@ -16,6 +16,9 @@ base64 = { workspace = true }
 hex = { workspace = true }
 hmac = "0.12"
 sha2 = "0.10"
+# v10 (not the workspace "9") because octocrab 0.50's app-auth API takes a
+# jsonwebtoken 10.x EncodingKey (notifications-git task 5).
+jsonwebtoken = "10"
 
 [dev-dependencies]
 rstest = { workspace = true }

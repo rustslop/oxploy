@@ -80,6 +80,97 @@ impl GitHubClient {
         Ok(Self { inner })
     }
 
+    /// Create a GitHub App client (notifications-git task 5).
+    ///
+    /// Authenticates as the GitHub App itself (JWT RS256 signed with the app's
+    /// private key). App-level clients can list installations and mint
+    /// per-installation clients via [`Self::installation`].
+    ///
+    /// `private_key_pem` is the PEM body stored on the `github` entity
+    /// (`github_private_key`).
+    pub fn new_app(app_id: i64, private_key_pem: &str) -> Result<Self, ProviderError> {
+        let key =
+            jsonwebtoken::EncodingKey::from_rsa_pem(private_key_pem.as_bytes()).map_err(|e| {
+                ProviderError::Auth {
+                    provider: "github".to_owned(),
+                    reason: format!("invalid GitHub App private key: {e}"),
+                }
+            })?;
+        let inner = Octocrab::builder()
+            .app(octocrab::models::AppId(app_id.unsigned_abs()), key)
+            .build()
+            .map_err(|e| ProviderError::Auth {
+                provider: "github".to_owned(),
+                reason: e.to_string(),
+            })?;
+        Ok(Self { inner })
+    }
+
+    /// Return a client authenticated as the given installation (task 5).
+    ///
+    /// octocrab mints and caches the installation token
+    /// (`POST /app/installations/{id}/access_tokens`) on each request.
+    pub fn installation(&self, installation_id: u64) -> Result<Self, ProviderError> {
+        let inner = self
+            .inner
+            .installation(octocrab::models::InstallationId(installation_id))
+            .map_err(|e| map_octo_err("github", &e))?;
+        Ok(Self { inner })
+    }
+
+    /// List repositories visible to the authenticated identity (task 4).
+    ///
+    /// With a PAT this lists the user's repositories; with an installation
+    /// token it lists the repositories the installation can access — the
+    /// parity equivalent of dokploy `utils/providers/github.ts`
+    /// `getUserRepositories`.
+    #[instrument(skip_all)]
+    pub async fn list_repositories(&self, per_page: u32) -> Result<Vec<RepoInfo>, ProviderError> {
+        let url = format!("/user/repos?per_page={per_page}&sort=updated");
+        let repos: Vec<serde_json::Value> =
+            self.inner.get(url, None::<&()>).await.map_err(|e| map_octo_err("github", &e))?;
+
+        Ok(repos
+            .into_iter()
+            .map(|r| RepoInfo {
+                full_name: r
+                    .get("full_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                private: r.get("private").and_then(|v| v.as_bool()).unwrap_or(false),
+                default_branch: r
+                    .get("default_branch")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("main")
+                    .to_owned(),
+                description: r.get("description").and_then(|v| v.as_str()).map(str::to_owned),
+                clone_url: r
+                    .get("clone_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                ssh_url: r.get("ssh_url").and_then(|v| v.as_str()).unwrap_or_default().to_owned(),
+            })
+            .collect())
+    }
+
+    /// Post a comment on an issue or pull request (task 6 preview comments).
+    #[instrument(skip_all)]
+    pub async fn post_issue_comment(
+        &self,
+        owner: &str,
+        repo: &str,
+        issue_number: u64,
+        body: &str,
+    ) -> Result<(), ProviderError> {
+        let url = format!("/repos/{owner}/{repo}/issues/{issue_number}/comments");
+        let payload = serde_json::json!({ "body": body });
+        let _: serde_json::Value =
+            self.inner.post(url, Some(&payload)).await.map_err(|e| map_octo_err("github", &e))?;
+        Ok(())
+    }
+
     /// Get information about a repository.
     #[instrument(skip_all)]
     pub async fn get_repo(&self, owner: &str, repo: &str) -> Result<RepoInfo, ProviderError> {

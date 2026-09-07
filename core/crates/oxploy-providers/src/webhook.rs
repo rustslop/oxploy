@@ -101,6 +101,125 @@ pub(crate) fn header_value_str(headers: &reqwest::header::HeaderMap, key: &str) 
     headers.get(key).and_then(|v| v.to_str().ok()).map(|s| s.to_owned())
 }
 
+// ---------------------------------------------------------------------------
+// Push payload extraction helpers (notifications-git tasks 2–3)
+// ---------------------------------------------------------------------------
+
+/// Skip keywords that suppress a webhook-triggered deploy, mirroring the
+/// GitHub Actions skip list plus the dokploy-specific pair
+/// (dokploy pages/api/deploy/github.ts + [refreshToken].ts).
+pub const SKIP_CI_KEYWORDS: [&str; 7] = [
+    "[skip ci]",
+    "[ci skip]",
+    "[no ci]",
+    "[skip actions]",
+    "[actions skip]",
+    "[skip dokploy]",
+    "[dokploy skip]",
+];
+
+/// Returns `true` when a commit message requests the deploy to be skipped.
+#[must_use]
+pub fn has_skip_keyword(commit_message: &str) -> bool {
+    let lower = commit_message.to_lowercase();
+    SKIP_CI_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+/// Extract the changed file paths from a push webhook payload.
+///
+/// Shape per provider:
+/// - GitHub / Gitea: `commits[].{added,modified,removed}`
+/// - GitLab: `commits[].{added,modified,removed}`
+/// - Bitbucket: `push.changes[].new.paths[{path}]` (server sends it when the
+///   webhook subscribes to path info)
+///
+/// Returns an empty list when the payload carries no file list — callers
+/// treat "no changed files" as "deploy" (matching upstream).
+#[must_use]
+pub fn push_changed_files(provider: GitProvider, payload: &serde_json::Value) -> Vec<String> {
+    if provider == GitProvider::Bitbucket {
+        return payload
+            .get("push")
+            .and_then(|p| p.get("changes"))
+            .and_then(|c| c.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|change| {
+                        change
+                            .get("new")
+                            .and_then(|n| n.get("paths"))
+                            .and_then(|p| p.as_array())
+                            .map(|paths| {
+                                paths
+                                    .iter()
+                                    .filter_map(|p| p.get("path").and_then(|p| p.as_str()))
+                                    .map(str::to_owned)
+                                    .collect::<Vec<_>>()
+                            })
+                    })
+                    .flatten()
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    // GitHub / GitLab / Gitea share the commits[].{added,modified,removed} shape.
+    payload
+        .get("commits")
+        .and_then(|c| c.as_array())
+        .map(|commits| {
+            commits
+                .iter()
+                .flat_map(|commit| {
+                    ["added", "modified", "removed"].into_iter().flat_map(|key| {
+                        commit
+                            .get(key)
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|f| f.as_str().map(str::to_owned))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default()
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Extract the head commit message from a push webhook payload.
+#[must_use]
+pub fn push_commit_message(provider: GitProvider, payload: &serde_json::Value) -> String {
+    if provider == GitProvider::Bitbucket {
+        return payload
+            .get("push")
+            .and_then(|p| p.get("changes"))
+            .and_then(|c| c.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|c| c.get("new"))
+            .and_then(|n| n.get("target"))
+            .and_then(|t| t.get("message"))
+            .and_then(|m| m.as_str())
+            .unwrap_or_default()
+            .to_owned();
+    }
+
+    payload
+        .get("head_commit")
+        .and_then(|c| c.get("message"))
+        .or_else(|| {
+            payload
+                .get("commits")
+                .and_then(|c| c.as_array())
+                .and_then(|arr| arr.last())
+                .and_then(|c| c.get("message"))
+        })
+        .and_then(|m| m.as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -204,5 +323,73 @@ mod tests {
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"github\""));
         assert!(json.contains("\"push\""));
+    }
+
+    #[test]
+    fn skip_keywords_detected_case_insensitive() {
+        assert!(has_skip_keyword("feat: thing [skip ci]"));
+        assert!(has_skip_keyword("mixing [CI SKIP] case"));
+        assert!(has_skip_keyword("[skip dokploy]"));
+        assert!(has_skip_keyword("no deploy please\n[dokploy skip]"));
+        assert!(!has_skip_keyword("normal commit"));
+        assert!(!has_skip_keyword(""));
+    }
+
+    #[test]
+    fn github_changed_files_from_commits() {
+        let payload = serde_json::json!({
+            "commits": [
+                {"added": ["a.txt"], "modified": ["b.txt"], "removed": ["c.txt"]},
+                {"modified": ["d.txt"]}
+            ]
+        });
+        let files = push_changed_files(GitProvider::Github, &payload);
+        assert_eq!(files, vec!["a.txt", "b.txt", "c.txt", "d.txt"]);
+    }
+
+    #[test]
+    fn changed_files_empty_when_no_commits() {
+        let files = push_changed_files(GitProvider::Gitlab, &serde_json::json!({}));
+        assert!(files.is_empty());
+    }
+
+    #[test]
+    fn bitbucket_changed_files_from_paths() {
+        let payload = serde_json::json!({
+            "push": {"changes": [{"new": {"paths": [{"path": "src/x.rs"}, {"path": "y.toml"}]}}]}
+        });
+        let files = push_changed_files(GitProvider::Bitbucket, &payload);
+        assert_eq!(files, vec!["src/x.rs", "y.toml"]);
+    }
+
+    #[test]
+    fn head_commit_message_preferred_over_last_commit() {
+        let payload = serde_json::json!({
+            "head_commit": {"message": "head msg"},
+            "commits": [{"message": "older"}]
+        });
+        assert_eq!(push_commit_message(GitProvider::Github, &payload), "head msg");
+    }
+
+    #[test]
+    fn commit_message_falls_back_to_last_commit() {
+        let payload = serde_json::json!({
+            "commits": [{"message": "first"}, {"message": "last"}]
+        });
+        assert_eq!(push_commit_message(GitProvider::Gitlab, &payload), "last");
+    }
+
+    #[test]
+    fn bitbucket_commit_message_from_target() {
+        let payload = serde_json::json!({
+            "push": {"changes": [{"new": {"target": {"message": "bb msg"}}}]}
+        });
+        assert_eq!(push_commit_message(GitProvider::Bitbucket, &payload), "bb msg");
+    }
+
+    #[test]
+    fn commit_message_empty_when_absent() {
+        let payload = serde_json::json!({});
+        assert_eq!(push_commit_message(GitProvider::Gitea, &payload), "");
     }
 }

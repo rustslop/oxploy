@@ -444,16 +444,32 @@ pub async fn refresh_token(
 
 /// Handle incoming Gitea webhooks.
 ///
-/// Receives raw webhook payload from Gitea, parses the event using the
-/// provider library, and triggers a deploy for matching applications on push.
+/// Public endpoint (no session auth — git servers cannot authenticate;
+/// notifications-git task 2). Gitea signs payloads with an HMAC
+/// `X-Gitea-Signature`, but the oxploy `gitea` entity has no column to
+/// store that secret yet, so signature verification is deferred until a
+/// migration adds one (declared punt); ping events, `[skip ci]` commit
+/// messages, and watch-path gating are honored.
 #[instrument(skip_all)]
 pub async fn gitea_webhook(
     State(state): State<AppState>,
-    auth: AuthUser,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let event_header = headers
+        .get("x-gitea-event")
+        .or_else(|| headers.get("x-gogs-event"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+
+    // Ping handshake (task 2).
+    if event_header.eq_ignore_ascii_case("ping") {
+        return Ok(Json(serde_json::json!({
+            "status": "ok",
+            "message": "Ping received, webhook is active",
+        })));
+    }
 
     let event = oxploy_providers::gitea::GiteaClient::parse_webhook_payload(&headers, &body, None)
         .map_err(|e| ApiError::BadRequest(format!("Invalid Gitea webhook: {e}")))?;
@@ -473,7 +489,9 @@ pub async fn gitea_webhook(
     }
 
     let full_name = &event.repository;
-    let branch = event.r#ref.as_deref().unwrap_or("");
+    // Gitea sends the full ref ("refs/heads/main").
+    let ref_str = event.r#ref.as_deref().unwrap_or("");
+    let branch = ref_str.strip_prefix("refs/heads/").unwrap_or(ref_str);
 
     if full_name.is_empty() {
         return Ok(Json(serde_json::json!({
@@ -482,107 +500,46 @@ pub async fn gitea_webhook(
         })));
     }
 
-    let parts: Vec<&str> = full_name.splitn(2, '/').collect();
-    let (payload_owner, payload_repo) = if parts.len() == 2 {
-        (parts[0], parts[1])
-    } else {
+    let Some((payload_owner, payload_repo)) = full_name.split_once('/') else {
         return Ok(Json(serde_json::json!({
             "status": "ignored",
             "message": "Invalid repository format",
         })));
     };
 
-    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
-    let matching: Vec<_> = apps
-        .into_iter()
-        .filter(|app| {
-            let repo_match = app.owner.as_deref() == Some(payload_owner)
-                && app.repository.as_deref() == Some(payload_repo);
-            let branch_match = app.branch.as_deref() == Some(branch);
-            repo_match && branch_match
-        })
-        .collect();
+    // Skip-ci keyword gate (task 2).
+    let commit_message = oxploy_providers::webhook::push_commit_message(
+        oxploy_providers::webhook::GitProvider::Gitea,
+        &event.raw_body,
+    );
+    if oxploy_providers::webhook::has_skip_keyword(&commit_message) {
+        return Ok(Json(serde_json::json!({
+            "status": "skipped",
+            "message": "Deployment skipped: commit message contains skip keyword",
+        })));
+    }
 
-    if matching.is_empty() {
+    // Watch-path gating (task 3).
+    let changed_files = oxploy_providers::webhook::push_changed_files(
+        oxploy_providers::webhook::GitProvider::Gitea,
+        &event.raw_body,
+    );
+
+    let triggered = super::git_provider::spawn_matching_deploys(
+        &state,
+        "Gitea",
+        payload_owner,
+        payload_repo,
+        branch,
+        &changed_files,
+    )
+    .await?;
+
+    if triggered.is_empty() {
         return Ok(Json(serde_json::json!({
             "status": "ignored",
             "message": format!("No applications found for {full_name} branch {branch}"),
         })));
-    }
-
-    let mut triggered = Vec::new();
-
-    for app in matching {
-        let app_name = app.app_name.clone();
-
-        let deployment = oxploy_infra::db::services::core::create_deployment(
-            &state.db,
-            format!("Gitea push to {branch}"),
-            format!("/etc/oxploy/logs/{app_name}/deploy.log"),
-            Some(app.application_id.clone()),
-            None,
-        )
-        .await;
-
-        if let Ok(deployment) = deployment {
-            let build_type: oxploy_domain::types::BuildType = app.build_type.into();
-            let job = oxploy_jobs::job::DeployJob {
-                deployment_id: deployment.deployment_id.clone(),
-                application_id: app.application_id.clone(),
-                environment_id: app.environment_id.clone(),
-                build_type,
-                source_type: format!("{:?}", app.source_type).to_lowercase(),
-                docker_image: app.docker_image.clone(),
-                registry_url: app.registry_url.clone(),
-                registry_id: app.registry_id.clone(),
-                repository: app.repository.clone(),
-                owner: app.owner.clone(),
-                branch: app.branch.clone(),
-                build_path: app.build_path.clone(),
-                dockerfile: app.dockerfile.clone(),
-                docker_build_stage: app.docker_build_stage.clone(),
-                build_args: app.build_args.clone(),
-                build_secrets: app.build_secrets.clone(),
-                command: app.command.clone(),
-                args: app.args.as_ref().map(|v| v.to_string()),
-                replicas: app.replicas,
-                enable_submodules: app.enable_submodules,
-                clean_cache: app.clean_cache,
-                app_name: app.app_name.clone(),
-                server_id: app.server_id.clone(),
-                internal_port: None,
-                is_preview: false,
-                preview_deployment_id: None,
-                log_path: deployment.log_path.clone(),
-                ssh_key_path: None,
-                git_token: None,
-                gitea_url: None,
-            };
-
-            let db = state.db.clone();
-            let docker = state.docker.clone();
-            let dep_id = deployment.deployment_id.clone();
-            tokio::spawn(async move {
-                let deploy_future =
-                    Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
-                match deploy_future.await {
-                    Ok(_) => {
-                        tracing::info!(deployment_id = %dep_id, "Gitea webhook deploy completed");
-                    }
-                    Err(e) => {
-                        tracing::error!(deployment_id = %dep_id, error = %e, "Gitea webhook deploy failed");
-                        let _ = oxploy_infra::db::services::core::update_deployment_status(
-                            &db,
-                            &dep_id,
-                            oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                        )
-                        .await;
-                    }
-                }
-            });
-
-            triggered.push(app_name);
-        }
     }
 
     Ok(Json(serde_json::json!({

@@ -135,10 +135,12 @@ impl JobScheduler {
     /// Register a single Docker cleanup cron job for a server.
     async fn register_cleanup_job(&self, server_id: &str, cron_expr: &str) -> Result<(), JobError> {
         let docker = self.docker.clone();
+        let db = self.db.clone();
         let server_id_owned = server_id.to_string();
 
         let job = Job::new_async(cron_expr, move |_uuid, _l| {
             let docker = docker.clone();
+            let db = db.clone();
             let server_id = server_id_owned.clone();
 
             Box::pin(async move {
@@ -150,7 +152,7 @@ impl JobScheduler {
                     min_age_hours: 24,
                 };
 
-                match crate::cleanup::run_cleanup(&docker, cleanup_job).await {
+                match crate::cleanup::run_cleanup(&db, &docker, cleanup_job).await {
                     Ok(result) => {
                         info!(
                             server_id = %server_id,

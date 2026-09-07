@@ -10,7 +10,7 @@
 	import {
 		DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 	} from "$lib/components/ui/dropdown-menu";
-	import { Plus, MoreVertical, Trash2, KeyRound } from "lucide-svelte";
+	import { Plus, MoreVertical, Trash2, KeyRound, Wand2 } from "lucide-svelte";
 	import { sshKeysApi, type SshKey } from "$lib/api/client";
 
 	let createOpen = $state(false);
@@ -49,6 +49,32 @@
 		}
 	}
 
+	// plan task 19 — generate an ed25519 keypair server-side
+	// (proxy-domains task 10); the private key is encrypted at rest.
+	let genName = $state("");
+	let genDescription = $state("");
+	let generateOpen = $state(false);
+	let isGenerating = $state(false);
+
+	async function handleGenerate() {
+		if (!genName.trim()) return;
+		isGenerating = true;
+		try {
+			await sshKeysApi.generate({
+				name: genName.trim(),
+				description: genDescription.trim() || undefined,
+			});
+			generateOpen = false;
+			genName = "";
+			genDescription = "";
+			await keys.refetch();
+		} catch (e) {
+			console.error("Failed to generate SSH key:", e);
+		} finally {
+			isGenerating = false;
+		}
+	}
+
 	async function handleDelete() {
 		if (!deletingKey) return;
 		isDeleting = true;
@@ -78,7 +104,40 @@
 		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6 h-full">
 			<div class="flex items-center justify-between">
 				<h1 class="text-2xl font-semibold tracking-tight">SSH Keys</h1>
-				<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
+				<div class="flex items-center gap-2">
+					<Dialog open={generateOpen} onOpenChange={(v) => generateOpen = v}>
+						<DialogTrigger>
+							<Button variant="outline">
+								<Wand2 class="size-4" />
+								Generate Key
+							</Button>
+						</DialogTrigger>
+						<DialogContent class="sm:max-w-md">
+							<DialogHeader>
+								<DialogTitle>Generate SSH Key</DialogTitle>
+								<DialogDescription>Generates an ed25519 keypair. The private key is encrypted at rest and managed by Oxploy.</DialogDescription>
+							</DialogHeader>
+							<div class="flex flex-col gap-4 py-4">
+								<div class="flex flex-col gap-2">
+									<Label for="gen-key-name">Name</Label>
+									<Input id="gen-key-name" placeholder="build-server" bind:value={genName} />
+								</div>
+								<div class="flex flex-col gap-2">
+									<Label for="gen-key-desc">Description (optional)</Label>
+									<Input id="gen-key-desc" bind:value={genDescription} />
+								</div>
+							</div>
+							<DialogFooter>
+								<DialogClose>
+									<Button variant="outline">Cancel</Button>
+								</DialogClose>
+								<Button onclick={handleGenerate} disabled={!genName.trim() || isGenerating}>
+									{isGenerating ? "Generating..." : "Generate"}
+								</Button>
+							</DialogFooter>
+						</DialogContent>
+					</Dialog>
+					<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
 					<DialogTrigger>
 						<Button>
 							<Plus class="size-4" />
@@ -119,6 +178,7 @@
 						</DialogFooter>
 					</DialogContent>
 				</Dialog>
+				</div>
 			</div>
 
 			{#if keys.isLoading}

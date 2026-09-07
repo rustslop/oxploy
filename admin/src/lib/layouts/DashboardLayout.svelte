@@ -89,6 +89,7 @@
 		{ title: "Deployments", url: "/dashboard/settings/deployments" },
 		{ title: "DNS Providers", url: "/dashboard/settings/dns" },
 		{ title: "Secrets", url: "/dashboard/settings/secrets" },
+		{ title: "Networks", url: "/dashboard/settings/networks" },
 	];
 
 	function findActiveLabel(path: string): string {

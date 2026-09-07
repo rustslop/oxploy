@@ -56,3 +56,31 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
    GETs and clamps 1–64 (backend garde range); divergence remaining: header
    uses the house heading markup rather than shadcn CardTitle/CardHeader
    primitives, and there is no cloud-mode hiding (self-hosted only).
+
+## admin-ui round 30 batch A (2026-09-07)
+
+9. **Networks page** (`show-networks.tsx` port): card layout, header, sync/
+   resync actions, create dialog and shadcn-table classes copied verbatim.
+   Divergences: no TanStack sort/pagination; inspect shows the raw Docker
+   inspect JSON in a dialog instead of upstream's expanded IPAM config row;
+   per-server network scope and assign-to-service flows omitted (backend
+   networks are local-daemon only; no assign endpoints).
+10. **Application Monitoring tab**: upstream renders TanStack-Charts sparkline
+    charts per metric; oxploy renders the same stat cards (CPU/Memory/Network)
+    from the identical `/applications/{id}/monitoring` sample feed plus a
+    tabular sample list (chart.js is installed but no per-app chart component
+    exists in admin; logged as divergence).
+11. **Schedules tab** (application + compose detail): list/create/run/delete
+    mirror the Schedules page idiom; upstream links schedules via server-side
+    joins and renders a cron editor dialog — oxploy uses a plain cron text
+    input and client-side `service_id` filtering (schedule list payload has no
+    project/env context).
+12. **DB Logs/Advanced tabs**: upstream `show-database-advanced-settings.tsx`
+    is a dialog with per-engine fields; oxploy ships tab pages with the same
+    field set (image/command/args/memory/description + rebuild). Since is a
+    datetime-local input converted to a UNIX timestamp.
+13. **Task 19 small dialogs**: AI models/test, registry test/edit, SSH-key
+    generate, tag bulk-assign, certificate upload dialogs added in the house
+    settings idiom (upstream equivalents use shadcn form primitives; oxploy's
+    admin lacks formsnap wiring for these pages). Git-provider EDIT is absent:
+    the backend has no PATCH /git-providers/{id} route.

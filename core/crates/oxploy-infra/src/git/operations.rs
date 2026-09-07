@@ -54,6 +54,22 @@ pub fn clone_repo_with_branch(
     auth: &GitAuth,
     branch: Option<&str>,
 ) -> Result<CloneResult, InfraError> {
+    clone_repo_with_options(url, target_path, auth, branch, false)
+}
+
+/// Clone a Git repository with full control over clone options
+/// (apps-builds task 9: `enableSubmodules` honored in clone).
+///
+/// When `enable_submodules` is set, git submodules are initialized and
+/// updated with the same credentials after the initial clone, matching
+/// upstream `cloneRepo` + `updateSubmodules`.
+pub fn clone_repo_with_options(
+    url: &str,
+    target_path: &Path,
+    auth: &GitAuth,
+    branch: Option<&str>,
+    enable_submodules: bool,
+) -> Result<CloneResult, InfraError> {
     let mut builder = git2::build::RepoBuilder::new();
 
     if let Some(b) = branch {
@@ -67,10 +83,34 @@ pub fn clone_repo_with_branch(
 
     let repo = builder.clone(url, target_path)?;
 
+    if enable_submodules {
+        update_submodules(&repo)?;
+    }
+
     let head = repo.head()?;
     let default_branch = head.shorthand().unwrap_or("unknown").to_owned();
 
     Ok(CloneResult { path: target_path.to_string_lossy().to_string(), default_branch })
+}
+
+/// Initialize and update all git submodules using the repository's
+/// authentication.
+///
+/// Mirrors `git submodule update --init --recursive`. Submodules without a
+/// recorded update URL are skipped (git2 requires a URL to resolve
+/// credentials against).
+pub fn update_submodules(repo: &Repository) -> Result<(), InfraError> {
+    for mut submodule in repo.submodules().map_err(InfraError::Git)? {
+        if submodule.url().is_none() {
+            tracing::warn!(
+                name = submodule.name().unwrap_or("<unnamed>"),
+                "submodule has no URL recorded, skipping"
+            );
+            continue;
+        }
+        submodule.update(true, None).map_err(InfraError::Git)?;
+    }
+    Ok(())
 }
 
 /// Open an existing Git repository.

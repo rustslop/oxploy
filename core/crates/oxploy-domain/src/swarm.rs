@@ -239,6 +239,34 @@ pub struct PortConfig {
     pub publish_mode: String,
 }
 
+/// Mount kind for a service container mount.
+///
+/// Maps to: dokploy `mechanizeDockerContainer` mount handling
+/// (utils/builders/index.ts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MountKind {
+    /// Bind-mount a host path into the container.
+    Bind,
+    /// Mount a named Docker volume.
+    Volume,
+    /// Bind-mount a file whose content oxploy materializes on the host.
+    File,
+}
+
+/// A single container mount specification (pure form — converted to the
+/// Docker API mount type at the infra layer).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MountSpec {
+    /// Kind of mount (bind / volume / file).
+    pub kind: MountKind,
+    /// Path inside the container.
+    pub target: String,
+    /// Host path (bind) or volume name (volume). `None` for file mounts
+    /// before the content is materialized.
+    pub source: Option<String>,
+}
+
 /// Health check configuration for a service.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HealthCheck {
@@ -268,6 +296,27 @@ pub struct LoggingConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_mount_spec_serialization_roundtrip() {
+        let mount = MountSpec {
+            kind: MountKind::Bind,
+            target: "/app/data".to_owned(),
+            source: Some("/host/data".to_owned()),
+        };
+        let json = serde_json::to_string(&mount).unwrap_or_default();
+        assert!(json.contains("\"bind\""), "kind should serialize snake_case: {json}");
+        let parsed: Result<MountSpec, _> = serde_json::from_str(&json);
+        assert!(parsed.is_ok());
+        assert_eq!(parsed.unwrap_or_else(|_| mount.clone()), mount);
+    }
+
+    #[test]
+    fn test_mount_spec_volume_kind_serializes_snake_case() {
+        let mount = MountSpec { kind: MountKind::Volume, target: "/data".to_owned(), source: None };
+        let json = serde_json::to_string(&mount).unwrap_or_default();
+        assert!(json.contains("\"volume\""), "expected volume kind: {json}");
+    }
 
     #[test]
     fn test_default_spec_is_zero_downtime() {

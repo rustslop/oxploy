@@ -11,6 +11,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -142,6 +143,60 @@ pub async fn get_mount(
     Ok(Json(MountResponse::from(item)))
 }
 
+/// Request body for updating a mount (apps-builds task 10 — edit without
+/// delete/recreate; upstream routers/mount.ts:138).
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateMountRequest {
+    #[garde(length(min = 1, max = 500))]
+    pub mount_path: Option<String>,
+    #[garde(length(max = 500))]
+    pub host_path: Option<String>,
+    #[garde(length(max = 255))]
+    pub volume_name: Option<String>,
+    #[garde(length(max = 500))]
+    pub file_path: Option<String>,
+    #[garde(skip)]
+    pub content: Option<String>,
+}
+
+/// Update a mount by ID. The Swarm service re-applies mounts on the next
+/// deploy/redeploy.
+#[instrument(skip_all)]
+pub async fn update_mount(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateMountRequest>,
+) -> Result<Json<MountResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    body.validate()?;
+
+    let existing = oxploy_infra::db::services::infra::find_mount_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("mount {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::mount::ActiveModel = existing.into();
+    if let Some(v) = body.mount_path {
+        active.mount_path = Set(v);
+    }
+    if let Some(v) = body.host_path {
+        active.host_path = Set(Some(v));
+    }
+    if let Some(v) = body.volume_name {
+        active.volume_name = Set(Some(v));
+    }
+    if let Some(v) = body.file_path {
+        active.file_path = Set(Some(v));
+    }
+    if let Some(v) = body.content {
+        active.content = Set(Some(v));
+    }
+
+    use sea_orm::ActiveModelTrait;
+    let updated = active.update(&state.db).await?;
+    Ok(Json(MountResponse::from(updated)))
+}
+
 /// Delete a mount by ID.
 #[instrument(skip_all)]
 pub async fn delete_mount(
@@ -248,6 +303,33 @@ mod tests {
         assert_eq!(json["compose_id"], serde_json::Value::Null);
     }
 
+    // ---- UpdateMountRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_update_mount_request_partial() {
+        let raw = r#"{"host_path":"/new/host/path"}"#;
+        let req: UpdateMountRequest = serde_json::from_str(raw).expect("partial update");
+        assert_eq!(req.host_path.as_deref(), Some("/new/host/path"));
+        assert!(req.mount_path.is_none());
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_update_mount_request_full() {
+        let raw = r#"{
+            "mount_path":"/app/config.yml",
+            "host_path":null,
+            "volume_name":null,
+            "file_path":"/etc/config.yml",
+            "content":"key: value"
+        }"#;
+        let req: UpdateMountRequest = serde_json::from_str(raw).expect("full update");
+        assert_eq!(req.mount_path.as_deref(), Some("/app/config.yml"));
+        assert_eq!(req.file_path.as_deref(), Some("/etc/config.yml"));
+        assert_eq!(req.content.as_deref(), Some("key: value"));
+        assert!(req.validate().is_ok());
+    }
+
     // ---- CreateMountRequest (Deserialize) ----
 
     #[test]
@@ -305,9 +387,7 @@ mod tests {
 
     #[test]
     fn test_create_mount_request_deserialize_all_service_types() {
-        for stype in &[
-            "application", "postgres", "mysql", "mariadb", "mongo", "redis", "compose",
-        ] {
+        for stype in &["application", "postgres", "mysql", "mariadb", "mongo", "redis", "compose"] {
             let raw = serde_json::json!({
                 "mount_type": "bind",
                 "service_type": stype,

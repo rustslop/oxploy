@@ -378,7 +378,7 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "buildServerId" TEXT,
             "buildRegistryId" TEXT,
             "networkIds"    TEXT,
-            "detach_dokploy_network" INTEGER NOT NULL DEFAULT 0
+            "detachDokployNetwork" INTEGER NOT NULL DEFAULT 0
         )
         "#
         .into(),
@@ -436,7 +436,8 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "gitlabId"  TEXT,
             "bitbucketId" TEXT,
             "giteaId"   TEXT,
-            "serverId"  TEXT
+            "serverId"  TEXT,
+            "serviceNetworks" TEXT
         )
         "#
         .into(),

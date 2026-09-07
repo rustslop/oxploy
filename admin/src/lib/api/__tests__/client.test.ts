@@ -499,14 +499,14 @@ describe("database APIs", () => {
 // ===========================================================================
 describe("serverSettingsApi", () => {
 	it("update sends PATCH with partial body", async () => {
-		const updated = { traefik_ports: [80, 443, 8080], server_ip: "1.2.3.4", auto_update: true, monitoring_enabled: false };
+		const updated = { server_ip: "1.2.3.4", host: "x.y", https: true, lets_encrypt_email: "a@b.c", enable_docker_cleanup: false, traefik_dashboard: false };
 		mockFetch.mockReturnValue(okJson(updated));
 
-		const result = await serverSettingsApi.update({ auto_update: true });
-		expect(result.auto_update).toBe(true);
+		const result = await serverSettingsApi.update({ https: true });
+		expect(result.https).toBe(true);
 		const [, init] = mockFetch.mock.calls[0];
 		expect(init.method).toBe("PATCH");
-		expect(JSON.parse(init.body)).toEqual({ auto_update: true });
+		expect(JSON.parse(init.body)).toEqual({ https: true });
 	});
 });
 

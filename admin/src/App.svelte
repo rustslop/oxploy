@@ -44,6 +44,7 @@
 	import Dns from "./lib/pages/settings/Dns.svelte";
 	import Secrets from "./lib/pages/settings/Secrets.svelte";
 	import Networks from "./lib/pages/settings/Networks.svelte";
+	import Redirects from "./lib/pages/settings/Redirects.svelte";
 	import Environment from "./lib/pages/project/Environment.svelte";
 	import ApplicationDetail from "./lib/pages/project/ApplicationDetail.svelte";
 	import ComposeDetail from "./lib/pages/project/ComposeDetail.svelte";
@@ -104,6 +105,7 @@
 		"/dashboard/settings/dns": Dns,
 		"/dashboard/settings/secrets": Secrets,
 		"/dashboard/settings/networks": Networks,
+		"/dashboard/settings/redirects": Redirects,
 		"/accept-invitation": AcceptInvitation,
 		"*": Login,
 	};

@@ -1,6 +1,10 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
-	import { Globe, Filter, RefreshCw, AlertCircle } from "lucide-svelte";
+	import { Globe, Filter, RefreshCw, AlertCircle, Clock } from "lucide-svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
+	import { Input } from "$lib/components/ui/input";
+	import { Label } from "$lib/components/ui/label";
+	import { serverSettingsApi } from "$lib/api/client";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
@@ -93,6 +97,32 @@
 
 	// ── Derived ──────────────────────────────────────────────────────────
 
+	// plan task 7 — activation toggle + log-cleanup status
+	let requestsActive = $state(false);
+	let cleanupActive = $state(false);
+	let cleanupCron = $state("0 3 * * *");
+
+	const requestsQuery = useQuery(() => serverSettingsApi.requestsActive());
+	$effect(() => {
+		if (requestsQuery.data) requestsActive = requestsQuery.data.active;
+	});
+	const cleanupQuery = useQuery(() => serverSettingsApi.getLogCleanup());
+	$effect(() => {
+		if (cleanupQuery.data) {
+			cleanupActive = cleanupQuery.data.active;
+			cleanupCron = cleanupQuery.data.cron;
+		}
+	});
+
+	const toggleRequestsMut = useMutation(
+		(enabled: boolean) => serverSettingsApi.toggleRequests(enabled),
+		{ onSuccess: () => requestsQuery.refetch() },
+	);
+	const saveCleanupMut = useMutation(
+		() => serverSettingsApi.updateLogCleanup(cleanupCron.trim()),
+		{ onSuccess: () => cleanupQuery.refetch() },
+	);
+
 	let filteredLogs = $derived.by(() => {
 		let result = logs;
 		if (methodFilter !== "all") {
@@ -166,6 +196,38 @@
 					<Globe class="size-5 text-muted-foreground" />
 					<div>
 						<h1 class="text-3xl font-semibold tracking-tight">Requests</h1>
+						<!-- Activation toggle + log cleanup (plan task 7) -->
+						<div class="flex flex-wrap items-end gap-6 pt-2">
+							<div class="flex flex-col gap-1">
+								<span class="text-xs text-muted-foreground uppercase tracking-wider">Request tracking</span>
+								<div class="flex items-center gap-2">
+									<span class="text-sm {requestsActive ? 'text-emerald-600' : 'text-muted-foreground'}">
+										{requestsActive ? "Active" : "Inactive"}
+									</span>
+									<button
+										type="button"
+										role="switch"
+										aria-checked={requestsActive}
+										aria-label="Toggle request tracking"
+										class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors {requestsActive ? 'bg-primary' : 'bg-input'}"
+										onclick={() => toggleRequestsMut.mutate(!requestsActive)}
+									>
+										<span class="pointer-events-none block size-4 rounded-full bg-background shadow-lg ring-0 transition-transform {requestsActive ? 'translate-x-4' : 'translate-x-0'}"></span>
+									</button>
+								</div>
+							</div>
+							<div class="flex flex-col gap-1">
+								<Label for="log-cleanup-cron" class="text-xs text-muted-foreground uppercase tracking-wider">Log cleanup cron</Label>
+								<div class="flex items-center gap-2">
+									<Input id="log-cleanup-cron" class="w-36 font-mono text-xs" bind:value={cleanupCron} />
+									<Button variant="outline" size="sm" onclick={() => saveCleanupMut.mutate(undefined)} disabled={saveCleanupMut.isPending}>
+										<Clock class="size-3.5" />
+										{saveCleanupMut.isPending ? "Saving..." : "Save"}
+									</Button>
+									<span class="text-xs text-muted-foreground">{cleanupActive ? "enabled" : "disabled"}</span>
+								</div>
+							</div>
+						</div>
 						<p class="text-sm text-muted-foreground mt-0.5">
 							Browse recent HTTP requests
 						</p>

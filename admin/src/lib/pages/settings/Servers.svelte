@@ -13,7 +13,9 @@
 	import {
 		DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 	} from "$lib/components/ui/dropdown-menu";
-	import { Plus, MoreVertical, Trash2, Server, Zap, CheckCircle2, XCircle, X, Loader2, Pencil } from "lucide-svelte";
+	import { Plus, MoreVertical, Trash2, Server, Zap, CheckCircle2, XCircle, X, Loader2, Pencil, Terminal, HardDriveDownload } from "lucide-svelte";
+	import TerminalComponent from "$lib/components/Terminal.svelte";
+	import { serverSettingsApi } from "$lib/api/client";
 	import { serversApi, sshKeysApi, type Server as ServerType } from "$lib/api/client";
 
 	let createOpen = $state(false);
@@ -60,6 +62,33 @@
 			},
 		},
 	);
+
+	// plan task 16 — per-server SSH terminal modal
+	let terminalServer: ServerType | null = $state(null);
+
+	// plan task 16 — storage-cleanup dialog (web-server settings actions)
+	let cleanupOpen = $state(false);
+	let cleanupLog = $state<string[]>([]);
+	let cleanupRunning = $state(false);
+	async function runCleanup(action: "images" | "volumes" | "builder" | "prune") {
+		cleanupRunning = true;
+		const label = { images: "Clean unused images", volumes: "Clean unused volumes", builder: "Clean docker builder", prune: "Docker system prune" }[action];
+		cleanupLog = [...cleanupLog, `${label}...`];
+		try {
+			const fn = {
+				images: serverSettingsApi.cleanUnusedImages,
+				volumes: serverSettingsApi.cleanUnusedVolumes,
+				builder: serverSettingsApi.cleanDockerBuilder,
+				prune: serverSettingsApi.cleanDockerPrune,
+			}[action];
+			await fn();
+			cleanupLog = [...cleanupLog, `${label}: done`];
+		} catch (e) {
+			cleanupLog = [...cleanupLog, `${label}: failed — ${e instanceof Error ? e.message : String(e)}`];
+		} finally {
+			cleanupRunning = false;
+		}
+	}
 
 	async function testConnection(id: string) {
 		testingServer = id;
@@ -133,8 +162,15 @@
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
 		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6 h-full">
 			<div class="flex items-center justify-between">
-				<h1 class="text-2xl font-semibold tracking-tight">Servers</h1>
-				<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
+				<div class="flex items-center gap-2">
+					<h1 class="text-2xl font-semibold tracking-tight">Servers</h1>
+				</div>
+				<div class="flex items-center gap-2">
+					<Button variant="outline" onclick={() => { cleanupOpen = true; cleanupLog = []; }}>
+						<HardDriveDownload class="size-4" />
+						Storage Cleanup
+					</Button>
+					<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
 					<DialogTrigger>
 						<Button>
 							<Plus class="size-4" />
@@ -192,6 +228,7 @@
 						</DialogFooter>
 					</DialogContent>
 				</Dialog>
+				</div>
 			</div>
 
 			{#if servers.isLoading}
@@ -225,6 +262,10 @@
 									</Button>
 								</DropdownMenuTrigger>
 								<DropdownMenuContent align="end">
+									<DropdownMenuItem onclick={() => (terminalServer = srv)}>
+										<Terminal class="size-4 mr-2" />
+										SSH Terminal
+									</DropdownMenuItem>
 									<DropdownMenuItem onclick={() => testConnection(srv.id)} disabled={testingServer === srv.id}>
 										{#if testingServer === srv.id}
 											<Loader2 class="size-4 mr-2 animate-spin" />
@@ -337,5 +378,41 @@
 				{editMut.isPending ? "Saving..." : "Save Changes"}
 			</Button>
 		</DialogFooter>
+	</DialogContent>
+</Dialog>
+
+<!-- SSH Terminal Modal (plan task 16) -->
+{#if terminalServer}
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onclick={() => (terminalServer = null)}>
+		<div class="bg-background rounded-xl shadow-lg border w-[90vw] max-w-4xl h-[80vh] flex flex-col" onclick={(e) => e.stopPropagation()}>
+			<div class="flex items-center justify-between p-4 border-b">
+				<h3 class="text-sm font-semibold">SSH Terminal: {terminalServer.name} ({terminalServer.ip_address})</h3>
+				<button class="inline-flex items-center justify-center rounded-md size-6 hover:bg-muted" onclick={() => (terminalServer = null)} aria-label="Close terminal">x</button>
+			</div>
+			<div class="flex-1 overflow-hidden p-2">
+				<TerminalComponent wsUrl={`${typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/terminal?server_id=${terminalServer.id}`} />
+			</div>
+		</div>
+	</div>
+{/if}
+
+<!-- Storage Cleanup Dialog (plan task 16) -->
+<Dialog open={cleanupOpen} onOpenChange={(v) => (cleanupOpen = v)}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Storage Cleanup</DialogTitle>
+			<DialogDescription>
+				Free disk space on the Oxploy server. These actions run against the local Docker daemon.
+			</DialogDescription>
+		</DialogHeader>
+		<div class="flex flex-col gap-2 py-2">
+			<Button variant="outline" size="sm" onclick={() => runCleanup("images")} disabled={cleanupRunning}>Clean unused images</Button>
+			<Button variant="outline" size="sm" onclick={() => runCleanup("volumes")} disabled={cleanupRunning}>Clean unused volumes</Button>
+			<Button variant="outline" size="sm" onclick={() => runCleanup("builder")} disabled={cleanupRunning}>Clean docker builder cache</Button>
+			<Button variant="outline" size="sm" onclick={() => runCleanup("prune")} disabled={cleanupRunning}>Docker system prune</Button>
+			{#if cleanupLog.length}
+				<pre class="text-xs font-mono whitespace-pre-wrap rounded-lg border bg-muted/30 p-3 max-h-40 overflow-y-auto">{cleanupLog.join("\n")}</pre>
+			{/if}
+		</div>
 	</DialogContent>
 </Dialog>

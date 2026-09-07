@@ -106,3 +106,51 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
     DELETE omitted (no backend route), no per-server filter (single
     self-hosted proxy), editor is a plain monospace textarea instead of
     upstream's Monaco-based CodeEditor.
+
+## admin-ui round 32 (2026-09-07)
+
+17. **Traefik file manager static-file limitation** (judge r31): the backend
+    `/settings/traefik-file` route ALWAYS resolves its path as
+    `dynamic/{name}.yml` (writer.rs app_config_path appends `.yml`, strips
+    separators), so the static `traefik.yml` cannot be viewed/edited through
+    it (it would read/write `dynamic/traefik.yml.yml`). UI-side mitigation:
+    the static config is edited via `/settings/traefik/config` instead;
+    dynamic configs are addressed by bare NAME; the directory listing is
+    informational only (directories and static files are not selectable).
+    A path-aware backend route would restore upstream's single file-tree UX.
+18. **Onboarding card (task 6)**: upstream ships a multi-step wizard
+    component (server → project → app); oxploy renders a guided two-step
+    card on the Dashboard (create first project, nginx quickstart on the
+    first environment, skip/complete via /projects/onboarding/*).
+19. **Requests page (task 7)**: activation toggle + log-cleanup cron card
+    added; upstream's request distribution chart is omitted (no chart
+    component in the admin stack for this page) and date-range filtering
+    stays on the Access Logs page.
+20. **Web Server page (tasks 9/17)**: web-domain panel (host, Let's Encrypt
+    email, HTTPS toggle), Traefik ports editor, dashboard toggle, Traefik env
+    KEY=value textarea editor, web-server backup/restore card. Divergences:
+    ports render as a comma-separated input (upstream uses structured
+    entrypoint editors); the env editor edits raw container env lines
+    (upstream shows structured rows); monitoring toggle/metrics-token
+    (upstream metricsConfig) omitted — no backend surface for the panel
+    metrics token; terminal modals live on Servers/Docker pages instead.
+21. **Servers page (task 16)**: SSH terminal modal + storage-cleanup dialog
+    added; upstream's per-server reload-traefik/toggle-dashboard/
+    clean-queue actions are web-server-scoped in oxploy's backend and live on
+    the Web Server page; create-form description/serverType/enableDockerCleanup
+    fields omitted (backend create route lacks them).
+22. **Users page (task 18)**: enforce-SSO toggle + organization invitations
+    (invite/revoke, invite URL copied to clipboard) added. Divergences: the
+    per-member permissions dialog (canAccessTo* switches) and member
+    role-change UI are omitted this round (routes exist; dialog not built);
+    remote-servers-only toggle omitted (no dedicated route — folded into
+    settings PATCH the UI doesn't expose).
+23. **Redirects page (task 11)**: house-idiom settings page (create with app
+    selector, regen-config, delete) against the real /redirects CRUD;
+    upstream renders redirects inside application settings. Impersonation
+    banner PUNTED: /users/me (UserResponse) exposes no impersonation flag
+    (user.rs:23-32 — sessions carry impersonated_by, the me payload does
+    not). Swagger: OpenAPI link added to Web Server (GET /settings/openapi).
+    Schedules server-scoping PUNTED: schedule entity/routes carry no server
+    fields. Task 10 import-existing PUNTED (no backend route); AI-assisted
+    create limited to the existing /compose/ai/* surface.

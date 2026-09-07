@@ -2,7 +2,7 @@
 	import { push } from "svelte-spa-router";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { Plus, Search, MoreVertical, Pencil, Trash2, BookOpen } from "lucide-svelte";
+	import { Plus, Search, MoreVertical, Pencil, Trash2, BookOpen, Copy } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
@@ -32,6 +32,12 @@
 	let newDescription = $state("");
 	let editingProject: Project | null = $state(null);
 	let deletingProject: Project | null = $state(null);
+	// plan task 10 — duplicate project (POST /projects/{id}/duplicate)
+	const duplicateMut = useMutation(
+		({ id, name }: { id: string; name: string }) => projectsApi.duplicate(id, name),
+		{ onSuccess: () => projects.refetch() },
+	);
+
 	const projects = useQuery(() => projectsApi.list());
 
 	const createMut = useMutation(
@@ -263,6 +269,12 @@
 										</Button>
 									</DropdownMenuTrigger>
 									<DropdownMenuContent align="end">
+										<DropdownMenuItem
+											onclick={(e) => { e.stopPropagation(); duplicateMut.mutate({ id: project.id, name: `${project.name}-copy` }); }}
+										>
+											<Copy class="size-4 mr-2" />
+											Duplicate
+										</DropdownMenuItem>
 										<DropdownMenuItem
 											onclick={(e) => { e.stopPropagation(); openEdit(project); }}
 										>

@@ -6,7 +6,7 @@
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
 	import { Plus, Search, Shield, ShieldCheck, Trash2, X } from "lucide-svelte";
-	import { usersApi, type User } from "$lib/api/client";
+	import { usersApi, organizationsApi, ssoApi, type User, type Invitation } from "$lib/api/client";
 
 	let search = $state("");
 	let showInvite = $state(false);
@@ -18,6 +18,46 @@
 	let deleteError = $state("");
 
 	const users = useQuery(() => usersApi.list());
+
+	// plan task 18 — enforce-SSO toggle + org invitations (auth-org area)
+	const enforceSso = useQuery(() => ssoApi.getEnforceSso());
+	let enforceEnabled = $state(false);
+	$effect(() => {
+		if (enforceSso.data) enforceEnabled = enforceSso.data.enabled;
+	});
+	const setEnforceMut = useMutation(
+		(enabled: boolean) => ssoApi.setEnforceSso(enabled),
+		{ onSuccess: () => enforceSso.refetch() },
+	);
+
+	const orgs = useQuery(() => organizationsApi.list());
+	const invitations = useQuery(() =>
+		(orgs.data?.[0]?.id)
+			? organizationsApi.listInvitations(orgs.data[0].id)
+			: Promise.resolve([] as Invitation[]),
+	);
+	let inviteOrgEmail = $state("");
+	let inviteOrgRole = $state("member");
+	const inviteOrgMut = useMutation(
+		() =>
+			organizationsApi.inviteMember(orgs.data?.[0]?.id ?? "", {
+				email: inviteOrgEmail.trim(),
+				role: inviteOrgRole,
+			}),
+		{
+			onSuccess: (r) => {
+				inviteOrgEmail = "";
+				if (r.inviteUrl) {
+					void navigator.clipboard.writeText(r.inviteUrl).catch(() => {});
+				}
+				invitations.refetch();
+			},
+		},
+	);
+	const revokeInviteMut = useMutation(
+		(id: string) => organizationsApi.revokeInvitation(orgs.data?.[0]?.id ?? "", id),
+		{ onSuccess: () => invitations.refetch() },
+	);
 
 	let filtered = $derived(
 		(users.data ?? []).filter((u: User) =>
@@ -84,7 +124,67 @@
 			<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 				<h1 class="text-2xl font-semibold tracking-tight">Users</h1>
 				<div class="flex items-center gap-3">
-					<Input class="w-56" placeholder="Search users..." bind:value={search} />
+					{#if enforceSso.data}
+				<div class="flex flex-col gap-4">
+					<div class="flex items-center justify-between rounded-xl border p-4">
+						<div class="flex flex-col">
+							<span class="text-sm font-medium">Enforce SSO</span>
+							<span class="text-xs text-muted-foreground mt-0.5">When enabled, password and social sign-in are rejected platform-wide.</span>
+						</div>
+						<button
+							type="button"
+							role="switch"
+							aria-checked={enforceEnabled}
+							aria-label="Toggle enforce SSO"
+							class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors {enforceEnabled ? 'bg-primary' : 'bg-input'}"
+							onclick={() => setEnforceMut.mutate(!enforceEnabled)}
+						>
+							<span class="pointer-events-none block size-4 rounded-full bg-background shadow-lg ring-0 transition-transform {enforceEnabled ? 'translate-x-4' : 'translate-x-0'}"></span>
+						</button>
+					</div>
+
+					<div class="flex flex-col gap-3 rounded-xl border p-4">
+						<span class="text-sm font-medium">Organization invitations</span>
+						<div class="flex flex-col sm:flex-row gap-2 sm:items-end">
+							<div class="flex flex-col gap-1 flex-1">
+								<span class="text-xs text-muted-foreground">Email</span>
+								<Input placeholder="teammate@example.com" bind:value={inviteOrgEmail} aria-label="Invite email" />
+							</div>
+							<select
+								class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 h-8 rounded-lg border bg-transparent px-2.5 py-1 text-sm outline-none"
+								bind:value={inviteOrgRole}
+								aria-label="Invite role"
+							>
+								<option value="owner">Owner</option>
+								<option value="admin">Admin</option>
+								<option value="member">Member</option>
+								<option value="user">User</option>
+							</select>
+							<Button onclick={() => inviteOrgMut.mutate(undefined)} disabled={!inviteOrgEmail.trim() || !orgs.data?.[0] || inviteOrgMut.isPending}>
+								{inviteOrgMut.isPending ? "Inviting..." : "Invite"}
+							</Button>
+						</div>
+						{#if inviteOrgMut.error}
+							<p class="text-xs text-destructive">{inviteOrgMut.error}</p>
+						{/if}
+						{#if (invitations.data ?? []).length > 0}
+							<div class="flex flex-col gap-1.5">
+								{#each invitations.data ?? [] as inv (inv.id)}
+									<div class="flex items-center justify-between rounded-lg border px-3 py-2">
+										<div class="flex flex-col">
+											<span class="text-sm">{inv.email}</span>
+											<span class="text-xs text-muted-foreground">{inv.role} · {inv.status}</span>
+										</div>
+										<button class="text-xs text-muted-foreground hover:text-destructive" onclick={() => revokeInviteMut.mutate(inv.id)} aria-label="Revoke invitation for {inv.email}">Revoke</button>
+									</div>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				</div>
+			{/if}
+
+			<Input class="w-56" placeholder="Search users..." bind:value={search} />
 					<Button onclick={() => (showInvite = true)}>
 						<Plus class="size-4" />
 						Invite User

@@ -242,8 +242,82 @@ export interface Organization {
 	owner_id: string;
 }
 
+// ── Redirects (proxy-domains task 7; plan task 11) ──────────────────────
+
+export interface Redirect {
+	id: string;
+	regex: string;
+	replacement: string;
+	permanent: boolean;
+	unique_config_key: number | null;
+	created_at: string;
+	application_id: string;
+}
+
+export const redirectsApi = {
+	list: () => apiFetchList<Redirect>("/redirects"),
+
+	create: (body: { regex: string; replacement: string; permanent?: boolean; application_id: string }) =>
+		apiFetch<Redirect>("/redirects", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	update: (id: string, body: { regex?: string; replacement?: string; permanent?: boolean }) =>
+		apiFetch<Redirect>(`/redirects/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) => apiFetchRaw(`/redirects/${id}`, { method: "DELETE" }),
+
+	/** Re-apply this redirect's middleware to the live proxy config. */
+	generateConfig: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/redirects/${id}/generate-config`, { method: "POST" }),
+};
+
+export const ssoApi = {
+	getEnforceSso: () => apiFetch<{ enabled: boolean }>("/sso/enforce"),
+
+	setEnforceSso: (enabled: boolean) =>
+		apiFetch<{ ok: boolean }>("/sso/enforce", {
+			method: "PUT",
+			body: JSON.stringify({ enabled }),
+		}),
+};
+
+export interface Invitation {
+	id: string;
+	email: string;
+	role: string;
+	status: string;
+	organization_id: string;
+	created_at: string;
+}
+
 export const organizationsApi = {
 	list: () => apiFetchList<Organization>("/organizations"),
+
+	listInvitations: (orgId: string) =>
+		apiFetchList<Invitation>(`/organizations/${orgId}/invitations`),
+
+	inviteMember: (orgId: string, body: { email: string; role?: string }) =>
+		apiFetch<{ invitationId: string; inviteUrl?: string }>(`/organizations/${orgId}/invitations`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	revokeInvitation: (orgId: string, invitationId: string) =>
+		apiFetchRaw(`/organizations/${orgId}/invitations/${invitationId}`, { method: "DELETE" }),
+
+	listMembers: (orgId: string) =>
+		apiFetchList<Record<string, unknown>>(`/organizations/${orgId}/members`),
+
+	updateMemberRole: (orgId: string, memberId: string, role: string) =>
+		apiFetch<{ ok: boolean }>(`/organizations/${orgId}/members/${memberId}/role`, {
+			method: "PATCH",
+			body: JSON.stringify({ role }),
+		}),
 
 	get: (id: string) => apiFetch<Organization>(`/organizations/${id}`),
 
@@ -274,7 +348,20 @@ export interface Project {
 	updated_at: string;
 }
 
+export const onboardingApi = {
+	status: () => apiFetch<{ completed: boolean; completed_at: string | null }>("/projects/onboarding/status"),
+
+	complete: () =>
+		apiFetch<{ ok: boolean }>("/projects/onboarding/complete", { method: "POST" }),
+};
+
 export const projectsApi = {
+	duplicate: (id: string, name: string) =>
+		apiFetch<Project>(`/projects/${id}/duplicate`, {
+			method: "POST",
+			body: JSON.stringify({ name }),
+		}),
+
 	list: (organizationId?: string) => {
 		const params = organizationId ? `?organization_id=${organizationId}` : "";
 		return apiFetchList<Project>(`/projects${params}`);
@@ -358,6 +445,13 @@ export interface Application {
 
 export const applicationsApi = {
 	list: () => apiFetchList<Application>("/applications"),
+
+	/** One-click nginx welcome service (apps-builds task 12). */
+	nginxQuickstart: (environmentId: string, serverId?: string) =>
+		apiFetch<Record<string, unknown>>("/applications/nginx-quickstart", {
+			method: "POST",
+			body: JSON.stringify({ environment_id: environmentId, server_id: serverId }),
+		}),
 
 	/** Per-app rolling monitoring samples (servers-monitoring task 4);
 	 * mirrors oxploy_monitoring::storage::MonitoringSample. */
@@ -840,6 +934,13 @@ export const backupApi = {
 	get: (id: string) => apiFetch<Backup>(`/backups/${id}`),
 	create: (body: CreateBackupBody) => apiFetch<Backup>("/backups", { method: "POST", body: JSON.stringify(body) }),
 	delete: (id: string) => apiFetch<{ ok: boolean }>(`/backups/${id}`, { method: "DELETE" }),
+
+	// Web-server backup/restore (plan task 9; wiring-fixes backup dispatch)
+	manualWebserver: (id: string) =>
+		apiFetch<{ deploymentId?: string }>(`/backups/${id}/manual/webserver`, { method: "POST" }),
+
+	restoreWebserver: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/backups/${id}/restore/webserver`, { method: "POST" }),
 };
 
 export interface VolumeBackup {
@@ -1656,11 +1757,14 @@ export const securityApi = {
 
 // ── Server Settings ───────────────────────────────────────────────────
 
+/** Mirrors the backend SettingsResponse (GET/PATCH /settings). */
 export interface ServerSettings {
-	traefik_ports: number[];
 	server_ip: string | null;
-	auto_update: boolean;
-	monitoring_enabled: boolean;
+	host: string | null;
+	https: boolean;
+	lets_encrypt_email: string | null;
+	enable_docker_cleanup: boolean;
+	traefik_dashboard: boolean | null;
 }
 
 export const serverSettingsApi = {
@@ -1683,6 +1787,83 @@ export const serverSettingsApi = {
 	reloadTraefik: () =>
 		apiFetch<{ ok: boolean }>("/settings/reload-traefik", {
 			method: "POST",
+		}),
+
+	// ── batch C (round 32) ────────────────────────────────────────────────
+	// Web-domain panel (task 9): PATCH /settings accepts host/https/
+	// lets_encrypt_email/server_ip.
+	updateWebDomain: (body: {
+		host?: string;
+		https?: boolean;
+		lets_encrypt_email?: string;
+		server_ip?: string;
+	}) =>
+		apiFetch<ServerSettings>("/settings", {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	// Requests activation + log cleanup (task 7)
+	requestsActive: () =>
+		apiFetch<{ active: boolean }>("/settings/requests/active"),
+
+	toggleRequests: (enabled: boolean) =>
+		apiFetch<{ ok: boolean }>("/settings/requests/toggle", {
+			method: "POST",
+			body: JSON.stringify({ enabled }),
+		}),
+
+	getLogCleanup: () =>
+		apiFetch<{ active: boolean; cron: string }>("/settings/log-cleanup"),
+
+	updateLogCleanup: (cronExpression: string) =>
+		apiFetch<{ active: boolean; cron: string }>("/settings/log-cleanup", {
+			method: "POST",
+			body: JSON.stringify({ cron_expression: cronExpression }),
+		}),
+
+	// Web-server ops (task 17)
+	getTraefikEnv: () =>
+		apiFetch<{ env: string[] }>("/settings/traefik-env"),
+
+	updateTraefikEnv: (env: Record<string, string>) =>
+		apiFetch<{ ok: boolean }>("/settings/traefik-env", {
+			method: "POST",
+			body: JSON.stringify({ env }),
+		}),
+
+	getTraefikPorts: () =>
+		apiFetch<{ ports: number[] }>("/settings/traefik-ports"),
+
+	updateTraefikPorts: (ports: number[]) =>
+		apiFetch<{ ports: number[] }>("/settings/traefik-ports", {
+			method: "POST",
+			body: JSON.stringify({ ports }),
+		}),
+
+	toggleDashboard: (enabled: boolean) =>
+		apiFetch<{ ok: boolean }>("/settings/toggle-dashboard", {
+			method: "POST",
+			body: JSON.stringify({ enabled }),
+		}),
+
+	// Storage cleanup (task 16)
+	cleanUnusedImages: () =>
+		apiFetch<Record<string, unknown>>("/settings/clean-unused-images", { method: "POST" }),
+
+	cleanUnusedVolumes: () =>
+		apiFetch<Record<string, unknown>>("/settings/clean-unused-volumes", { method: "POST" }),
+
+	cleanDockerBuilder: () =>
+		apiFetch<Record<string, unknown>>("/settings/clean-docker-builder", { method: "POST" }),
+
+	cleanDockerPrune: () =>
+		apiFetch<Record<string, unknown>>("/settings/clean-docker-prune", { method: "POST" }),
+
+	updateDockerCleanup: (enabled: boolean) =>
+		apiFetch<{ ok: boolean }>("/settings/update-docker-cleanup", {
+			method: "POST",
+			body: JSON.stringify({ enabled }),
 		}),
 
 	// Traefik dynamic-config file manager (plan task 8). NOTE: no DELETE

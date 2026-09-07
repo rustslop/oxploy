@@ -166,6 +166,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn truncate_logs_is_char_boundary_safe() {
+        // Multibyte payload > 24 KB — naive byte slicing would panic.
+        let multibyte = "é".repeat(20_000); // 40_000 bytes
+        let truncated = truncate_logs(&multibyte);
+        assert!(truncated.starts_with('…'));
+        assert!(truncated.ends_with("[truncated]"));
+        assert!(truncated.len() < 24_500);
+
+        let short = "small log".to_owned();
+        assert_eq!(truncate_logs(&short), short);
+    }
+
+    #[test]
     fn test_ai_response_serialize_full() {
         let resp = AiResponse {
             id: "ai_01".into(),
@@ -463,8 +476,13 @@ fn truncate_logs(logs: &str) -> String {
     if logs.len() <= MAX {
         return logs.to_owned();
     }
-    // Keep the tail — errors usually appear at the end.
-    format!("…{}\n[truncated]", &logs[logs.len() - MAX..])
+    // Keep the tail — errors usually appear at the end. Advance to a UTF-8
+    // char boundary so slicing never panics on multibyte input.
+    let mut start = logs.len() - MAX;
+    while start < logs.len() && !logs.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}\n[truncated]", &logs[start..])
 }
 
 /// Analyze deployment logs and return an actionable summary

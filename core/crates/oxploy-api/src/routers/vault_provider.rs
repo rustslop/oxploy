@@ -40,16 +40,15 @@ pub struct VaultProviderResponse {
 }
 
 fn mask_config(config: &serde_json::Value) -> serde_json::Value {
-    let sensitive = ["token", "accessToken", "serviceToken", "apiToken", "secretAccessKey"];
+    // Deny-by-default: EVERY string value is masked in responses — keys stay
+    // visible so clients can see the config shape, values never leak
+    // (non-string scalars carry no secret material).
     match config {
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (k, v) in map {
                 let masked = match v {
-                    serde_json::Value::String(s)
-                        if !s.is_empty()
-                            && sensitive.iter().any(|sens| k.eq_ignore_ascii_case(sens)) =>
-                    {
+                    serde_json::Value::String(s) if !s.is_empty() => {
                         serde_json::Value::String("\u{2022}\u{2022}\u{2022}\u{2022}".to_owned())
                     }
                     other => other.clone(),
@@ -95,20 +94,18 @@ fn encrypt_sensitive(
     key: Option<&Vec<u8>>,
     config: &serde_json::Value,
 ) -> Result<serde_json::Value, ApiError> {
-    let sensitive = ["token", "accessToken", "serviceToken", "apiToken", "secretAccessKey"];
+    // Deny-by-default: EVERY string value is encrypted at rest — an
+    // allowlist would silently store unknown credential keys (clientSecret,
+    // apiKey, …) in plaintext.
     let serde_json::Value::Object(map) = config else {
         return Err(ApiError::BadRequest("config must be an object".into()));
     };
     let mut out = serde_json::Map::new();
     for (k, v) in map {
         let value = match v {
-            serde_json::Value::String(s)
-                if !s.is_empty() && sensitive.iter().any(|sens| k.eq_ignore_ascii_case(sens)) =>
-            {
-                serde_json::Value::String(
-                    crypto::encrypt_value(key, s).map_err(|e| ApiError::Internal(e.to_string()))?,
-                )
-            }
+            serde_json::Value::String(s) if !s.is_empty() => serde_json::Value::String(
+                crypto::encrypt_value(key, s).map_err(|e| ApiError::Internal(e.to_string()))?,
+            ),
             other => other.clone(),
         };
         out.insert(k.clone(), value);
@@ -358,16 +355,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mask_config_hides_tokens_only() {
+    fn mask_config_hides_every_value() {
+        // Deny-by-default: even non-obvious credential keys are masked.
         let config = serde_json::json!({
             "apiUrl": "https://vault.example.com",
             "token": "hcs.xxxxx",
+            "clientSecret": "super-secret",
             "secretsMount": "secret",
+            "count": 3,
         });
         let masked = mask_config(&config);
-        assert_eq!(masked["apiUrl"], "https://vault.example.com");
+        assert_eq!(masked["apiUrl"], "\u{2022}\u{2022}\u{2022}\u{2022}");
         assert_eq!(masked["token"], "\u{2022}\u{2022}\u{2022}\u{2022}");
-        assert_eq!(masked["secretsMount"], "secret");
+        assert_eq!(masked["clientSecret"], "\u{2022}\u{2022}\u{2022}\u{2022}");
+        assert_eq!(masked["secretsMount"], "\u{2022}\u{2022}\u{2022}\u{2022}");
+        assert_eq!(masked["count"], 3); // non-string scalars pass through
+        // Keys stay visible so clients see the config shape.
+        let obj = masked.as_object().unwrap();
+        assert!(obj.contains_key("apiUrl"));
     }
 
     #[test]
@@ -376,12 +381,17 @@ mod tests {
         let config = serde_json::json!({
             "apiUrl": "https://vault.example.com",
             "token": "hcs.tok",
+            "clientSecret": "cs",
         });
         let enc = encrypt_sensitive(Some(&key), &config).unwrap();
-        assert_eq!(enc["apiUrl"], "https://vault.example.com"); // non-sensitive kept
+        // Deny-by-default: EVERY string value encrypted at rest.
+        assert!(enc["apiUrl"].as_str().unwrap().starts_with("enc:"));
         assert!(enc["token"].as_str().unwrap().starts_with("enc:"));
+        assert!(enc["clientSecret"].as_str().unwrap().starts_with("enc:"));
         let dec = decrypt_sensitive(Some(&key), &enc).unwrap();
         assert_eq!(dec["token"], "hcs.tok");
+        assert_eq!(dec["apiUrl"], "https://vault.example.com");
+        assert_eq!(dec["clientSecret"], "cs");
     }
 
     #[test]

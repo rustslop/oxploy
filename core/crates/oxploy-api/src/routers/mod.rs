@@ -329,6 +329,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(notification::delete_notification),
         )
         .route("/notifications/{id}/test", post(notification::test_notification))
+        // Test every channel at once (notifications-git task 10 / B17)
+        .route("/notifications/test-all", post(notification::test_all_notifications))
         // Per-channel notification CRUD
         .route("/notifications/slack", post(notification::create_slack))
         .route("/notifications/slack/{id}", patch(notification::update_slack))
@@ -368,7 +370,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/notifications/teams/test", post(notification::test_teams))
         // Backups
         .route("/backups", get(backup::list_backups).post(backup::create_backup))
-        .route("/backups/{id}", get(backup::get_backup).delete(backup::delete_backup))
+        .route(
+            "/backups/{id}",
+            get(backup::get_backup).patch(backup::update_backup).delete(backup::delete_backup),
+        )
         .route("/backups/{id}/restore", post(backup::restore_backup))
         .route("/backups/{id}/restore-with-logs", post(backup::restore_with_logs))
         .route("/backups/{id}/files", get(backup::list_backup_files))
@@ -522,9 +527,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/destinations/{id}",
-            get(destination::get_destination).delete(destination::delete_destination),
+            get(destination::get_destination)
+                .patch(destination::update_destination)
+                .delete(destination::delete_destination),
         )
         .route("/destinations/{id}/test", post(destination::test_destination))
+        // Pre-save connectivity test (databases-backups task 13)
+        .route("/destinations/test", post(destination::test_destination_unsaved))
         // Patches
         .route("/patches", get(patch::list_patches).post(patch::create_patch))
         .route(
@@ -564,6 +573,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/postgres/{id}/stats", get(postgres::stats_postgres))
         .route("/postgres/{id}/logs", get(postgres::read_logs))
         .route("/postgres/{id}/move", post(postgres::move_database))
+        .route("/postgres/{id}/update", post(postgres::update_postgres))
         // MySQL
         .route("/mysql", get(mysql::list_mysql).post(mysql::create_mysql))
         .route("/mysql/search", get(mysql::search))
@@ -581,6 +591,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/mysql/{id}/stats", get(mysql::stats_mysql))
         .route("/mysql/{id}/logs", get(mysql::read_logs))
         .route("/mysql/{id}/move", post(mysql::move_database))
+        .route("/mysql/{id}/update", post(mysql::update_mysql))
         // MariaDB
         .route("/mariadb", get(mariadb::list_mariadb).post(mariadb::create_mariadb))
         .route("/mariadb/search", get(mariadb::search))
@@ -598,6 +609,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/mariadb/{id}/stats", get(mariadb::stats_mariadb))
         .route("/mariadb/{id}/logs", get(mariadb::read_logs))
         .route("/mariadb/{id}/move", post(mariadb::move_database))
+        .route("/mariadb/{id}/update", post(mariadb::update_mariadb))
         // MongoDB
         .route("/mongo", get(mongo::list_mongo).post(mongo::create_mongo))
         .route("/mongo/search", get(mongo::search))
@@ -615,6 +627,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/mongo/{id}/stats", get(mongo::stats_mongo))
         .route("/mongo/{id}/logs", get(mongo::read_logs))
         .route("/mongo/{id}/move", post(mongo::move_database))
+        .route("/mongo/{id}/update", post(mongo::update_mongo))
         // Redis
         .route("/redis", get(redis::list_redis).post(redis::create_redis))
         .route("/redis/search", get(redis::search))
@@ -632,6 +645,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/redis/{id}/stats", get(redis::stats_redis))
         .route("/redis/{id}/logs", get(redis::read_logs))
         .route("/redis/{id}/move", post(redis::move_database))
+        .route("/redis/{id}/update", post(redis::update_redis))
         // LibSQL
         .route("/libsql", get(libsql::list_libsql).post(libsql::create_libsql))
         .route("/libsql/search", get(libsql::search))
@@ -649,6 +663,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/libsql/{id}/stats", get(libsql::stats_libsql))
         .route("/libsql/{id}/logs", get(libsql::read_logs))
         .route("/libsql/{id}/move", post(libsql::move_database))
+        .route("/libsql/{id}/update", post(libsql::update_libsql))
         // Mounts
         .route("/mounts", get(mount::list_mounts).post(mount::create_mount))
         .route(
@@ -715,6 +730,34 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Rate-limited like the other credential-checking endpoints
         // (CLAUDE.md hard rule 13; judge apps-builds round 8, finding 4).
         .merge(build_deploy_token_routes(state, rate_limit))
+        // Public incoming threshold-alert receiver (notifications-git task
+        // 10 / B9): external monitors post here; rate-limited, body-limited.
+        .merge(build_notification_receiver_routes(state, rate_limit))
+}
+
+/// Public notification receiver routes.
+///
+/// Unauthenticated by design (monitoring agents cannot hold sessions) but
+/// rate-limited per IP (CLAUDE.md hard rule 13) and body-size limited.
+fn build_notification_receiver_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/notifications/receiver/threshold", post(notification::receive_threshold_alert))
+        .layer(DefaultBodyLimit::max(16 * 1024));
+
+    if rate_limit {
+        #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+        let governor_conf = std::sync::Arc::new(
+            tower_governor::governor::GovernorConfigBuilder::default()
+                .per_second(1)
+                .burst_size(5)
+                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .finish()
+                .expect("notification-receiver rate-limit config"),
+        );
+        routes.layer(tower_governor::GovernorLayer::new(governor_conf)).with_state(state.clone())
+    } else {
+        routes.with_state(state.clone())
+    }
 }
 
 /// Public deploy-by-token routes.

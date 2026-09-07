@@ -11,6 +11,7 @@ pub mod job;
 pub mod layer;
 pub mod restore;
 pub mod scheduler;
+pub mod secrets;
 
 /// Fire-and-forget notification fan-out for job completion events
 /// (notifications-git task 1).

@@ -221,6 +221,38 @@ impl DatabaseType {
     }
 }
 
+/// Data-volume container path for an engine wire name.
+///
+/// Used by the engine routers when binding the `{app}-data` named volume
+/// (databases-backups task 1). Returns `None` for unknown engines.
+#[must_use]
+pub fn engine_volume_path(engine: &str) -> Option<&'static str> {
+    match engine {
+        "postgres" => Some("/var/lib/postgresql/data"),
+        "mysql" | "mariadb" => Some("/var/lib/mysql"),
+        "mongo" => Some("/data/db"),
+        "redis" => Some("/data"),
+        "libsql" => Some("/var/lib/sqld"),
+        _ => None,
+    }
+}
+
+/// Container-internal listen port for an engine wire name.
+///
+/// Used when publishing an external port (databases-backups task 6).
+/// Returns `None` for unknown engines.
+#[must_use]
+pub fn engine_internal_port(engine: &str) -> Option<u32> {
+    match engine {
+        "postgres" => Some(5432),
+        "mysql" | "mariadb" => Some(3306),
+        "mongo" => Some(27017),
+        "redis" => Some(6379),
+        "libsql" => Some(8080),
+        _ => None,
+    }
+}
+
 impl std::fmt::Display for DatabaseType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -359,6 +391,20 @@ mod tests {
         let vars = DatabaseType::Redis.build_env_vars(None, None, Some("redispass"), None);
         assert_eq!(vars.len(), 1);
         assert_eq!(vars[0], ("REDIS_PASSWORD".into(), "redispass".into()));
+    }
+
+    #[test]
+    fn engine_volume_paths() {
+        assert_eq!(engine_volume_path("postgres"), Some("/var/lib/postgresql/data"));
+        assert_eq!(engine_volume_path("mariadb"), Some("/var/lib/mysql"));
+        assert_eq!(engine_volume_path("unknown"), None);
+    }
+
+    #[test]
+    fn engine_internal_ports() {
+        assert_eq!(engine_internal_port("postgres"), Some(5432));
+        assert_eq!(engine_internal_port("redis"), Some(6379));
+        assert_eq!(engine_internal_port("unknown"), None);
     }
 
     #[test]

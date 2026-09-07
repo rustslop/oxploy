@@ -151,6 +151,9 @@ pub struct BackupJob {
     pub database_password: Option<String>,
     /// Data directory path (used for web-server backup to archive configs/certs).
     pub data_dir: Option<String>,
+    /// Whether a web-server backup also exports the AES data-encryption key
+    /// (upstream `includeEncryptionKey`; databases-backups task 12).
+    pub include_encryption_key: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -452,6 +455,7 @@ mod tests {
             database_user: Some("postgres".to_string()),
             database_password: None,
             data_dir: None,
+            include_encryption_key: false,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: BackupJob = serde_json::from_str(&json).unwrap();

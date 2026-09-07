@@ -10,6 +10,10 @@ services:
       - DATABASE_URL=postgresql://oxploy:oxploy@postgres:5432/oxploy
       - OXPLOY_SECRET=${OXPLOY_SECRET:-changeme}
       - OXPLOY_PROXY=${OXPLOY_PROXY:-traefik}
+      # At-rest encryption (AES-256-GCM). Provided via `--env-file .env.oxploy`
+      # (install.sh compose mode) or an exported OXPLOY_DATA_KEY; empty/absent
+      # runs unencrypted (gradual-migration plaintext mode).
+      - OXPLOY_DATA_KEY=${OXPLOY_DATA_KEY:-}
     command: ["--no-setup"]
     volumes:
       - oxploy-data:/var/lib/oxploy

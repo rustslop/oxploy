@@ -110,34 +110,47 @@ These resolve contradictions the digest agents found across docs:
 | D2 | Whatever A3 confirms missing from: compose randomize/validation, env resolver, docker utils, build dispatch, traefik config, template processing | audit §20 |
 | D3 | Keep the standing bar: 48 upstream test files mapped case-for-case + 10 added categories (proptest round-trips, insta snapshots, wiremock, testcontainers e2e, RBAC matrix) | test-parity-matrix |
 
-## 7. Backlog — Tier E: Docs & process housekeeping
+## 7. Backlog — Tier E: Docs & process housekeeping — ✅ DONE 2026-09-07
 
-| # | Item |
-|---|------|
-| E1 | Rewrite CLAUDE.md stale sections: Implementation Status, Crate Map (14 crates), commands (they work), `/etc/dokploy` → `/etc/oxploy` |
-| E2 | Fix stale reference-doc details: parity-matrix header ("not scaffolded"), old repo paths, crate counts, MSRV 1.85→1.88, stale dep versions (axum 0.8, bollard 0.20, apalis 0.7, thiserror 2) |
-| E3 | Execute the retirement map in §8 (archive audit.md historical sections, move tier1 plan to completed/, delete DTI implementation guide) |
-| E4 | Remap runtime-hermes.md / ui-parity.md tool references to the current runtime (per Ruling 8) |
+| # | Item | Status |
+|---|------|--------|
+| E1 | Rewrite stale CLAUDE.md (status, crate map, commands, paths) | ✅ Rewritten as the single agent guide |
+| E2 | Fix stale reference-doc details (old paths, crate counts, MSRV, dep versions) | ✅ Moot — source docs archived; CLAUDE.md carries current values |
+| E3 | Execute the retirement map (§8) | ✅ 14 docs moved to `docs/archive/` |
+| E4 | Remap runtime tool references to the current runtime | ✅ CLAUDE.md written for the current runtime |
 
 **Scope decisions needed from the user (block nothing else):** cloud/billing depth beyond the
 existing `cfg(feature = "cloud")` stubs (Stripe vs LemonSqueezy); whether upstream's
 Inngest-style orchestration and Drizzle-Studio-like DB UI are in scope; Soft Serve git
 provider (present in test inventory, absent from feature reference).
 
-## 8. Doc retirement map
+## 8. Document map (consolidation executed 2026-09-07)
 
-| Doc | Action |
-|-----|--------|
-| `audit.md` | Shrink to: Summary Scorecard + §3–§6 of this plan by reference + "Oxploy ahead" constraints. Archive §1–§3, §21–§24, §26 as `audit-archive/` (or delete — tier completion record in scorecard preserves the history) |
-| `docs/audit-plans/tier1-restore-subsystem.md` | Move to `completed/`; its two "future integration" items are A4/Tier B candidates |
-| `CLAUDE.md` | Keep as agent guide after E1 rewrite; this plan becomes its "Implementation Status" source |
-| `dokploy-test-inventory.md` | Keep per-case checklists as task list; **delete** its "RUST PORT IMPLEMENTATION GUIDE" (prescribes wrong single-crate layout) and framework mapping (dup of test-parity-matrix §3) |
-| `complete-feature-reference.md` | Keep as behavioral spec (exact defaults/commands/formats); dedupe §2.8/§4.16/§17.1 vs parity-matrix by cross-reference; fold its "Testing Patterns" away (dup) |
-| `dokploy-api-extract.md` / `dokploy-schema-extract.md` | Keep as raw endpoint/schema contract until A2 re-extracts them from the new upstream |
-| `parity-matrix.md` | Keep as the file→target mapping contract (add status column per §8 of S2 digest) |
-| `stack-decisions.md`, `rust-conventions.md`, `ui-parity.md`, `api-reference.md` | Keep standalone — locked contracts/policy. Trim stale version literals (E2) |
-| `architecture.md`, `runtime-hermes.md` | Absorb flows/process into this plan + CLAUDE.md; then archive |
-| dokploy-repo `implementation-phases.md` | Historical roadmap — superseded by this plan's backlog (phases 1–8 are effectively done per ground truth; remaining items live in §4–§6) |
+The repo has **three live documents**; everything else is retired:
+
+| Live doc | Role |
+|----------|------|
+| `docs/master-plan.md` | **The one plan** — this file. All remaining work, rulings, constraints. Extend it; never create a new planning doc at the top level. |
+| `CLAUDE.md` | The one agent guide — stack, rules, commands, invariants, UI-parity policy (durable content absorbed from the archived docs). |
+| `README.md` | Project front page. |
+
+**Sub-plans:** spawned on demand as `docs/plans/<slug>.md`, each linked from the master-plan
+backlog row that spawned it. The row is updated (or the sub-plan archived) when the work lands.
+
+**`docs/archive/`** — all 14 retired planning/audit docs (`audit.md`, `audit-plans/`,
+`complete-feature-reference.md`, `parity-matrix.md`, `test-parity-matrix.md`,
+`dokploy-test-inventory.md`, `dokploy-api-extract.md`, `dokploy-schema-extract.md`,
+`rust-conventions.md`, `stack-decisions.md`, `architecture.md`, `api-reference.md`,
+`ui-parity.md`, `runtime-hermes.md`). Dead by default; consult only for history or detail
+that CLAUDE.md condenses. Where their content went:
+
+- Status/progress/contradictions → §1–§2 here
+- Remaining work → §3–§7 here
+- Constraints/rules/policies → §10 here (condensed) + CLAUDE.md (full operating form)
+- Upstream API/schema reference → superseded; Tier A2 regenerates fresh extracts from the
+  updated checkout into `docs/plans/` when that task runs
+- Implementation-phases roadmap → superseded by this backlog (phases 1–8 effectively done)
+- Runtime/tooling specifics → CLAUDE.md reflects the current runtime
 
 ## 9. The compaction loop (how this plan was made & how to re-run it)
 

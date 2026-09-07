@@ -505,11 +505,8 @@ mod tests {
 
     #[test]
     fn test_update_patch_request_validate_empty_content() {
-        let req = UpdatePatchRequest {
-            content: Some(String::new()),
-            enabled: None,
-            patch_type: None,
-        };
+        let req =
+            UpdatePatchRequest { content: Some(String::new()), enabled: None, patch_type: None };
         assert!(req.validate().is_err());
     }
 

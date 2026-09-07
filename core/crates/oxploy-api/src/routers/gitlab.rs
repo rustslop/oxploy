@@ -741,10 +741,7 @@ mod tests {
 
     #[test]
     fn gitlab_token_response_serialize_empty() {
-        let resp = GitlabTokenResponse {
-            status: String::new(),
-            message: String::new(),
-        };
+        let resp = GitlabTokenResponse { status: String::new(), message: String::new() };
         let val = serde_json::to_value(&resp).expect("serialize empty GitlabTokenResponse");
         assert_eq!(val["status"], "");
         assert_eq!(val["message"], "");

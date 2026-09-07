@@ -328,8 +328,7 @@ mod tests {
     #[test]
     fn test_remove_container_params_from_query_string() {
         // Simulates ?force=true in a query string.
-        let params: RemoveContainerParams =
-            serde_urlencoded::from_str("force=true").unwrap();
+        let params: RemoveContainerParams = serde_urlencoded::from_str("force=true").unwrap();
         assert!(params.force);
     }
 
@@ -365,8 +364,7 @@ mod tests {
 
     #[test]
     fn test_upload_params_empty_string_path() {
-        let params: UploadParams =
-            serde_json::from_value(serde_json::json!({"path": ""})).unwrap();
+        let params: UploadParams = serde_json::from_value(serde_json::json!({"path": ""})).unwrap();
         // Empty string is still Some("")
         assert_eq!(params.path.as_deref(), Some(""));
     }

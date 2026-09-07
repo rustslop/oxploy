@@ -259,6 +259,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/templates/preview", post(compose::preview_template))
         .route("/compose/templates/deploy", post(compose::deploy_template))
         .route("/compose/import", post(compose::import_compose))
+        // AI compose suggestions (compose-templates task 10)
+        .route("/compose/ai/suggest", post(compose::ai_suggest))
+        .route("/compose/ai/deploy", post(compose::ai_deploy))
         // Deployments
         .route("/deployments", get(deployment::list_deployments))
         .route("/deployments/centralized", get(deployment::list_centralized))
@@ -720,6 +723,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
 fn build_deploy_token_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
     let routes = Router::new()
         .route("/deploy/{refresh_token}", post(application::deploy_by_token))
+        .route("/compose-deploy/{refresh_token}", post(compose::deploy_by_token))
         .layer(DefaultBodyLimit::max(1024 * 1024));
 
     if rate_limit {

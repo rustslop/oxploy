@@ -241,11 +241,8 @@ mod tests {
 
     #[test]
     fn test_create_tag_request_validate_empty_name() {
-        let req = CreateTagRequest {
-            name: "".into(),
-            color: None,
-            organization_id: "org-1".into(),
-        };
+        let req =
+            CreateTagRequest { name: "".into(), color: None, organization_id: "org-1".into() };
         assert!(req.validate().is_err());
     }
 
@@ -301,7 +298,8 @@ mod tests {
 
     #[test]
     fn test_create_tag_request_deserialize_extra_fields_ignored() {
-        let raw = r##"{"name":"extra","color":"#000","organization_id":"org-1","unexpected":true}"##;
+        let raw =
+            r##"{"name":"extra","color":"#000","organization_id":"org-1","unexpected":true}"##;
         let req: CreateTagRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "extra");
     }

@@ -824,12 +824,8 @@ mod tests {
 
     #[test]
     fn test_template_variable_def_serialize_skip_none() {
-        let v = TemplateVariableDef {
-            default: None,
-            label: None,
-            description: None,
-            required: false,
-        };
+        let v =
+            TemplateVariableDef { default: None, label: None, description: None, required: false };
         let json = serde_json::to_value(&v).expect("serialize");
         assert!(!json.as_object().unwrap().contains_key("default"));
         assert!(!json.as_object().unwrap().contains_key("label"));
@@ -842,12 +838,15 @@ mod tests {
     #[test]
     fn test_template_detail_serialize_full() {
         let mut vars = HashMap::new();
-        vars.insert("DB_USER".into(), TemplateVariableDef {
-            default: Some("postgres".into()),
-            label: Some("Database User".into()),
-            description: None,
-            required: true,
-        });
+        vars.insert(
+            "DB_USER".into(),
+            TemplateVariableDef {
+                default: Some("postgres".into()),
+                label: Some("Database User".into()),
+                description: None,
+                required: true,
+            },
+        );
         let d = TemplateDetail {
             name: "plausible-analytics".into(),
             title: "Plausible Analytics".into(),
@@ -858,7 +857,9 @@ mod tests {
             author: Some("Plausible Team".into()),
             source: Some("https://github.com/plausible/analytics".into()),
             version: Some("2.0.0".into()),
-            compose_content: Some("version: '3.8'\nservices:\n  plausible:\n    image: plausible/analytics".into()),
+            compose_content: Some(
+                "version: '3.8'\nservices:\n  plausible:\n    image: plausible/analytics".into(),
+            ),
             variables: vars,
         };
         let json = serde_json::to_value(&d).expect("serialize TemplateDetail");
@@ -973,7 +974,10 @@ mod tests {
 
     #[test]
     fn test_sanitize_template_name_valid() {
-        assert_eq!(sanitize_template_name("plausible-analytics.toml"), Some("plausible-analytics".into()));
+        assert_eq!(
+            sanitize_template_name("plausible-analytics.toml"),
+            Some("plausible-analytics".into())
+        );
         assert_eq!(sanitize_template_name("redis.json"), Some("redis".into()));
         assert_eq!(sanitize_template_name("my-app"), Some("my-app".into()));
     }

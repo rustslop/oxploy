@@ -366,20 +366,12 @@ mod tests {
 
     #[test]
     fn test_list_domains_query_pagination_defaults() {
-        let req = ListDomainsQuery {
-            application_id: None,
-            page: None,
-            per_page: None,
-        };
+        let req = ListDomainsQuery { application_id: None, page: None, per_page: None };
         let params = req.pagination();
         assert_eq!(params.page, 1);
         assert_eq!(params.per_page, 50);
 
-        let req2 = ListDomainsQuery {
-            application_id: None,
-            page: Some(0),
-            per_page: Some(300),
-        };
+        let req2 = ListDomainsQuery { application_id: None, page: Some(0), per_page: Some(300) };
         let params2 = req2.pagination();
         assert_eq!(params2.page, 1); // max(0, 1) => 1
         assert_eq!(params2.per_page, 200); // clamp(1, 200)
@@ -408,8 +400,8 @@ mod tests {
         let resp = DetectCdnResponse {
             provider: CdnProvider::Cloudflare,
             display_name: "Cloudflare".into(),
-            warning_message: "Domain is behind Cloudflare - actual IP is masked by Cloudflare proxy"
-                .into(),
+            warning_message:
+                "Domain is behind Cloudflare - actual IP is masked by Cloudflare proxy".into(),
             is_cdn: true,
         };
         let json = serde_json::to_value(&resp).expect("serialize DetectCdnResponse");

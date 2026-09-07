@@ -212,6 +212,7 @@ mod tests {
             isolated_deployments_volume: false,
             server_id,
             log_path: "/tmp/test.log".to_string(),
+            fresh_volumes: false,
         }
     }
 

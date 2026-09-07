@@ -5,6 +5,7 @@
 pub mod backup;
 pub mod build;
 pub mod cleanup;
+pub mod compose_builder;
 pub mod deploy;
 pub mod job;
 pub mod layer;

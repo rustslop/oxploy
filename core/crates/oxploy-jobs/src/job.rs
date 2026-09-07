@@ -112,6 +112,9 @@ pub struct ComposeDeployJob {
     pub server_id: Option<String>,
     /// Log file path.
     pub log_path: String,
+    /// Tear down volumes before deploying (`down --volumes`, upstream
+    /// `freshVolumes`; compose-templates task 8).
+    pub fresh_volumes: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -424,6 +427,7 @@ mod tests {
             isolated_deployments_volume: false,
             server_id: None,
             log_path: "/tmp/compose.log".to_string(),
+            fresh_volumes: false,
         };
         let json = serde_json::to_string(&job).unwrap();
         assert!(json.contains("\"my-compose\""));

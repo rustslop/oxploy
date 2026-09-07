@@ -91,9 +91,10 @@ pub async fn list_deployments(
                 }
             }
             if let Some(ref status) = query.status {
-                let matches = d.status.as_ref().is_some_and(|s| {
-                    format!("{s:?}").to_lowercase() == status.to_lowercase()
-                });
+                let matches = d
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| format!("{s:?}").to_lowercase() == status.to_lowercase());
                 if !matches {
                     return false;
                 }

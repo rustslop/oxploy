@@ -158,47 +158,32 @@ mod tests {
 
     #[test]
     fn create_organization_request_validate_passes() {
-        let req = CreateOrganizationRequest {
-            name: "valid".into(),
-            owner_id: "usr_1".into(),
-        };
+        let req = CreateOrganizationRequest { name: "valid".into(), owner_id: "usr_1".into() };
         assert!(req.validate().is_ok());
     }
 
     #[test]
     fn create_organization_request_validate_name_empty() {
-        let req = CreateOrganizationRequest {
-            name: "".into(),
-            owner_id: "usr_1".into(),
-        };
+        let req = CreateOrganizationRequest { name: "".into(), owner_id: "usr_1".into() };
         assert!(req.validate().is_err());
     }
 
     #[test]
     fn create_organization_request_validate_name_too_long() {
-        let req = CreateOrganizationRequest {
-            name: "a".repeat(256),
-            owner_id: "usr_1".into(),
-        };
+        let req = CreateOrganizationRequest { name: "a".repeat(256), owner_id: "usr_1".into() };
         assert!(req.validate().is_err());
     }
 
     #[test]
     fn create_organization_request_validate_name_max_boundary() {
-        let req = CreateOrganizationRequest {
-            name: "a".repeat(255),
-            owner_id: "usr_1".into(),
-        };
+        let req = CreateOrganizationRequest { name: "a".repeat(255), owner_id: "usr_1".into() };
         assert!(req.validate().is_ok());
     }
 
     #[test]
     fn create_organization_request_validate_owner_id_skipped() {
         // owner_id has #[garde(skip)] so empty is allowed
-        let req = CreateOrganizationRequest {
-            name: "ok".into(),
-            owner_id: "".into(),
-        };
+        let req = CreateOrganizationRequest { name: "ok".into(), owner_id: "".into() };
         assert!(req.validate().is_ok());
     }
 
@@ -254,56 +239,38 @@ mod tests {
 
     #[test]
     fn update_organization_request_validate_empty_object() {
-        let req = UpdateOrganizationRequest {
-            name: None,
-            slug: None,
-        };
+        let req = UpdateOrganizationRequest { name: None, slug: None };
         assert!(req.validate().is_ok());
     }
 
     #[test]
     fn update_organization_request_validate_name_empty() {
-        let req = UpdateOrganizationRequest {
-            name: Some("".into()),
-            slug: None,
-        };
+        let req = UpdateOrganizationRequest { name: Some("".into()), slug: None };
         assert!(req.validate().is_err());
     }
 
     #[test]
     fn update_organization_request_validate_name_too_long() {
-        let req = UpdateOrganizationRequest {
-            name: Some("a".repeat(256)),
-            slug: None,
-        };
+        let req = UpdateOrganizationRequest { name: Some("a".repeat(256)), slug: None };
         assert!(req.validate().is_err());
     }
 
     #[test]
     fn update_organization_request_validate_slug_empty_allowed() {
         // slug has only max=255 (no min), so empty is valid
-        let req = UpdateOrganizationRequest {
-            name: None,
-            slug: Some("".into()),
-        };
+        let req = UpdateOrganizationRequest { name: None, slug: Some("".into()) };
         assert!(req.validate().is_ok());
     }
 
     #[test]
     fn update_organization_request_validate_slug_too_long() {
-        let req = UpdateOrganizationRequest {
-            name: None,
-            slug: Some("s".repeat(256)),
-        };
+        let req = UpdateOrganizationRequest { name: None, slug: Some("s".repeat(256)) };
         assert!(req.validate().is_err());
     }
 
     #[test]
     fn update_organization_request_validate_slug_max_boundary() {
-        let req = UpdateOrganizationRequest {
-            name: None,
-            slug: Some("s".repeat(255)),
-        };
+        let req = UpdateOrganizationRequest { name: None, slug: Some("s".repeat(255)) };
         assert!(req.validate().is_ok());
     }
 }

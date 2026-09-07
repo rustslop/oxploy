@@ -202,13 +202,12 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_all_fields() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "organization_id": "org-123",
-                "page": 2,
-                "per_page": 25
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "organization_id": "org-123",
+            "page": 2,
+            "per_page": 25
+        }))
+        .unwrap();
 
         assert_eq!(query.organization_id.as_deref(), Some("org-123"));
         assert_eq!(query.page, Some(2));
@@ -217,8 +216,7 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_all_none() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({})).unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({})).unwrap();
 
         assert!(query.organization_id.is_none());
         assert!(query.page.is_none());
@@ -227,13 +225,12 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_null_fields() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "organization_id": null,
-                "page": null,
-                "per_page": null
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "organization_id": null,
+            "page": null,
+            "per_page": null
+        }))
+        .unwrap();
 
         assert!(query.organization_id.is_none());
         assert!(query.page.is_none());
@@ -242,11 +239,10 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_empty_organization_id() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "organization_id": ""
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "organization_id": ""
+        }))
+        .unwrap();
 
         // Empty string is still Some("")
         assert_eq!(query.organization_id.as_deref(), Some(""));
@@ -254,26 +250,24 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_extra_fields_ignored() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "organization_id": "org-456",
-                "page": 1,
-                "per_page": 10,
-                "unknown_field": "should be ignored"
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "organization_id": "org-456",
+            "page": 1,
+            "per_page": 10,
+            "unknown_field": "should be ignored"
+        }))
+        .unwrap();
 
         assert_eq!(query.organization_id.as_deref(), Some("org-456"));
     }
 
     #[test]
     fn test_list_certificates_query_page_zero_clamped() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "page": 0,
-                "per_page": 10
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "page": 0,
+            "per_page": 10
+        }))
+        .unwrap();
 
         let params = query.pagination();
         // pagination() clamps page to at least 1
@@ -282,11 +276,10 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_per_page_exceeds_max() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({
-                "per_page": 500
-            }))
-            .unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({
+            "per_page": 500
+        }))
+        .unwrap();
 
         let params = query.pagination();
         // pagination() clamps per_page to 200
@@ -295,8 +288,7 @@ mod tests {
 
     #[test]
     fn test_list_certificates_query_pagination_defaults() {
-        let query: ListCertificatesQuery =
-            serde_json::from_value(serde_json::json!({})).unwrap();
+        let query: ListCertificatesQuery = serde_json::from_value(serde_json::json!({})).unwrap();
 
         let params = query.pagination();
         assert_eq!(params.page, 1);

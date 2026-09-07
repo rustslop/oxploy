@@ -498,7 +498,11 @@ mod tests {
     fn test_role_permissions_response_serialize() {
         let resp = RolePermissionsResponse {
             id: "role-xyz".into(),
-            permissions: vec!["application:read".into(), "application:create".into(), "server:read".into()],
+            permissions: vec![
+                "application:read".into(),
+                "application:create".into(),
+                "server:read".into(),
+            ],
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["id"], "role-xyz");
@@ -508,10 +512,7 @@ mod tests {
 
     #[test]
     fn test_role_permissions_response_serialize_empty() {
-        let resp = RolePermissionsResponse {
-            id: "role-empty".into(),
-            permissions: vec![],
-        };
+        let resp = RolePermissionsResponse { id: "role-empty".into(), permissions: vec![] };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["permissions"].as_array().unwrap().len(), 0);
     }
@@ -562,10 +563,7 @@ mod tests {
 
     #[test]
     fn test_permission_statements_response_serialize_empty() {
-        let resp = PermissionStatementsResponse {
-            resource_types: vec![],
-            actions: vec![],
-        };
+        let resp = PermissionStatementsResponse { resource_types: vec![], actions: vec![] };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["resource_types"].as_array().unwrap().len(), 0);
         assert_eq!(json["actions"].as_array().unwrap().len(), 0);
@@ -607,11 +605,7 @@ mod tests {
 
     #[test]
     fn test_create_role_request_validate_empty_name() {
-        let req = CreateRoleRequest {
-            name: "".into(),
-            description: None,
-            permissions: vec![],
-        };
+        let req = CreateRoleRequest { name: "".into(), description: None, permissions: vec![] };
         assert!(req.validate().is_err());
     }
 
@@ -682,11 +676,8 @@ mod tests {
 
     #[test]
     fn test_upsert_role_request_validate_valid() {
-        let req = UpsertRoleRequest {
-            name: Some("Valid".into()),
-            description: None,
-            permissions: None,
-        };
+        let req =
+            UpsertRoleRequest { name: Some("Valid".into()), description: None, permissions: None };
         assert!(req.validate().is_ok());
     }
 

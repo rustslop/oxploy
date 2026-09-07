@@ -247,7 +247,8 @@ mod tests {
             "registry_type":"cloud",
             "organization_id":"org-1"
         }"#;
-        let req: CreateRegistryRequest = serde_json::from_str(raw).expect("deserialize cloud registry");
+        let req: CreateRegistryRequest =
+            serde_json::from_str(raw).expect("deserialize cloud registry");
         assert_eq!(req.registry_name, "ghcr");
         assert!(req.image_prefix.is_none());
         assert_eq!(req.username, "octocat");

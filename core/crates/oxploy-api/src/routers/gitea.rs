@@ -678,10 +678,7 @@ mod tests {
         assert_eq!(val["private"], true);
         assert_eq!(val["default_branch"], "main");
         assert_eq!(val["description"], "A private Gitea repo");
-        assert_eq!(
-            val["clone_url"],
-            "https://gitea.example.com/myorg/myrepo.git"
-        );
+        assert_eq!(val["clone_url"], "https://gitea.example.com/myorg/myrepo.git");
         assert_eq!(val["ssh_url"], "git@gitea.example.com:myorg/myrepo.git");
     }
 
@@ -732,10 +729,7 @@ mod tests {
 
     #[test]
     fn gitea_token_response_serialize_empty() {
-        let resp = GiteaTokenResponse {
-            status: String::new(),
-            message: String::new(),
-        };
+        let resp = GiteaTokenResponse { status: String::new(), message: String::new() };
         let val = serde_json::to_value(&resp).expect("serialize empty GiteaTokenResponse");
         assert_eq!(val["status"], "");
         assert_eq!(val["message"], "");

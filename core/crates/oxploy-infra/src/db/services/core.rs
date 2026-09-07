@@ -930,6 +930,24 @@ pub async fn delete_server(
 // Schedule
 // ===========================================================================
 
+/// Map a schedule's target id to the correct column based on its schedule type.
+///
+/// An empty id targets nothing (all columns `None`); a non-empty id is routed
+/// to the column matching the discriminant (application/compose/server).
+fn schedule_target_columns(
+    schedule_type: ScheduleType,
+    service_id: String,
+) -> (Option<String>, Option<String>, Option<String>) {
+    if service_id.is_empty() {
+        return (None, None, None);
+    }
+    match schedule_type {
+        ScheduleType::Application => (Some(service_id), None, None),
+        ScheduleType::Compose => (None, Some(service_id), None),
+        ScheduleType::Server | ScheduleType::DokployServer => (None, None, Some(service_id)),
+    }
+}
+
 /// Create a new schedule.
 #[instrument(skip(db), fields(schedule_name = %name))]
 pub async fn create_schedule(
@@ -941,6 +959,8 @@ pub async fn create_schedule(
     schedule_type: ScheduleType,
     service_id: String,
 ) -> Result<schedule::Model, DbErr> {
+    let (application_id, compose_id, server_id) =
+        schedule_target_columns(schedule_type, service_id);
     let model = schedule::ActiveModel {
         schedule_id: Set(generate_id()),
         name: Set(name),
@@ -952,9 +972,9 @@ pub async fn create_schedule(
         schedule_type: Set(schedule_type),
         command: Set(command),
         script: Set(None),
-        application_id: Set(None),
-        compose_id: Set(None),
-        server_id: Set(None),
+        application_id: Set(application_id),
+        compose_id: Set(compose_id),
+        server_id: Set(server_id),
         organization_id: Set(None),
         enabled: Set(true),
         timezone: Set(None),
@@ -1728,5 +1748,39 @@ mod test_support {
 
         let all = find_all_schedules(&db).await.expect("failed to list schedules");
         assert_eq!(all.len(), 2);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure unit tests (no database required)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod unit_tests {
+    use super::schedule_target_columns;
+    use crate::db::entities::enums::ScheduleType;
+
+    #[test]
+    fn schedule_target_columns_routes_by_schedule_type() {
+        let (app, compose, server) =
+            schedule_target_columns(ScheduleType::Application, "app_1".into());
+        assert_eq!((app.as_deref(), compose, server), (Some("app_1"), None, None));
+
+        let (app, compose, server) = schedule_target_columns(ScheduleType::Compose, "cmp_2".into());
+        assert_eq!((app, compose.as_deref(), server), (None, Some("cmp_2"), None));
+
+        let (app, compose, server) = schedule_target_columns(ScheduleType::Server, "srv_3".into());
+        assert_eq!((app, compose, server.as_deref()), (None, None, Some("srv_3")));
+
+        let (app, compose, server) =
+            schedule_target_columns(ScheduleType::DokployServer, "srv_4".into());
+        assert_eq!((app, compose, server.as_deref()), (None, None, Some("srv_4")));
+    }
+
+    #[test]
+    fn schedule_target_columns_empty_id_targets_nothing() {
+        for ty in [ScheduleType::Application, ScheduleType::Compose, ScheduleType::Server] {
+            assert_eq!(schedule_target_columns(ty, String::new()), (None, None, None));
+        }
     }
 }

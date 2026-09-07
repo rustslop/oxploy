@@ -620,6 +620,52 @@ export const dockerApi = {
 
 	restartContainer: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/docker/containers/${id}/restart`, { method: "POST" }),
+
+	removeContainer: (id: string) =>
+		apiFetchRaw(`/docker/containers/${id}`, { method: "DELETE" }),
+
+	inspect: (id: string) =>
+		apiFetch<Record<string, unknown>>(`/docker/container/${id}`),
+
+	getConfig: (id: string) =>
+		apiFetch<Record<string, unknown>>(`/docker/containers/${id}`),
+
+	// plan task 5 — Events / Disk Usage / Health tabs
+	events: (sinceSecs = 300, limit = 100) =>
+		apiFetch<{ events: Record<string, unknown>[]; count: number }>(
+			`/docker/events?since=${sinceSecs}&limit=${limit}`,
+		),
+
+	health: () => apiFetch<{ healthy: boolean; version: string | null }>("/docker/health"),
+
+	diskUsage: () => apiFetch<Record<string, unknown>>("/settings/docker-disk-usage"),
+
+	// plan task 15 — container file explorer (servers-monitoring task 9).
+	// list/read/write/delete share the exec-result envelope {stdout,...}.
+	files: (id: string, path = "/") =>
+		apiFetch<{ containerId: string; path: string; exitCode: number; stdout: string; stderr: string }>(
+			`/docker/containers/${id}/files?path=${encodeURIComponent(path)}`,
+		),
+
+	fileRead: (id: string, path: string) =>
+		apiFetch<{ containerId: string; path: string; exitCode: number; stdout: string; stderr: string }>(
+			`/docker/containers/${id}/file?path=${encodeURIComponent(path)}`,
+		),
+
+	fileWrite: (id: string, path: string, content: string) =>
+		apiFetch<{ ok: boolean }>(`/docker/containers/${id}/file?path=${encodeURIComponent(path)}`, {
+			method: "PUT",
+			body: JSON.stringify({ content, base64: false }),
+		}),
+
+	fileDelete: (id: string, path: string) =>
+		apiFetchRaw(`/docker/containers/${id}/file?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
+
+	uploadFile: (id: string, destPath: string, file: Blob) =>
+		apiFetchRaw(`/docker/containers/${id}/upload?path=${encodeURIComponent(destPath)}`, {
+			method: "POST",
+			body: file,
+		}),
 };
 
 // ── Monitoring ────────────────────────────────────────────────────────
@@ -1517,6 +1563,14 @@ export const aiApi = {
 			body: JSON.stringify(body),
 		}),
 
+	/** Ask the configured provider to analyze logs (raw text preferred,
+	 * else a deploymentId whose log file is read server-side). */
+	analyzeLogs: (body: { logs?: string; deployment_id?: string; log_type?: string }) =>
+		apiFetch<{ summary: string }>("/ai/analyze-logs", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
 	delete: (id: string) => apiFetchRaw(`/ai/${id}`, { method: "DELETE" }),
 
 	// proxy-domains task 11 — model list + connection test per provider
@@ -1627,6 +1681,20 @@ export const serverSettingsApi = {
 	reloadTraefik: () =>
 		apiFetch<{ ok: boolean }>("/settings/reload-traefik", {
 			method: "POST",
+		}),
+
+	// Traefik dynamic-config file manager (plan task 8). NOTE: no DELETE
+	// route exists server-side — remove is not offered.
+	listTraefikFiles: () =>
+		apiFetch<{ files: { name: string; is_directory: boolean }[] }>("/settings/traefik-directories"),
+
+	readTraefikFile: (path: string) =>
+		apiFetch<{ config: string }>(`/settings/traefik-file?path=${encodeURIComponent(path)}`),
+
+	writeTraefikFile: (path: string, content: string) =>
+		apiFetch<{ ok: boolean }>("/settings/traefik-file", {
+			method: "POST",
+			body: JSON.stringify({ path, content }),
 		}),
 
 	// Global builds concurrency (servers-monitoring task 6). GET added in

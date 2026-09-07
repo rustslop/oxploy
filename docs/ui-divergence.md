@@ -84,3 +84,25 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
     settings idiom (upstream equivalents use shadcn form primitives; oxploy's
     admin lacks formsnap wiring for these pages). Git-provider EDIT is absent:
     the backend has no PATCH /git-providers/{id} route.
+
+## admin-ui round 31 batch B (2026-09-07)
+
+14. **Docker page Events/Disk Usage/Health tabs**: rendered in the house
+    tab/table idiom against the same `/docker/events`, `/settings/
+    docker-disk-usage`, `/docker/health` endpoints upstream uses; upstream's
+    Swarm tab (overview/nodes/containers subtabs) is NOT consolidated here —
+    oxploy keeps the separate `/dashboard/swarm` page (framework-bound
+    consolidation left as-is). Events show raw timeNano/type/action/actor
+    columns instead of upstream's formatted event feed component.
+15. **Docker depth (task 15)**: inspect dialog shows Mounts/Networks summary +
+    full inspect JSON (upstream uses tabbed structured dialogs); the file
+    explorer renders the exec `ls` stdout verbatim with per-entry open/delete
+    plus upload (upstream has a tree browser); AI log analysis button on the
+    container-log modal POSTs `/ai/analyze-logs` (upstream wires it per
+    application logs). Log stream filters beyond tail/auto-scroll follow the
+    existing WS modal.
+16. **Traefik file manager (task 8)**: file list/editor/create dialog mirrors
+    upstream `file-system/show-traefik-system.tsx` layout; divergences: file
+    DELETE omitted (no backend route), no per-server filter (single
+    self-hosted proxy), editor is a plain monospace textarea instead of
+    upstream's Monaco-based CodeEditor.

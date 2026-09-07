@@ -422,7 +422,9 @@ pub async fn challenge_2fa(
         }
     }
 
-    Err(ApiError::Unauthorized)
+    // Wrong code: burn the same padding work as the user-miss paths so
+    // response timing does not distinguish 2FA-enabled emails.
+    Err(challenge_miss(&body.code))
 }
 
 /// Disable 2FA request.

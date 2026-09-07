@@ -1,0 +1,543 @@
+//! `oxploy migrate-secret` — re-encrypt secrets at rest after an
+//! `OXPLOY_DATA_KEY` rotation.
+//!
+//! Maps to: dokploy/apps/dokploy/scripts/migrate-auth-secret.ts (the upstream
+//! equivalent rotates `BETTER_AUTH_SECRET` over 2FA rows). In oxploy, TOTP
+//! secrets are stored plaintext and backup codes are argon2-hashed, so
+//! `OXPLOY_SECRET` rotation needs NO data migration; the values keyed on a
+//! rotatable key are the `enc:`-prefixed AES-256-GCM fields protected by
+//! `OXPLOY_DATA_KEY` (see `oxploy-api::crypto` / `oxploy_jobs::secrets`).
+//!
+//! Every `enc:` column known to the API is re-encrypted under the new key in
+//! ONE transaction: any single row that fails to decrypt aborts the whole
+//! migration and rolls back (mirroring the upstream script), leaving the data
+//! readable under the old key. Run this BEFORE restarting with the new key:
+//!
+//! ```text
+//! OXPLOY_OLD_DATA_KEY=<old hex> OXPLOY_NEW_DATA_KEY=<new hex> oxploy migrate-secret
+//! ```
+//!
+//! Keys are read from the environment (preferred) or `--old`/`--new` flags
+//! (argv is visible in `ps` output — prefer the env). Keys are never logged.
+
+use std::collections::BTreeMap;
+
+use anyhow::{Result, bail};
+use sea_orm::{
+    ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set, TransactionTrait,
+};
+
+/// The `enc:` prefix marking an AES-256-GCM value at rest (must match
+/// `oxploy-api::crypto` / `oxploy_jobs::secrets`).
+const ENC_PREFIX: &str = "enc:";
+
+// ---------------------------------------------------------------------------
+// Pure re-encryption helpers (unit-tested; no env / DB access)
+// ---------------------------------------------------------------------------
+
+/// Re-encrypt one stored value under a new key.
+///
+/// Values without the `enc:` prefix are plaintext (gradual-migration mode)
+/// and are passed through UNCHANGED (`None`), exactly like
+/// `crypto::decrypt_value` treats them at read time.
+///
+/// # Errors
+///
+/// Returns an error when the value claims `enc:` but cannot be decrypted
+/// under the old key (wrong key / corrupted ciphertext) or re-encryption
+/// fails.
+pub fn reencrypt_value(old_key: &[u8], new_key: &[u8], stored: &str) -> Result<Option<String>> {
+    let Some(ciphertext) = stored.strip_prefix(ENC_PREFIX) else {
+        return Ok(None);
+    };
+    let plaintext = oxploy_auth::decrypt(old_key, ciphertext)?;
+    let fresh = oxploy_auth::encrypt(new_key, &plaintext)?;
+    Ok(Some(format!("{ENC_PREFIX}{fresh}")))
+}
+
+/// Re-encrypt every `enc:`-prefixed string found anywhere in a JSON value
+/// (recursively), in place.
+///
+/// Covers the JSON-backed secret surfaces: `dns_provider.config` /
+/// `vault_provider.config` (per-value encryption), `backup.metadata`
+/// (`databasePassword`), and `sso_provider.oidc_config` (`client_secret`).
+/// Plaintext strings pass through untouched.
+///
+/// Returns `true` when at least one value changed (callers skip the DB write
+/// for untouched rows so legacy plaintext rows are not churned).
+pub fn reencrypt_json(
+    old_key: &[u8],
+    new_key: &[u8],
+    value: &mut serde_json::Value,
+) -> Result<bool> {
+    match value {
+        serde_json::Value::String(s) => {
+            let rotated = reencrypt_value(old_key, new_key, s)?;
+            let changed = rotated.is_some();
+            if let Some(fresh) = rotated {
+                *s = fresh;
+            }
+            Ok(changed)
+        }
+        serde_json::Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= reencrypt_json(old_key, new_key, item)?;
+            }
+            Ok(changed)
+        }
+        serde_json::Value::Object(map) => {
+            let mut changed = false;
+            for item in map.values_mut() {
+                changed |= reencrypt_json(old_key, new_key, item)?;
+            }
+            Ok(changed)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Parse and validate a hex-encoded 32-byte data key.
+fn parse_data_key(raw: &str) -> Result<Vec<u8>> {
+    let key = oxploy_auth::parse_key(raw)?;
+    if key.len() != 32 {
+        bail!("data key must decode to 32 bytes, got {}", key.len());
+    }
+    Ok(key)
+}
+
+// ---------------------------------------------------------------------------
+// Per-table migration (single transaction)
+// ---------------------------------------------------------------------------
+
+/// Per-table outcome counts.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TableSummary {
+    /// Rows scanned for the table.
+    pub scanned: usize,
+    /// Rows whose values were re-encrypted.
+    pub rotated: usize,
+}
+
+/// Re-encrypt every known `enc:` column in the database.
+///
+/// All writes run in ONE transaction — any failure rolls the whole migration
+/// back, leaving every row readable under the old key.
+///
+/// # Errors
+///
+/// Propagates database and crypto errors; the transaction is rolled back.
+#[tracing::instrument(skip(db, old_key, new_key), fields(tables = 13))]
+pub async fn rotate_all(
+    db: &DatabaseConnection,
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<BTreeMap<&'static str, TableSummary>> {
+    let txn = db.begin().await?;
+    let mut summary = BTreeMap::new();
+
+    // Simple string columns: (table label, re-encrypt closure over the txn).
+    summary.insert("certificate", rotate_certificates(&txn, old_key, new_key).await?);
+    summary.insert("destination", rotate_destinations(&txn, old_key, new_key).await?);
+    summary.insert("ssh_key", rotate_ssh_keys(&txn, old_key, new_key).await?);
+    summary.insert("sso_provider", rotate_sso_providers(&txn, old_key, new_key).await?);
+    summary.insert("dns_provider", rotate_dns_providers(&txn, old_key, new_key).await?);
+    summary.insert("vault_provider", rotate_vault_providers(&txn, old_key, new_key).await?);
+    summary.insert("backup", rotate_backups(&txn, old_key, new_key).await?);
+    summary.insert("postgres", rotate_postgres(&txn, old_key, new_key).await?);
+    summary.insert("mysql", rotate_mysql(&txn, old_key, new_key).await?);
+    summary.insert("mariadb", rotate_mariadb(&txn, old_key, new_key).await?);
+    summary.insert("mongo", rotate_mongo(&txn, old_key, new_key).await?);
+    summary.insert("redis", rotate_redis(&txn, old_key, new_key).await?);
+    summary.insert("libsql", rotate_libsql(&txn, old_key, new_key).await?);
+
+    txn.commit().await?;
+    Ok(summary)
+}
+
+// -- certificate: private_key, certificate_data (chain) ----------------------
+
+async fn rotate_certificates(
+    txn: &sea_orm::DatabaseTransaction,
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<TableSummary> {
+    use oxploy_infra::db::entities::certificate;
+    let rows = certificate::Entity::find().all(txn).await?;
+    let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+    for row in rows {
+        let key = reencrypt_value(old_key, new_key, &row.private_key)?;
+        let chain = reencrypt_value(old_key, new_key, &row.certificate_data)?;
+        if key.is_none() && chain.is_none() {
+            continue;
+        }
+        let mut active = row.clone().into_active_model();
+        if let Some(k) = key {
+            active.private_key = Set(k);
+        }
+        if let Some(c) = chain {
+            active.certificate_data = Set(c);
+        }
+        active.update(txn).await?;
+        out.rotated += 1;
+    }
+    Ok(out)
+}
+
+// -- destination: access_key, secret_access_key ------------------------------
+
+async fn rotate_destinations(
+    txn: &sea_orm::DatabaseTransaction,
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<TableSummary> {
+    use oxploy_infra::db::entities::destination;
+    let rows = destination::Entity::find().all(txn).await?;
+    let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+    for row in rows {
+        let access = reencrypt_value(old_key, new_key, &row.access_key)?;
+        let secret = reencrypt_value(old_key, new_key, &row.secret_access_key)?;
+        if access.is_none() && secret.is_none() {
+            continue;
+        }
+        let mut active = row.clone().into_active_model();
+        if let Some(a) = access {
+            active.access_key = Set(a);
+        }
+        if let Some(s) = secret {
+            active.secret_access_key = Set(s);
+        }
+        active.update(txn).await?;
+        out.rotated += 1;
+    }
+    Ok(out)
+}
+
+// -- ssh_key: private_key -----------------------------------------------------
+
+async fn rotate_ssh_keys(
+    txn: &sea_orm::DatabaseTransaction,
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<TableSummary> {
+    use oxploy_infra::db::entities::ssh_key;
+    let rows = ssh_key::Entity::find().all(txn).await?;
+    let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+    for row in rows {
+        if let Some(fresh) = reencrypt_value(old_key, new_key, &row.private_key)? {
+            let mut active = row.clone().into_active_model();
+            active.private_key = Set(fresh);
+            active.update(txn).await?;
+            out.rotated += 1;
+        }
+    }
+    Ok(out)
+}
+
+// -- sso_provider: oidc_config (JSON with enc: client_secret) ----------------
+
+async fn rotate_sso_providers(
+    txn: &sea_orm::DatabaseTransaction,
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<TableSummary> {
+    use oxploy_infra::db::entities::sso_provider;
+    let rows = sso_provider::Entity::find().all(txn).await?;
+    let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+    for row in rows {
+        let Some(raw) = row.oidc_config.clone() else { continue };
+        let mut parsed: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            // Unparseable (legacy plaintext) rows are passed through
+            // unchanged — the API's parse_oidc treats them as legacy too.
+            Err(_) => continue,
+        };
+        if !reencrypt_json(old_key, new_key, &mut parsed)? {
+            continue;
+        }
+        let mut active = row.clone().into_active_model();
+        active.oidc_config = Set(Some(serde_json::to_string(&parsed)?));
+        active.update(txn).await?;
+        out.rotated += 1;
+    }
+    Ok(out)
+}
+
+// -- dns_provider / vault_provider: config JSON (per-value encryption) -------
+
+async fn rotate_dns_providers(
+    txn: &sea_orm::DatabaseTransaction,
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<TableSummary> {
+    use oxploy_infra::db::entities::dns_provider;
+    let rows = dns_provider::Entity::find().all(txn).await?;
+    let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+    for row in rows {
+        let mut config = row.config.clone();
+        if !reencrypt_json(old_key, new_key, &mut config)? {
+            continue;
+        }
+        let mut active = row.clone().into_active_model();
+        active.config = Set(config);
+        active.update(txn).await?;
+        out.rotated += 1;
+    }
+    Ok(out)
+}
+
+async fn rotate_vault_providers(
+    txn: &sea_orm::DatabaseTransaction,
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<TableSummary> {
+    use oxploy_infra::db::entities::vault_provider;
+    let rows = vault_provider::Entity::find().all(txn).await?;
+    let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+    for row in rows {
+        let mut config = row.config.clone();
+        if !reencrypt_json(old_key, new_key, &mut config)? {
+            continue;
+        }
+        let mut active = row.clone().into_active_model();
+        active.config = Set(config);
+        active.update(txn).await?;
+        out.rotated += 1;
+    }
+    Ok(out)
+}
+
+// -- backup: metadata JSON (databasePassword) --------------------------------
+
+async fn rotate_backups(
+    txn: &sea_orm::DatabaseTransaction,
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<TableSummary> {
+    use oxploy_infra::db::entities::backup;
+    let rows = backup::Entity::find().all(txn).await?;
+    let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+    for row in rows {
+        let Some(mut meta) = row.metadata.clone() else { continue };
+        if !reencrypt_json(old_key, new_key, &mut meta)? {
+            continue;
+        }
+        let mut active = row.clone().into_active_model();
+        active.metadata = Set(Some(meta));
+        active.update(txn).await?;
+        out.rotated += 1;
+    }
+    Ok(out)
+}
+
+// -- six database engines -----------------------------------------------------
+
+macro_rules! rotate_engine {
+    ($fn_name:ident, $entity:ident, $($field:ident),+) => {
+        async fn $fn_name(
+            txn: &sea_orm::DatabaseTransaction,
+            old_key: &[u8],
+            new_key: &[u8],
+        ) -> Result<TableSummary> {
+            use oxploy_infra::db::entities::$entity;
+            let rows = $entity::Entity::find().all(txn).await?;
+            let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+            for row in rows {
+                let mut changed = false;
+                let mut active = row.clone().into_active_model();
+                $(
+                    if let Some(fresh) = reencrypt_value(old_key, new_key, &row.$field)? {
+                        active.$field = Set(fresh);
+                        changed = true;
+                    }
+                )+
+                if changed {
+                    active.update(txn).await?;
+                    out.rotated += 1;
+                }
+            }
+            Ok(out)
+        }
+    };
+}
+
+rotate_engine!(rotate_postgres, postgres, database_password);
+rotate_engine!(rotate_mysql, mysql, database_password, database_root_password);
+rotate_engine!(rotate_mariadb, mariadb, database_password, database_root_password);
+rotate_engine!(rotate_mongo, mongo, database_password);
+rotate_engine!(rotate_redis, redis, database_password);
+rotate_engine!(rotate_libsql, libsql, database_password);
+
+// ---------------------------------------------------------------------------
+// CLI entry
+// ---------------------------------------------------------------------------
+
+/// Resolve the old/new keys (flags override env) and run the rotation.
+///
+/// # Errors
+///
+/// Fails on missing/invalid keys, equal keys, DB errors, or any row that
+/// cannot be decrypted under the old key (after transaction rollback).
+pub async fn run(old_flag: Option<&str>, new_flag: Option<&str>, database_url: &str) -> Result<()> {
+    let old_raw =
+        match (old_flag, std::env::var("OXPLOY_OLD_DATA_KEY").ok().filter(|v| !v.is_empty())) {
+            (Some(v), _) => v.to_owned(),
+            (None, Some(v)) => v,
+            (None, None) => bail!(
+                "old data key required: pass --old or set OXPLOY_OLD_DATA_KEY \
+             (the key that encrypted the CURRENT rows)"
+            ),
+        };
+    let new_raw =
+        match (new_flag, std::env::var("OXPLOY_NEW_DATA_KEY").ok().filter(|v| !v.is_empty())) {
+            (Some(v), _) => v.to_owned(),
+            (None, Some(v)) => v,
+            (None, None) => bail!(
+                "new data key required: pass --new or set OXPLOY_NEW_DATA_KEY \
+             (the key the rows will be re-encrypted under)"
+            ),
+        };
+
+    let old_key = parse_data_key(&old_raw)?;
+    let new_key = parse_data_key(&new_raw)?;
+    if old_raw == new_raw {
+        bail!("old and new data keys must differ");
+    }
+
+    tracing::info!("Connecting to database for secret rotation");
+    let db = sea_orm::Database::connect(database_url).await?;
+
+    println!("Re-encrypting all enc: secrets under the new OXPLOY_DATA_KEY...");
+    let summary = rotate_all(&db, &old_key, &new_key).await?;
+
+    let total_scanned: usize = summary.values().map(|s| s.scanned).sum();
+    let total_rotated: usize = summary.values().map(|s| s.rotated).sum();
+    for (table, s) in &summary {
+        let TableSummary { scanned, rotated } = *s;
+        println!("  {table}: {rotated}/{scanned} row(s) rotated");
+    }
+    println!(
+        "Done. {total_rotated} of {total_scanned} row(s) re-encrypted (single transaction committed)."
+    );
+    println!("You can now restart oxploy with OXPLOY_DATA_KEY set to the NEW key.");
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn keys() -> (Vec<u8>, Vec<u8>) {
+        (vec![1u8; 32], vec![2u8; 32])
+    }
+
+    fn enc(old_key: &[u8], plaintext: &str) -> String {
+        format!("{ENC_PREFIX}{}", oxploy_auth::encrypt(old_key, plaintext).unwrap())
+    }
+
+    // ---- reencrypt_value ----------------------------------------------------
+
+    #[test]
+    fn reencrypt_value_roundtrip() {
+        let (old, new) = keys();
+        let stored = enc(&old, "hunter2");
+        let rotated = reencrypt_value(&old, &new, &stored).unwrap().unwrap();
+        assert!(rotated.starts_with(ENC_PREFIX));
+        assert_ne!(rotated, stored, "ciphertext must change under the new key");
+        let plaintext =
+            oxploy_auth::decrypt(&new, rotated.strip_prefix(ENC_PREFIX).unwrap()).unwrap();
+        assert_eq!(plaintext, "hunter2");
+        // The old key must no longer decrypt the fresh ciphertext.
+        assert!(oxploy_auth::decrypt(&old, rotated.strip_prefix(ENC_PREFIX).unwrap()).is_err());
+    }
+
+    #[test]
+    fn reencrypt_value_plaintext_passthrough_unchanged() {
+        let (old, new) = keys();
+        assert_eq!(reencrypt_value(&old, &new, "plain-password").unwrap(), None);
+    }
+
+    #[test]
+    fn reencrypt_value_wrong_old_key_fails() {
+        let (old, new) = keys();
+        let stored = enc(&old, "secret");
+        let wrong = vec![9u8; 32];
+        assert!(reencrypt_value(&wrong, &new, &stored).is_err());
+    }
+
+    #[test]
+    fn reencrypt_value_tampered_ciphertext_fails() {
+        let (old, new) = keys();
+        let mut stored = enc(&old, "secret");
+        stored.push('A'); // corrupt base64 payload
+        assert!(reencrypt_value(&old, &new, &stored).is_err());
+    }
+
+    // ---- reencrypt_json -------------------------------------------------------
+
+    #[test]
+    fn reencrypt_json_provider_config_rotates_enc_values_only() {
+        let (old, new) = keys();
+        let mut config = json!({
+            "api_token": enc(&old, "cf-token"),
+            "email": "ops@example.com",
+            "nested": { "client_secret": enc(&old, "shh") },
+            "count": 3
+        });
+        assert!(reencrypt_json(&old, &new, &mut config).unwrap());
+        assert_eq!(config["email"], "ops@example.com");
+        assert_eq!(config["count"], 3);
+        let token = config["api_token"].as_str().unwrap();
+        assert!(token.starts_with(ENC_PREFIX));
+        assert_eq!(
+            oxploy_auth::decrypt(&new, token.strip_prefix(ENC_PREFIX).unwrap()).unwrap(),
+            "cf-token"
+        );
+        let inner = config["nested"]["client_secret"].as_str().unwrap();
+        assert_eq!(
+            oxploy_auth::decrypt(&new, inner.strip_prefix(ENC_PREFIX).unwrap()).unwrap(),
+            "shh"
+        );
+    }
+
+    #[test]
+    fn reencrypt_json_all_plaintext_reports_unchanged() {
+        let (old, new) = keys();
+        let mut config = json!({ "a": "plain", "b": [1, "two"], "c": null });
+        assert!(!reencrypt_json(&old, &new, &mut config).unwrap());
+        assert_eq!(config, json!({ "a": "plain", "b": [1, "two"], "c": null }));
+    }
+
+    #[test]
+    fn reencrypt_json_backup_metadata_database_password() {
+        let (old, new) = keys();
+        let mut meta = json!({ "databasePassword": enc(&old, "pg-pass"), "tables": 12 });
+        assert!(reencrypt_json(&old, &new, &mut meta).unwrap());
+        let pw = meta["databasePassword"].as_str().unwrap();
+        assert_eq!(
+            oxploy_auth::decrypt(&new, pw.strip_prefix(ENC_PREFIX).unwrap()).unwrap(),
+            "pg-pass"
+        );
+        assert_eq!(meta["tables"], 12);
+    }
+
+    // ---- parse_data_key ---------------------------------------------------------
+
+    #[test]
+    fn parse_data_key_accepts_32_byte_hex() {
+        let hex = oxploy_auth::generate_key();
+        assert_eq!(parse_data_key(&hex).unwrap().len(), 32);
+    }
+
+    #[test]
+    fn parse_data_key_rejects_short_key() {
+        assert!(parse_data_key("aabbcc").is_err());
+    }
+
+    #[test]
+    fn parse_data_key_rejects_non_hex() {
+        assert!(parse_data_key("zz").is_err());
+    }
+}

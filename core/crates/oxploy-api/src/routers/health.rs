@@ -2,6 +2,7 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
+use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -15,8 +16,15 @@ pub fn router() -> Router<AppState> {
 }
 
 /// Liveness check -- always returns OK if the process is alive.
-async fn health() -> &'static str {
-    "ok"
+///
+/// The response body carries the server version so install.sh update flows
+/// and container orchestrators can verify which build is running
+/// (cli-install plan task 4).
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
 }
 
 /// Readiness check -- returns OK only when DB pool is connected.

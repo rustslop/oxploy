@@ -1,7 +1,22 @@
 //! `oxploy setup` command — provisions Docker Swarm infrastructure.
 //!
 //! Idempotent: safe to run multiple times. Matches Dokploy's setup.ts flow.
+//!
+//! Boot-time proxy wiring (area-9 interface notes):
+//! - If `/etc/oxploy/traefik/dns-challenge.env` exists (canonical record
+//!   written by the API's `apply_dns_challenge`), its KEY=VALUE pairs are
+//!   injected into the Traefik container env at start. Parsing is strict and
+//!   shell-free — values are taken verbatim, never word-split or expanded
+//!   (defer #26 quoting strategy: no `source`, no shell involved). A running
+//!   container whose env no longer matches the file is recreated so a boot
+//!   reapplies credentials after a warn-only live-recreate failure.
+//! - `write_initial_config` only writes `traefik.yml` when MISSING, so setup
+//!   never clobbers `certificatesResolvers` written by a dns-provider save.
+//! - `TRAEFIK_PORT` / `TRAEFIK_SSL_PORT` / `TRAEFIK_HTTP3_PORT` /
+//!   `TRAEFIK_VERSION` env overrides mirror upstream `traefik-setup.ts` for
+//!   hosts where 80/443 are occupied.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Result;
@@ -12,7 +27,7 @@ use oxploy_traefik::TraefikProxy;
 use tracing::{info, warn};
 
 /// Data directories created during setup.
-const DATA_SUBDIRS: &[&str] = &[
+pub const DATA_SUBDIRS: &[&str] = &[
     "traefik/dynamic",
     "traefik/dynamic/certificates",
     "traefik/acme",
@@ -51,13 +66,16 @@ pub async fn run(proxy_str: &str, data_dir: &str, database_url: Option<&str>) ->
     let base = Path::new(data_dir);
     create_data_dirs(base)?;
 
-    // 4. Select and configure the reverse proxy
+    // 4. Select and configure the reverse proxy.
+    //    TRAEFIK_VERSION overrides the image tag (upstream traefik-setup.ts).
+    let traefik_image = traefik_image();
     let proxy: Box<dyn ReverseProxy> = match proxy_type {
-        ProxyType::Traefik => Box::new(TraefikProxy::default()),
+        ProxyType::Traefik => Box::new(TraefikProxy { image: traefik_image }),
         ProxyType::Caddy => Box::new(CaddyProxy::default()),
     };
 
-    // 5. Write initial proxy config
+    // 5. Write initial proxy config (only-if-missing — never clobbers
+    //    certificatesResolvers edited by a dns-provider save).
     let proxy_config_dir = match proxy_type {
         ProxyType::Traefik => base.join("traefik"),
         ProxyType::Caddy => base.to_path_buf(),
@@ -65,15 +83,21 @@ pub async fn run(proxy_str: &str, data_dir: &str, database_url: Option<&str>) ->
     proxy.write_initial_config(&proxy_config_dir)?;
     info!(proxy = %proxy_type, "Wrote initial proxy config");
 
-    // 6. Start reverse proxy container
-    start_proxy_container(&docker, proxy.as_ref(), &proxy_config_dir).await?;
+    // 6. Apply TRAEFIK_* port overrides to the entryPoints of traefik.yml.
+    if proxy_type == ProxyType::Traefik {
+        apply_traefik_port_overrides(&proxy_config_dir)?;
+    }
 
-    // 7. Deploy Postgres as Swarm service (unless external DB provided)
+    // 7. Start reverse proxy container (with dns-challenge env when present).
+    let dns_env = load_dns_challenge_env(&proxy_config_dir);
+    start_proxy_container(&docker, proxy.as_ref(), &proxy_config_dir, proxy_type, dns_env).await?;
+
+    // 8. Deploy Postgres as Swarm service (unless external DB provided)
     if database_url.is_none() {
         deploy_postgres(&docker, data_dir).await?;
     }
 
-    // 8. Write sentinel file
+    // 9. Write sentinel file
     let sentinel = base.join(".setup-complete");
     std::fs::write(&sentinel, chrono::Utc::now().to_rfc3339())?;
     info!("Setup complete. Sentinel written to {}", sentinel.display());
@@ -121,7 +145,7 @@ async fn create_network(docker: &DockerClient) -> Result<()> {
     Ok(())
 }
 
-fn create_data_dirs(base: &Path) -> Result<()> {
+pub fn create_data_dirs(base: &Path) -> Result<()> {
     for subdir in DATA_SUBDIRS {
         let dir = base.join(subdir);
         std::fs::create_dir_all(&dir)?;
@@ -142,6 +166,8 @@ async fn start_proxy_container(
     docker: &DockerClient,
     proxy: &dyn ReverseProxy,
     config_dir: &Path,
+    proxy_type: ProxyType,
+    dns_env: HashMap<String, String>,
 ) -> Result<()> {
     let container_name = proxy.container_name();
 
@@ -159,21 +185,43 @@ async fn start_proxy_container(
         }
     }
 
+    // Build the container spec. For Traefik the dns-challenge.env credentials
+    // are injected as process env (Traefik/lego reads provider credentials
+    // from env, never from the static config).
+    let mut spec = match proxy_type {
+        ProxyType::Traefik => {
+            let traefik = TraefikProxy { image: traefik_image() };
+            traefik.container_spec_with_env(config_dir, "oxploy-network", dns_env.clone())
+        }
+        ProxyType::Caddy => proxy.container_spec(config_dir, "oxploy-network"),
+    };
+    remap_traefik_ports(&mut spec.port_bindings);
+
     // Check if already running — inspect returns Ok even if stopped, so check state
     if let Ok(info) = docker.inspect_container(container_name).await {
         let running = info.state.as_ref().and_then(|s| s.running).unwrap_or(false);
         if running {
-            info!(proxy = %proxy.proxy_type(), "Proxy container already running");
-            return Ok(());
+            // Boot reapply: if the dns-challenge env on disk differs from the
+            // running container's env, recreate so credentials take effect
+            // (the API's live recreate is warn-only and may have failed).
+            if !dns_env.is_empty() && !container_env_matches(&info, &dns_env) {
+                info!(
+                    proxy = %proxy.proxy_type(),
+                    "dns-challenge credentials changed — recreating proxy container"
+                );
+                let _ = docker.remove_container(container_name, true).await;
+            } else {
+                info!(proxy = %proxy.proxy_type(), "Proxy container already running");
+                return Ok(());
+            }
+        } else {
+            // Container exists but is stopped — remove it so we recreate with fresh config
+            info!(proxy = %proxy.proxy_type(), "Removing stopped proxy container for recreation");
+            let _ = docker.remove_container(container_name, true).await;
         }
-        // Container exists but is stopped — remove it so we recreate with fresh config
-        info!(proxy = %proxy.proxy_type(), "Removing stopped proxy container for recreation");
-        let _ = docker.remove_container(container_name, true).await;
     }
 
     info!(proxy = %proxy.proxy_type(), "Starting proxy container...");
-
-    let spec = proxy.container_spec(config_dir, "oxploy-network");
 
     // Pull the image first (no-op if already present)
     if let Err(e) = docker.pull_image_blocking(&spec.image).await {
@@ -200,6 +248,210 @@ async fn start_proxy_container(
         "Proxy container started on :80/:443"
     );
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// dns-challenge.env boot sourcing (area-9 interface / defer #26)
+// ---------------------------------------------------------------------------
+
+/// Load `/etc/oxploy/traefik/dns-challenge.env`-style KEY=VALUE pairs from
+/// `{config_dir}/dns-challenge.env`.
+///
+/// QUOTING STRATEGY (defer #26): the file is parsed strictly in Rust — one
+/// `KEY=VALUE` per line, keys limited to `[A-Za-z0-9_]`, values taken
+/// VERBATIM with no shell involved — so values containing spaces, `$`, or
+/// backticks can never be word-split or expanded the way a shell `source`
+/// would. Malformed lines are skipped (and logged at debug level).
+fn load_dns_challenge_env(config_dir: &Path) -> HashMap<String, String> {
+    let path = config_dir.join("dns-challenge.env");
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    let env = parse_dns_challenge_env(&contents);
+    if env.is_empty() {
+        tracing::debug!(path = %path.display(), "dns-challenge.env empty or unparseable");
+    } else {
+        info!(
+            path = %path.display(),
+            count = env.len(),
+            "Injecting DNS-01 challenge credentials into proxy container env"
+        );
+    }
+    env
+}
+
+/// Strict KEY=VALUE parser (see [`load_dns_challenge_env`]).
+fn parse_dns_challenge_env(contents: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        // Env-key convention: start with a letter/underscore, then
+        // alphanumeric/underscore (rejects `123KEY=2`-style lines).
+        let valid_key = !key.is_empty()
+            && !key.starts_with(|c: char| c.is_ascii_digit())
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid_key {
+            continue;
+        }
+        map.insert(key.to_owned(), value.to_string());
+    }
+    map
+}
+
+/// Compare a container's inspect env (`["K=V", ...]`) against the wanted map.
+fn container_env_matches(
+    inspect: &bollard::models::ContainerInspectResponse,
+    wanted: &HashMap<String, String>,
+) -> bool {
+    let Some(entries) = inspect.config.as_ref().and_then(|c| c.env.clone()) else {
+        return wanted.is_empty();
+    };
+    wanted.iter().all(|(k, v)| entries.iter().any(|e| e == &format!("{k}={v}")))
+}
+
+// ---------------------------------------------------------------------------
+// TRAEFIK_* env overrides (upstream traefik-setup.ts parity)
+// ---------------------------------------------------------------------------
+
+/// Traefik image tag honoring `TRAEFIK_VERSION` (default: track v3).
+pub fn traefik_image() -> String {
+    non_empty_env("TRAEFIK_VERSION")
+        .map_or_else(|| TraefikProxy::default().image, |version| format!("traefik:v{version}"))
+}
+
+/// Read an env var, treating empty/whitespace as unset.
+fn non_empty_env(key: &str) -> Option<String> {
+    std::env::var(key).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// Parse a port env override: invalid or zero falls back to the default
+/// (mirrors upstream `Number.parseInt(env) || default`).
+fn port_override(raw: Option<&str>, default: u16) -> u16 {
+    raw.map(str::trim).and_then(|v| v.parse::<u16>().ok()).filter(|p| *p > 0).unwrap_or(default)
+}
+
+/// Effective (web, ssl, http3) Traefik ports from `TRAEFIK_PORT`,
+/// `TRAEFIK_SSL_PORT`, and `TRAEFIK_HTTP3_PORT`.
+pub fn traefik_ports() -> (u16, u16, u16) {
+    let env = |k: &str| non_empty_env(k);
+    (
+        port_override(env("TRAEFIK_PORT").as_deref(), 80),
+        port_override(env("TRAEFIK_SSL_PORT").as_deref(), 443),
+        port_override(env("TRAEFIK_HTTP3_PORT").as_deref(), 443),
+    )
+}
+
+/// Rewrite the entryPoints addresses in `traefik.yml` when `TRAEFIK_*` port
+/// env overrides are set.
+///
+/// Only existing `entryPoints.web` / `entryPoints.websecure` nodes are
+/// patched — the rest of the file (including `certificatesResolvers` written
+/// by a dns-provider save) is preserved byte-for-byte semantically.
+fn apply_traefik_port_overrides(config_dir: &Path) -> Result<()> {
+    let (web, ssl, http3) = traefik_ports();
+    if (web, ssl, http3) == (80, 443, 443) {
+        return Ok(());
+    }
+
+    let path = config_dir.join("traefik.yml");
+    let contents = match std::fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            warn!(error = %e, path = %path.display(), "cannot read traefik.yml for port overrides");
+            return Ok(());
+        }
+    };
+
+    let patched = patch_entrypoint_ports(&contents, web, ssl, http3)?;
+    if patched != contents {
+        oxploy_traefik::writer::write_raw_config(&path, patched.as_bytes())?;
+        info!(web, ssl, http3, "Applied TRAEFIK_* port overrides to traefik.yml");
+    }
+    Ok(())
+}
+
+/// Pure YAML transform: set `entryPoints.web.address`,
+/// `entryPoints.websecure.address`, and `entryPoints.websecure.http3.
+/// advertisedPort` — but ONLY when the nodes already exist. Returns the
+/// input unchanged (by value) when nothing applies.
+fn patch_entrypoint_ports(yaml: &str, web: u16, ssl: u16, http3: u16) -> Result<String> {
+    let mut root: serde_yaml::Value =
+        serde_yaml::from_str(yaml).map_err(|e| anyhow::anyhow!("parse traefik.yml: {e}"))?;
+    let Some(entry_points) = root.get_mut("entryPoints").and_then(|v| v.as_mapping_mut()) else {
+        return Ok(yaml.to_owned());
+    };
+
+    let set_address = |node: &mut serde_yaml::Value, port: u16| -> bool {
+        let Some(mapping) = node.as_mapping_mut() else {
+            return false;
+        };
+        mapping.insert(
+            serde_yaml::Value::String("address".to_owned()),
+            serde_yaml::Value::String(format!(":{port}")),
+        );
+        true
+    };
+
+    let mut changed = false;
+    if let Some(web_node) = entry_points.get_mut(serde_yaml::Value::String("web".to_owned())) {
+        changed |= set_address(web_node, web);
+    }
+    if let Some(secure_node) =
+        entry_points.get_mut(serde_yaml::Value::String("websecure".to_owned()))
+    {
+        changed |= set_address(secure_node, ssl);
+        if let Some(mapping) = secure_node.as_mapping_mut() {
+            if let Some(http3_node) = mapping.get_mut(serde_yaml::Value::String("http3".to_owned()))
+                && let Some(http3_mapping) = http3_node.as_mapping_mut()
+            {
+                http3_mapping.insert(
+                    serde_yaml::Value::String("advertisedPort".to_owned()),
+                    serde_yaml::Value::Number(http3.into()),
+                );
+                changed = true;
+            }
+        }
+    }
+
+    if !changed {
+        return Ok(yaml.to_owned());
+    }
+    serde_yaml::to_string(&root).map_err(|e| anyhow::anyhow!("serialize traefik.yml: {e}"))
+}
+
+/// Remap the default Traefik port bindings to the `TRAEFIK_*` overrides so
+/// the container-side ports match the patched entryPoints (upstream formula:
+/// host and container side both use the override).
+fn remap_traefik_ports(port_bindings: &mut [(u16, u16, String)]) {
+    let (web, ssl, http3) = traefik_ports();
+    remap_traefik_ports_with(port_bindings, web, ssl, http3);
+}
+
+/// Pure port-binding remap (unit-testable core of [`remap_traefik_ports`]).
+fn remap_traefik_ports_with(
+    port_bindings: &mut [(u16, u16, String)],
+    web: u16,
+    ssl: u16,
+    http3: u16,
+) {
+    if (web, ssl, http3) == (80, 443, 443) {
+        return;
+    }
+    for binding in port_bindings.iter_mut() {
+        match (binding.0, binding.1, binding.2.as_str()) {
+            (80, 80, "tcp") => *binding = (web, web, "tcp".to_owned()),
+            (443, 443, "tcp") => *binding = (ssl, ssl, "tcp".to_owned()),
+            (443, 443, "udp") => *binding = (http3, http3, "udp".to_owned()),
+            _ => {}
+        }
+    }
 }
 
 async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
@@ -430,5 +682,195 @@ mod tests {
         // Pass a path that does not exist and cannot be created (e.g. /dev/null/child)
         let result = create_data_dirs(std::path::Path::new("/dev/null/impossible"));
         assert!(result.is_err(), "should fail for impossible path");
+    }
+
+    // ---- parse_dns_challenge_env (defer #26 quoting strategy) ---------------
+
+    #[test]
+    fn parse_dns_challenge_env_parses_simple_pairs() {
+        let map =
+            parse_dns_challenge_env("CF_API_EMAIL=ops@example.com\nCF_DNS_API_TOKEN=tok-123\n");
+        assert_eq!(map.get("CF_API_EMAIL").map(String::as_str), Some("ops@example.com"));
+        assert_eq!(map.get("CF_DNS_API_TOKEN").map(String::as_str), Some("tok-123"));
+    }
+
+    #[test]
+    fn parse_dns_challenge_env_values_with_shell_metacharacters_taken_verbatim() {
+        // The whole point of the strict parser: spaces / $ / backticks in the
+        // value must survive verbatim (no word splitting, no expansion).
+        let raw = "TOKEN=abc def $HOME `id` other\nKEY=plain\n";
+        let map = parse_dns_challenge_env(raw);
+        assert_eq!(map.get("TOKEN").map(String::as_str), Some("abc def $HOME `id` other"));
+        assert_eq!(map.get("KEY").map(String::as_str), Some("plain"));
+    }
+
+    #[test]
+    fn parse_dns_challenge_env_skips_comments_blanks_and_malformed_lines() {
+        let raw = "# a comment\n\nNOT VALID (no equals)\n=empty-key\nGOOD=1\n123KEY=2\n";
+        let map = parse_dns_challenge_env(raw);
+        assert_eq!(map.len(), 1, "only GOOD survives");
+        assert_eq!(map.get("GOOD").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn parse_dns_challenge_env_value_may_contain_equals() {
+        let map = parse_dns_challenge_env("RAW=a=b=c\n");
+        assert_eq!(map.get("RAW").map(String::as_str), Some("a=b=c"));
+    }
+
+    #[test]
+    fn parse_dns_challenge_env_empty_input() {
+        assert!(parse_dns_challenge_env("").is_empty());
+    }
+
+    // ---- container_env_matches ----------------------------------------------
+
+    fn inspect_with_env(entries: Vec<String>) -> bollard::models::ContainerInspectResponse {
+        let mut inspect = bollard::models::ContainerInspectResponse::default();
+        let mut config = bollard::models::ContainerConfig::default();
+        config.env = Some(entries);
+        inspect.config = Some(config);
+        inspect
+    }
+
+    #[test]
+    fn container_env_matches_all_present_with_equal_values() {
+        let wanted =
+            HashMap::from([("A".to_owned(), "1".to_owned()), ("B".to_owned(), "x y".to_owned())]);
+        let inspect =
+            inspect_with_env(vec!["PATH=/bin".to_owned(), "A=1".to_owned(), "B=x y".to_owned()]);
+        assert!(container_env_matches(&inspect, &wanted));
+    }
+
+    #[test]
+    fn container_env_matches_false_when_value_differs() {
+        let wanted = HashMap::from([("A".to_owned(), "new-token".to_owned())]);
+        let inspect = inspect_with_env(vec!["A=old-token".to_owned()]);
+        assert!(!container_env_matches(&inspect, &wanted));
+    }
+
+    #[test]
+    fn container_env_matches_false_when_key_missing() {
+        let wanted = HashMap::from([("MISSING".to_owned(), "1".to_owned())]);
+        let inspect = inspect_with_env(vec!["A=1".to_owned()]);
+        assert!(!container_env_matches(&inspect, &wanted));
+    }
+
+    #[test]
+    fn container_env_matches_true_for_empty_wanted() {
+        let inspect = inspect_with_env(vec!["A=1".to_owned()]);
+        assert!(container_env_matches(&inspect, &HashMap::new()));
+    }
+
+    #[test]
+    fn container_env_matches_false_when_container_has_no_env() {
+        let inspect = bollard::models::ContainerInspectResponse::default();
+        let wanted = HashMap::from([("A".to_owned(), "1".to_owned())]);
+        assert!(!container_env_matches(&inspect, &wanted));
+    }
+
+    // ---- TRAEFIK_* port overrides --------------------------------------------
+
+    #[test]
+    fn port_override_valid_values() {
+        assert_eq!(port_override(Some("8080"), 80), 8080);
+        assert_eq!(port_override(Some(" 443 "), 80), 443);
+    }
+
+    #[test]
+    fn port_override_invalid_or_zero_falls_back_to_default() {
+        assert_eq!(port_override(None, 80), 80);
+        assert_eq!(port_override(Some(""), 80), 80);
+        assert_eq!(port_override(Some("not-a-port"), 443), 443);
+        assert_eq!(port_override(Some("0"), 80), 80);
+        assert_eq!(port_override(Some("99999"), 80), 80);
+    }
+
+    #[test]
+    fn patch_entrypoint_ports_updates_addresses_and_keeps_rest() {
+        let yaml = "providers:\n  file:\n    directory: /etc/oxploy/traefik/dynamic\nentryPoints:\n  web:\n    address: \":80\"\n  websecure:\n    address: \":443\"\n    http3:\n      advertisedPort: 443\ncertificatesResolvers:\n  letsencrypt:\n    acme:\n      dnsChallenge:\n        provider: cloudflare\n";
+        let patched = patch_entrypoint_ports(yaml, 8080, 8443, 8444).expect("patch");
+        // Structural assertions: resilient to emitter quoting style.
+        let root: serde_yaml::Value = serde_yaml::from_str(&patched).expect("reparse");
+        assert_eq!(root["entryPoints"]["web"]["address"], ":8080");
+        assert_eq!(root["entryPoints"]["websecure"]["address"], ":8443");
+        assert_eq!(root["entryPoints"]["websecure"]["http3"]["advertisedPort"], 8444);
+        // certificatesResolvers (dnsChallenge provider) must be untouched.
+        assert_eq!(
+            root["certificatesResolvers"]["letsencrypt"]["acme"]["dnsChallenge"]["provider"],
+            "cloudflare"
+        );
+    }
+
+    #[test]
+    fn patch_entrypoint_ports_noop_when_nodes_missing() {
+        let yaml = "providers:\n  file:\n    directory: /x\n";
+        let patched = patch_entrypoint_ports(yaml, 8080, 8443, 8443).expect("patch");
+        assert_eq!(patched, yaml, "no entryPoints node — input returned unchanged");
+    }
+
+    #[test]
+    fn patch_entrypoint_ports_leaves_missing_http3_subtree_absent() {
+        // websecure exists but has no http3 subtree — only addresses patched,
+        // no http3 node is invented.
+        let yaml =
+            "entryPoints:\n  web:\n    address: \":80\"\n  websecure:\n    address: \":443\"\n";
+        let patched = patch_entrypoint_ports(yaml, 8080, 8443, 8444).expect("patch");
+        let root: serde_yaml::Value = serde_yaml::from_str(&patched).expect("reparse");
+        assert_eq!(root["entryPoints"]["web"]["address"], ":8080");
+        assert_eq!(root["entryPoints"]["websecure"]["address"], ":8443");
+        assert!(
+            root["entryPoints"]["websecure"].get("http3").is_none(),
+            "http3 must not be invented"
+        );
+    }
+
+    #[test]
+    fn patch_entrypoint_ports_invalid_yaml_errors() {
+        assert!(patch_entrypoint_ports("a: [unclosed, seq", 80, 443, 443).is_err());
+    }
+
+    #[test]
+    fn remap_traefik_ports_identity_when_defaults() {
+        let mut bindings = vec![
+            (80u16, 80u16, "tcp".to_owned()),
+            (443, 443, "tcp".to_owned()),
+            (443, 443, "udp".to_owned()),
+            (8080, 8080, "tcp".to_owned()),
+        ];
+        remap_traefik_ports_with(&mut bindings, 80, 443, 443);
+        assert_eq!(
+            bindings,
+            vec![
+                (80, 80, "tcp".to_owned()),
+                (443, 443, "tcp".to_owned()),
+                (443, 443, "udp".to_owned()),
+                (8080, 8080, "tcp".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn remap_traefik_ports_with_overrides_matches_upstream_formula() {
+        let mut bindings = vec![
+            (80u16, 80u16, "tcp".to_owned()),
+            (443, 443, "tcp".to_owned()),
+            (443, 443, "udp".to_owned()),
+            (8080, 8080, "tcp".to_owned()),
+        ];
+        remap_traefik_ports_with(&mut bindings, 8080, 8443, 8444);
+        assert_eq!(bindings[0], (8080, 8080, "tcp".to_owned()));
+        assert_eq!(bindings[1], (8443, 8443, "tcp".to_owned()));
+        assert_eq!(bindings[2], (8444, 8444, "udp".to_owned()));
+        assert_eq!(bindings[3], (8080, 8080, "tcp".to_owned()), "dashboard untouched");
+    }
+
+    #[test]
+    fn traefik_image_default_tracks_v3() {
+        // Without TRAEFIK_VERSION set the default image is unchanged.
+        // (env-dependent; on a dev machine with the var set this would
+        // differ, so only assert the shape.)
+        let image = traefik_image();
+        assert!(image.starts_with("traefik:v"), "got {image}");
     }
 }

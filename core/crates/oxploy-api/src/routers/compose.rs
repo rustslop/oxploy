@@ -1291,6 +1291,7 @@ mod tests {
             bitbucket_id: None,
             gitea_id: None,
             server_id: None,
+            service_networks: None,
         }
     }
 

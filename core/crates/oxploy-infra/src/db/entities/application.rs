@@ -123,6 +123,11 @@ pub struct Model {
     pub build_server_id: Option<String>,
     #[sea_orm(column_name = "buildRegistryId")]
     pub build_registry_id: Option<String>,
+    /// Managed networks to attach (upstream `networkIds`, stored as jsonb).
+    #[sea_orm(column_name = "networkIds")]
+    pub network_ids: Option<Json>,
+    /// Skip the default `dokploy-network` attachment.
+    pub detach_dokploy_network: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

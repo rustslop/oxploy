@@ -28,3 +28,6 @@ test-results/
 .env
 .env.*
 !.env.example
+
+# z-workflow state
+.z-workflow/

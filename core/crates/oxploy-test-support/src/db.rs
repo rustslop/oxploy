@@ -376,7 +376,9 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "bitbucketId"   TEXT,
             "serverId"      TEXT,
             "buildServerId" TEXT,
-            "buildRegistryId" TEXT
+            "buildRegistryId" TEXT,
+            "networkIds"    TEXT,
+            "detach_dokploy_network" INTEGER NOT NULL DEFAULT 0
         )
         "#
         .into(),

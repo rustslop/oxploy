@@ -186,7 +186,7 @@
 							<li>
 								<button
 									class="flex items-center gap-4 px-5 py-4 hover:bg-muted/40 transition-colors w-full text-left"
-									onclick={() => {}}
+									onclick={() => push("/dashboard/deployments")}
 								>
 									<span
 										class="size-2 rounded-full shrink-0 {statusDotClass[d.status ?? "idle"] ?? statusDotClass.idle}"

@@ -164,6 +164,72 @@ export const usersApi = {
 
 	delete: (id: string) =>
 		apiFetchRaw(`/users/${id}`, { method: "DELETE" }),
+
+	// Sessions (auth-org task — list/revoke signed-in devices)
+	listSessions: () => apiFetchList<UserSession>("/users/me/sessions"),
+
+	revokeSession: (id: string) =>
+		apiFetchRaw(`/users/me/sessions/${id}`, { method: "DELETE" }),
+};
+
+export interface UserSession {
+	id: string;
+	ip_address: string | null;
+	user_agent: string | null;
+	is_current: boolean;
+	impersonated_by: string | null;
+	active_organization_id: string | null;
+	created_at: string;
+	last_active_at: string | null;
+	expires_at: string;
+}
+
+// ── API Keys (profile section) ─────────────────────────────────────────
+
+export interface ApiKey {
+	id: string;
+	name: string | null;
+	prefix: string | null;
+	enabled: boolean | null;
+	rate_limit_enabled: boolean | null;
+	expires_at: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface CreatedApiKey {
+	id: string;
+	name: string | null;
+	prefix: string;
+	key: string;
+	created_at: string;
+}
+
+export const apiKeysApi = {
+	list: () => apiFetchList<ApiKey>("/api-keys"),
+
+	create: (body: {
+		name?: string;
+		rate_limit_max?: number;
+		rate_limit_time_window?: number;
+		expires_in_days?: number;
+	}) =>
+		apiFetch<CreatedApiKey>("/api-keys", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	setEnabled: (id: string, enabled: boolean) =>
+		apiFetch<ApiKey>(`/api-keys/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify({ enabled }),
+		}),
+
+	revoke: (id: string) =>
+		apiFetchRaw(`/api-keys/${id}/revoke`, { method: "POST" }),
+
+	delete: (id: string) =>
+		apiFetchRaw(`/api-keys/${id}`, { method: "DELETE" }),
 };
 
 // ── Organizations ──────────────────────────────────────────────────────
@@ -480,6 +546,13 @@ export const serversApi = {
 
 	testConnection: (id: string) =>
 		apiFetch<{ ok: boolean; docker_version: string | null }>(`/servers/${id}/test`, { method: "POST" }),
+
+	// Per-server builds concurrency (servers-monitoring task 6)
+	updateBuildsConcurrency: (id: string, buildsConcurrency: number) =>
+		apiFetch<{ buildsConcurrency: number }>(`/servers/${id}/builds-concurrency`, {
+			method: "PATCH",
+			body: JSON.stringify({ builds_concurrency: buildsConcurrency }),
+		}),
 };
 
 // ── Docker ──────────────────────────────────────────────────────────────
@@ -724,37 +797,167 @@ export interface Notification {
 	id: string;
 	name: string;
 	notification_type: string;
+	app_deploy?: boolean;
+	app_build_error?: boolean;
+	database_backup?: boolean;
+	volume_backup?: boolean;
+	dokploy_restart?: boolean;
+	dokploy_backup?: boolean;
+	docker_cleanup?: boolean;
+	server_threshold?: boolean;
+	created_at: string;
+}
+
+export interface NotificationEventFlags {
 	app_deploy: boolean;
 	app_build_error: boolean;
 	database_backup: boolean;
 	volume_backup: boolean;
+	dokploy_restart: boolean;
+	dokploy_backup: boolean;
+	docker_cleanup: boolean;
+	server_threshold: boolean;
+}
+
+/** Per-channel create bodies — mirror the typed ChannelRequest structs in
+ * core/crates/oxploy-api/src/routers/notification.rs (all 12 provider types). */
+export type NotificationChannelBody =
+	| { type: "slack"; name: string; webhook_url: string; channel?: string }
+	| { type: "discord"; name: string; webhook_url: string; decoration?: boolean }
+	| { type: "telegram"; name: string; bot_token: string; chat_id: string; message_thread_id?: string }
+	| { type: "email"; name: string; smtp_server: string; smtp_port: number; username: string; password: string; from_address: string; to_addresses: string[] }
+	| { type: "resend"; name: string; api_key: string; from_address: string; to_addresses: string[] }
+	| { type: "gotify"; name: string; server_url: string; app_token: string; priority?: number }
+	| { type: "ntfy"; name: string; server_url: string; topic: string; access_token?: string; priority?: number }
+	| { type: "mattermost"; name: string; webhook_url: string; channel?: string; username?: string }
+	| { type: "pushover"; name: string; user_key: string; api_token: string; priority?: number }
+	| { type: "custom"; name: string; endpoint: string; headers?: Record<string, string> }
+	| { type: "lark"; name: string; webhook_url: string }
+	| { type: "teams"; name: string; webhook_url: string };
+
+export const NOTIFICATION_TYPES = [
+	"slack", "discord", "telegram", "email", "resend", "gotify",
+	"ntfy", "mattermost", "pushover", "custom", "lark", "teams",
+] as const;
+
+// ── DNS providers (proxy-domains task 6) ───────────────────────────────
+
+export interface DnsProvider {
+	id: string;
+	name: string;
+	provider_type: string;
+	/** Credential map — every value masked by the backend. */
+	config: Record<string, unknown>;
+	organization_id: string;
 	created_at: string;
 }
+
+export const DNS_PROVIDER_TYPES = ["cloudflare", "route53", "porkbun", "infomaniak"] as const;
+
+export interface DnsZone {
+	id: string;
+	name: string;
+	status: string;
+}
+
+export const dnsProvidersApi = {
+	list: () => apiFetchList<DnsProvider>("/dns-providers"),
+
+	create: (body: { name: string; provider_type: string; config: Record<string, string>; organization_id: string }) =>
+		apiFetch<DnsProvider>("/dns-providers", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	update: (id: string, body: { name?: string; config?: Record<string, string> }) =>
+		apiFetch<DnsProvider>(`/dns-providers/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) => apiFetchRaw(`/dns-providers/${id}`, { method: "DELETE" }),
+
+	testConnection: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/dns-providers/${id}/test-connection`, { method: "POST" }),
+
+	zones: (id: string) => apiFetch<{ zones: DnsZone[] }>(`/dns-providers/${id}/zones`),
+};
+
+// ── Overview (servers-monitoring task 13) ───────────────────────────────
+
+export interface OverviewStats {
+	applications: number;
+	composes: number;
+	deployments_running: number;
+	deployments_queued: number;
+	deployments_total: number;
+	backups: number;
+	domains: number;
+	servers: number;
+}
+
+export const overviewApi = {
+	stats: () => apiFetch<OverviewStats>("/overview"),
+};
+
+// ── Vault providers / Secrets (proxy-domains task 9) ───────────────────
+
+export interface VaultProvider {
+	id: string;
+	name: string;
+	provider_type: string;
+	/** Config — credential values masked by the backend. */
+	config: Record<string, unknown>;
+	assignments: unknown;
+	organization_id: string;
+	created_at: string;
+}
+
+export const VAULT_PROVIDER_TYPES = [
+	"hashicorp", "infisical", "aws", "doppler", "azure", "scaleway", "phase",
+] as const;
+
+export const vaultProvidersApi = {
+	list: () => apiFetchList<VaultProvider>("/vault-providers"),
+
+	create: (body: { name: string; provider_type: string; config: Record<string, string>; organization_id: string }) =>
+		apiFetch<VaultProvider>("/vault-providers", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	update: (id: string, body: { name?: string; config?: Record<string, string>; assignments?: unknown }) =>
+		apiFetch<VaultProvider>(`/vault-providers/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	delete: (id: string) => apiFetchRaw(`/vault-providers/${id}`, { method: "DELETE" }),
+
+	testConnection: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/vault-providers/${id}/test-connection`, { method: "POST" }),
+
+	secretNames: (id: string) =>
+		apiFetch<{ names: string[] }>(`/vault-providers/${id}/secrets`),
+};
 
 export const notificationsApi = {
 	list: () => apiFetchList<Notification>("/notifications"),
 
-	create: (body: {
-		name: string;
-		notification_type: string;
-		app_deploy?: boolean;
-		app_build_error?: boolean;
-		database_backup?: boolean;
-		webhook_url?: string;
-		slack_webhook_url?: string;
-		discord_webhook_url?: string;
-		telegram_chat_id?: string;
-		telegram_bot_token?: string;
-		email_address?: string;
-		gotify_url?: string;
-		gotify_token?: string;
-		ntfy_url?: string;
-		ntfy_topic?: string;
-		organization_id: string;
-	}) =>
-		apiFetch<Notification>("/notifications", {
-			method: "POST",
-			body: JSON.stringify(body),
+	/** Typed per-channel create — returns the notification id so event flags
+	 * can be patched right after (create-time event flags, plan task 4). */
+	createChannel: (body: NotificationChannelBody) => {
+		const { type, ...fields } = body;
+		return apiFetch<{ notification_id: string; channel_id: string }>(
+			`/notifications/${type}`,
+			{ method: "POST", body: JSON.stringify(fields) },
+		);
+	},
+
+	updateEvents: (id: string, flags: Partial<NotificationEventFlags>) =>
+		apiFetch<Notification>(`/notifications/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(flags),
 		}),
 
 	delete: (id: string) =>
@@ -1261,6 +1464,14 @@ export const serverSettingsApi = {
 	reloadTraefik: () =>
 		apiFetch<{ ok: boolean }>("/settings/reload-traefik", {
 			method: "POST",
+		}),
+
+	// Global builds concurrency (servers-monitoring task 6). Note: the backend
+	// exposes no GET for the current value — the PATCH response returns it.
+	updateBuildsConcurrency: (buildsConcurrency: number) =>
+		apiFetch<{ buildsConcurrency: number }>("/settings/builds-concurrency", {
+			method: "POST",
+			body: JSON.stringify({ builds_concurrency: buildsConcurrency }),
 		}),
 };
 

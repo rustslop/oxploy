@@ -19,7 +19,15 @@ export function useMutation<TVars, TData>(
 		error: null,
 	});
 
-	async function mutate(vars: TVars) {
+	function reset() {
+		state.isPending = false;
+		state.isSuccess = false;
+		state.isError = false;
+		state.error = null;
+	}
+
+	async function mutate(...args: [vars?: TVars]) {
+		const vars = args[0] as TVars;
 		state.isPending = true;
 		state.isSuccess = false;
 		state.isError = false;
@@ -44,5 +52,6 @@ export function useMutation<TVars, TData>(
 		get isError() { return state.isError; },
 		get error() { return state.error; },
 		mutate,
+		reset,
 	};
 }

@@ -114,7 +114,8 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
     `dynamic/{name}.yml` (writer.rs app_config_path appends `.yml`, strips
     separators), so the static `traefik.yml` cannot be viewed/edited through
     it (it would read/write `dynamic/traefik.yml.yml`). UI-side mitigation:
-    the static config is edited via `/settings/traefik/config` instead;
+    the static config is edited via the real `/settings/traefik-config`
+    route (GET + POST, mod.rs) instead;
     dynamic configs are addressed by bare NAME; the directory listing is
     informational only (directories and static files are not selectable).
     A path-aware backend route would restore upstream's single file-tree UX.

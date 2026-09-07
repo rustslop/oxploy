@@ -117,6 +117,35 @@ describe("redirectsApi (task 11)", () => {
 });
 
 describe("webserver backup/restore (task 9)", () => {
+	it("webserver backups round-trip as service_type database + plain-string database_type WebServer (backend-gaps r34 contract)", async () => {
+		// Post-cbd2b69 database_type is a PLAIN string (no embedded quotes);
+		// the WebServer page filter `b.database_type === "WebServer"` matches.
+		mockFetch.mockReturnValue(
+			okJson({
+				data: [
+					{
+						id: "b1", app_name: "oxploy", service_type: "database",
+						destination_id: "d1", schedule: "0 3 * * *", enabled: true,
+						database: "", prefix: "", keep_latest_count: 5,
+						database_type: "WebServer",
+					},
+					{
+						id: "b2", app_name: "pg", service_type: "database",
+						destination_id: "d1", schedule: null, enabled: true,
+						database: "db", prefix: "", keep_latest_count: null,
+						database_type: "Postgres",
+					},
+				],
+				page: 1, per_page: 20, total: 2, total_pages: 1,
+			}),
+		);
+		const backups = await backupApi.list();
+		const webserver = backups.filter((b) => b.database_type === "WebServer");
+		expect(webserver).toHaveLength(1);
+		expect(webserver[0].id).toBe("b1");
+		expect(webserver[0].database_type).not.toContain('"');
+	});
+
 	it("manual + restore POST the webserver-specific routes", async () => {
 		mockFetch.mockReturnValue(okJson({ deploymentId: "d1" }));
 		await backupApi.manualWebserver("b1");

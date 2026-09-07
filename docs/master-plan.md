@@ -191,3 +191,59 @@ Re-run triggers: upstream sync, an audit tier completion, or doc drift. On re-ru
 - **Test bar:** case-for-case upstream port + 10 added categories; ≥85% coverage on
   domain/auth crates; a flake is a bug (quarantine via `#[ignore]` + issue, never rerun).
 - **Cloud/enterprise:** stays behind `cfg(feature = "cloud")`.
+
+## 11. Coverage audit-fix loop
+
+Purpose: drive plan coverage to **100% of upstream Dokploy's user-facing feature surface**.
+The loop runs in rounds; each round is a full sweep. A round terminates when its convergence
+pass yields **zero net-new findings**. The overall audit is done when a clean round follows
+the completion of all sub-plans.
+
+### Round phases
+
+1. **SWEEP** — N parallel area auditors (one per partition in §11.1). Each enumerates the
+   user-facing capabilities in its upstream files, locates the oxploy equivalent
+   (grep-verified, not assumed), classifies `PRESENT / PARTIAL / STUB / MISSING`, dedupes
+   against master-plan backlog rows and existing sub-plans, and returns findings with
+   upstream `path + symbol` evidence.
+2. **PLAN** — net-new findings are written into sub-plans `docs/plans/<area>.md` (goal,
+   upstream refs, current state, tasks with acceptance criteria, verification gate). The
+   sub-plan index (§11.2) and any affected backlog rows are updated.
+3. **CONVERGE** — a fresh verifier re-sweeps with the updated plans in hand; anything found
+   that no plan covers is patched into a plan within the same round.
+4. **LOG** — append a row to the round log (§11.3). Rerun triggers: upstream sync, a major
+   sub-plan landing, or on demand.
+
+### Rules
+
+- Findings must cite upstream evidence (`file + symbol`); oxploy status claims must be
+  grep-verified against `core/` / `admin/`.
+- Items already in the backlog are never re-reported as new — reference the row ID.
+- Upstream restructure note: routers in `apps/dokploy/server/api/routers/`, services in
+  `packages/server/src/services/`, db schema in `packages/server/src/db/`, auth in
+  `packages/server/src/auth/`, auxiliary apps in `apps/{api,schedules,monitoring}/`.
+
+### 11.1 Area partitions
+
+| # | Area | Upstream scope | Oxploy scope |
+|---|------|----------------|--------------|
+| 1 | Applications & builds | routers: application, deployment, preview-deployment, patch, rollbacks, mount, port, docker-image, docker-disk-usage; services: application, deployment, patch-repo, preview-deployment, builders (nixpacks/railpack/buildpacks/static/dockerfile) | oxploy-api app/deployment routers, oxploy-jobs build/deploy, oxploy-domain build_type |
+| 2 | Compose & templates | routers: compose; services: compose, templates, one-click registry | oxploy-templates, domain compose, jobs compose deploy, marketplace |
+| 3 | Databases & backups | routers: postgres, mysql, mariadb, mongo, redis, libsql, backup, destination, volume-backups; services: same + backup/restore utils | oxploy-infra db services, oxploy-jobs backup/restore |
+| 4 | Servers, cluster, docker, settings, monitoring | routers: server, cluster, swarm, docker, docker-volume, network, settings, overview; services: server, cluster, docker, settings; apps/api, apps/schedules, apps/monitoring (Go) | oxploy-monitoring, infra docker/server, settings router, jobs scheduler/cleanup |
+| 5 | Auth, org, access | routers: user, organization, admin, proprietary/* (audit-log, custom-role, forward-auth, license-key, scim, sso, whitelabeling); packages/server auth | oxploy-auth, auth/user/org/sso/license routers |
+| 6 | Notifications & git providers | routers: notification, github, gitlab, gitea, bitbucket, git-provider; services: notification, provider services, cdn | oxploy-notifications, oxploy-providers, matching routers |
+| 7 | Proxy, domains, certs & misc | routers: domain, security, redirects, certificate, registry, ssh-key, tag, ai, schedule, dns-provider, vault-provider, environment, project; services: domain, security, certificate, dns-provider, permission | oxploy-traefik/caddy/proxy, matching routers |
+| 8 | Admin UI | apps/dokploy/pages/** + key components | admin/src routes/pages |
+
+### 11.2 Sub-plan index
+
+| Sub-plan | Area | Tasks | Status |
+|----------|------|-------|--------|
+| _(populated by round 1)_ | | | |
+
+### 11.3 Round log
+
+| Round | Date | Auditors | Net-new | Sub-plans written | Converged |
+|-------|------|----------|---------|-------------------|-----------|
+| _(populated by round 1)_ | | | | | |

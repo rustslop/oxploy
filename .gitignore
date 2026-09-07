@@ -1,5 +1,30 @@
+# Rust
 target/
 core/target/
 core-backup/
 
+# Node / bun
+node_modules/
+dist/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Dart / Flutter (legacy admin scaffold remnants)
+.dart_tool/
+
+# Test / tooling artifacts
 .playwright-mcp
+playwright-report/
+test-results/
+
+# Env
+.env
+.env.*
+!.env.example

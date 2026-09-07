@@ -241,9 +241,13 @@ pub async fn update_dns_provider(
     let provider_type = format!("{:?}", updated.provider_type).to_lowercase();
     if let Ok(config) = decrypt_config(state.encryption_key.as_deref(), &updated.config)
         && let Ok(creds) = creds_map(&config)
-        && proxy_sync::configure_dns_challenge(&provider_type, &creds).is_err()
+        && let Err(e) = proxy_sync::apply_dns_challenge(&state, &provider_type, &creds).await
     {
-        tracing::warn!(provider_id = %updated.dns_provider_id, "failed to sync dnsChallenge static config");
+        tracing::warn!(
+            provider_id = %updated.dns_provider_id,
+            error = ?e,
+            "failed to apply dnsChallenge (static config, env file, container env)"
+        );
     }
 
     Ok(Json(DnsProviderResponse::from(updated)))
@@ -261,7 +265,7 @@ pub async fn delete_dns_provider(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
     entity::Entity::delete_by_id(existing.dns_provider_id).exec(&state.db).await?;
-    let _ = proxy_sync::clear_dns_challenge();
+    let _ = proxy_sync::clear_dns_challenge(&state).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

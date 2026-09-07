@@ -45,6 +45,46 @@ pub struct TraefikProxy {
     pub image: String,
 }
 
+impl TraefikProxy {
+    /// Build the Traefik container spec with additional process env entries.
+    ///
+    /// DNS-01 challenge providers (lego) read their credentials from the
+    /// Traefik PROCESS ENV, never from the static config file — the API uses
+    /// this to recreate the proxy container with provider credentials
+    /// injected as env so the secrets stay out of `traefik.yml` at rest.
+    pub fn container_spec_with_env(
+        &self,
+        base_path: &Path,
+        network_name: &str,
+        extra_env: HashMap<String, String>,
+    ) -> ProxyContainerSpec {
+        let traefik_dir_str = base_path.to_string_lossy().to_string();
+
+        ProxyContainerSpec {
+            name: self.container_name().to_owned(),
+            image: self.image.clone(),
+            env: extra_env,
+            labels: HashMap::from([
+                ("com.oxploy.managed".to_owned(), "true".to_owned()),
+                ("com.oxploy.proxy".to_owned(), "traefik".to_owned()),
+            ]),
+            binds: vec![
+                format!("{traefik_dir_str}:/etc/oxploy/traefik:rw"),
+                "/var/run/docker.sock:/var/run/docker.sock:ro".to_owned(),
+            ],
+            port_bindings: vec![
+                (80, 80, "tcp".to_owned()),
+                (443, 443, "tcp".to_owned()),
+                (443, 443, "udp".to_owned()),
+                (8080, 8080, "tcp".to_owned()),
+            ],
+            network: Some(network_name.to_owned()),
+            restart_policy: Some("always".to_owned()),
+            cmd: vec!["--configFile".to_owned(), "/etc/oxploy/traefik/traefik.yml".to_owned()],
+        }
+    }
+}
+
 impl Default for TraefikProxy {
     fn default() -> Self {
         Self { image: "traefik:v3".to_owned() }
@@ -72,30 +112,7 @@ impl ReverseProxy for TraefikProxy {
     }
 
     fn container_spec(&self, base_path: &Path, network_name: &str) -> ProxyContainerSpec {
-        let traefik_dir_str = base_path.to_string_lossy().to_string();
-
-        ProxyContainerSpec {
-            name: self.container_name().to_owned(),
-            image: self.image.clone(),
-            env: HashMap::new(),
-            labels: HashMap::from([
-                ("com.oxploy.managed".to_owned(), "true".to_owned()),
-                ("com.oxploy.proxy".to_owned(), "traefik".to_owned()),
-            ]),
-            binds: vec![
-                format!("{traefik_dir_str}:/etc/oxploy/traefik:rw"),
-                "/var/run/docker.sock:/var/run/docker.sock:ro".to_owned(),
-            ],
-            port_bindings: vec![
-                (80, 80, "tcp".to_owned()),
-                (443, 443, "tcp".to_owned()),
-                (443, 443, "udp".to_owned()),
-                (8080, 8080, "tcp".to_owned()),
-            ],
-            network: Some(network_name.to_owned()),
-            restart_policy: Some("always".to_owned()),
-            cmd: vec!["--configFile".to_owned(), "/etc/oxploy/traefik/traefik.yml".to_owned()],
-        }
+        self.container_spec_with_env(base_path, network_name, HashMap::new())
     }
 
     fn write_app_config(

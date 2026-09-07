@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::error::ApiError;
+use crate::state::AppState;
 use oxploy_domain::traefik::{
     TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikMiddleware, TraefikRouter,
     TraefikServer, TraefikService, TraefikTlsConfig,
@@ -226,13 +227,23 @@ pub fn build_app_config(
                         Some(TraefikTlsConfig::letsencrypt())
                     }
                     oxploy_infra::db::entities::enums::CertificateType::Custom => {
-                        domain.custom_cert_resolver.as_deref().and_then(|resolver| {
-                            serde_json::from_value::<TraefikTlsConfig>(serde_json::json!({
-                                "enabled": true,
-                                "cert_resolver": resolver,
-                            }))
+                        // Custom certificates are registered as
+                        // `tls.certificates` entries (SNI-matched by Traefik);
+                        // referencing a `certResolver` that is never defined
+                        // would make Traefik drop the router, so the stored
+                        // resolver name is honored ONLY when it refers to the
+                        // defined letsencrypt ACME resolver — otherwise TLS is
+                        // enabled without a resolver and SNI selects the
+                        // uploaded cert from the dynamic `tls.certificates`
+                        // file written by `write_certificate_files`.
+                        if domain.custom_cert_resolver.as_deref() == Some("letsencrypt") {
+                            Some(TraefikTlsConfig::letsencrypt())
+                        } else {
+                            serde_json::from_value::<TraefikTlsConfig>(
+                                serde_json::json!({ "enabled": true }),
+                            )
                             .ok()
-                        })
+                        }
                     }
                     oxploy_infra::db::entities::enums::CertificateType::None => None,
                 };
@@ -341,6 +352,24 @@ fn htpasswd_entry(username: &str, password: &str) -> String {
 pub fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_yaml::Error> {
     let mut value = serde_yaml::to_value(config)?;
 
+    // Normalize router TLS mappings to the file-provider shape: the typed
+    // `TraefikTlsConfig` serializes `cert_resolver`/`enabled`, but Traefik
+    // expects `certResolver` and has no `enabled` key (TLS is enabled by the
+    // presence of the `tls` mapping itself).
+    if let Some(http) = value.get_mut("http").and_then(|h| h.as_mapping_mut())
+        && let Some(routers) = http.get_mut("routers").and_then(|r| r.as_mapping_mut())
+    {
+        let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
+            std::mem::take(routers).into_iter().collect();
+        for (name, mut router) in entries {
+            if let Some(tls) = router.get_mut("tls").and_then(|t| t.as_mapping_mut()) {
+                let normalized = camel_case_tls(tls);
+                *tls = normalized;
+            }
+            routers.insert(name, router);
+        }
+    }
+
     let Some(http) = value
         .get_mut("http")
         .and_then(|h| h.as_mapping_mut())
@@ -391,6 +420,25 @@ pub fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, se
     }
 
     serde_yaml::to_string(&value)
+}
+
+/// Rewrite a TLS mapping to the file-provider key shape (drop `enabled`,
+/// `cert_resolver` -> `certResolver`).
+fn camel_case_tls(tls: &serde_yaml::Mapping) -> serde_yaml::Mapping {
+    let mut out = serde_yaml::Mapping::new();
+    for (k, v) in tls {
+        let key = k.as_str().map(str::to_owned).unwrap_or_default();
+        match key.as_str() {
+            "enabled" => continue,
+            "cert_resolver" => {
+                out.insert(serde_yaml::Value::String("certResolver".to_owned()), v.clone());
+            }
+            other => {
+                out.insert(serde_yaml::Value::String(other.to_owned()), v.clone());
+            }
+        }
+    }
+    out
 }
 
 /// CamelCase known snake_case param keys inside a middleware body
@@ -523,12 +571,13 @@ pub fn write_certificate_files(
     std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| ApiError::Internal(format!("chmod {}: {e}", key_path.display())))?;
 
-    // Dynamic config registering the certificate with a resolver named after
-    // the certificate id (domains select it via customCertResolver).
+    // Dynamic config registering the certificate as a `tls.certificates`
+    // entry — Traefik SNI-matches the domain to certFile's CN/SANs and
+    // serves it for routers with TLS enabled and no certResolver. No
+    // `stores.default.defaultCertificate` is emitted: multiple custom certs
+    // would otherwise conflict on the same store key.
     let dynamic = format!(
-        "tls:\n  certificates:\n    - certFile: {}\n      keyFile: {}\n  stores:\n    default:\n      defaultCertificate:\n        certFile: {}\n        keyFile: {}\n",
-        chain_path.display(),
-        key_path.display(),
+        "tls:\n  certificates:\n    - certFile: {}\n      keyFile: {}\n",
         chain_path.display(),
         key_path.display()
     );
@@ -605,17 +654,37 @@ pub fn dns_challenge_env(
     Ok(env)
 }
 
-/// Update the static Traefik config's letsencrypt resolver with a
-/// dnsChallenge section (enabling wildcard issuance via DNS-01).
+/// Enable the ACME DNS-01 challenge for the letsencrypt resolver.
 ///
-/// The static config is parsed as generic YAML so this stays robust to
-/// unrelated sections; the write is atomic.
-pub fn configure_dns_challenge(
+/// lego (Traefik's ACME client) reads provider credentials from the Traefik
+/// PROCESS ENV, never from the static config file. This therefore:
+/// 1. writes `certificatesResolvers.letsencrypt.acme.dnsChallenge.provider`
+///    into `traefik.yml` — WITHOUT any credentials (secret stays out of the
+///    file at rest),
+/// 2. records the credential env in `/etc/oxploy/traefik/dns-challenge.env`
+///    (0600) so supervisors / `oxploy setup` re-apply it at boot
+///    (interface note: cli-install should source this file into the proxy
+///    container env),
+/// 3. recreates the running `oxploy-traefik` container with the credentials
+///    injected as env so DNS-01 works immediately (best-effort — the
+///    bind-mounted config survives recreation).
+pub async fn apply_dns_challenge(
+    state: &AppState,
     provider_type: &str,
     creds: &HashMap<String, String>,
 ) -> Result<(), ApiError> {
     let env = dns_challenge_env(provider_type, creds)?;
+    write_dns_challenge_yaml(provider_type)?;
+    write_dns_challenge_env_file(&env)?;
+    if let Err(e) = recreate_traefik_container(state, env).await {
+        tracing::warn!(error = ?e, "failed to recreate traefik container with dns-challenge env");
+    }
+    Ok(())
+}
 
+/// Write the dnsChallenge provider selection into the static config
+/// (credentials intentionally omitted — they travel via process env).
+fn write_dns_challenge_yaml(provider_type: &str) -> Result<(), ApiError> {
     let path = std::path::Path::new(TRAEFIK_STATIC_CONFIG);
     let mut root: serde_yaml::Value = if path.exists() {
         let raw = std::fs::read_to_string(path)
@@ -626,17 +695,11 @@ pub fn configure_dns_challenge(
         serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
     };
 
-    // certificatesResolvers.letsencrypt.acme.dnsChallenge = { provider, ...env }
-    let provider_name = provider_type;
     let mut challenge = serde_yaml::Mapping::new();
     challenge.insert(
         serde_yaml::Value::String("provider".to_owned()),
-        serde_yaml::Value::String(provider_name.to_owned()),
+        serde_yaml::Value::String(provider_type.to_owned()),
     );
-    for (k, v) in env {
-        challenge.insert(serde_yaml::Value::String(k), serde_yaml::Value::String(v));
-    }
-
     let mut acme = serde_yaml::Mapping::new();
     acme.insert(
         serde_yaml::Value::String("dnsChallenge".to_owned()),
@@ -644,7 +707,6 @@ pub fn configure_dns_challenge(
     );
     let mut resolver = serde_yaml::Mapping::new();
     resolver.insert(serde_yaml::Value::String("acme".to_owned()), serde_yaml::Value::Mapping(acme));
-
     let mut resolvers = serde_yaml::Mapping::new();
     resolvers.insert(
         serde_yaml::Value::String("letsencrypt".to_owned()),
@@ -670,32 +732,100 @@ pub fn configure_dns_challenge(
     Ok(())
 }
 
-/// Remove the dnsChallenge block from the static config.
-pub fn clear_dns_challenge() -> Result<(), ApiError> {
-    let path = std::path::Path::new(TRAEFIK_STATIC_CONFIG);
-    if !path.exists() {
-        return Ok(());
+/// Env file consumed by supervisors / `oxploy setup` at boot (0600).
+fn write_dns_challenge_env_file(env: &HashMap<String, String>) -> Result<(), ApiError> {
+    let path = std::path::Path::new("/etc/oxploy/traefik/dns-challenge.env");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| ApiError::Internal(format!("mkdir: {e}")))?;
     }
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| ApiError::Internal(format!("read traefik.yml: {e}")))?;
-    let mut root: serde_yaml::Value = serde_yaml::from_str(&raw)
-        .map_err(|e| ApiError::Internal(format!("parse traefik.yml: {e}")))?;
+    let mut body = String::new();
+    for (k, v) in env {
+        // Values are provider tokens — never quoted/interpolated, one
+        // KEY=VALUE per line; file is chmod 0600 below.
+        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !v.contains('\n')
+            && !v.contains('\0')
+        {
+            body.push_str(k);
+            body.push('=');
+            body.push_str(v);
+            body.push('\n');
+        }
+    }
+    oxploy_traefik::writer::write_raw_config(path, body.as_bytes())
+        .map_err(|e| ApiError::Internal(format!("write dns-challenge.env: {e}")))?;
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| ApiError::Internal(format!("chmod dns-challenge.env: {e}")))?;
+    Ok(())
+}
 
-    if let serde_yaml::Value::Mapping(map) = &mut root {
-        if let Some(resolvers) =
-            map.get_mut("certificatesResolvers").and_then(|v| v.as_mapping_mut())
+/// Recreate the `oxploy-traefik` container with the given process env.
+///
+/// The config directory is bind-mounted, so recreation preserves all
+/// dynamic config; the dynamic configs also survive because they live on
+/// the host filesystem.
+#[instrument(skip(state, extra_env), fields(container = "oxploy-traefik"))]
+async fn recreate_traefik_container(
+    state: &AppState,
+    extra_env: HashMap<String, String>,
+) -> Result<(), ApiError> {
+    let proxy = oxploy_traefik::TraefikProxy::default();
+    let spec = proxy.container_spec_with_env(
+        std::path::Path::new("/etc/oxploy/traefik"),
+        "oxploy-network",
+        extra_env,
+    );
+    // Best-effort remove: container may not exist yet.
+    let _ = state.docker.remove_container(&spec.name, true).await;
+    state
+        .docker
+        .create_and_start_full(
+            &spec.name,
+            &spec.image,
+            spec.env,
+            spec.labels,
+            spec.binds,
+            spec.port_bindings.iter().map(|(h, c, p)| (*h, *c, p.as_str())).collect::<Vec<_>>(),
+            spec.network.as_deref(),
+            spec.restart_policy.as_deref(),
+            spec.cmd,
+        )
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to recreate traefik container: {e}")))?;
+    Ok(())
+}
+
+/// Disable the DNS-01 challenge: remove the dnsChallenge block from the
+/// static config, delete the credential env file, and recreate the proxy
+/// container without the credential env.
+pub async fn clear_dns_challenge(state: &AppState) -> Result<(), ApiError> {
+    let path = std::path::Path::new(TRAEFIK_STATIC_CONFIG);
+    if path.exists() {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| ApiError::Internal(format!("read traefik.yml: {e}")))?;
+        let mut root: serde_yaml::Value = serde_yaml::from_str(&raw)
+            .map_err(|e| ApiError::Internal(format!("parse traefik.yml: {e}")))?;
+
+        if let serde_yaml::Value::Mapping(map) = &mut root
+            && let Some(resolvers) =
+                map.get_mut("certificatesResolvers").and_then(|v| v.as_mapping_mut())
             && let Some(resolver) =
                 resolvers.get_mut("letsencrypt").and_then(|v| v.as_mapping_mut())
             && let Some(acme) = resolver.get_mut("acme").and_then(|v| v.as_mapping_mut())
         {
             acme.remove("dnsChallenge");
         }
-    }
 
-    let yaml = serde_yaml::to_string(&root)
-        .map_err(|e| ApiError::Internal(format!("serialize traefik.yml: {e}")))?;
-    oxploy_traefik::writer::write_raw_config(path, yaml.as_bytes())
-        .map_err(|e| ApiError::Internal(format!("write traefik.yml: {e}")))?;
+        let yaml = serde_yaml::to_string(&root)
+            .map_err(|e| ApiError::Internal(format!("serialize traefik.yml: {e}")))?;
+        oxploy_traefik::writer::write_raw_config(path, yaml.as_bytes())
+            .map_err(|e| ApiError::Internal(format!("write traefik.yml: {e}")))?;
+    }
+    let _ = std::fs::remove_file("/etc/oxploy/traefik/dns-challenge.env");
+    if let Err(e) = recreate_traefik_container(state, HashMap::new()).await {
+        tracing::warn!(error = ?e, "failed to recreate traefik container without dns-challenge env");
+    }
     Ok(())
 }
 
@@ -839,7 +969,19 @@ mod tests {
         let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[d], &[], &[]);
         let yaml = to_file_provider_yaml(&cfg).unwrap();
         assert!(yaml.contains("custom-ep"));
-        assert!(yaml.contains("my-resolver"));
+        // TLS enabled WITHOUT certResolver: an undefined resolver name would
+        // make Traefik drop the router (SNI serves the uploaded custom cert).
+        assert!(yaml.contains("tls:"));
+        assert!(!yaml.contains("my-resolver"));
+
+        // Honored only when it names the defined letsencrypt resolver.
+        let mut d2 = domain("b.com");
+        d2.https = true;
+        d2.certificate_type = oxploy_infra::db::entities::enums::CertificateType::Custom;
+        d2.custom_cert_resolver = Some("letsencrypt".to_owned());
+        let cfg2 = build_app_config("myapp", "oxploy-myapp", 80, &[d2], &[], &[]);
+        let yaml2 = to_file_provider_yaml(&cfg2).unwrap();
+        assert!(yaml2.contains("certResolver: letsencrypt"));
     }
 
     #[test]
@@ -849,6 +991,15 @@ mod tests {
         let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[d], &[], &[]);
         let router = cfg.http.routers.values().next().unwrap();
         assert!(router.middlewares.iter().any(|m| m == "custom-mw"));
+    }
+
+    #[test]
+    fn to_file_provider_yaml_normalizes_tls_keys() {
+        let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[domain("a.com")], &[], &[]);
+        let yaml = to_file_provider_yaml(&cfg).unwrap();
+        assert!(yaml.contains("certResolver: letsencrypt"));
+        assert!(!yaml.contains("cert_resolver"));
+        assert!(!yaml.contains("enabled: true"));
     }
 
     #[test]

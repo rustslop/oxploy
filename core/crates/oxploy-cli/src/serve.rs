@@ -78,6 +78,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let scheduler = oxploy_jobs::scheduler::JobScheduler::new(
         sea_orm::Database::connect(&args.database_url).await?,
         docker,
+        &args.data_dir,
     )
     .await
     .map_err(|e| anyhow::anyhow!("failed to create scheduler: {e}"))?;

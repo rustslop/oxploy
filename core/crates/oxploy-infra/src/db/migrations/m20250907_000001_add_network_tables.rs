@@ -13,7 +13,7 @@ use sea_orm_migration::prelude::*;
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
-/// Tables receiving `networkIds` / `detach_dokploy_network` columns.
+/// Tables receiving `networkIds` / `detachDokployNetwork` columns.
 const NETWORK_ID_TABLES: &[&str] =
     &["application", "libsql", "mariadb", "mongo", "mysql", "postgres", "redis"];
 
@@ -47,12 +47,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Network::EnableIpv6).boolean().not_null().default(false))
                     .col(ColumnDef::new(Network::Mtu).integer())
                     .col(ColumnDef::new(Network::Ipam).json_binary().default("{}"))
-                    .col(
-                        ColumnDef::new(Network::CreatedAt)
-                            .text()
-                            .not_null()
-                            .default(Expr::current_timestamp()),
-                    )
+                    .col(ColumnDef::new(Network::CreatedAt).text().not_null())
                     .col(ColumnDef::new(Network::OrganizationId).text().not_null())
                     .col(ColumnDef::new(Network::ServerId).text())
                     .foreign_key(
@@ -71,7 +66,7 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
-        // ── networkIds / detach_dokploy_network on services ──────────
+        // ── networkIds / detachDokployNetwork on services ────────────
         // Upstream types `networkIds` as `text[]`; oxploy stores it as jsonb
         // (same mapping as application.watch_paths) so the SQLite test
         // harness, which cannot bind PG array columns, keeps working.
@@ -84,7 +79,7 @@ impl MigrationTrait for Migration {
                             ColumnDef::new(Alias::new("networkIds")).json_binary().default("[]"),
                         )
                         .add_column(
-                            ColumnDef::new(Alias::new("detach_dokploy_network"))
+                            ColumnDef::new(Alias::new("detachDokployNetwork"))
                                 .boolean()
                                 .not_null()
                                 .default(false),
@@ -94,13 +89,13 @@ impl MigrationTrait for Migration {
                 .await?;
         }
 
-        // ── service_networks on compose ──────────────────────────────
+        // ── serviceNetworks on compose ───────────────────────────────
         manager
             .alter_table(
                 Table::alter()
                     .table(Alias::new("compose"))
                     .add_column(
-                        ColumnDef::new(Alias::new("service_networks")).json_binary().default("[]"),
+                        ColumnDef::new(Alias::new("serviceNetworks")).json_binary().default("[]"),
                     )
                     .to_owned(),
             )
@@ -126,7 +121,7 @@ impl MigrationTrait for Migration {
                     Table::alter()
                         .table(Alias::new(*table))
                         .drop_column(Alias::new("networkIds"))
-                        .drop_column(Alias::new("detach_dokploy_network"))
+                        .drop_column(Alias::new("detachDokployNetwork"))
                         .to_owned(),
                 )
                 .await?;
@@ -142,21 +137,29 @@ impl MigrationTrait for Migration {
 }
 
 // ── Identifiers ─────────────────────────────────────────────────────
+// Column names are upstream-verbatim camelCase (multi-word names only);
+// single-word variants need no override.
 
 #[derive(DeriveIden)]
 enum Network {
     Table,
     Name,
+    #[sea_orm(iden = "dockerId")]
     DockerId,
     Driver,
     Internal,
     Attachable,
+    #[sea_orm(iden = "enableIPv4")]
     EnableIpv4,
+    #[sea_orm(iden = "enableIPv6")]
     EnableIpv6,
     Mtu,
     Ipam,
+    #[sea_orm(iden = "createdAt")]
     CreatedAt,
+    #[sea_orm(iden = "organizationId")]
     OrganizationId,
+    #[sea_orm(iden = "serverId")]
     ServerId,
 }
 

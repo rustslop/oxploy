@@ -223,37 +223,66 @@ pub async fn preview_deploy(
     )
     .await?;
 
-    // Spawn the actual deployment in the background
-    let deploy_state = state.clone();
-    let deploy_app_name = app.app_name.clone();
-    let deploy_docker_image =
-        app.docker_image.clone().unwrap_or_else(|| "nginx:alpine".to_string());
-    let preview_id_for_spawn = preview.preview_deployment_id.clone();
-    tokio::spawn(async move {
-        let container_name = format!(
-            "{deploy_app_name}-preview-{}",
-            &preview_id_for_spawn[..8.min(preview_id_for_spawn.len())]
-        );
-        let mut labels: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        labels.insert("com.oxploy.type".into(), "preview".into());
-        labels.insert("com.oxploy.previewId".into(), preview_id_for_spawn.clone());
+    // Spawn the real preview deployment in the background: the PR branch is
+    // cloned, built with the application's build pipeline, and served as the
+    // `oxploy-{subdomain}` Swarm service behind a preview Traefik router
+    // (apps-builds task 2 — replaces the former nginx:alpine placeholder).
+    let preview_id = preview.preview_deployment_id.clone();
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("preview-deploy-{subdomain}"),
+        format!("/var/lib/oxploy/deployments/{preview_id}/log"),
+        Some(application_id.clone()),
+        None,
+    )
+    .await?;
 
-        match deploy_state
-            .docker
-            .create_and_start(
-                &container_name,
-                &deploy_docker_image,
-                std::collections::HashMap::new(),
-                labels,
-            )
-            .await
-        {
-            Ok(_) => {
-                tracing::info!(container = %container_name, "preview container started");
+    let job = oxploy_jobs::job::DeployJob {
+        deployment_id: deployment.deployment_id.clone(),
+        application_id: app.application_id.clone(),
+        environment_id: app.environment_id.clone(),
+        build_type: app.build_type.into(),
+        source_type: format!("{:?}", app.source_type).to_lowercase(),
+        docker_image: app.docker_image.clone(),
+        registry_url: app.registry_url.clone(),
+        registry_id: app.registry_id.clone(),
+        repository: app.repository.clone(),
+        owner: app.owner.clone(),
+        // Build the PR branch, not the default branch.
+        branch: Some(body.branch.clone()),
+        build_path: app.build_path.clone(),
+        dockerfile: app.dockerfile.clone(),
+        docker_build_stage: app.docker_build_stage.clone(),
+        // Preview-specific build inputs.
+        build_args: app.preview_build_args.clone().or_else(|| app.build_args.clone()),
+        build_secrets: app.preview_build_secrets.clone().or_else(|| app.build_secrets.clone()),
+        command: app.command.clone(),
+        args: app.args.as_ref().map(|v| v.to_string()),
+        replicas: 1,
+        enable_submodules: app.enable_submodules,
+        clean_cache: app.clean_cache,
+        // The preview subdomain is the service app_name.
+        app_name: subdomain.clone(),
+        server_id: app.server_id.clone(),
+        internal_port: app.preview_port,
+        is_preview: true,
+        preview_deployment_id: Some(preview.preview_deployment_id.clone()),
+        log_path: deployment.log_path.clone(),
+        ssh_key_path: None, // resolved from custom_git_ssh_key_id by the job
+        git_token: None,
+        gitea_url: None,
+    };
+
+    let db = state.db.clone();
+    let docker = state.docker.clone();
+    let preview_id = preview.preview_deployment_id.clone();
+    tokio::spawn(async move {
+        match Box::pin(oxploy_jobs::deploy::run_preview_deploy(&db, &docker, job)).await {
+            Ok(result) => {
+                tracing::info!(preview_id = %preview_id, image = %result.image, "preview deploy completed");
             }
             Err(e) => {
-                tracing::warn!(container = %container_name, error = %e, "failed to start preview container");
+                tracing::error!(preview_id = %preview_id, error = %e, "preview deploy failed");
             }
         }
     });
@@ -261,7 +290,7 @@ pub async fn preview_deploy(
     Ok(Json(PreviewDeployResponse {
         preview_id: preview.preview_deployment_id,
         subdomain,
-        status: oxploy_domain::preview::PreviewLifecycle::Created.to_string(),
+        status: oxploy_domain::preview::PreviewLifecycle::Deploying.to_string(),
     }))
 }
 
@@ -296,11 +325,19 @@ pub async fn destroy_preview_deploy(
         )));
     }
 
-    // Stop and remove the preview container
+    // Teardown: remove the preview Swarm service (real preview deploys),
+    // plus any legacy preview container, and the preview Traefik config.
+    let service_name = oxploy_infra::docker::swarm_service_name(&preview.app_name);
+    let _ = state.docker.remove_service(&service_name).await;
     let container_name =
         format!("{}-preview-{}", _app.app_name, &preview_id[..8.min(preview_id.len())]);
     let _ = state.docker.stop_container(&container_name, Some(5)).await;
     let _ = state.docker.remove_container(&container_name, true).await;
+    let _ = tokio::fs::remove_file(
+        std::path::Path::new("/etc/oxploy/traefik/dynamic")
+            .join(format!("{}.yml", preview.app_name)),
+    )
+    .await;
 
     // Delete the preview deployment record.
     oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &preview_id).await?;

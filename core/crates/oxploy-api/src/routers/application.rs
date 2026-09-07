@@ -278,6 +278,23 @@ pub async fn deploy(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    let deployment_id = spawn_application_deploy(&state, &app).await?;
+
+    Ok(Json(serde_json::json!({
+        "deploymentId": deployment_id,
+        "status": "running"
+    })))
+}
+
+/// Create a deployment record and spawn the background deploy job for an
+/// application (shared by the authed deploy endpoint, the nginx quickstart,
+/// and the public deploy-by-token route — apps-builds tasks 7 and 12).
+#[instrument(skip(state, app), fields(application_id = %app.application_id, app_name = %app.app_name))]
+pub(crate) async fn spawn_application_deploy(
+    state: &AppState,
+    app: &oxploy_infra::db::entities::application::Model,
+) -> Result<String, ApiError> {
+    let id = app.application_id.clone();
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("deploy-{}", app.app_name),
@@ -358,44 +375,95 @@ pub async fn deploy(
     let event_bus = state.event_bus.clone();
     let deployment_id = deployment.deployment_id.clone();
     let app_name = app.app_name.clone();
+    let deployment_id_spawn = deployment_id.clone();
     tokio::spawn(async move {
         event_bus.broadcast(format!(
-            "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
+            "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id_spawn}\",\"app\":\"{app_name}\"}}"
         )).await;
 
         let deploy_future =
             Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
         match deploy_future.await {
             Ok(_result) => {
-                tracing::info!(deployment_id = %deployment_id, "deploy completed");
+                tracing::info!(deployment_id = %deployment_id_spawn, "deploy completed");
                 event_bus.broadcast(format!(
-                    "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
+                    "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id_spawn}\",\"app\":\"{app_name}\"}}"
                 )).await;
             }
             Err(e) => {
-                tracing::error!(deployment_id = %deployment_id, error = %e, "deploy failed");
+                tracing::error!(deployment_id = %deployment_id_spawn, error = %e, "deploy failed");
                 if let Err(status_err) = oxploy_infra::db::services::core::update_deployment_status(
                     &db,
-                    &deployment_id,
+                    &deployment_id_spawn,
                     oxploy_infra::db::entities::enums::DeploymentStatus::Error,
                 )
                 .await
                 {
                     tracing::error!(
-                        deployment_id = %deployment_id,
+                        deployment_id = %deployment_id_spawn,
                         error = %status_err,
                         "failed to mark deployment as Error — deployment may be stuck as Running"
                     );
                 }
                 event_bus.broadcast(format!(
-                    "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\",\"error\":\"{e}\"}}"
+                    "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id_spawn}\",\"app\":\"{app_name}\",\"error\":\"{e}\"}}"
                 )).await;
             }
         }
     });
 
+    Ok(deployment_id)
+}
+
+/// `POST /deploy/{refreshToken}` — public CI-triggered deploy
+/// (apps-builds task 7; maps to dokploy pages/api/deploy/[refreshToken].ts).
+///
+/// No session: the opaque per-application refresh token is the bearer
+/// credential. Watch paths are honored when the request carries changed
+/// files (form field or JSON array `changed_files`); a plain curl with no
+/// file list always deploys, matching upstream.
+#[instrument(skip_all)]
+pub async fn deploy_by_token(
+    State(state): State<AppState>,
+    Path(refresh_token): Path<String>,
+    body: Option<Json<serde_json::Value>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    if refresh_token.is_empty() {
+        return Err(ApiError::NotFound("application not found".to_owned()));
+    }
+
+    let app = oxploy_infra::db::entities::application::Entity::find()
+        .filter(oxploy_infra::db::entities::application::Column::RefreshToken.eq(&refresh_token))
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("application not found".to_owned()))?;
+
+    // Watch-path filtering (apps-builds task 3): a push that touches no
+    // watched path does not deploy. Without changed files, deploy.
+    if let Some(Json(value)) = &body
+        && let Some(files) = value.get("changed_files").and_then(|v| v.as_array())
+    {
+        let changed: Vec<String> =
+            files.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect();
+        if !oxploy_domain::watch_paths::should_deploy_json(&app.watch_paths, &changed) {
+            tracing::info!(
+                application_id = %app.application_id,
+                "deploy-by-token skipped: no changed file matches watch paths"
+            );
+            return Ok(Json(serde_json::json!({
+                "deployed": false,
+                "reason": "no changed file matches the configured watch paths"
+            })));
+        }
+    }
+
+    let deployment_id = spawn_application_deploy(&state, &app).await?;
+
     Ok(Json(serde_json::json!({
-        "deploymentId": deployment.deployment_id,
+        "deployed": true,
+        "deploymentId": deployment_id,
         "status": "running"
     })))
 }
@@ -537,13 +605,27 @@ pub async fn reload(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
-/// Request body for saving environment variables.
+/// Request body for saving environment variables and builder inputs.
+///
+/// Persists the environment plus every builder input field
+/// (apps-builds task 4, upstream routers/application.ts:490
+/// `saveEnvironment`): buildArgs, buildSecrets, createEnvFile, and the
+/// Dockerfile/stage/publish-directory options.
 #[derive(Debug, Deserialize)]
 pub struct SaveEnvironmentRequest {
     pub env_vars: serde_json::Value,
+    pub build_args: Option<String>,
+    pub build_secrets: Option<String>,
+    pub create_env_file: Option<bool>,
+    pub dockerfile: Option<String>,
+    pub docker_build_stage: Option<String>,
+    pub docker_context_path: Option<String>,
+    pub publish_directory: Option<String>,
+    pub is_static_spa: Option<bool>,
+    pub clean_cache: Option<bool>,
 }
 
-/// Save environment variables for an application.
+/// Save environment variables (and builder inputs) for an application.
 #[instrument(skip_all)]
 pub async fn save_environment(
     auth: AuthUser,
@@ -558,6 +640,33 @@ pub async fn save_environment(
 
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     active.env = Set(Some(body.env_vars.to_string()));
+    if let Some(v) = body.build_args {
+        active.build_args = Set(Some(v));
+    }
+    if let Some(v) = body.build_secrets {
+        active.build_secrets = Set(Some(v));
+    }
+    if let Some(v) = body.create_env_file {
+        active.create_env_file = Set(v);
+    }
+    if let Some(v) = body.dockerfile {
+        active.dockerfile = Set(Some(v));
+    }
+    if let Some(v) = body.docker_build_stage {
+        active.docker_build_stage = Set(Some(v));
+    }
+    if let Some(v) = body.docker_context_path {
+        active.docker_context_path = Set(Some(v));
+    }
+    if let Some(v) = body.publish_directory {
+        active.publish_directory = Set(Some(v));
+    }
+    if let Some(v) = body.is_static_spa {
+        active.is_static_spa = Set(Some(v));
+    }
+    if let Some(v) = body.clean_cache {
+        active.clean_cache = Set(Some(v));
+    }
     oxploy_infra::db::services::core::update_application(&state.db, active).await?;
 
     Ok(Json(serde_json::json!({"ok": true})))
@@ -1303,6 +1412,84 @@ pub struct DropDeploymentRequest {
 }
 
 // ---------------------------------------------------------------------------
+// Group E: Onboarding quickstart (apps-builds task 12)
+// ---------------------------------------------------------------------------
+
+/// Request body for the nginx quickstart.
+#[derive(Debug, Deserialize, Validate)]
+pub struct NginxQuickstartRequest {
+    #[garde(length(min = 1))]
+    pub environment_id: String,
+    #[garde(skip)]
+    pub server_id: Option<String>,
+}
+
+/// `POST /applications/nginx-quickstart` — one-click hello-world demo.
+///
+/// Creates a `nginxdemos/hello` docker-source application with a
+/// traefik.me domain on port 80 and auto-deploys it (upstream
+/// routers/application.ts:144 `deployNginxQuickstart`).
+#[instrument(skip_all)]
+pub async fn deploy_nginx_quickstart(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<NginxQuickstartRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Application)?;
+    body.validate()?;
+
+    // Unique-ish app name suffix (upstream uses nanoid(6)).
+    let suffix: String =
+        ulid::Ulid::new().to_string().chars().take(6).collect::<String>().to_lowercase();
+    let app_name = format!("hello-world-{suffix}");
+
+    let app = oxploy_infra::db::services::core::create_application(
+        &state.db,
+        "Hello World".to_owned(),
+        app_name.clone(),
+        body.environment_id.clone(),
+    )
+    .await?;
+
+    // Configure as a docker-source nginx demo.
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = app.clone().into();
+    active.docker_image = Set(Some("nginxdemos/hello".to_owned()));
+    active.source_type = Set(SourceType::Docker);
+    active.application_status = Set(ApplicationStatus::Idle);
+    active.description = Set(Some("Nginx demo app created by the onboarding wizard".to_owned()));
+    if let Some(server_id) = body.server_id.clone() {
+        active.server_id = Set(Some(server_id));
+    }
+    let app = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+
+    // traefik.me wildcard domain on port 80.
+    let host = format!("{app_name}.traefik.me");
+    let domain = oxploy_infra::db::services::infra::create_domain(
+        &state.db,
+        host.clone(),
+        false,
+        oxploy_infra::db::entities::enums::CertificateType::None,
+    )
+    .await?;
+    let mut domain_active: oxploy_infra::db::entities::domain::ActiveModel = domain.into();
+    domain_active.port = Set(Some(80));
+    domain_active.application_id = Set(Some(app.application_id.clone()));
+    domain_active.domain_type =
+        Set(Some(oxploy_infra::db::entities::enums::DomainType::Application));
+    use sea_orm::ActiveModelTrait;
+    domain_active.update(&state.db).await?;
+
+    // Auto-deploy the demo.
+    let deployment_id = spawn_application_deploy(&state, &app).await?;
+
+    Ok(Json(serde_json::json!({
+        "applicationId": app.application_id,
+        "deploymentId": deployment_id,
+        "domainUrl": format!("http://{host}")
+    })))
+}
+
+// ---------------------------------------------------------------------------
 // Group D: Search & Utility
 // ---------------------------------------------------------------------------
 
@@ -1746,6 +1933,48 @@ mod tests {
         let json = r#"{}"#;
         let result: Result<SaveEnvironmentRequest, _> = serde_json::from_str(json);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_save_environment_request_builder_inputs() {
+        // apps-builds task 4: all builder inputs are settable via
+        // save-environment.
+        let json = r#"{
+            "env_vars": {"KEY": "value"},
+            "build_args": "[[\"A\",\"1\"]]",
+            "build_secrets": "[[\"S\",\"2\"]]",
+            "create_env_file": true,
+            "dockerfile": "Dockerfile.prod",
+            "docker_build_stage": "builder",
+            "docker_context_path": "docker",
+            "publish_directory": "./dist",
+            "is_static_spa": true,
+            "clean_cache": false
+        }"#;
+        let req: SaveEnvironmentRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.build_args.as_deref(), Some("[[\"A\",\"1\"]]"));
+        assert_eq!(req.build_secrets.as_deref(), Some("[[\"S\",\"2\"]]"));
+        assert_eq!(req.create_env_file, Some(true));
+        assert_eq!(req.dockerfile.as_deref(), Some("Dockerfile.prod"));
+        assert_eq!(req.docker_build_stage.as_deref(), Some("builder"));
+        assert_eq!(req.docker_context_path.as_deref(), Some("docker"));
+        assert_eq!(req.publish_directory.as_deref(), Some("./dist"));
+        assert_eq!(req.is_static_spa, Some(true));
+        assert_eq!(req.clean_cache, Some(false));
+    }
+
+    #[test]
+    fn test_nginx_quickstart_request_deserialize() {
+        let json = r#"{"environment_id": "env_01", "server_id": "srv_01"}"#;
+        let req: NginxQuickstartRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.environment_id, "env_01");
+        assert_eq!(req.server_id.as_deref(), Some("srv_01"));
+        assert!(serde_json::from_str::<NginxQuickstartRequest>(r#"{"server_id":"s"}"#).is_err());
+        assert!(
+            NginxQuickstartRequest { environment_id: "e1".to_owned(), server_id: None }
+                .validate()
+                .is_ok()
+        );
     }
 
     // -----------------------------------------------------------------------

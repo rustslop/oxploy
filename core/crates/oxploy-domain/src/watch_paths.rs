@@ -53,6 +53,36 @@ pub fn should_deploy(watch_paths: &[String], changed_files: &[String]) -> bool {
     changed_files.iter().any(|file| watch_paths.iter().any(|pattern| glob_match(pattern, file)))
 }
 
+/// Parse the raw `watchPaths` jsonb column value into glob patterns.
+///
+/// Accepts a JSON array of strings (`["src/**", "lib/**"]`). Any other shape
+/// (null, object, array of non-strings) parses to an empty list, which means
+/// "deploy unconditionally" — matching upstream's default behavior.
+///
+/// Shared helper for webhook handlers and deploy-by-token (apps-builds task 3).
+#[must_use]
+#[instrument(skip_all)]
+pub fn parse_watch_paths(raw: &Option<serde_json::Value>) -> Vec<String> {
+    let Some(serde_json::Value::Array(items)) = raw else {
+        return Vec::new();
+    };
+    items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+}
+
+/// Watch-path decision from the raw `watchPaths` jsonb column value.
+///
+/// Convenience wrapper combining [`parse_watch_paths`] and [`should_deploy`].
+/// Webhook handlers (all 4 git providers) and the public deploy-by-token
+/// endpoint use this to skip deploys whose changed files do not match.
+#[must_use]
+#[instrument(skip_all)]
+pub fn should_deploy_json(
+    raw_watch_paths: &Option<serde_json::Value>,
+    changed_files: &[String],
+) -> bool {
+    should_deploy(&parse_watch_paths(raw_watch_paths), changed_files)
+}
+
 /// Match a single glob pattern against a file path.
 ///
 /// Supports:
@@ -292,5 +322,31 @@ mod tests {
     fn glob_match_star_does_not_cross_slash() {
         assert!(glob_match("src/*.rs", "src/main.rs"));
         assert!(!glob_match("src/*.rs", "src/sub/main.rs"));
+    }
+
+    #[test]
+    fn parse_watch_paths_array_of_strings() {
+        let raw = Some(serde_json::json!(["src/**", "lib/**"]));
+        assert_eq!(parse_watch_paths(&raw), vec!["src/**".to_string(), "lib/**".to_string()]);
+    }
+
+    #[test]
+    fn parse_watch_paths_non_array_shapes_are_empty() {
+        assert!(parse_watch_paths(&None).is_empty());
+        assert!(parse_watch_paths(&Some(serde_json::json!(null))).is_empty());
+        assert!(parse_watch_paths(&Some(serde_json::json!({"include": ["src/"]}))).is_empty());
+        // Non-string items are filtered out.
+        assert!(parse_watch_paths(&Some(serde_json::json!([1, 2]))).is_empty());
+    }
+
+    #[test]
+    fn should_deploy_json_matches_via_raw_column_value() {
+        let raw = Some(serde_json::json!(["src/**"]));
+        let changed = vec!["docs/readme.md".to_string()];
+        assert!(!should_deploy_json(&raw, &changed));
+        let changed = vec!["src/main.rs".to_string()];
+        assert!(should_deploy_json(&raw, &changed));
+        // No watch paths configured -> always deploy.
+        assert!(should_deploy_json(&None, &changed));
     }
 }

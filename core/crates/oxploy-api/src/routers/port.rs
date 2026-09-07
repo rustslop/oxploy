@@ -11,6 +11,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -115,6 +116,63 @@ pub async fn get_port(
     Ok(Json(PortResponse::from(item)))
 }
 
+/// Request body for updating a port (apps-builds task 10 — edit without
+/// delete/recreate; upstream routers/port.ts:87).
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdatePortRequest {
+    #[garde(range(min = 1, max = 65535))]
+    pub published_port: Option<i32>,
+    #[garde(range(min = 1, max = 65535))]
+    pub target_port: Option<i32>,
+    #[garde(skip)]
+    pub protocol: Option<String>,
+    #[garde(skip)]
+    pub publish_mode: Option<String>,
+}
+
+/// Update a port by ID. The Swarm service re-applies the published ports on
+/// the next deploy/redeploy.
+#[instrument(skip_all)]
+pub async fn update_port(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdatePortRequest>,
+) -> Result<Json<PortResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    body.validate()?;
+
+    let existing = oxploy_infra::db::services::infra::find_port_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("port {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::port::ActiveModel = existing.into();
+    if let Some(v) = body.published_port {
+        active.published_port = Set(v);
+    }
+    if let Some(v) = body.target_port {
+        active.target_port = Set(v);
+    }
+    if let Some(ref protocol) = body.protocol {
+        use oxploy_infra::db::entities::enums::ProtocolType;
+        active.protocol = Set(match protocol.as_str() {
+            "udp" => ProtocolType::Udp,
+            _ => ProtocolType::Tcp,
+        });
+    }
+    if let Some(ref mode) = body.publish_mode {
+        use oxploy_infra::db::entities::enums::PublishModeType;
+        active.publish_mode = Set(match mode.as_str() {
+            "host" => PublishModeType::Host,
+            _ => PublishModeType::Ingress,
+        });
+    }
+
+    use sea_orm::ActiveModelTrait;
+    let updated = active.update(&state.db).await?;
+    Ok(Json(PortResponse::from(updated)))
+}
+
 /// Delete a port by ID.
 #[instrument(skip_all)]
 pub async fn delete_port(
@@ -182,6 +240,34 @@ mod tests {
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["published_port"], 1);
         assert_eq!(json["target_port"], 65535);
+    }
+
+    // ---- UpdatePortRequest (Deserialize + Validate) ----
+
+    #[test]
+    fn test_update_port_request_partial_and_full() {
+        let raw = r#"{"published_port":9090}"#;
+        let req: UpdatePortRequest = serde_json::from_str(raw).expect("partial update");
+        assert_eq!(req.published_port, Some(9090));
+        assert!(req.target_port.is_none());
+
+        let raw =
+            r#"{"published_port":8080,"target_port":80,"protocol":"udp","publish_mode":"host"}"#;
+        let req: UpdatePortRequest = serde_json::from_str(raw).expect("full update");
+        assert_eq!(req.protocol.as_deref(), Some("udp"));
+        assert_eq!(req.publish_mode.as_deref(), Some("host"));
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn test_update_port_request_invalid_port_fails_validation() {
+        let req = UpdatePortRequest {
+            published_port: Some(0),
+            target_port: None,
+            protocol: None,
+            publish_mode: None,
+        };
+        assert!(req.validate().is_err());
     }
 
     // ---- CreatePortRequest (Deserialize) ----

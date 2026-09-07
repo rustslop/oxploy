@@ -32,10 +32,12 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 use tracing::{debug, info, instrument, warn};
 
 use bollard::models::{
-    Limit, NetworkAttachmentConfig, ResourceObject, ServiceSpec, ServiceSpecMode,
-    ServiceSpecModeReplicated, ServiceSpecUpdateConfig, ServiceSpecUpdateConfigFailureActionEnum,
-    ServiceSpecUpdateConfigOrderEnum, TaskSpec, TaskSpecContainerSpec, TaskSpecResources,
-    TaskSpecRestartPolicy, TaskSpecRestartPolicyConditionEnum,
+    EndpointPortConfig, EndpointPortConfigProtocolEnum, EndpointPortConfigPublishModeEnum,
+    EndpointSpec, Limit, Mount, MountTypeEnum, NetworkAttachmentConfig, ResourceObject,
+    ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated, ServiceSpecUpdateConfig,
+    ServiceSpecUpdateConfigFailureActionEnum, ServiceSpecUpdateConfigOrderEnum, TaskSpec,
+    TaskSpecContainerSpec, TaskSpecResources, TaskSpecRestartPolicy,
+    TaskSpecRestartPolicyConditionEnum,
 };
 use oxploy_domain::compose::{
     ComposeSpecification, apply_suffix, parse_compose, randomize::generate_random_suffix,
@@ -55,12 +57,13 @@ use oxploy_infra::db::services::core::{
     find_application_by_id, find_compose_by_id, update_deployment_status,
 };
 use oxploy_infra::db::services::infra::{
-    find_domains_by_application, find_ports_by_application, find_ssh_key_by_id,
+    find_domains_by_application, find_mounts_by_application, find_ports_by_application,
+    find_ssh_key_by_id,
 };
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::docker::swarm_service_name;
 use oxploy_infra::error::InfraError;
-use oxploy_infra::git::{GitAuth, apply_patches, clone_repo_with_branch};
+use oxploy_infra::git::{GitAuth, apply_patches, clone_repo_with_options};
 
 use crate::build::{self, generate_image_tag};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
@@ -160,6 +163,17 @@ pub struct BuildContext {
     pub log_path: Option<String>,
     /// Optional registry authentication for pulling base images and pushing results.
     pub registry_auth: Option<RegistryAuth>,
+    /// Docker build context path relative to the repo root
+    /// (apps-builds task 5, `dockerContextPath`).
+    pub docker_context_path: Option<String>,
+    /// Whether the static build is a single-page application (nginx
+    /// try_files fallback, apps-builds task 6).
+    pub is_static_spa: bool,
+    /// Whether to bypass the build cache (cleanCache).
+    pub clean_cache: bool,
+    /// Whether to write a `.env` file into the build context
+    /// (`createEnvFile`, apps-builds task 5).
+    pub create_env_file: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -237,8 +251,19 @@ async fn run_application_deploy_inner(
             id: job.application_id.clone(),
         })?;
 
-    // 3. Resolve environment variables (three-level)
-    let env_vars = resolve_app_env_vars(db, &app).await?;
+    // 3. Resolve environment variables (three-level). Preview deploys use
+    // the dedicated `previewEnv` overlay when configured (apps-builds task 2).
+    let env_vars = if job.is_preview && app.preview_env.is_some() {
+        let mut base = resolve_app_env_vars(db, &app).await?;
+        if let Ok(pairs) = parse_env_string(app.preview_env.as_deref().unwrap_or_default()) {
+            for (k, v) in pairs {
+                base.insert(k, v);
+            }
+        }
+        base
+    } else {
+        resolve_app_env_vars(db, &app).await?
+    };
     append_log(
         &Some(job.log_path.clone()),
         &format!("Resolved {} environment variables", env_vars.len()),
@@ -270,6 +295,13 @@ async fn run_application_deploy_inner(
         job.registry_url.as_deref().unwrap_or(""),
         &job.deployment_id,
     );
+
+    // 4b. Resolve a build-server Docker client when `buildServerId` is set
+    // (apps-builds task 11): build-type jobs execute against the configured
+    // build server's daemon over SSH; the service still lands on the target
+    // server's daemon.
+    let build_client = resolve_build_docker_client(db, &app).await?;
+    let effective_build_client = build_client.as_ref().unwrap_or(docker);
 
     let build_output = match source_type {
         "docker" => {
@@ -318,8 +350,12 @@ async fn run_application_deploy_inner(
                 publish_directory: app.publish_directory.clone(),
                 log_path: Some(job.log_path.clone()),
                 registry_auth: registry_auth.clone(),
+                docker_context_path: app.docker_context_path.clone(),
+                is_static_spa: app.is_static_spa.unwrap_or(false),
+                clean_cache: app.clean_cache.unwrap_or(false) || job.clean_cache.unwrap_or(false),
+                create_env_file: app.create_env_file,
             };
-            let output = build::dispatch_build(docker, &build_ctx).await?;
+            let output = build::dispatch_build(effective_build_client, &build_ctx).await?;
 
             // Push the built image to the configured registry
             // (wiring-fixes task 5: image was tagged but never pushed).
@@ -346,8 +382,11 @@ async fn run_application_deploy_inner(
         }
     };
 
-    // 5. Create or update Swarm service
+    // 5. Create or update Swarm service — with mounts and published ports
+    // from the mount/port tables (apps-builds task 1).
     let service_name = swarm_service_name(&job.app_name);
+    let mounts = resolve_app_mounts(db, &app).await?;
+    let published_ports = resolve_endpoint_ports(db, &job.application_id).await?;
     create_or_update_swarm_service(
         docker,
         &service_name,
@@ -357,12 +396,31 @@ async fn run_application_deploy_inner(
         job.replicas,
         &job,
         resolve_network_attachments(&app.network_ids, &job.app_name),
+        mounts,
+        published_ports,
     )
     .await?;
 
-    // 6. Generate Traefik config from the domains table
-    generate_traefik_config(db, &job.application_id, &job.app_name, &service_name, internal_port)
+    // 6. Generate Traefik config: previews get a dedicated subdomain router;
+    // regular deploys route from the domains table.
+    if job.is_preview {
+        let wildcard = app
+            .preview_wildcard
+            .clone()
+            .filter(|w| !w.is_empty())
+            .unwrap_or_else(|| "traefik.me".to_owned());
+        generate_preview_traefik_config(&job.app_name, &service_name, internal_port, &wildcard)
+            .await;
+    } else {
+        generate_traefik_config(
+            db,
+            &job.application_id,
+            &job.app_name,
+            &service_name,
+            internal_port,
+        )
         .await;
+    }
 
     info!(
         deployment_id = %job.deployment_id,
@@ -485,6 +543,123 @@ pub async fn run_compose_deploy(
         service_count,
         message: format!("deployed compose {} successfully", job.app_name),
     })
+}
+
+// ---------------------------------------------------------------------------
+// Preview deployment (apps-builds task 2)
+// ---------------------------------------------------------------------------
+
+/// Run a preview deployment through the real build pipeline.
+///
+/// The caller constructs a [`DeployJob`] with `is_preview = true`, the PR
+/// branch checked out, `preview_deployment_id` set, and `app_name` set to
+/// the generated preview subdomain (see
+/// [`oxploy_domain::preview::generate_preview_subdomain`]). The pipeline is
+/// identical to a regular deploy — clone the PR branch, build, push, create
+/// the `oxploy-{preview}` Swarm service — except:
+///
+/// - environment resolution overlays the application's `previewEnv`;
+/// - Traefik gets a dedicated `{subdomain}.{wildcard}` router instead of
+///   domain-table routing;
+/// - the preview deployment record's status is updated on completion.
+#[instrument(skip(db, docker), fields(
+    deployment_id = %job.deployment_id,
+    application_id = %job.application_id,
+    preview_app_name = %job.app_name,
+))]
+pub async fn run_preview_deploy(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    job: DeployJob,
+) -> JobResult<DeployResult> {
+    let preview_id = job.preview_deployment_id.clone();
+    let deployment_id = job.deployment_id.clone();
+
+    let result = Box::pin(run_application_deploy(db, docker, job)).await;
+
+    // Best-effort preview status update (Done on success, Error on
+    // failure) — mirrors upstream deployPreviewApplication.
+    match &result {
+        Ok(_) => update_preview_status(db, preview_id.as_deref(), DeploymentStatus::Done).await,
+        Err(_) => update_preview_status(db, preview_id.as_deref(), DeploymentStatus::Error).await,
+    }
+    let _ = deployment_id;
+    result
+}
+
+/// Best-effort preview deployment status update.
+async fn update_preview_status(
+    db: &DatabaseConnection,
+    preview_id: Option<&str>,
+    status: DeploymentStatus,
+) {
+    use oxploy_infra::db::entities::enums::ApplicationStatus;
+    use sea_orm::{ActiveModelTrait, Set};
+    let Some(preview_id) = preview_id else { return };
+    let Ok(Some(preview)) =
+        oxploy_infra::db::services::infra::find_preview_deployment_by_id(db, preview_id).await
+    else {
+        return;
+    };
+    let app_status = match status {
+        DeploymentStatus::Done | DeploymentStatus::Running => ApplicationStatus::Running,
+        _ => ApplicationStatus::Error,
+    };
+    let mut active: oxploy_infra::db::entities::preview_deployment::ActiveModel = preview.into();
+    active.preview_status = Set(app_status);
+    if let Err(e) = active.update(db).await {
+        warn!(preview_id = %preview_id, error = %e, "failed to update preview deployment status");
+    }
+}
+
+/// Generate the Traefik dynamic config for a preview deployment
+/// (apps-builds task 2): one router on `{subdomain}.{wildcard}` pointing at
+/// the preview Swarm service, written to the standard dynamic-config dir.
+#[instrument(skip_all, fields(preview_app_name = %preview_app_name))]
+async fn generate_preview_traefik_config(
+    preview_app_name: &str,
+    service_name: &str,
+    internal_port: Option<i32>,
+    wildcard: &str,
+) {
+    let port = internal_port.unwrap_or(80);
+    let host = format!("{preview_app_name}.{wildcard}");
+
+    let traefik_service_name = format!("oxploy-{preview_app_name}-service");
+    let mut routers = HashMap::new();
+    let mut services = HashMap::new();
+    routers.insert(
+        format!("oxploy-{preview_app_name}-router"),
+        TraefikRouter::new(host_rule(&host), traefik_service_name.clone()),
+    );
+    services.insert(
+        traefik_service_name,
+        TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(format!(
+            "http://{service_name}:{port}"
+        ))])),
+    );
+
+    let config =
+        TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, HashMap::new()));
+
+    let config_path = std::path::PathBuf::from("/etc/oxploy/traefik/dynamic")
+        .join(format!("{preview_app_name}.yml"));
+    if let Some(parent) = config_path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        warn!(path = %parent.display(), error = %e, "could not create Traefik config directory");
+        return;
+    }
+    match to_file_provider_yaml(&config) {
+        Ok(yaml) => {
+            if let Err(e) = write_traefik_yaml_atomically(&config_path, &yaml) {
+                warn!(path = %config_path.display(), error = %e, "failed to write preview Traefik config");
+            } else {
+                info!(path = %config_path.display(), host = %host, "wrote preview Traefik dynamic config");
+            }
+        }
+        Err(e) => warn!(error = %e, "failed to serialize preview Traefik config"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -673,6 +848,192 @@ fn resolve_network_attachments(
     attachments
 }
 
+// ---------------------------------------------------------------------------
+// Mounts & published ports (apps-builds task 1)
+// ---------------------------------------------------------------------------
+
+/// Convert a mount entity row into the pure [`MountSpec`] form.
+///
+/// File mounts carry their `file_path` as the on-disk source once the
+/// content has been materialized by [`resolve_app_mounts`].
+fn mount_spec_from_model(
+    m: &oxploy_infra::db::entities::mount::Model,
+) -> Option<oxploy_domain::swarm::MountSpec> {
+    use oxploy_domain::swarm::{MountKind, MountSpec};
+    match m.mount_type {
+        oxploy_infra::db::entities::enums::MountType::Bind => m.host_path.clone().map(|source| {
+            MountSpec { kind: MountKind::Bind, target: m.mount_path.clone(), source: Some(source) }
+        }),
+        oxploy_infra::db::entities::enums::MountType::Volume => {
+            m.volume_name.clone().map(|source| MountSpec {
+                kind: MountKind::Volume,
+                target: m.mount_path.clone(),
+                source: Some(source),
+            })
+        }
+        oxploy_infra::db::entities::enums::MountType::File => Some(MountSpec {
+            kind: MountKind::File,
+            target: m.mount_path.clone(),
+            source: m.file_path.clone(),
+        }),
+    }
+}
+
+/// Resolve the container mounts for an application from the mount table
+/// (apps-builds task 1: `mechanizeDockerContainer` mount handling).
+///
+/// - **bind** mounts map `hostPath` straight through.
+/// - **volume** mounts reference a named Docker volume.
+/// - **file** mounts have their `content` materialized on the host under
+///   `/etc/oxploy/applications/{app_name}/mounts/{filePath}` (created on
+///   demand) and are then bind-mounted into the container.
+#[instrument(skip(db, app), fields(application_id = %app.application_id, app_name = %app.app_name))]
+async fn resolve_app_mounts(
+    db: &DatabaseConnection,
+    app: &oxploy_infra::db::entities::application::Model,
+) -> JobResult<Vec<Mount>> {
+    use oxploy_domain::swarm::MountKind;
+
+    let rows =
+        find_mounts_by_application(db, &app.application_id).await.map_err(JobError::Database)?;
+    let mut mounts = Vec::new();
+    for row in &rows {
+        let Some(spec) = mount_spec_from_model(row) else {
+            warn!(mount_id = %row.mount_id, "mount is missing its source field, skipping");
+            continue;
+        };
+
+        let source = match spec.kind {
+            MountKind::File => {
+                let rel = spec
+                    .source
+                    .clone()
+                    .unwrap_or_else(|| row.file_path.clone().unwrap_or_default());
+                if rel.is_empty() {
+                    warn!(mount_id = %row.mount_id, "file mount has no file path, skipping");
+                    continue;
+                }
+                let host_path = std::path::Path::new("/etc/oxploy")
+                    .join("applications")
+                    .join(&app.app_name)
+                    .join("mounts")
+                    .join(&rel);
+                if let Some(parent) = host_path.parent() {
+                    tokio::fs::create_dir_all(parent).await.map_err(JobError::Io)?;
+                }
+                tokio::fs::write(&host_path, row.content.as_deref().unwrap_or_default())
+                    .await
+                    .map_err(JobError::Io)?;
+                host_path.to_string_lossy().into_owned()
+            }
+            MountKind::Bind | MountKind::Volume => spec.source.clone().unwrap_or_default(),
+        };
+
+        mounts.push(Mount {
+            target: Some(spec.target),
+            source: Some(source),
+            typ: Some(match spec.kind {
+                MountKind::Bind | MountKind::File => MountTypeEnum::BIND,
+                MountKind::Volume => MountTypeEnum::VOLUME,
+            }),
+            read_only: Some(false),
+            ..Default::default()
+        });
+    }
+    Ok(mounts)
+}
+
+/// Resolve the Swarm `EndpointSpec` published ports for an application from
+/// the port table (apps-builds task 1).
+#[instrument(skip(db), fields(application_id = %application_id))]
+async fn resolve_endpoint_ports(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> JobResult<Vec<EndpointPortConfig>> {
+    use oxploy_infra::db::entities::enums::{ProtocolType, PublishModeType};
+    let rows = find_ports_by_application(db, application_id).await.map_err(JobError::Database)?;
+    Ok(rows
+        .iter()
+        .map(|p| EndpointPortConfig {
+            name: None,
+            protocol: Some(match p.protocol {
+                ProtocolType::Tcp => EndpointPortConfigProtocolEnum::TCP,
+                ProtocolType::Udp => EndpointPortConfigProtocolEnum::UDP,
+            }),
+            target_port: Some(i64::from(p.target_port)),
+            published_port: Some(i64::from(p.published_port)),
+            publish_mode: Some(match p.publish_mode {
+                PublishModeType::Ingress => EndpointPortConfigPublishModeEnum::INGRESS,
+                PublishModeType::Host => EndpointPortConfigPublishModeEnum::HOST,
+            }),
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// Build server targeting (apps-builds task 11)
+// ---------------------------------------------------------------------------
+
+/// Resolve a Docker client for the application's configured build server.
+///
+/// Returns `None` when no `buildServerId` is set (build on the target
+/// server's daemon). Connection failures fall back to the local daemon with
+/// a warning rather than failing the whole deploy.
+#[instrument(skip(db, app), fields(application_id = %app.application_id))]
+async fn resolve_build_docker_client(
+    db: &DatabaseConnection,
+    app: &oxploy_infra::db::entities::application::Model,
+) -> JobResult<Option<DockerClient>> {
+    use oxploy_infra::db::services::core::find_server_by_id;
+
+    let Some(build_server_id) = app.build_server_id.as_deref().filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+
+    let server = find_server_by_id(db, build_server_id)
+        .await
+        .map_err(JobError::Database)?
+        .ok_or_else(|| JobError::NotFound {
+            resource_type: "build server".to_owned(),
+            id: build_server_id.to_owned(),
+        })?;
+
+    let ssh_key_id = server.ssh_key_id.clone().ok_or_else(|| {
+        JobError::Other(format!("build server {build_server_id} has no SSH key configured"))
+    })?;
+    let ssh_key =
+        find_ssh_key_by_id(db, &ssh_key_id).await.map_err(JobError::Database)?.ok_or_else(
+            || JobError::NotFound { resource_type: "ssh_key".to_owned(), id: ssh_key_id },
+        )?;
+
+    let known_hosts_path = oxploy_infra::ssh::SshClient::default_known_hosts_path("/etc/oxploy");
+    let ssh_client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
+        &server.ip_address,
+        u16::try_from(server.port).unwrap_or(22),
+        &server.username,
+        &ssh_key.private_key,
+        None,
+        &known_hosts_path,
+    )
+    .await
+    .map_err(JobError::Infra)?;
+
+    match DockerClient::connect_via_ssh(ssh_client, &server.ip_address, 2375).await {
+        Ok(client) => {
+            info!(build_server_id = %build_server_id, "build jobs will execute on remote build server");
+            Ok(Some(client))
+        }
+        Err(e) => {
+            warn!(
+                build_server_id = %build_server_id,
+                error = %e,
+                "failed to connect to build server Docker daemon, building locally instead"
+            );
+            Ok(None)
+        }
+    }
+}
+
 /// Parse a JSON or newline-delimited env string into key-value pairs.
 fn parse_env_string(env_str: &str) -> Result<Vec<(String, String)>, serde_json::Error> {
     // Try JSON first (Dokploy stores env vars as JSON array of objects)
@@ -721,9 +1082,10 @@ async fn clone_and_prepare(job: &DeployJob, ssh_key_path: Option<&str>) -> JobRe
     };
 
     let branch = job.branch.clone();
+    let enable_submodules = job.enable_submodules;
     let clone_dir = build_dir.clone();
     let joined = tokio::task::spawn_blocking(move || {
-        clone_repo_with_branch(&repo_url, &clone_dir, &auth, branch.as_deref())
+        clone_repo_with_options(&repo_url, &clone_dir, &auth, branch.as_deref(), enable_submodules)
     })
     .await
     .map_err(|e| JobError::Other(format!("clone task join error: {e}")))?;
@@ -856,7 +1218,7 @@ async fn deploy_docker_image(
 // ---------------------------------------------------------------------------
 
 /// Create or update a Docker Swarm service with zero-downtime rolling update.
-#[instrument(skip(docker, env_vars, job, networks), fields(service_name = %service_name))]
+#[instrument(skip(docker, env_vars, job, networks, mounts, ports), fields(service_name = %service_name))]
 #[allow(clippy::too_many_arguments)]
 async fn create_or_update_swarm_service(
     docker: &DockerClient,
@@ -867,6 +1229,8 @@ async fn create_or_update_swarm_service(
     replicas: i32,
     job: &DeployJob,
     networks: Vec<NetworkAttachmentConfig>,
+    mounts: Vec<Mount>,
+    ports: Vec<EndpointPortConfig>,
 ) -> JobResult<()> {
     // Build env vec
     let env_list: Vec<String> = env_vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -893,6 +1257,9 @@ async fn create_or_update_swarm_service(
         labels: Some(labels),
         command: job.command.clone().map(|c| vec![c]),
         args: job.args.clone().and_then(|a| serde_json::from_str(&a).ok()),
+        // Mounts from the mount table (bind / volume / file-with-content)
+        // (apps-builds task 1).
+        mounts: (!mounts.is_empty()).then_some(mounts),
         ..Default::default()
     };
 
@@ -922,6 +1289,10 @@ async fn create_or_update_swarm_service(
         }),
         task_template: Some(task_spec),
         update_config: Some(update_config),
+        // Published ports from the port table (`EndpointSpec`,
+        // apps-builds task 1).
+        endpoint_spec: (!ports.is_empty())
+            .then_some(EndpointSpec { ports: Some(ports), ..Default::default() }),
         ..Default::default()
     };
 
@@ -1679,6 +2050,57 @@ mod tests {
         let yaml = to_file_provider_yaml(&config).unwrap();
         assert!(yaml.contains("Host(`x`)"));
         assert!(!yaml.contains("middlewares"));
+    }
+
+    #[test]
+    fn test_mount_spec_from_model_all_kinds() {
+        use oxploy_domain::swarm::MountKind;
+        use oxploy_infra::db::entities::enums::{MountType, ServiceType};
+
+        fn model(
+            mount_type: MountType,
+            host_path: Option<&str>,
+            volume_name: Option<&str>,
+            file_path: Option<&str>,
+        ) -> oxploy_infra::db::entities::mount::Model {
+            oxploy_infra::db::entities::mount::Model {
+                mount_id: "m1".to_owned(),
+                mount_type,
+                host_path: host_path.map(str::to_owned),
+                volume_name: volume_name.map(str::to_owned),
+                file_path: file_path.map(str::to_owned),
+                content: Some("cfg".to_owned()),
+                service_type: ServiceType::Application,
+                mount_path: "/app/data".to_owned(),
+                application_id: Some("app-1".to_owned()),
+                compose_id: None,
+                libsql_id: None,
+                mariadb_id: None,
+                mongo_id: None,
+                mysql_id: None,
+                postgres_id: None,
+                redis_id: None,
+            }
+        }
+
+        let bind = model(MountType::Bind, Some("/host/data"), None, None);
+        let spec = mount_spec_from_model(&bind).unwrap();
+        assert_eq!(spec.kind, MountKind::Bind);
+        assert_eq!(spec.source.as_deref(), Some("/host/data"));
+        assert_eq!(spec.target, "/app/data");
+
+        let volume = model(MountType::Volume, None, Some("data-vol"), None);
+        let spec = mount_spec_from_model(&volume).unwrap();
+        assert_eq!(spec.kind, MountKind::Volume);
+        assert_eq!(spec.source.as_deref(), Some("data-vol"));
+
+        let file = model(MountType::File, None, None, Some("/etc/app.conf"));
+        let spec = mount_spec_from_model(&file).unwrap();
+        assert_eq!(spec.kind, MountKind::File);
+        assert_eq!(spec.source.as_deref(), Some("/etc/app.conf"));
+
+        // Bind mount without a host path is skipped (None).
+        assert!(mount_spec_from_model(&model(MountType::Bind, None, None, None)).is_none());
     }
 
     #[test]

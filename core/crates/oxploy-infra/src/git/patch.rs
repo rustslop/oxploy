@@ -200,6 +200,64 @@ fn write_patch_file(target: &Path, content: &str) -> Result<(), InfraError> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Patch-repo file access (apps-builds task 8)
+// ---------------------------------------------------------------------------
+
+/// List all files under a cloned repository directory (relative,
+/// forward-slash paths, `.git` excluded).
+///
+/// Maps to: dokploy/packages/server/src/services/patch-repo.ts
+/// (`readDirectory` / file listing used by the code editor).
+#[instrument(skip_all, fields(repo_path = %repo_path.display()))]
+pub fn list_repo_files(repo_path: &Path) -> Result<Vec<String>, InfraError> {
+    if !repo_path.is_dir() {
+        return Err(InfraError::OperationFailed(format!(
+            "repository path is not a directory: {}",
+            repo_path.display()
+        )));
+    }
+    let mut files = Vec::new();
+    visit_files(repo_path, repo_path, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+/// Recursive walker backing [`list_repo_files`].
+fn visit_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), InfraError> {
+    let entries = std::fs::read_dir(dir)?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if name == ".git" {
+            continue;
+        }
+        if path.is_dir() {
+            visit_files(root, &path, out)?;
+        } else if let Some(rel) = path.strip_prefix(root).ok().and_then(|p| p.to_str()) {
+            out.push(rel.replace('\\', "/"));
+        }
+    }
+    Ok(())
+}
+
+/// Read a single file from a cloned repository by relative path.
+///
+/// Returns `None` when the path escapes the repository root, points at a
+/// directory, or does not exist — the editor treats that as an empty file
+/// (same as upstream `readFile`).
+#[instrument(skip_all, fields(repo_path = %repo_path.display(), file_path = %file_path))]
+pub fn read_repo_file(repo_path: &Path, file_path: &str) -> Option<String> {
+    // Reject traversal: the joined path must stay inside the repo root.
+    let target = repo_path.join(file_path);
+    let canonical_root = repo_path.canonicalize().ok()?;
+    let canonical_target = target.canonicalize().ok()?;
+    if !canonical_target.starts_with(&canonical_root) || !canonical_target.is_file() {
+        return None;
+    }
+    std::fs::read_to_string(canonical_target).ok()
+}
+
 /// Delete a single file (delete patch). Silently succeeds if the file does not exist.
 fn delete_patch_file(target: &Path) -> Result<(), InfraError> {
     if target.exists() {
@@ -306,5 +364,58 @@ mod tests {
         let target = std::path::PathBuf::from("/nonexistent/path/to/file.txt");
         // Should not error -- silently succeeds
         delete_patch_file(&target).unwrap();
+    }
+
+    // -----------------------------------------------------------------------
+    // list_repo_files / read_repo_file (patch-repo workflow)
+    // -----------------------------------------------------------------------
+
+    fn make_repo_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("oxploy-test-patch-repo-{}", ulid_like()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git").join("objects")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src").join("main.rs"), "fn main() {}").unwrap();
+        std::fs::write(dir.join("README.md"), "# hello").unwrap();
+        std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/main").unwrap();
+        dir
+    }
+
+    fn ulid_like() -> String {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        format!("{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos())
+    }
+
+    #[test]
+    fn test_list_repo_files_excludes_git_and_is_relative() {
+        let dir = make_repo_dir();
+        let files = list_repo_files(&dir).unwrap();
+        assert_eq!(files, vec!["README.md".to_string(), "src/main.rs".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_list_repo_files_rejects_non_directory() {
+        assert!(list_repo_files(std::path::Path::new("/nonexistent/repo")).is_err());
+    }
+
+    #[test]
+    fn test_read_repo_file_returns_content() {
+        let dir = make_repo_dir();
+        let content = read_repo_file(&dir, "src/main.rs");
+        assert_eq!(content.as_deref(), Some("fn main() {}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_read_repo_file_rejects_traversal_and_missing() {
+        let dir = make_repo_dir();
+        // Escape the repo root.
+        assert_eq!(read_repo_file(&dir, "../../etc/passwd"), None);
+        // Missing file.
+        assert_eq!(read_repo_file(&dir, "src/missing.rs"), None);
+        // Directory, not a file.
+        assert_eq!(read_repo_file(&dir, "src"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

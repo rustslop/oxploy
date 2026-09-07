@@ -19,6 +19,7 @@ pub mod custom_role;
 pub mod deployment;
 pub mod destination;
 pub mod docker;
+pub mod docker_image;
 pub mod domain;
 pub mod environment;
 pub mod git_provider;
@@ -216,6 +217,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/drop-deployment", post(application::drop_deployment))
         .route("/applications/{id}/logs", get(application::read_logs))
         .route("/applications/{id}/move", post(application::move_application))
+        // One-click nginx demo (apps-builds task 12)
+        .route("/applications/nginx-quickstart", post(application::deploy_nginx_quickstart))
         .route("/applications/{id}/preview-deploy", post(preview_deployment::preview_deploy))
         .route(
             "/applications/{id}/preview-deploy/{preview_id}",
@@ -279,6 +282,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/images", get(docker::list_images))
         .route("/docker/networks", get(docker::list_networks))
         .route("/docker/volumes", get(docker::list_volumes))
+        // Docker image ops + build cache (apps-builds task 13; maps to
+        // upstream docker-image.ts / docker-disk-usage.ts)
+        .route("/docker/image-config", get(docker_image::get_image_config))
+        .route("/docker/images/remove", post(docker_image::remove_image))
+        .route("/docker/build-cache", get(docker_image::get_build_cache))
         // Domains
         .route("/domains", get(domain::list_domains).post(domain::create_domain))
         .route("/domains/detect-cdn", get(domain::detect_cdn_provider))
@@ -639,10 +647,16 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/libsql/{id}/move", post(libsql::move_database))
         // Mounts
         .route("/mounts", get(mount::list_mounts).post(mount::create_mount))
-        .route("/mounts/{id}", get(mount::get_mount).delete(mount::delete_mount))
+        .route(
+            "/mounts/{id}",
+            get(mount::get_mount).patch(mount::update_mount).delete(mount::delete_mount),
+        )
         // Ports
         .route("/ports", get(port::list_ports).post(port::create_port))
-        .route("/ports/{id}", get(port::get_port).delete(port::delete_port))
+        .route(
+            "/ports/{id}",
+            get(port::get_port).patch(port::update_port).delete(port::delete_port),
+        )
         // Security
         .route("/security", get(security::list_security).post(security::create_security))
         .route("/security/{id}", get(security::get_security).delete(security::delete_security))
@@ -690,6 +704,16 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             Router::new()
                 .route("/docker/containers/{id}/upload", post(docker::upload_file_to_container))
                 .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
+                .with_state(state.clone()),
+        )
+        // Public CI deploy-by-token (apps-builds task 7): the opaque
+        // per-application refresh token is the credential, no session.
+        // Mounted on its own router so it is clearly public; the handler
+        // performs its own token lookup.
+        .merge(
+            Router::new()
+                .route("/deploy/{refresh_token}", post(application::deploy_by_token))
+                .layer(DefaultBodyLimit::max(1024 * 1024))
                 .with_state(state.clone()),
         )
 }

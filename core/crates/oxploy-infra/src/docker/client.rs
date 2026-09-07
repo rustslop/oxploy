@@ -756,6 +756,42 @@ impl DockerClient {
             .map_err(InfraError::Docker)
     }
 
+    /// Inspect an image (config, layers, env) by reference.
+    ///
+    /// Maps to upstream `getImageConfig` (docker-image router).
+    #[instrument(skip(self), fields(image = %image_ref))]
+    pub async fn inspect_image(
+        &self,
+        image_ref: &str,
+    ) -> Result<bollard::models::ImageInspect, InfraError> {
+        self.docker.inspect_image(image_ref).await.map_err(InfraError::Docker)
+    }
+
+    /// List BuildKit build-cache records (docker disk usage view).
+    ///
+    /// Maps to upstream `getBuildCache` (docker-disk-usage router).
+    /// bollard 0.20 does not expose the `GET /build` cache-listing endpoint,
+    /// so this shells out to `docker builder du --format json` (one JSON
+    /// object per line) and returns the parsed records verbatim.
+    #[instrument(skip(self))]
+    pub async fn list_build_cache(&self) -> Result<Vec<serde_json::Value>, InfraError> {
+        let output = tokio::process::Command::new("docker")
+            .args(["builder", "du", "--format", "json"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .map_err(|e| {
+                InfraError::OperationFailed(format!("failed to run docker builder du: {e}"))
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(InfraError::OperationFailed(format!("docker builder du failed: {stderr}")));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
+    }
+
     // ---------------------------------------------------------------------------
     // Network operations
     // ---------------------------------------------------------------------------

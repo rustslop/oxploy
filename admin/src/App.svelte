@@ -12,6 +12,7 @@
 	import ForgotPassword from "./lib/pages/auth/ForgotPassword.svelte";
 	import ResetPassword from "./lib/pages/auth/ResetPassword.svelte";
 	import Dashboard from "./lib/pages/Dashboard.svelte";
+	import Overview from "./lib/pages/Overview.svelte";
 	import Projects from "./lib/pages/Projects.svelte";
 	import Deployments from "./lib/pages/Deployments.svelte";
 	import Docker from "./lib/pages/Docker.svelte";
@@ -37,6 +38,11 @@
 	import Notifications from "./lib/pages/settings/Notifications.svelte";
 	import TwoFactor from "./lib/pages/settings/TwoFactor.svelte";
 	import AuditLogs from "./lib/pages/settings/AuditLogs.svelte";
+	import Sessions from "./lib/pages/settings/Sessions.svelte";
+	import ApiKeys from "./lib/pages/settings/ApiKeys.svelte";
+	import DeploymentsSettings from "./lib/pages/settings/Deployments.svelte";
+	import Dns from "./lib/pages/settings/Dns.svelte";
+	import Secrets from "./lib/pages/settings/Secrets.svelte";
 	import Environment from "./lib/pages/project/Environment.svelte";
 	import ApplicationDetail from "./lib/pages/project/ApplicationDetail.svelte";
 	import ComposeDetail from "./lib/pages/project/ComposeDetail.svelte";
@@ -57,6 +63,7 @@
 		"/forgot-password": ForgotPassword,
 		"/reset-password": ResetPassword,
 		"/dashboard": Dashboard,
+		"/dashboard/overview": Overview,
 		"/dashboard/projects": Projects,
 		"/dashboard/project/:projectId/environment/:envId/application/:serviceId": ApplicationDetail,
 		"/dashboard/project/:projectId/environment/:envId/compose/:serviceId": ComposeDetail,
@@ -90,6 +97,11 @@
 		"/dashboard/settings/notifications": Notifications,
 		"/dashboard/settings/2fa": TwoFactor,
 		"/dashboard/settings/audit-logs": AuditLogs,
+		"/dashboard/settings/sessions": Sessions,
+		"/dashboard/settings/api-keys": ApiKeys,
+		"/dashboard/settings/deployments": DeploymentsSettings,
+		"/dashboard/settings/dns": Dns,
+		"/dashboard/settings/secrets": Secrets,
 		"/accept-invitation": AcceptInvitation,
 		"*": Login,
 	};

@@ -103,7 +103,7 @@
 								<tr class="hover:bg-muted/40 transition-colors">
 									<td class="px-5 py-3 font-medium">{schedule.name}</td>
 									<td class="px-5 py-3"><code class="text-xs bg-muted px-1.5 py-0.5 rounded">{schedule.cron_expression}</code></td>
-									<td class="px-5 py-3 text-muted-foreground">{schedule.service_type ?? "—"}</td>
+									<td class="px-5 py-3 text-muted-foreground">{schedule.schedule_type ?? "—"}</td>
 									<td class="px-5 py-3 text-right">
 										<Button variant="ghost" size="sm" onclick={() => deleteMut.mutate(schedule.id)}>
 											<Trash2 class="size-4 text-destructive" />

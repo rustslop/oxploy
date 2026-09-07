@@ -143,7 +143,7 @@
 						</div>
 					{/each}
 				</div>
-			{:else if deployments.isError}
+			{:else if deployments.error}
 				<div class="min-h-[400px] flex flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground p-10">
 					<AlertCircle class="size-8 text-red-500 opacity-60" />
 					<span>Failed to load deployments.</span>
@@ -183,7 +183,7 @@
 							<!-- Name -->
 							<div class="flex flex-col min-w-0">
 								<span class="text-sm font-medium truncate">{deployment.title}</span>
-								{#if deployment.isPreviewDeployment}
+								{#if deployment.is_preview_deployment}
 									<span class="text-[10px] text-muted-foreground uppercase tracking-wider">Preview</span>
 								{/if}
 							</div>

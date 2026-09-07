@@ -21,21 +21,23 @@
 		children?: import("svelte").Snippet;
 	} = $props();
 
+	type NarrowedEvent<T extends Event> = T & { currentTarget: EventTarget & HTMLDivElement };
+
 	function handleClick() {
 		if (!disabled) {
-			onclick?.(new MouseEvent("click"));
+			onclick?.(new MouseEvent("click") as NarrowedEvent<MouseEvent>);
 		}
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (!disabled) {
-			onkeydown?.(e);
+			onkeydown?.(e as NarrowedEvent<KeyboardEvent>);
 		}
 	}
 
 	function handleMouseEnter() {
 		if (!disabled) {
-			onmouseenter?.(new MouseEvent("mouseenter"));
+			onmouseenter?.(new MouseEvent("mouseenter") as NarrowedEvent<MouseEvent>);
 		}
 	}
 </script>

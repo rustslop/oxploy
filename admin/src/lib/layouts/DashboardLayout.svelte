@@ -63,6 +63,7 @@
 
 	const allNavItems = [
 		{ title: "Home", url: "/dashboard" },
+		{ title: "Overview", url: "/dashboard/overview" },
 		{ title: "Projects", url: "/dashboard/projects" },
 		{ title: "Deployments", url: "/dashboard/deployments" },
 		{ title: "Docker", url: "/dashboard/docker" },
@@ -83,6 +84,11 @@
 		{ title: "Certificates", url: "/dashboard/settings/certificates" },
 		{ title: "Cluster", url: "/dashboard/settings/cluster" },
 		{ title: "Notifications", url: "/dashboard/settings/notifications" },
+		{ title: "Sessions", url: "/dashboard/settings/sessions" },
+		{ title: "API Keys", url: "/dashboard/settings/api-keys" },
+		{ title: "Deployments", url: "/dashboard/settings/deployments" },
+		{ title: "DNS Providers", url: "/dashboard/settings/dns" },
+		{ title: "Secrets", url: "/dashboard/settings/secrets" },
 	];
 
 	function findActiveLabel(path: string): string {

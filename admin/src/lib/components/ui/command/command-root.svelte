@@ -9,8 +9,8 @@
 		children,
 		...restProps
 	}: WithElementRef<HTMLAttributes<HTMLDivElement>> & {
-		value?: string;
-		children?: import("svelte").Snippet;
+			value?: string;
+			children?: import("svelte").Snippet<[{ value: string }]>;
 	} = $props();
 </script>
 

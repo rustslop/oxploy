@@ -144,13 +144,21 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
     per-member permissions dialog (canAccessTo* switches) and member
     role-change UI are omitted this round (routes exist; dialog not built);
     remote-servers-only toggle omitted (no dedicated route — folded into
-    settings PATCH the UI doesn't expose).
+    settings PATCH the UI doesn't expose). ADDITIONAL DISCLOSURE (judge r32):
+    the Traefik env editor and ports editor target backend handlers that are
+    deliberate NO-OP STUBS returning {status:"ok"} (settings.rs
+    write_traefik_env, update_traefik_ports) — nothing persists; the UI now
+    shows an amber "not yet persisted by the backend" notice on both editors
+    until the backend implements them.
 23. **Redirects page (task 11)**: house-idiom settings page (create with app
     selector, regen-config, delete) against the real /redirects CRUD;
     upstream renders redirects inside application settings. Impersonation
     banner PUNTED: /users/me (UserResponse) exposes no impersonation flag
     (user.rs:23-32 — sessions carry impersonated_by, the me payload does
     not). Swagger: OpenAPI link added to Web Server (GET /settings/openapi).
-    Schedules server-scoping PUNTED: schedule entity/routes carry no server
-    fields. Task 10 import-existing PUNTED (no backend route); AI-assisted
+    Schedules server-scoping: the r32 punt evidence was WRONG — the schedule
+    entity DOES carry server_id (entities/schedule.rs:29; ScheduleType::Server
+    flattens into service_id). CORRECTED r33: create-side scoping implemented
+    (Schedules page type select gains a Server option targeting a server id);
+    a dedicated per-server schedule browser remains unbuilt. Task 10 import-existing PUNTED (no backend route); AI-assisted
     create limited to the existing /compose/ai/* surface.

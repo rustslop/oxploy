@@ -16,6 +16,9 @@ export default defineConfig({
 	test: {
 		globals: true,
 		environment: "jsdom",
-		include: ["src/**/*.test.{ts,js}"],
+		// tests/ holds node-env guard tests that svelte-check must not type-check
+		// (no DOM lib); excluded from tsconfig but run by vitest.
+		include: ["src/**/*.test.{ts,js}", "tests/**/*.test.{ts,js}"],
+		environmentMatchGlobs: [["tests/**", "node"]],
 	},
 });

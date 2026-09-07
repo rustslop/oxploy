@@ -79,12 +79,16 @@ describe("sso + invitations (task 18)", () => {
 		expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({ enabled: false });
 	});
 
-	it("inviteMember POSTs email+role, revokeInvitation DELETEs", async () => {
-		mockFetch.mockReturnValue(okJson({ invitationId: "i1", inviteUrl: "https://x/accept" }));
+	it("inviteMember POSTs email+role and returns snake_case invite_url", async () => {
+		// Real shape (organization.rs:318): {"invitation": {...}, "invite_url": ...}
+		mockFetch.mockReturnValue(
+			okJson({ invitation: { id: "i1", email: "a@b.c" }, invite_url: "https://x/accept-invitation" }),
+		);
 		const result = await organizationsApi.inviteMember("org1", { email: "a@b.c", role: "member" });
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/organizations/org1/invitations");
 		expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({ email: "a@b.c", role: "member" });
-		expect(result.inviteUrl).toContain("accept");
+		expect(result.invitation.id).toBe("i1");
+		expect(result.invite_url).toContain("accept-invitation");
 
 		mockFetch.mockReset();
 		mockFetch.mockReturnValue(Promise.resolve(new Response(null, { status: 200 })));
@@ -128,7 +132,8 @@ describe("webserver backup/restore (task 9)", () => {
 
 describe("settings extensions (tasks 7/16/17)", () => {
 	it("requests toggle + log cleanup POST their bodies", async () => {
-		mockFetch.mockReturnValue(okJson({ active: true }));
+		// Real shape (settings.rs:805): {"enabled": bool}
+		mockFetch.mockReturnValue(okJson({ enabled: true }));
 		await serverSettingsApi.requestsActive();
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/settings/requests/active");
 

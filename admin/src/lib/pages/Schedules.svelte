@@ -198,11 +198,12 @@
 					<option value="application">Application</option>
 					<option value="compose">Compose</option>
 					<option value="database">Database</option>
+					<option value="server">Server</option>
 				</select>
 			</div>
 
 			<div class="grid gap-2">
-				<Label for="schedule-service">Service ID <span class="text-muted-foreground text-xs">(application/compose id to deploy)</span></Label>
+				<Label for="schedule-service">Service ID <span class="text-muted-foreground text-xs">(application / compose / server id to target)</span></Label>
 				<Input
 					id="schedule-service"
 					placeholder="app_..."

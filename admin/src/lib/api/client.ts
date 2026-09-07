@@ -301,8 +301,10 @@ export const organizationsApi = {
 	listInvitations: (orgId: string) =>
 		apiFetchList<Invitation>(`/organizations/${orgId}/invitations`),
 
+	// NOTE: backend returns {"invitation": {...}, "invite_url": ...}
+	// (organization.rs invite_member) — snake_case invite_url.
 	inviteMember: (orgId: string, body: { email: string; role?: string }) =>
-		apiFetch<{ invitationId: string; inviteUrl?: string }>(`/organizations/${orgId}/invitations`, {
+		apiFetch<{ invitation: { id: string; email: string }; invite_url?: string }>(`/organizations/${orgId}/invitations`, {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
@@ -907,10 +909,18 @@ export const schedulesApi = {
 
 export interface Backup {
 	id: string;
+	app_name?: string;
 	service_type: string;
-	service_id: string;
+	service_id?: string;
+	destination_id?: string;
 	schedule: string | null;
 	enabled: boolean;
+	database?: string;
+	prefix?: string;
+	keep_latest_count?: number | null;
+	/** Engine discriminator — web-server backups round-trip as
+	 * service_type "database" + database_type "WebServer" (backup.rs). */
+	database_type?: string;
 	created_at: string;
 	updated_at: string;
 }
@@ -1776,11 +1786,13 @@ export const serverSettingsApi = {
 			body: JSON.stringify(body),
 		}),
 
-	getTraefikConfig: () => apiFetch<{ config: string }>("/settings/traefik/config"),
+	// NOTE: backend route is /settings/traefik-config (GET + POST, mod.rs) —
+	// the static traefik.yml lives here, NOT under /settings/traefik/file.
+	getTraefikConfig: () => apiFetch<{ config: string }>("/settings/traefik-config"),
 
 	updateTraefikConfig: (config: string) =>
-		apiFetch<{ config: string }>("/settings/traefik/config", {
-			method: "PUT",
+		apiFetch<{ config: string }>("/settings/traefik-config", {
+			method: "POST",
 			body: JSON.stringify({ config }),
 		}),
 
@@ -1804,8 +1816,9 @@ export const serverSettingsApi = {
 		}),
 
 	// Requests activation + log cleanup (task 7)
+	// NOTE: backend returns {"enabled": bool} (settings.rs have_activate_requests).
 	requestsActive: () =>
-		apiFetch<{ active: boolean }>("/settings/requests/active"),
+		apiFetch<{ enabled: boolean }>("/settings/requests/active"),
 
 	toggleRequests: (enabled: boolean) =>
 		apiFetch<{ ok: boolean }>("/settings/requests/toggle", {

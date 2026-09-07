@@ -47,8 +47,9 @@
 		{
 			onSuccess: (r) => {
 				inviteOrgEmail = "";
-				if (r.inviteUrl) {
-					void navigator.clipboard.writeText(r.inviteUrl).catch(() => {});
+				// Backend returns snake_case invite_url (organization.rs:318).
+				if (r.invite_url) {
+					void navigator.clipboard.writeText(r.invite_url).catch(() => {});
 				}
 				invitations.refetch();
 			},

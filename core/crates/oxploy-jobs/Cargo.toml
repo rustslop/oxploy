@@ -12,6 +12,7 @@ oxploy-auth = { path = "../oxploy-auth" }
 oxploy-providers = { path = "../oxploy-providers" }
 oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-notifications = { path = "../oxploy-notifications" }
+oxploy-monitoring = { path = "../oxploy-monitoring" }
 oxploy-templates = { path = "../oxploy-templates" }
 apalis = { workspace = true }
 tokio = { workspace = true, features = ["process", "fs"] }

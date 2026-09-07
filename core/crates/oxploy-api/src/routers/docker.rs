@@ -279,6 +279,306 @@ pub struct UploadParams {
     pub path: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// Events, health and the container file explorer (servers-monitoring task 9)
+// ---------------------------------------------------------------------------
+
+/// Query parameters for the events endpoint.
+#[derive(Debug, serde::Deserialize)]
+pub struct EventsParams {
+    /// Look-back window in seconds (default 300, capped at 3600).
+    pub since: Option<u64>,
+    /// Maximum number of events returned (default 100, capped at 500).
+    pub limit: Option<usize>,
+}
+
+/// Collect a bounded window of Docker daemon events.
+///
+/// Upstream exposes this as a tRPC subscription; oxploy's WebSocket surface
+/// is fixed at six endpoints (CLAUDE.md invariant), so events are polled.
+#[instrument(skip_all)]
+pub async fn get_events(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<EventsParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let since = params.since.unwrap_or(300).min(3600);
+    let limit = params.limit.unwrap_or(100).clamp(1, 500);
+    let events = state
+        .docker
+        .recent_events(since, limit)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to collect docker events: {e}")))?;
+
+    let items: Vec<serde_json::Value> =
+        events.iter().filter_map(|e| serde_json::to_value(e).ok()).collect();
+    Ok(Json(serde_json::json!({ "events": items, "count": items.len() })))
+}
+
+/// Docker server health: ping + daemon version.
+#[instrument(skip_all)]
+pub async fn server_health(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let ping_ok = state.docker.ping().await.is_ok();
+    let version = if ping_ok {
+        state
+            .docker
+            .version()
+            .await
+            .ok()
+            .and_then(|v| v.version)
+            .map(|ver| serde_json::Value::String(ver))
+            .unwrap_or(serde_json::Value::Null)
+    } else {
+        serde_json::Value::Null
+    };
+
+    Ok(Json(serde_json::json!({
+        "healthy": ping_ok,
+        "version": version,
+    })))
+}
+
+/// Quote a string for safe interpolation into a POSIX `sh -c` command.
+///
+/// Single-quote wrapping with `'\''` escaping — the container file explorer
+/// passes user-supplied paths through `docker exec sh -c`, so every path
+/// must be neutralized. Unit tested.
+fn sh_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for c in value.chars() {
+        if c == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// List files in a directory inside a running container.
+#[instrument(skip_all)]
+pub async fn explore_container_list(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<UploadParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let path = params.path.unwrap_or_else(|| "/".to_string());
+    let result = state
+        .docker
+        .exec_in_container(&id, "sh", &format!("ls -la {}", sh_quote(&path)))
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to list files: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "containerId": id,
+        "path": path,
+        "exitCode": result.exit_code,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+    })))
+}
+
+/// Read a file inside a running container.
+#[instrument(skip_all)]
+pub async fn explore_container_read(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<UploadParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let path = params.path.clone().unwrap_or_default();
+    if path.is_empty() {
+        return Err(ApiError::BadRequest("path query parameter is required".into()));
+    }
+    let result = state
+        .docker
+        .exec_in_container(&id, "sh", &format!("cat {}", sh_quote(&path)))
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to read file: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "containerId": id,
+        "path": path,
+        "exitCode": result.exit_code,
+        "content": result.stdout,
+    })))
+}
+
+/// Request body for writing a file inside a container.
+#[derive(Debug, serde::Deserialize)]
+pub struct WriteFileRequest {
+    /// File content (plain text).
+    pub content: String,
+    /// Truncate-first semantics: base64 round-trip keeps content bytes
+    /// intact through the `sh -c` layer.
+    pub base64: Option<bool>,
+}
+
+/// Write (create or overwrite) a file inside a running container.
+///
+/// Content travels base64-encoded so arbitrary bytes never pass through
+/// shell interpolation; only the (quoted) destination path does.
+#[instrument(skip_all)]
+pub async fn explore_container_write(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<UploadParams>,
+    Json(body): Json<WriteFileRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    let path = params.path.clone().unwrap_or_default();
+    if path.is_empty() {
+        return Err(ApiError::BadRequest("path query parameter is required".into()));
+    }
+
+    let payload = if body.base64.unwrap_or(false) {
+        body.content
+    } else {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(body.content.as_bytes())
+    };
+
+    let result = state
+        .docker
+        .exec_in_container(
+            &id,
+            "sh",
+            &format!("printf '%s' {} | base64 -d > {}", sh_quote(&payload), sh_quote(&path)),
+        )
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to write file: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "containerId": id,
+        "path": path,
+        "exitCode": result.exit_code,
+        "ok": result.exit_code == 0,
+    })))
+}
+
+/// Delete a file inside a running container.
+#[instrument(skip_all)]
+pub async fn explore_container_delete(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<UploadParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    let path = params.path.clone().unwrap_or_default();
+    if path.is_empty() {
+        return Err(ApiError::BadRequest("path query parameter is required".into()));
+    }
+    let result = state
+        .docker
+        .exec_in_container(&id, "sh", &format!("rm -f -- {}", sh_quote(&path)))
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to delete file: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "containerId": id,
+        "path": path,
+        "exitCode": result.exit_code,
+        "ok": result.exit_code == 0,
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Volume tools (servers-monitoring task 10)
+// ---------------------------------------------------------------------------
+
+/// Get a volume's full configuration (driver, options, labels, mountpoint).
+#[instrument(skip_all)]
+pub async fn get_volume_config(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let volume = state
+        .docker
+        .inspect_volume(&name)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to inspect volume {name}: {e}")))?;
+    Ok(Json(serde_json::to_value(&volume).unwrap_or_default()))
+}
+
+/// Compute a volume's on-disk size via a throwaway helper container.
+///
+/// `docker run --rm -v <name>:/v busybox du -sb /v` — the volume name and
+/// path are passed as separate argv entries (no shell, no concatenation).
+#[instrument(skip_all)]
+pub async fn get_volume_size(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let output = state
+        .docker
+        .cli_command()
+        .args([
+            "run".to_string(),
+            "--rm".to_string(),
+            "-v".to_string(),
+            format!("{name}:/v:ro"),
+            "busybox:stable".to_string(),
+            "du".to_string(),
+            "-sb".to_string(),
+            "/v".to_string(),
+        ])
+        .output()
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to run du helper container: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(ApiError::Upstream(format!("volume size probe failed: {stderr}")));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let size_bytes = stdout.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
+
+    Ok(Json(serde_json::json!({
+        "volume": name,
+        "sizeBytes": size_bytes,
+    })))
+}
+
+/// Query parameters for volume removal.
+#[derive(Debug, serde::Deserialize)]
+pub struct RemoveVolumeParams {
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// Remove a Docker volume.
+#[instrument(skip_all)]
+pub async fn delete_volume(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(_params): Query<RemoveVolumeParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    state
+        .docker
+        .remove_volume(&name)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to remove volume {name}: {e}")))?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

@@ -1,0 +1,403 @@
+//! Managed Docker network endpoints (DB-backed).
+//!
+//! Maps to: dokploy/packages/server/src/api/routers/network.ts
+//!           dokploy/packages/server/src/db/schema/network.ts
+//!
+//! Networks are stored in the `network` table (schema-parity batch A) and
+//! materialized in Docker on creation. Import discovers existing Docker
+//! networks into the table; sync/resync reconciles the stored `dockerId`;
+//! remove deletes from both Docker and the database.
+//!
+//! Per-server note: the table carries an optional `serverId`, but the
+//! daemon-side operations in this router target the local Docker daemon —
+//! remote-server network management needs a per-server DockerClient and is
+//! punted (see STATE.md servers-monitoring notes).
+
+#![allow(missing_docs, clippy::missing_errors_doc)]
+
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::NetworkDriver;
+use sea_orm::prelude::Uuid;
+use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+use serde::{Deserialize, Serialize};
+use tracing::instrument;
+
+/// Response shape for a managed network row.
+#[derive(Debug, Serialize)]
+pub struct NetworkResponse {
+    pub network_id: String,
+    pub name: String,
+    pub docker_id: Option<String>,
+    pub driver: String,
+    pub internal: bool,
+    pub attachable: bool,
+    pub server_id: Option<String>,
+}
+
+impl From<oxploy_infra::db::entities::network::Model> for NetworkResponse {
+    fn from(m: oxploy_infra::db::entities::network::Model) -> Self {
+        Self {
+            network_id: m.network_id,
+            name: m.name,
+            docker_id: m.docker_id,
+            driver: match m.driver {
+                NetworkDriver::Bridge => "bridge".to_string(),
+                NetworkDriver::Overlay => "overlay".to_string(),
+            },
+            internal: m.internal,
+            attachable: m.attachable,
+            server_id: m.server_id,
+        }
+    }
+}
+
+/// List managed networks.
+#[instrument(skip_all)]
+pub async fn list_networks(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<NetworkResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let rows = oxploy_infra::db::entities::network::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list networks: {e}")))?;
+    Ok(Json(rows.into_iter().map(NetworkResponse::from).collect()))
+}
+
+/// Request body for creating a managed network.
+#[derive(Debug, Deserialize, Validate)]
+pub struct CreateNetworkRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: String,
+    /// `bridge` or `overlay`.
+    #[garde(length(min = 1, max = 16))]
+    pub driver: String,
+    #[serde(default)]
+    #[garde(skip)]
+    pub internal: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    pub attachable: bool,
+    #[garde(skip)]
+    pub organization_id: String,
+    #[garde(skip)]
+    pub server_id: Option<String>,
+}
+
+/// Create a managed network: DB row + Docker network.
+#[instrument(skip_all)]
+pub async fn create_network(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateNetworkRequest>,
+) -> Result<Json<NetworkResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Docker)?;
+    body.validate()?;
+
+    let driver = match body.driver.as_str() {
+        "bridge" => NetworkDriver::Bridge,
+        "overlay" => NetworkDriver::Overlay,
+        other => {
+            return Err(ApiError::BadRequest(format!(
+                "unknown network driver '{other}' (bridge|overlay)"
+            )));
+        }
+    };
+
+    // 1. Create in Docker first (idempotence: reuse existing network).
+    let docker_id = match state.docker.inspect_network(&body.name).await {
+        Ok(inspect) => inspect.id,
+        Err(_) => {
+            let response = state
+                .docker
+                .create_network(&body.name, &body.driver)
+                .await
+                .map_err(|e| ApiError::Upstream(format!("failed to create network: {e}")))?;
+            Some(response.id)
+        }
+    };
+
+    // 2. Persist the row.
+    let now = chrono::Utc::now().to_rfc3339();
+    let active = oxploy_infra::db::entities::network::ActiveModel {
+        network_id: Set(format!("net_{}", Uuid::new_v4().simple())),
+        name: Set(body.name.clone()),
+        docker_id: Set(docker_id),
+        driver: Set(driver),
+        internal: Set(body.internal),
+        attachable: Set(body.attachable),
+        enable_ipv4: Set(true),
+        enable_ipv6: Set(false),
+        mtu: Set(None),
+        ipam: Set(None),
+        created_at: Set(now),
+        organization_id: Set(body.organization_id.clone()),
+        server_id: Set(body.server_id.clone()),
+    };
+    let model = active
+        .insert(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to persist network: {e}")))?;
+
+    Ok(Json(NetworkResponse::from(model)))
+}
+
+/// Import an existing Docker network into the managed table.
+#[instrument(skip_all)]
+pub async fn import_network(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<NetworkResponse>, ApiError> {
+    auth.require_permission(Action::Create, ResourceType::Docker)?;
+
+    let inspect = state
+        .docker
+        .inspect_network(&name)
+        .await
+        .map_err(|e| ApiError::NotFound(format!("docker network {name} not found: {e}")))?;
+
+    let driver = inspect.driver.as_deref().unwrap_or("bridge");
+    let driver_enum = match driver {
+        "overlay" => NetworkDriver::Overlay,
+        _ => NetworkDriver::Bridge,
+    };
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let active = oxploy_infra::db::entities::network::ActiveModel {
+        network_id: Set(format!("net_{}", Uuid::new_v4().simple())),
+        name: Set(name.clone()),
+        docker_id: Set(inspect.id.clone()),
+        driver: Set(driver_enum),
+        internal: Set(inspect.internal.unwrap_or(false)),
+        attachable: Set(inspect.attachable.unwrap_or(false)),
+        enable_ipv4: Set(true),
+        enable_ipv6: Set(inspect.enable_ipv6.unwrap_or(false)),
+        mtu: Set(None),
+        ipam: Set(inspect.ipam.as_ref().and_then(|ipam| serde_json::to_value(ipam).ok())),
+        created_at: Set(now),
+        organization_id: Set(String::new()),
+        server_id: Set(None),
+    };
+    let model = active
+        .insert(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to persist network: {e}")))?;
+
+    Ok(Json(NetworkResponse::from(model)))
+}
+
+/// Sync all managed networks: refresh `dockerId` from the daemon and drop
+/// rows whose Docker network no longer exists (resync keeps them).
+#[instrument(skip_all)]
+pub async fn sync_networks(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    sync_networks_inner(&state, true).await
+}
+
+/// Resync all managed networks: refresh `dockerId`, recreate missing Docker
+/// networks from the stored row.
+#[instrument(skip_all)]
+pub async fn resync_networks(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    sync_networks_inner(&state, false).await
+}
+
+/// Shared sync logic. When `prune_missing` is set, rows whose Docker network
+/// is gone are deleted from the table; otherwise the Docker network is
+/// recreated from the row.
+async fn sync_networks_inner(
+    state: &AppState,
+    prune_missing: bool,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let rows = oxploy_infra::db::entities::network::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list networks: {e}")))?;
+
+    let mut synced = 0usize;
+    let mut recreated = 0usize;
+    let mut pruned = 0usize;
+
+    for row in rows {
+        let docker_network = state.docker.inspect_network(&row.name).await;
+        match docker_network {
+            Ok(inspect) => {
+                if row.docker_id.as_deref() != inspect.id.as_deref() {
+                    let mut active: oxploy_infra::db::entities::network::ActiveModel = row.into();
+                    active.docker_id = Set(inspect.id);
+                    active
+                        .update(&state.db)
+                        .await
+                        .map_err(|e| ApiError::Internal(format!("failed to sync network: {e}")))?;
+                }
+                synced += 1;
+            }
+            Err(_) if prune_missing => {
+                oxploy_infra::db::entities::network::Entity::delete_by_id(row.network_id.clone())
+                    .exec(&state.db)
+                    .await
+                    .map_err(|e| ApiError::Internal(format!("failed to prune network: {e}")))?;
+                pruned += 1;
+            }
+            Err(_) => {
+                let driver = match row.driver {
+                    NetworkDriver::Overlay => "overlay",
+                    NetworkDriver::Bridge => "bridge",
+                };
+                state
+                    .docker
+                    .create_network(&row.name, driver)
+                    .await
+                    .map_err(|e| ApiError::Upstream(format!("failed to recreate network: {e}")))?;
+                recreated += 1;
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "synced": synced,
+        "recreated": recreated,
+        "pruned": pruned,
+    })))
+}
+
+/// Remove a managed network from Docker and the database.
+#[instrument(skip_all)]
+pub async fn remove_network(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Docker)?;
+
+    let row = oxploy_infra::db::entities::network::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load network: {e}")))?
+        .ok_or_else(|| ApiError::NotFound(format!("network {id} not found")))?;
+
+    // Docker first; a missing daemon-side network is not an error.
+    if state.docker.inspect_network(&row.name).await.is_ok() {
+        state
+            .docker
+            .remove_network(&row.name)
+            .await
+            .map_err(|e| ApiError::Upstream(format!("failed to remove docker network: {e}")))?;
+    }
+
+    oxploy_infra::db::entities::network::Entity::delete_by_id(row.network_id.clone())
+        .exec(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to delete network row: {e}")))?;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Inspect a managed network's Docker-side state.
+#[instrument(skip_all)]
+pub async fn inspect_network(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let row = oxploy_infra::db::entities::network::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load network: {e}")))?
+        .ok_or_else(|| ApiError::NotFound(format!("network {id} not found")))?;
+
+    let inspect = state
+        .docker
+        .inspect_network(&row.name)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to inspect network: {e}")))?;
+    Ok(Json(serde_json::to_value(&inspect).unwrap_or_default()))
+}
+
+/// Find a managed network by its name column (helper used by tests).
+#[cfg(test)]
+async fn _find_by_name(
+    state: &AppState,
+    name: &str,
+) -> Result<Option<oxploy_infra::db::entities::network::Model>, ApiError> {
+    use sea_orm::{ColumnTrait, QueryFilter};
+    oxploy_infra::db::entities::network::Entity::find()
+        .filter(oxploy_infra::db::entities::network::Column::Name.eq(name))
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_response_from_model() {
+        let model = oxploy_infra::db::entities::network::Model {
+            network_id: "net_1".to_string(),
+            name: "dokploy-network".to_string(),
+            docker_id: Some("abc".to_string()),
+            driver: NetworkDriver::Overlay,
+            internal: false,
+            attachable: true,
+            enable_ipv4: true,
+            enable_ipv6: false,
+            mtu: None,
+            ipam: None,
+            created_at: "2025-01-01".to_string(),
+            organization_id: "org_1".to_string(),
+            server_id: None,
+        };
+        let resp = NetworkResponse::from(model);
+        assert_eq!(resp.network_id, "net_1");
+        assert_eq!(resp.name, "dokploy-network");
+        assert_eq!(resp.driver, "overlay");
+        assert!(resp.attachable);
+        assert!(!resp.internal);
+    }
+
+    #[test]
+    fn create_network_request_deserializes() {
+        let json = r#"{"name":"my-net","driver":"bridge","organization_id":"org_1"}"#;
+        let req: CreateNetworkRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.name, "my-net");
+        assert_eq!(req.driver, "bridge");
+        assert!(!req.internal);
+        assert!(!req.attachable);
+        assert!(req.server_id.is_none());
+        assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn create_network_request_rejects_empty_name() {
+        let req = CreateNetworkRequest {
+            name: String::new(),
+            driver: "bridge".to_string(),
+            internal: false,
+            attachable: false,
+            organization_id: "org_1".to_string(),
+            server_id: None,
+        };
+        assert!(req.validate().is_err());
+    }
+}

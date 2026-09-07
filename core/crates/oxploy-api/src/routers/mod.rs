@@ -33,8 +33,10 @@ pub mod mongo;
 pub mod monitoring;
 pub mod mount;
 pub mod mysql;
+pub mod network;
 pub mod notification;
 pub mod organization;
+pub mod overview;
 pub mod patch;
 pub mod port;
 pub mod postgres;
@@ -170,6 +172,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/public-ip", get(server::public_ip))
         .route("/servers/{id}/build", post(server::build_servers))
         .route("/servers/{id}/setup-server", post(server::setup_server))
+        .route("/servers/{id}/builds-concurrency", patch(server::update_builds_concurrency))
         .route("/servers/{id}/prerequisites", get(server::check_server_prerequisites))
         // Applications
         .route(
@@ -290,6 +293,24 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/image-config", get(docker_image::get_image_config))
         .route("/docker/images/remove", post(docker_image::remove_image))
         .route("/docker/build-cache", get(docker_image::get_build_cache))
+        .route("/docker/events", get(docker::get_events))
+        .route("/docker/health", get(docker::server_health))
+        .route("/docker/containers/{id}/files", get(docker::explore_container_list))
+        .route(
+            "/docker/containers/{id}/file",
+            get(docker::explore_container_read)
+                .put(docker::explore_container_write)
+                .delete(docker::explore_container_delete),
+        )
+        .route("/docker/volumes/{name}/config", get(docker::get_volume_config))
+        .route("/docker/volumes/{name}/size", get(docker::get_volume_size))
+        .route("/docker/volumes/{name}", delete(docker::delete_volume))
+        .route("/networks", get(network::list_networks).post(network::create_network))
+        .route("/networks/sync", post(network::sync_networks))
+        .route("/networks/resync", post(network::resync_networks))
+        .route("/networks/import/{name}", post(network::import_network))
+        .route("/networks/{id}", get(network::inspect_network).delete(network::remove_network))
+        .route("/overview", get(overview::overview))
         // Domains
         .route("/domains", get(domain::list_domains).post(domain::create_domain))
         .route("/domains/detect-cdn", get(domain::detect_cdn_provider))
@@ -454,6 +475,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/settings/gpu/setup", post(settings::setup_gpu))
         .route("/settings/gpu/status", get(settings::check_gpu_status))
         .route("/settings/cloud", get(settings::is_cloud))
+        .route("/settings/release-tag", get(settings::get_release_tag))
+        .route("/settings/cloud-ips", get(settings::get_cloud_ips))
+        .route("/settings/builds-concurrency", post(settings::update_builds_concurrency))
         .route("/settings/requests/active", get(settings::have_activate_requests))
         .route("/settings/requests/toggle", post(settings::toggle_requests))
         .route("/settings/stats-logs", get(settings::read_stats_logs))
@@ -479,10 +503,18 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/cluster/status", get(cluster::cluster_status))
         .route("/cluster/join", post(cluster::join_cluster))
         .route("/cluster/leave", post(cluster::leave_cluster))
+        .route("/cluster/nodes", post(cluster::update_node))
+        .route("/cluster/nodes/{node_id}", delete(cluster::remove_node))
+        .route("/cluster/join-tokens", get(cluster::join_tokens))
+        .route("/cluster/add-node", post(cluster::add_node))
         // Swarm
         .route("/swarm/services", get(swarm::list_swarm_services))
         .route("/swarm/nodes", get(swarm::list_swarm_nodes))
         .route("/swarm/deploy", post(swarm::deploy_swarm_service))
+        .route("/swarm/nodes/{node_id}", get(swarm::get_node_info))
+        .route("/swarm/nodes/{node_id}/apps", get(swarm::get_node_apps))
+        .route("/swarm/apps/{service_id}", get(swarm::get_app_info))
+        .route("/swarm/apps/{service_id}/stats", get(swarm::get_app_stats))
         // Tags
         .route("/tags", get(tag::list_tags).post(tag::create_tag))
         .route("/tags/{id}", delete(tag::delete_tag))

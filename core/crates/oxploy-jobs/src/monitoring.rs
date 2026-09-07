@@ -25,21 +25,29 @@ use oxploy_notifications::fanout;
 
 use crate::JobResult;
 
-/// Default monitoring data directory root.
-pub const MONITORING_DIR: &str = "/etc/oxploy/monitoring";
+/// Default data directory root (mirrors the API `AppConfig` default — the
+/// canonical path source is the `data_dir` threaded through the scheduler
+/// from the CLI serve args, which also feeds `AppConfig`).
+pub const DEFAULT_DATA_DIR: &str = "/var/lib/oxploy";
 
 /// One monitoring pass: sample containers + evaluate host thresholds.
+///
+/// `data_dir` is the SAME canonical directory the API uses
+/// (`AppConfig::data_dir`): thresholds live at
+/// `{data_dir}/alert-thresholds.json` (written by
+/// `PUT /monitoring/alert-thresholds`) and rolling samples at
+/// `{data_dir}/monitoring` (read by `GET /servers/{id}/metrics`).
 ///
 /// Failures inside the sampler are logged and reported but never abort the
 /// caller's scheduler loop (a monitoring pass must not take down cron
 /// registration); errors are returned for tests and explicit callers.
-#[tracing::instrument(skip(db, docker), fields(base_dir = %base_dir))]
+#[tracing::instrument(skip(db, docker), fields(data_dir = %data_dir))]
 pub async fn run_monitoring_sample(
     db: &DatabaseConnection,
     docker: &DockerClient,
-    base_dir: &str,
+    data_dir: &str,
 ) -> JobResult<()> {
-    let store = SampleStore::new(Path::new(base_dir).to_path_buf());
+    let store = SampleStore::new(Path::new(data_dir).join("monitoring"));
 
     // 1. Container samples → rolling JSONL (atomic rotation caps disk use).
     let metrics = oxploy_monitoring::metrics::collect_all(docker.bollard()).await;
@@ -60,7 +68,7 @@ pub async fn run_monitoring_sample(
     }
 
     // 2. Host threshold evaluation → notification fan-out.
-    let thresholds = load_thresholds(base_dir);
+    let thresholds = load_thresholds(data_dir);
     if thresholds.is_configured() {
         if let Ok(host) = oxploy_monitoring::metrics::collect_host() {
             #[allow(clippy::cast_precision_loss)]
@@ -107,9 +115,9 @@ pub async fn run_monitoring_sample(
 
 /// Load alert thresholds from the same JSON file the
 /// `GET/PUT /monitoring/alert-thresholds` API writes
-/// (`{base_dir}/alert-thresholds.json`). Missing/corrupt file = disabled.
-fn load_thresholds(base_dir: &str) -> AlertThreshold {
-    std::fs::read_to_string(Path::new(base_dir).join("alert-thresholds.json"))
+/// (`{data_dir}/alert-thresholds.json`). Missing/corrupt file = disabled.
+fn load_thresholds(data_dir: &str) -> AlertThreshold {
+    std::fs::read_to_string(Path::new(data_dir).join("alert-thresholds.json"))
         .ok()
         .and_then(|c| serde_json::from_str(&c).ok())
         .unwrap_or_default()

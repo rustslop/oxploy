@@ -45,6 +45,10 @@ pub struct JobScheduler {
     db: DatabaseConnection,
     /// Docker client for container exec operations.
     docker: DockerClient,
+    /// Canonical data directory (same source as the API `AppConfig`):
+    /// monitoring samples live under `{data_dir}/monitoring` and alert
+    /// thresholds at `{data_dir}/alert-thresholds.json`.
+    data_dir: String,
 }
 
 impl std::fmt::Debug for JobScheduler {
@@ -55,13 +59,25 @@ impl std::fmt::Debug for JobScheduler {
 
 impl JobScheduler {
     /// Create a new scheduler and load enabled schedules from the database.
+    ///
+    /// `data_dir` is the canonical data directory shared with the API's
+    /// `AppConfig::data_dir` (fix round 17: thresholds set via the API and
+    /// samples read by `GET /servers/{id}/metrics` now resolve through the
+    /// same root).
     #[instrument(skip(db, docker))]
     pub async fn new(
         db: DatabaseConnection,
         docker: DockerClient,
+        data_dir: &str,
     ) -> Result<Self, JobSchedulerError> {
         let inner = InnerScheduler::new().await?;
-        Ok(Self { inner, job_ids: Arc::new(RwLock::new(HashMap::new())), db, docker })
+        Ok(Self {
+            inner,
+            job_ids: Arc::new(RwLock::new(HashMap::new())),
+            db,
+            docker,
+            data_dir: data_dir.to_string(),
+        })
     }
 
     /// Load all enabled schedules from DB and register them as cron jobs.
@@ -110,17 +126,15 @@ impl JobScheduler {
     pub async fn register_monitoring_cron(&self) -> Result<(), JobError> {
         let docker = self.docker.clone();
         let db = self.db.clone();
+        let data_dir = self.data_dir.clone();
 
         let job = Job::new_async("0 */5 * * * *", move |_uuid, _l| {
             let docker = docker.clone();
             let db = db.clone();
+            let data_dir = data_dir.clone();
             Box::pin(async move {
-                if let Err(e) = crate::monitoring::run_monitoring_sample(
-                    &db,
-                    &docker,
-                    crate::monitoring::MONITORING_DIR,
-                )
-                .await
+                if let Err(e) =
+                    crate::monitoring::run_monitoring_sample(&db, &docker, &data_dir).await
                 {
                     warn!(error = %e, "monitoring sample failed");
                 }

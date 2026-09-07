@@ -260,9 +260,18 @@ async fn run_application_deploy_inner(
         });
     };
 
-    // 1b. Builds-concurrency gate (servers-monitoring task 6): reject when
-    // the server/global buildsConcurrency budget is exhausted.
-    crate::concurrency::enforce_builds_concurrency(db, job.server_id.as_deref()).await?;
+    // 1b. Builds-concurrency gate (servers-monitoring task 6): stamp the
+    // deployment's server scope (create_deployment leaves serverId NULL),
+    // then reject when the server/global buildsConcurrency budget is
+    // exhausted. The gate excludes this job's own Running row (fix 17-1).
+    crate::concurrency::stamp_deployment_server(db, &job.deployment_id, job.server_id.as_deref())
+        .await;
+    crate::concurrency::enforce_builds_concurrency(
+        db,
+        job.server_id.as_deref(),
+        &job.deployment_id,
+    )
+    .await?;
 
     append_log(
         &Some(job.log_path.clone()),
@@ -550,8 +559,15 @@ async fn run_compose_deploy_inner(
     };
 
     // Builds-concurrency gate (servers-monitoring task 6) — compose deploys
-    // count against the same per-server budget.
-    crate::concurrency::enforce_builds_concurrency(db, job.server_id.as_deref()).await?;
+    // count against the same per-server budget (own row excluded, fix 17-1).
+    crate::concurrency::stamp_deployment_server(db, &job.deployment_id, job.server_id.as_deref())
+        .await;
+    crate::concurrency::enforce_builds_concurrency(
+        db,
+        job.server_id.as_deref(),
+        &job.deployment_id,
+    )
+    .await?;
 
     append_log(
         &Some(job.log_path.clone()),

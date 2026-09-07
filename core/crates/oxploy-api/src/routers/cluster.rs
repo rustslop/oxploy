@@ -228,11 +228,15 @@ pub async fn add_node(
     .await
     .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
 
-    // Join address: this oxploy host's swarm listen port. The token is a
-    // swarm secret but shell interpolation of docker-controlled values is
-    // the sanctioned RemoteExecutor pattern (same as provisioning scripts).
-    let join_addr =
-        std::env::var("OXPLOY_SWARM_ADVERTISE_ADDR").unwrap_or_else(|_| "127.0.0.1".to_string());
+    // Join address: the LOCAL manager address as reachable FROM the target
+    // server (fix 17-3: defaulting to 127.0.0.1 made the remote worker
+    // join itself). Env override first; otherwise derive the local source
+    // IP used to route to the target server (UDP connect trick — no packet
+    // is sent, the kernel just resolves the route).
+    let join_addr = match std::env::var("OXPLOY_SWARM_ADVERTISE_ADDR") {
+        Ok(addr) if !addr.is_empty() => addr,
+        _ => local_addr_reachable_from(&server.ip_address).await?,
+    };
     let command = format!("docker swarm join --token {token} {join_addr}:2377");
 
     let executor = oxploy_infra::process::RemoteExecutor::new(&client);
@@ -252,6 +256,29 @@ pub async fn add_node(
         "serverId": body.server_id,
         "role": body.role,
     })))
+}
+
+/// Derive the local address used to reach `remote_ip` (fix 17-3).
+///
+/// Binds a UDP socket and "connects" to the remote — no packets are sent;
+/// the kernel resolves the routing table and reports the local source IP
+/// for that destination. That address is by construction routable from the
+/// remote server's network position back to this host, which is exactly
+/// what a `docker swarm join` address needs.
+async fn local_addr_reachable_from(remote_ip: &str) -> Result<String, ApiError> {
+    let is_ipv6 = remote_ip.contains(':');
+    let probe_addr = format!("{remote_ip}:9");
+    let socket = tokio::net::UdpSocket::bind(if is_ipv6 { "[::]:0" } else { "0.0.0.0:0" })
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to bind probe socket: {e}")))?;
+    socket
+        .connect(&probe_addr)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to resolve route to {remote_ip}: {e}")))?;
+    let local = socket
+        .local_addr()
+        .map_err(|e| ApiError::Internal(format!("failed to read probe socket address: {e}")))?;
+    Ok(local.ip().to_string())
 }
 
 #[cfg(test)]

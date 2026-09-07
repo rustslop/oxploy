@@ -9,6 +9,9 @@ export default defineConfig({
 		alias: {
 			$lib: resolve(__dirname, "src/lib"),
 		},
+		// Resolve the BROWSER svelte build so client mount/lifecycle APIs are
+		// available to the page render tests (round 29).
+		conditions: ["browser"],
 	},
 	test: {
 		globals: true,

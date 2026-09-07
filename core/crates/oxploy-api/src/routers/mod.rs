@@ -708,14 +708,34 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         // Public CI deploy-by-token (apps-builds task 7): the opaque
         // per-application refresh token is the credential, no session.
-        // Mounted on its own router so it is clearly public; the handler
-        // performs its own token lookup.
-        .merge(
-            Router::new()
-                .route("/deploy/{refresh_token}", post(application::deploy_by_token))
-                .layer(DefaultBodyLimit::max(1024 * 1024))
-                .with_state(state.clone()),
-        )
+        // Rate-limited like the other credential-checking endpoints
+        // (CLAUDE.md hard rule 13; judge apps-builds round 8, finding 4).
+        .merge(build_deploy_token_routes(state, rate_limit))
+}
+
+/// Public deploy-by-token routes.
+///
+/// Rate limited (same governor profile as the auth routes) because the
+/// refresh token is a bearer credential open to brute-force probing.
+fn build_deploy_token_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/deploy/{refresh_token}", post(application::deploy_by_token))
+        .layer(DefaultBodyLimit::max(1024 * 1024));
+
+    if rate_limit {
+        #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+        let governor_conf = std::sync::Arc::new(
+            tower_governor::governor::GovernorConfigBuilder::default()
+                .per_second(2)
+                .burst_size(5)
+                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .finish()
+                .expect("deploy-token rate-limit config"),
+        );
+        routes.layer(tower_governor::GovernorLayer::new(governor_conf)).with_state(state.clone())
+    } else {
+        routes.with_state(state.clone())
+    }
 }
 
 /// Build cloud-only routes (gated behind the `cloud` feature flag).

@@ -82,6 +82,34 @@ pub struct DomainInjectionOptions {
 }
 
 // ---------------------------------------------------------------------------
+// Path traversal guard (judge compose-templates round 10, finding 1)
+// ---------------------------------------------------------------------------
+
+/// Validate a user-controlled relative path (`composePath`, mount file paths)
+/// before it is joined to a base directory.
+///
+/// Rejects absolute paths, any `..` component, and NUL bytes — the same
+/// defense as `file_mount_host_path` in apps-builds. `.` and normal relative
+/// components are allowed.
+///
+/// # Errors
+///
+/// [`JobError::DeployFailed`] when the path could escape the base directory.
+pub fn ensure_relative_path(path: &str) -> Result<(), JobError> {
+    let invalid =
+        || JobError::DeployFailed(format!("path rejected (traversal or invalid): {path}"));
+    if path.contains('\0')
+        || std::path::Path::new(path).is_absolute()
+        || std::path::Path::new(path)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Custom command sanitization (task 5)
 // ---------------------------------------------------------------------------
 
@@ -656,6 +684,31 @@ mod tests {
 
     fn parse(yaml: &str) -> ComposeSpecification {
         oxploy_domain::compose::parse_compose(yaml).unwrap()
+    }
+
+    // -------------------------------------------------------------------
+    // ensure_relative_path
+    // -------------------------------------------------------------------
+
+    #[test]
+    fn relative_path_accepts_normal_paths() {
+        assert!(ensure_relative_path("docker-compose.yml").is_ok());
+        assert!(ensure_relative_path("deploy/compose.yaml").is_ok());
+        assert!(ensure_relative_path("./docker-compose.yml").is_ok());
+    }
+
+    #[test]
+    fn relative_path_rejects_traversal() {
+        // Judge compose-templates round 10, finding 1.
+        assert!(ensure_relative_path("../../etc/cron.d/x").is_err());
+        assert!(ensure_relative_path("a/../../../../../etc/passwd").is_err());
+        assert!(ensure_relative_path("..").is_err());
+    }
+
+    #[test]
+    fn relative_path_rejects_absolute_and_nul() {
+        assert!(ensure_relative_path("/etc/passwd").is_err());
+        assert!(ensure_relative_path("a\0b").is_err());
     }
 
     // -------------------------------------------------------------------

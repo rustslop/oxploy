@@ -8,11 +8,13 @@ use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::http::header::COOKIE;
 use garde::Validate;
 use oxploy_auth::{hash_password, verify_password};
-use oxploy_domain::permission_resolver::{ResolvedPermissionMap, resolve_permissions};
+use oxploy_domain::permission_resolver::resolve_permissions;
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::Set;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -234,6 +236,7 @@ pub struct ChangePasswordRequest {
 #[instrument(skip_all)]
 pub async fn change_password(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
     Json(body): Json<ChangePasswordRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -260,20 +263,253 @@ pub async fn change_password(
     active.password = Set(Some(new_hash));
     oxploy_infra::db::services::auth::update_credentials_account(&state.db, active).await?;
 
+    // Privilege-relevant change: revoke every OTHER live session (the
+    // current one, identified by the cookie, survives).
+    let current_session_id = current_session_id(&state.db, &headers).await?;
+    use oxploy_infra::db::entities::session;
+    session::Entity::update_many()
+        .col_expr(session::Column::IsRevoked, sea_orm::sea_query::Expr::value(true))
+        .filter(session::Column::UserId.eq(&auth.user_id()))
+        .filter(session::Column::IsRevoked.eq(false))
+        .filter(current_session_id.as_deref().map_or(sea_orm::Condition::any(), |sid| {
+            sea_orm::Condition::all().add(session::Column::Id.ne(sid))
+        }))
+        .exec(&state.db)
+        .await?;
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "",
+        "user.change_password",
+        "user",
+        Some(&auth.user_id()),
+        None,
+        None,
+    )
+    .await;
+
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Resolve the caller's current session id from the cookie (best-effort).
+async fn current_session_id(
+    db: &sea_orm::DatabaseConnection,
+    headers: &HeaderMap,
+) -> Result<Option<String>, ApiError> {
+    let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) else {
+        return Ok(None);
+    };
+    let Some(token) = oxploy_auth::extract_session_token(cookie_header) else {
+        return Ok(None);
+    };
+    Ok(oxploy_infra::db::services::auth::find_session_by_token(
+        db,
+        &oxploy_auth::hash_session_token(token),
+    )
+    .await?
+    .map(|s| s.id))
+}
+
+// ---------------------------------------------------------------------------
+// Session management (auth-org plan task 5)
+// ---------------------------------------------------------------------------
+
+/// A live session of the current user.
+#[derive(Debug, Serialize)]
+pub struct SessionResponse {
+    pub id: String,
+    pub ip_address: Option<String>,
+    pub user_agent: Option<String>,
+    pub is_current: bool,
+    pub impersonated_by: Option<String>,
+    pub active_organization_id: Option<String>,
+    pub created_at: String,
+    pub last_active_at: Option<String>,
+    pub expires_at: String,
+}
+
+/// List the current user's live sessions (the device manager view).
+#[instrument(skip_all)]
+pub async fn list_sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth: AuthUser,
+) -> Result<Json<Vec<SessionResponse>>, ApiError> {
+    use oxploy_infra::db::entities::session;
+    let now = chrono::Utc::now().naive_utc();
+    let sessions = session::Entity::find()
+        .filter(session::Column::UserId.eq(&auth.user_id()))
+        .filter(session::Column::IsRevoked.eq(false))
+        .filter(session::Column::ExpiresAt.gt(now))
+        .all(&state.db)
+        .await?;
+    let current = current_session_id(&state.db, &headers).await?;
+
+    Ok(Json(
+        sessions
+            .into_iter()
+            .map(|s| SessionResponse {
+                is_current: Some(s.id.clone()) == current,
+                id: s.id,
+                ip_address: s.ip_address,
+                user_agent: s.user_agent,
+                impersonated_by: s.impersonated_by,
+                active_organization_id: s.active_organization_id,
+                created_at: s.created_at.and_utc().to_rfc3339(),
+                last_active_at: s.last_active_at.map(|t| t.and_utc().to_rfc3339()),
+                expires_at: s.expires_at.and_utc().to_rfc3339(),
+            })
+            .collect(),
+    ))
+}
+
+/// Revoke one of the current user's sessions.
+#[instrument(skip_all)]
+pub async fn revoke_session(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use oxploy_infra::db::entities::session;
+    let target = session::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("session {id} not found")))?;
+    if target.user_id != auth.user_id() && !auth.is_admin() {
+        return Err(ApiError::Forbidden("cannot revoke another user's session".into()));
+    }
+    oxploy_infra::db::services::auth::revoke_session(&state.db, &target.id).await?;
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "",
+        "user.revoke_session",
+        "session",
+        Some(&target.id),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+// ---------------------------------------------------------------------------
+// Template bookmarks (auth-org plan task 11)
+// ---------------------------------------------------------------------------
+
+/// List the current user's bookmarked template ids.
+#[instrument(skip_all)]
+pub async fn list_bookmarks(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    let ids: Vec<String> =
+        user.bookmarked_templates.and_then(|j| serde_json::from_value(j).ok()).unwrap_or_default();
+    Ok(Json(serde_json::json!({ "template_ids": ids })))
+}
+
+/// Toggle a template bookmark; returns the new state.
+#[instrument(skip_all)]
+pub async fn toggle_bookmark(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(template_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if template_id.is_empty() || template_id.len() > 100 {
+        return Err(ApiError::BadRequest("template id must be 1-100 characters".into()));
+    }
+    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let mut ids: Vec<String> = user
+        .bookmarked_templates
+        .as_ref()
+        .and_then(|j| serde_json::from_value(j.clone()).ok())
+        .unwrap_or_default();
+    let bookmarked = if ids.iter().any(|i| i == &template_id) {
+        ids.retain(|i| i != &template_id);
+        false
+    } else {
+        ids.push(template_id);
+        true
+    };
+
+    use oxploy_infra::db::entities::user;
+    let mut active: user::ActiveModel = user.into();
+    active.bookmarked_templates = Set(Some(serde_json::Value::Array(
+        ids.into_iter().map(serde_json::Value::String).collect(),
+    )));
+    active.update(&state.db).await?;
+
+    Ok(Json(serde_json::json!({"bookmarked": bookmarked})))
 }
 
 /// Get the resolved permission map for the currently authenticated user.
 ///
 /// Returns the full `"resource_type:action" -> bool` map derived from the
-/// user's role and any custom permissions.
+/// user's role, merged with the granular member-permission flags of the
+/// user's default-organization membership (auth-org task 6: the resolver
+/// reads `member.can_*` / `accessed_*`).
 #[instrument(skip_all)]
 pub async fn get_permissions(
+    State(state): State<AppState>,
     auth: crate::extractors::AuthUser,
-) -> Result<Json<ResolvedPermissionMap>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let role = auth.member_role().to_string();
     let resolver = resolve_permissions(&role, &[]);
-    Ok(Json(resolver.to_map()))
+    let mut map =
+        serde_json::to_value(resolver.to_map()).map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let org_id = auth.resolve_organization_id(&state.db).await;
+    if let Some(member_row) = membership(&state.db, &org_id, &auth.user_id()).await? {
+        let obj = map.as_object_mut().ok_or_else(|| ApiError::Internal("permission map".into()))?;
+        obj.insert("canCreateProjects".into(), member_row.can_create_projects.into());
+        obj.insert("canAccessToSshKeys".into(), member_row.can_access_to_ssh_keys.into());
+        obj.insert("canCreateServices".into(), member_row.can_create_services.into());
+        obj.insert("canDeleteProjects".into(), member_row.can_delete_projects.into());
+        obj.insert("canDeleteServices".into(), member_row.can_delete_services.into());
+        obj.insert("canAccessToDocker".into(), member_row.can_access_to_docker.into());
+        obj.insert("canAccessToApi".into(), member_row.can_access_to_api.into());
+        obj.insert("canAccessToGitProviders".into(), member_row.can_access_to_git_providers.into());
+        obj.insert("canAccessToTraefikFiles".into(), member_row.can_access_to_traefik_files.into());
+        obj.insert("canDeleteEnvironments".into(), member_row.can_delete_environments.into());
+        obj.insert("canCreateEnvironments".into(), member_row.can_create_environments.into());
+        obj.insert(
+            "accessedServers".into(),
+            member_row.accessed_servers.clone().unwrap_or(serde_json::Value::Null),
+        );
+        obj.insert(
+            "accessedGitProviders".into(),
+            member_row.accessed_git_providers.clone().unwrap_or(serde_json::Value::Null),
+        );
+    }
+
+    Ok(Json(map))
+}
+
+/// Find the user's membership row in an organization.
+async fn membership(
+    db: &sea_orm::DatabaseConnection,
+    org_id: &str,
+    user_id: &str,
+) -> Result<Option<oxploy_infra::db::entities::member::Model>, ApiError> {
+    use oxploy_infra::db::entities::member;
+    Ok(member::Entity::find()
+        .filter(member::Column::OrganizationId.eq(org_id))
+        .filter(member::Column::UserId.eq(user_id))
+        .one(db)
+        .await?)
 }
 
 #[cfg(test)]

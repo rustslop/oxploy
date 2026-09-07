@@ -16,6 +16,7 @@ pub mod rbac;
 pub mod recovery;
 pub mod reset;
 pub mod session;
+pub mod sso_state;
 pub mod totp;
 pub mod verification;
 pub mod ws_auth;
@@ -48,6 +49,7 @@ pub use session::{
     InMemorySessionStore, Session, SessionStore, generate_session_token, hash_session_token,
     validate_session, verify_session_token,
 };
+pub use sso_state::{SsoStatePayload, sign_state, verify_state};
 pub use totp::{
     generate_otpauth_url, generate_qr_code, generate_secret, verify_totp, verify_totp_at,
 };

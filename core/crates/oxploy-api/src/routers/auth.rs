@@ -3,9 +3,9 @@
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::format_collect)]
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
-use axum::http::header::SET_COOKIE;
+use axum::http::header::{COOKIE, SET_COOKIE};
 use base64::Engine;
 use garde::Validate;
 use sea_orm::Set;
@@ -13,11 +13,11 @@ use serde::Deserialize;
 
 use oxploy_auth::{
     confirm_reset, create_clear_cookie, create_session_cookie, generate_qr_code, generate_secret,
-    generate_session_token, hash_password, hash_session_token, request_reset, verify_password,
-    verify_totp,
+    hash_password, request_reset, verify_password, verify_totp,
 };
 use oxploy_infra::db::entities::{account, user};
 use oxploy_infra::db::services::auth as auth_service;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -46,12 +46,16 @@ pub struct LoginResponse {
 #[instrument(skip_all)]
 pub async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     body.validate()?;
+    reject_enforced_sso(&state).await?;
     let user_model = auth_service::find_user_by_email(&state.db, &body.email)
         .await?
         .ok_or(ApiError::Unauthorized)?;
+
+    ensure_not_banned(&user_model)?;
 
     let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
         .await?
@@ -73,7 +77,46 @@ pub async fn login(
         }
     }
 
-    create_session_and_cookie(&state, user_model.id).await
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&user_model.id),
+        &user_model.email,
+        &user_model.role,
+        "auth.login",
+        "user",
+        Some(&user_model.id),
+        None,
+        None,
+    )
+    .await;
+
+    create_session_and_cookie(&state, &headers, user_model.id).await
+}
+
+/// Reject when `enforceSSO` is enabled platform-wide (auth-org task 4).
+///
+/// Blocks password, passkey, and social sign-in alike — only SSO flows
+/// remain (upstream auth.ts:137-145; self-hosted, not cloud-gated).
+async fn reject_enforced_sso(state: &AppState) -> Result<(), ApiError> {
+    let settings =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    if settings.is_some_and(|s| s.enforce_sso) {
+        return Err(ApiError::Forbidden(
+            "password sign-in is disabled: SSO is enforced on this instance".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Reject banned users with a uniform error (no reason leakage).
+fn ensure_not_banned(user: &user::Model) -> Result<(), ApiError> {
+    let banned = user.banned == Some(true)
+        && user.ban_expires.map(|exp| exp > chrono::Utc::now().naive_utc()).unwrap_or(true);
+    if banned {
+        return Err(ApiError::Forbidden("account is banned".into()));
+    }
+    Ok(())
 }
 
 /// Registration request body.
@@ -97,9 +140,11 @@ pub struct RegisterRequest {
 #[instrument(skip_all)]
 pub async fn register(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<RegisterRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     body.validate()?;
+    reject_enforced_sso(&state).await?;
     // Check if user already exists
     if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
         return Err(ApiError::Conflict("Email already registered".into()));
@@ -125,15 +170,58 @@ pub async fn register(
     )
     .await?;
 
-    create_session_and_cookie(&state, user.id).await
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&user.id),
+        &user.email,
+        &user.role,
+        "auth.register",
+        "user",
+        Some(&user.id),
+        None,
+        None,
+    )
+    .await;
+
+    create_session_and_cookie(&state, &headers, user.id).await
 }
 
-/// Logout handler.
+/// Logout handler: revoke the session carried by the cookie, then clear it.
 #[instrument(skip_all)]
 pub async fn logout(
     State(state): State<AppState>,
+    headers: HeaderMap,
     _auth: AuthUser,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
+    // Revoke the session server-side (cookie clearing alone would leave the
+    // token valid until expiry).
+    if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) {
+        if let Some(token) = oxploy_auth::extract_session_token(cookie_header) {
+            if let Some(session) = auth_service::find_session_by_token(
+                &state.db,
+                &oxploy_auth::hash_session_token(token),
+            )
+            .await?
+            {
+                auth_service::revoke_session(&state.db, &session.id).await?;
+                crate::routers::admin::record_auth_audit(
+                    &state.db,
+                    session.active_organization_id.as_deref(),
+                    Some(&session.user_id),
+                    "",
+                    "",
+                    "auth.logout",
+                    "session",
+                    Some(&session.id),
+                    None,
+                    None,
+                )
+                .await;
+            }
+        }
+    }
+
     let secure =
         !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000";
     let clear_cookie = create_clear_cookie(secure);
@@ -255,12 +343,16 @@ pub struct Challenge2faRequest {
 #[instrument(skip_all)]
 pub async fn challenge_2fa(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<Challenge2faRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     body.validate()?;
+    reject_enforced_sso(&state).await?;
     let user_model = auth_service::find_user_by_email(&state.db, &body.email)
         .await?
         .ok_or(ApiError::Unauthorized)?;
+
+    ensure_not_banned(&user_model)?;
 
     if user_model.two_factor_enabled != Some(true) {
         return Err(ApiError::Unauthorized);
@@ -272,14 +364,14 @@ pub async fn challenge_2fa(
 
     // Try TOTP code
     if verify_totp(&tf.secret, &body.code).unwrap_or(false) {
-        return create_session_and_cookie(&state, user_model.id).await;
+        return create_session_and_cookie(&state, &headers, user_model.id).await;
     }
 
     // Try recovery code
     let hashed_codes: Vec<String> = serde_json::from_str(&tf.backup_codes).unwrap_or_default();
     for hash in &hashed_codes {
         if verify_password(&body.code, hash).unwrap_or(false) {
-            return create_session_and_cookie(&state, user_model.id).await;
+            return create_session_and_cookie(&state, &headers, user_model.id).await;
         }
     }
 
@@ -328,17 +420,22 @@ pub async fn disable_2fa(
 }
 
 /// Create a session and return it as a cookie header.
+///
+/// Records the client IP and user agent on the session row (auth-org task 5).
 async fn create_session_and_cookie(
     state: &AppState,
+    headers: &HeaderMap,
     user_id: String,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
-    let token = generate_session_token().map_err(|e| ApiError::Internal(e.to_string()))?;
-    let expires_at =
-        chrono::Utc::now().naive_utc() + chrono::TimeDelta::try_days(3).unwrap_or_default();
-
-    // Hash the token before storing — only the hash goes to the DB.
-    let token_hash = hash_session_token(&token);
-    auth_service::create_session(&state.db, user_id, token_hash, expires_at).await?;
+    let (token, _expires_at) = crate::routers::admin::create_full_session(
+        &state.db,
+        &user_id,
+        crate::routers::admin::client_ip(headers),
+        crate::routers::admin::user_agent(headers),
+        None,
+        None,
+    )
+    .await?;
 
     // In local dev (HTTP) cookies cannot have Secure flag, so disable it.
     // In production behind a reverse proxy (HTTPS), enable Secure.
@@ -626,6 +723,375 @@ pub async fn generate_backup_codes(
 fn parse_expiry(s: &str) -> Result<time::OffsetDateTime, ApiError> {
     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
         .map_err(|_| ApiError::BadRequest("invalid expiry".into()))
+}
+
+// ---------------------------------------------------------------------------
+// Social OAuth sign-in & account linking (auth-org plan task 7)
+// ---------------------------------------------------------------------------
+
+/// Endpoints for a supported social provider, configured via env:
+/// `OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID` / `OXPLOY_OAUTH_{PROVIDER}_CLIENT_SECRET`.
+struct SocialProvider {
+    authorize_url: &'static str,
+    token_url: &'static str,
+    userinfo_url: &'static str,
+    scopes: &'static str,
+}
+
+fn social_provider(name: &str) -> Result<Option<SocialProvider>, ApiError> {
+    let p = match name.to_ascii_lowercase().as_str() {
+        "github" => SocialProvider {
+            authorize_url: "https://github.com/login/oauth/authorize",
+            token_url: "https://github.com/login/oauth/access_token",
+            userinfo_url: "https://api.github.com/user",
+            scopes: "read:user user:email",
+        },
+        "google" => SocialProvider {
+            authorize_url: "https://accounts.google.com/o/oauth2/v2/auth",
+            token_url: "https://oauth2.googleapis.com/token",
+            userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo",
+            scopes: "openid email profile",
+        },
+        _ => return Err(ApiError::BadRequest(format!("unsupported OAuth provider '{name}'"))),
+    };
+    Ok(Some(p))
+}
+
+fn social_credentials(name: &str) -> Option<(String, String)> {
+    let upper = name.to_ascii_uppercase();
+    let client_id = std::env::var(format!("OXPLOY_OAUTH_{upper}_CLIENT_ID")).ok()?;
+    let client_secret = std::env::var(format!("OXPLOY_OAUTH_{upper}_CLIENT_SECRET")).ok()?;
+    if client_id.is_empty() || client_secret.is_empty() {
+        None
+    } else {
+        Some((client_id, client_secret))
+    }
+}
+
+fn oauth_redirect_uri(state: &AppState, provider: &str) -> String {
+    format!(
+        "{}/api/v1/auth/oauth/{provider}/callback",
+        state.config.admin_url().trim_end_matches('/')
+    )
+}
+
+/// Query params for starting an OAuth flow.
+#[derive(Debug, Deserialize)]
+pub struct OAuthAuthorizeQuery {
+    /// Initiated from an authenticated session: link instead of sign-in.
+    pub link: Option<bool>,
+}
+
+/// Start a social OAuth flow: returns the provider authorization URL.
+///
+/// The `state` is HMAC-signed and carries the provider (and the linking user
+/// id when `?link=true` and the caller is authenticated), so the public
+/// callback cannot be redirected to another provider or used to link an
+/// arbitrary account.
+#[instrument(skip_all)]
+pub async fn oauth_authorize(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(provider_name): Path<String>,
+    Query(query): Query<OAuthAuthorizeQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    reject_enforced_sso(&state).await?;
+    let provider = name_and_provider(&provider_name)?;
+    let Some((client_id, _secret)) = social_credentials(&provider_name) else {
+        return Err(ApiError::Unavailable(format!(
+            "OAuth provider '{provider_name}' is not configured (set OXPLOY_OAUTH_{}_CLIENT_ID/SECRET)",
+            provider_name.to_ascii_uppercase()
+        )));
+    };
+
+    let mut link_user_id = None;
+    if query.link.unwrap_or(false) {
+        // Only authenticated users can start a link flow.
+        if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) {
+            if let Some(token) = oxploy_auth::extract_session_token(cookie_header) {
+                if let Some(session) = auth_service::find_session_by_token(
+                    &state.db,
+                    &oxploy_auth::hash_session_token(token),
+                )
+                .await?
+                {
+                    link_user_id = Some(session.user_id);
+                }
+            }
+        }
+        if link_user_id.is_none() {
+            return Err(ApiError::Unauthorized);
+        }
+    }
+
+    let state_token = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
+        provider_name.clone(),
+        link_user_id,
+    ));
+    let redirect_uri = oauth_redirect_uri(&state, &provider_name);
+
+    let mut url = format!(
+        "{}?client_id={}&redirect_uri={}&response_type=code&state={}",
+        provider.authorize_url,
+        urlencode(&client_id),
+        urlencode(&redirect_uri),
+        urlencode(&state_token),
+    );
+    url.push_str("&scope=");
+    url.push_str(&urlencode(provider.scopes));
+
+    Ok(Json(serde_json::json!({"redirect_url": url})))
+}
+
+fn name_and_provider(provider_name: &str) -> Result<SocialProvider, ApiError> {
+    social_provider(provider_name)?
+        .ok_or_else(|| ApiError::BadRequest(format!("unsupported provider '{provider_name}'")))
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Query params for the OAuth callback.
+#[derive(Debug, Deserialize)]
+pub struct OAuthCallbackQuery {
+    pub code: String,
+    pub state: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SocialUserInfo {
+    id: serde_json::Value,
+    email: Option<String>,
+}
+
+/// Handle the OAuth callback: exchange the code, find-or-create/link the
+/// account, and issue a session cookie.
+#[instrument(skip_all)]
+pub async fn oauth_callback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(provider_name): Path<String>,
+    Query(query): Query<OAuthCallbackQuery>,
+) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
+    reject_enforced_sso(&state).await?;
+    let provider = name_and_provider(&provider_name)?;
+    let Some((client_id, client_secret)) = social_credentials(&provider_name) else {
+        return Err(ApiError::Unavailable(format!(
+            "OAuth provider '{provider_name}' is not configured"
+        )));
+    };
+
+    let payload = oxploy_auth::verify_state(&query.state, &provider_name)
+        .map_err(|_| ApiError::BadRequest("invalid or expired state".into()))?;
+    let redirect_uri = oauth_redirect_uri(&state, &provider_name);
+
+    let http = reqwest::Client::new();
+    let token_resp = http
+        .post(provider.token_url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", query.code.as_str()),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("token exchange failed: {e}")))?;
+    if !token_resp.status().is_success() {
+        return Err(ApiError::Upstream(format!("token exchange returned {}", token_resp.status())));
+    }
+    let tokens: serde_json::Value = token_resp
+        .json()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("token response parse failed: {e}")))?;
+    let access_token = tokens
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ApiError::Upstream("no access_token in token response".into()))?;
+
+    let info: SocialUserInfo = http
+        .get(provider.userinfo_url)
+        .bearer_auth(access_token)
+        .header("User-Agent", "oxploy")
+        .send()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("userinfo fetch failed: {e}")))?
+        .error_for_status()
+        .map_err(|e| ApiError::Upstream(format!("userinfo fetch failed: {e}")))?
+        .json()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("userinfo parse failed: {e}")))?;
+
+    let email = info
+        .email
+        .clone()
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| ApiError::Upstream("provider did not return an email address".into()))?;
+
+    // Link mode: attach the provider identity to the authenticated user from
+    // the signed state; otherwise find-or-create by email.
+    let user_model = if let Some(link_user_id) = payload.user_id {
+        auth_service::find_user_by_id(&state.db, &link_user_id)
+            .await?
+            .ok_or(ApiError::Unauthorized)?
+    } else {
+        match auth_service::find_user_by_email(&state.db, &email).await? {
+            Some(u) => u,
+            None => auth_service::create_user(&state.db, email.clone(), false).await?,
+        }
+    };
+    ensure_not_banned(&user_model)?;
+
+    // Persist the provider-account link (idempotent — one row per identity).
+    let provider_account_id = format!("oauth:{provider_name}:{}", info.id);
+    let existing_link = account::Entity::find()
+        .filter(account::Column::ProviderId.eq(&provider_account_id))
+        .one(&state.db)
+        .await?;
+    if existing_link.is_none() {
+        auth_service::create_account(
+            &state.db,
+            user_model.id.clone(),
+            provider_account_id,
+            email,
+            None,
+        )
+        .await?;
+    }
+
+    let (token, _exp) = crate::routers::admin::create_full_session(
+        &state.db,
+        &user_model.id,
+        crate::routers::admin::client_ip(&headers),
+        crate::routers::admin::user_agent(&headers),
+        None,
+        None,
+    )
+    .await?;
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&user_model.id),
+        &user_model.email,
+        &user_model.role,
+        "auth.oauth_login",
+        "user",
+        Some(&user_model.id),
+        Some(&provider_name),
+        None,
+    )
+    .await;
+
+    let secure = std::env::var("OXPLOY_COOKIE_SECURE")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or_else(|_| {
+            !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000"
+        });
+    let cookie = create_session_cookie(&token, secure);
+    let mut out = HeaderMap::new();
+    out.insert(
+        SET_COOKIE,
+        cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
+    );
+    Ok((out, Json(serde_json::json!({"ok": true, "user_id": user_model.id}))))
+}
+
+/// urlencode tests mirror oxploy-domain::sso but kept local (private helper).
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod oauth_tests {
+    use super::*;
+
+    #[test]
+    fn urlencode_encodes_specials() {
+        assert_eq!(urlencode("a b/c?d=e&f"), "a%20b%2Fc%3Fd%3De%26f");
+        assert_eq!(urlencode("plain-1_2.3~4"), "plain-1_2.3~4");
+    }
+
+    #[test]
+    fn unsupported_provider_rejected() {
+        assert!(social_provider("nope").is_err());
+        assert!(social_provider("github").unwrap().is_some());
+        assert!(social_provider("google").unwrap().is_some());
+    }
+
+    #[test]
+    fn social_user_info_parse_github_shape() {
+        let info: SocialUserInfo =
+            serde_json::from_str(r#"{"id":12345,"email":"o@GitHub.com"}"#).unwrap();
+        assert_eq!(info.email.as_deref(), Some("o@GitHub.com"));
+        assert_eq!(info.id, serde_json::json!(12345));
+    }
+
+    #[test]
+    fn ensure_not_banned_blocks_active_and_permanent_bans() {
+        let mut u = test_user();
+        u.banned = Some(true);
+        u.ban_expires = None;
+        assert!(ensure_not_banned(&u).is_err());
+
+        u.ban_expires = Some(chrono::Utc::now().naive_utc() + chrono::TimeDelta::days(1));
+        assert!(ensure_not_banned(&u).is_err());
+    }
+
+    #[test]
+    fn ensure_not_banned_allows_expired_ban_and_unbanned() {
+        let mut u = test_user();
+        u.banned = Some(true);
+        u.ban_expires = Some(chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1));
+        assert!(ensure_not_banned(&u).is_ok());
+
+        u.banned = Some(false);
+        u.ban_expires = None;
+        assert!(ensure_not_banned(&u).is_ok());
+    }
+
+    fn test_user() -> user::Model {
+        user::Model {
+            id: "u".into(),
+            first_name: String::new(),
+            last_name: String::new(),
+            is_registered: true,
+            expiration_date: String::new(),
+            created_at_text: String::new(),
+            created_at_ts: chrono::Utc::now().naive_utc(),
+            two_factor_enabled: None,
+            email: "u@a.c".into(),
+            email_verified: false,
+            image: None,
+            banned: None,
+            ban_reason: None,
+            ban_expires: None,
+            updated_at: chrono::Utc::now().naive_utc(),
+            role: "user".into(),
+            enable_paid_features: false,
+            allow_impersonation: false,
+            enable_enterprise_features: false,
+            license_key: None,
+            is_valid_enterprise_license: false,
+            stripe_customer_id: None,
+            stripe_subscription_id: None,
+            servers_quantity: 1,
+            send_invoice_notifications: false,
+            is_enterprise_cloud: false,
+            trusted_origins: None,
+            bookmarked_templates: None,
+            onboarding_completed_at: None,
+        }
+    }
 }
 
 /// Send a password reset email using the first configured SMTP channel.

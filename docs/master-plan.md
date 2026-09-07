@@ -19,10 +19,20 @@
   tiers complete: 81/81 items resolved, most with commit hashes, in `audit.md` Plan §.
   ~2,175 Rust tests passing, zero clippy warnings, ~96% `#[instrument]` coverage.
 - **Working end-to-end:** app+compose deploy (local & SSH-remote Docker), 6 DB engines full
-  lifecycle, backup/restore (DB, compose volumes, web-server) to/from S3, cron scheduler,
-  startup crash recovery, all 6 WebSocket endpoints, all 12 notification channels + 8 events,
-  webhooks for all 4 git providers, RBAC on 200+ handlers, DB-backed sessions, AES-256-GCM
-  secrets at rest, template marketplace API.
+  lifecycle API surface, manual backup/restore (DB, compose volumes, web-server) to/from S3,
+  cron scheduler for shell-command schedules, startup crash recovery, all 6 WebSocket
+  endpoints, webhook push-to-deploy for all 4 git providers ( receivers are
+  auth-gated — see plans/notifications-git.md), RBAC on 200+ handlers, DB-backed sessions,
+  AES-256-GCM secrets at rest, template marketplace API.
+- **Corrections from coverage-audit round 1** (supersede earlier optimistic claims):
+  notification event dispatch is wired **only** for server-threshold alerts — the 12
+  channels + 8 event flags exist but deploy/backup/cleanup jobs never send
+  (plans/notifications-git.md #1); backup-config creation is broken (`destination_id` set
+  to `service_id`) and scheduled DB/volume backups never fire
+  (plans/databases-backups.md #2/#3); DB deploys bind no data volume, so database data is
+  ephemeral across redeploys (plans/databases-backups.md #1); compose deploy is
+  raw-YAML-only and app Swarm services ignore mounts/ports/networks
+  (plans/compose-templates.md, plans/apps-builds.md #1).
 - **Admin:** ~30-page Svelte 5 SPA, real API bindings, 8 e2e spec files exist (coverage
   incomplete), some pages have pre-existing type errors.
 - **Reference:** `/Users/hmziq/os/deploy/dokploy` rebased onto upstream `canary`
@@ -238,12 +248,28 @@ the completion of all sub-plans.
 
 ### 11.2 Sub-plan index
 
-| Sub-plan | Area | Tasks | Status |
-|----------|------|-------|--------|
-| _(populated by round 1)_ | | | |
+| Sub-plan | Area | Tasks | Net-new findings | Status |
+|----------|------|-------|------------------|--------|
+| [plans/apps-builds.md](plans/apps-builds.md) | Applications & builds | 13 (3×P0) | 11 | Open |
+| [plans/compose-templates.md](plans/compose-templates.md) | Compose & templates (absorbs B2/B3) | 11 (4×P0) | 10 | Open |
+| [plans/databases-backups.md](plans/databases-backups.md) | Databases & backups | 15 (3×P0) | 17 | Open |
+| [plans/servers-monitoring.md](plans/servers-monitoring.md) | Servers/cluster/docker/settings/monitoring | 14 (3×P0) | 15 | Open |
+| [plans/auth-org.md](plans/auth-org.md) | Auth, org & access | 13 (4×P0) | 17 | Open |
+| [plans/notifications-git.md](plans/notifications-git.md) | Notifications & git providers (extends B9/B17) | 10 (3×P0) | 8 | Open |
+| [plans/proxy-domains.md](plans/proxy-domains.md) | Proxy, domains, certs & misc (extends B15; new modules dns-provider/vault-provider) | 14 (2×P0) | 19 | Open |
+| [plans/admin-ui.md](plans/admin-ui.md) | Admin UI (extends C1–C6) | 12 | ~14 | Open |
+
+Backlog rows absorbed into sub-plans: B2, B3, B9, B15, B17 (remain listed in §4–§5 as
+pointers; the sub-plan task is authoritative). Tier A rows A3/A4 are prerequisites for
+several sub-plan tasks (noted inline).
 
 ### 11.3 Round log
 
 | Round | Date | Auditors | Net-new | Sub-plans written | Converged |
 |-------|------|----------|---------|-------------------|-----------|
-| _(populated by round 1)_ | | | | | |
+| 1 | 2026-09-07 | 8 parallel area auditors + 1 convergence verifier | ~101 | 8 | ✅ Yes — all findings mapped; missed-surface sweep (stripe/wss/queues/apps-api/emails/setup/router inventory) found nothing plannable outside cloud scope |
+
+Round 1 coverage is complete: the sub-plans collectively cover 100% of the net-new gap
+surface found. The loop re-arms on its triggers (upstream sync, major sub-plan landing).
+**Plan coverage ≠ implementation** — execution status lives in the sub-plan index above and
+each sub-plan's tasks.

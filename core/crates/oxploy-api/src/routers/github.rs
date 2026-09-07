@@ -13,6 +13,43 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use serde::Serialize;
 use tracing::instrument;
 
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
+/// Verify a GitHub webhook `X-Hub-Signature-256` header against the raw
+/// request body (wiring-fixes task 12).
+///
+/// GitHub signs webhooks with HMAC-SHA256 when a webhook secret is
+/// configured. Returns `Ok(())` when the signature matches (or the header is
+/// absent and no secret is enforced), and an error message otherwise.
+fn verify_github_signature(
+    signature_header: Option<&str>,
+    secret: &str,
+    body: &[u8],
+) -> Result<(), String> {
+    let Some(header) = signature_header else {
+        return Err("missing X-Hub-Signature-256 header".to_owned());
+    };
+    let Some(hex_sig) = header.strip_prefix("sha256=") else {
+        return Err("malformed X-Hub-Signature-256 header".to_owned());
+    };
+
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+        .map_err(|e| format!("invalid hmac key: {e}"))?;
+    mac.update(body);
+    let computed = mac.finalize().into_bytes();
+    let computed_hex: String = computed.iter().map(|b| format!("{b:02x}")).collect();
+
+    // Constant-time-ish comparison via length + byte equality on hex strings.
+    if computed_hex.len() == hex_sig.len()
+        && computed_hex.bytes().zip(hex_sig.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+    {
+        Ok(())
+    } else {
+        Err("webhook signature mismatch".to_owned())
+    }
+}
+
 /// GitHub provider response item.
 #[derive(Debug, Serialize)]
 pub struct GithubProviderResponse {
@@ -59,34 +96,82 @@ pub struct GithubWebhookRequest {
 
 /// Handle incoming GitHub webhooks.
 ///
-/// For `push` events, finds applications whose `repository_url` matches the
-/// pushed repository and triggers a deploy for each.
+/// Public endpoint (no session auth — git servers cannot authenticate);
+/// integrity is enforced via the `X-Hub-Signature-256` HMAC when a webhook
+/// secret is configured on any GitHub provider (wiring-fixes task 12).
+///
+/// Accepts either GitHub's native delivery format (raw event payload +
+/// `X-GitHub-Event` header) or the oxploy envelope `{event, payload}`.
+///
+/// For `push` events, finds applications whose repository matches the
+/// pushed repository and triggers a deploy for each, broadcasting
+/// deployment lifecycle events for WebSocket streaming.
 #[instrument(skip_all)]
 pub async fn github_webhook(
     State(state): State<AppState>,
-    auth: AuthUser,
-    Json(body): Json<GithubWebhookRequest>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    tracing::info!(github_event = %body.event, "received GitHub webhook");
+    // 1. Parse the event + payload.
+    let header_event =
+        headers.get("x-github-event").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let signature = headers.get("x-hub-signature-256").and_then(|v| v.to_str().ok());
 
-    if body.event != "push" {
+    let parsed: Option<GithubWebhookRequest> =
+        serde_json::from_slice::<GithubWebhookRequest>(&body).ok();
+    let (event, payload) = if let Some(req) = parsed {
+        let event = header_event.unwrap_or(req.event);
+        (event, req.payload)
+    } else {
+        let Some(event) = header_event else {
+            return Err(ApiError::BadRequest(
+                "missing X-GitHub-Event header and body is not an {event,payload} envelope"
+                    .to_owned(),
+            ));
+        };
+        let payload: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|e| ApiError::BadRequest(format!("invalid webhook payload: {e}")))?;
+        (event, payload)
+    };
+
+    tracing::info!(github_event = %event, "received GitHub webhook");
+
+    // 2. Verify the HMAC signature when any provider has a webhook secret.
+    let secrets = load_github_webhook_secrets(&state).await?;
+    if secrets.is_empty() {
+        tracing::warn!(
+            "no GitHub webhook secret configured — accepting unsigned webhook (configure a \
+             GitHub provider webhook secret to enforce HMAC verification)"
+        );
+    } else if body.is_empty() {
+        // GitHub always signs non-empty bodies; an empty body with secrets
+        // configured cannot be verified.
+        return Err(ApiError::BadRequest("empty webhook body".to_owned()));
+    } else {
+        let valid =
+            secrets.iter().any(|secret| verify_github_signature(signature, secret, &body).is_ok());
+        if !valid {
+            tracing::warn!("GitHub webhook signature verification failed");
+            return Err(ApiError::BadRequest("webhook signature verification failed".to_owned()));
+        }
+    }
+
+    if event != "push" {
         return Ok(Json(serde_json::json!({
             "status": "ignored",
-            "event": body.event,
+            "event": event,
             "message": "Only push events trigger deploys",
         })));
     }
 
     // Extract the repository full name (owner/repo) and branch
-    let full_name = body
-        .payload
+    let full_name = payload
         .get("repository")
         .and_then(|r| r.get("full_name"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    let ref_str = body.payload.get("ref").and_then(|v| v.as_str()).unwrap_or("");
+    let ref_str = payload.get("ref").and_then(|v| v.as_str()).unwrap_or("");
 
     // Extract branch from ref (e.g. "refs/heads/main" → "main")
     let branch = ref_str.strip_prefix("refs/heads/").unwrap_or(ref_str);
@@ -174,6 +259,9 @@ pub async fn github_webhook(
                     clean_cache: app.clean_cache,
                     app_name: app.app_name.clone(),
                     server_id: app.server_id.clone(),
+                    // Resolved from the application's port config and
+                    // custom_git_ssh_key_id inside the deploy job
+                    // (wiring-fixes tasks 3+4).
                     internal_port: None,
                     is_preview: false,
                     preview_deployment_id: None,
@@ -185,22 +273,49 @@ pub async fn github_webhook(
 
                 let db = state.db.clone();
                 let docker = state.docker.clone();
+                let event_bus = state.event_bus.clone();
                 let dep_id = deployment.deployment_id.clone();
+                let evt_app_name = app_name.clone();
                 tokio::spawn(async move {
+                    // Broadcast lifecycle events for WS log streaming
+                    // (wiring-fixes task 12).
+                    event_bus
+                        .broadcast(format!(
+                            "{{\"type\":\"deploy_start\",\"deploymentId\":\"{dep_id}\",\"app\":\"{evt_app_name}\"}}"
+                        ))
+                        .await;
                     let deploy_future =
                         Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
                     match deploy_future.await {
                         Ok(_) => {
                             tracing::info!(deployment_id = %dep_id, "webhook deploy completed");
+                            event_bus
+                                .broadcast(format!(
+                                    "{{\"type\":\"deploy_done\",\"deploymentId\":\"{dep_id}\",\"app\":\"{evt_app_name}\"}}"
+                                ))
+                                .await;
                         }
                         Err(e) => {
                             tracing::error!(deployment_id = %dep_id, error = %e, "webhook deploy failed");
-                            let _ = oxploy_infra::db::services::core::update_deployment_status(
-                                &db,
-                                &dep_id,
-                                oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                            )
-                            .await;
+                            if let Err(status_err) =
+                                oxploy_infra::db::services::core::update_deployment_status(
+                                    &db,
+                                    &dep_id,
+                                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+                                )
+                                .await
+                            {
+                                tracing::error!(
+                                    deployment_id = %dep_id,
+                                    error = %status_err,
+                                    "failed to mark deployment as Error"
+                                );
+                            }
+                            event_bus
+                                .broadcast(format!(
+                                    "{{\"type\":\"deploy_error\",\"deploymentId\":\"{dep_id}\",\"app\":\"{evt_app_name}\",\"error\":\"{e}\"}}"
+                                ))
+                                .await;
                         }
                     }
                 });
@@ -218,6 +333,20 @@ pub async fn github_webhook(
         "triggered_applications": triggered,
         "count": triggered.len(),
     })))
+}
+
+/// Load all configured GitHub webhook secrets for HMAC verification.
+async fn load_github_webhook_secrets(state: &AppState) -> Result<Vec<String>, ApiError> {
+    use sea_orm::EntityTrait;
+    let providers = oxploy_infra::db::entities::github::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load github providers: {e}")))?;
+    Ok(providers
+        .into_iter()
+        .filter_map(|p| p.github_webhook_secret)
+        .filter(|s| !s.is_empty())
+        .collect())
 }
 
 /// GitHub token refresh response.
@@ -375,10 +504,7 @@ mod tests {
 
     #[test]
     fn github_token_refresh_response_serialize_empty() {
-        let resp = GithubTokenRefreshResponse {
-            status: String::new(),
-            message: String::new(),
-        };
+        let resp = GithubTokenRefreshResponse { status: String::new(), message: String::new() };
         let val = serde_json::to_value(&resp).expect("serialize empty GithubTokenRefreshResponse");
         assert_eq!(val["status"], "");
         assert_eq!(val["message"], "");

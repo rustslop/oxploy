@@ -105,9 +105,18 @@ pub async fn run_backup(
 ))]
 async fn dump_database(job: &BackupJob) -> JobResult<Vec<u8>> {
     match job.database_type.as_str() {
-        "postgres" => dump_postgres(&job.service_name, &job.database).await,
+        "postgres" => {
+            dump_postgres(&job.service_name, &job.database, job.database_user.as_deref()).await
+        }
         "mariadb" | "mysql" => {
-            dump_mysql_compat(&job.service_name, &job.database, &job.database_type).await
+            dump_mysql_compat(
+                &job.service_name,
+                &job.database,
+                &job.database_type,
+                job.database_user.as_deref(),
+                job.database_password.as_deref(),
+            )
+            .await
         }
         "mongo" => dump_mongo(&job.service_name, &job.database).await,
         "libsql" => dump_libsql(&job.service_name, &job.database).await,
@@ -119,13 +128,21 @@ async fn dump_database(job: &BackupJob) -> JobResult<Vec<u8>> {
 }
 
 /// Dump a PostgreSQL database via `docker exec pg_dump`.
-async fn dump_postgres(service_name: &str, database: &str) -> JobResult<Vec<u8>> {
+///
+/// Uses the application's configured database user (wiring-fixes task 10);
+/// falls back to the container default (`postgres`) when none is provided.
+async fn dump_postgres(
+    service_name: &str,
+    database: &str,
+    database_user: Option<&str>,
+) -> JobResult<Vec<u8>> {
+    let user = database_user.unwrap_or("postgres");
     let output = tokio::process::Command::new("docker")
         .arg("exec")
         .arg(service_name)
         .arg("pg_dump")
         .arg("-U")
-        .arg("postgres")
+        .arg(user)
         .arg("-d")
         .arg(database)
         .arg("--format=custom")
@@ -146,17 +163,26 @@ async fn dump_postgres(service_name: &str, database: &str) -> JobResult<Vec<u8>>
 }
 
 /// Dump a MariaDB/MySQL database via `docker exec mysqldump`.
+///
+/// Uses the application's configured database user and password
+/// (wiring-fixes task 10); falls back to the container defaults when none
+/// are provided. The password is passed via the `MYSQL_PWD` environment
+/// variable so it never appears in the process list or command line.
 async fn dump_mysql_compat(
     service_name: &str,
     database: &str,
     db_type: &str,
+    database_user: Option<&str>,
+    database_password: Option<&str>,
 ) -> JobResult<Vec<u8>> {
-    let user = match db_type {
+    let default_user = match db_type {
         "mariadb" => "mariadb",
         _ => "root",
     };
+    let user = database_user.unwrap_or(default_user);
 
-    let output = tokio::process::Command::new("docker")
+    let mut command = tokio::process::Command::new("docker");
+    command
         .arg("exec")
         .arg(service_name)
         .arg("mysqldump")
@@ -167,7 +193,12 @@ async fn dump_mysql_compat(
         .arg("--triggers")
         .arg(database)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(password) = database_password.filter(|p| !p.is_empty()) {
+        command.env("MYSQL_PWD", password);
+    }
+
+    let output = command
         .output()
         .await
         .map_err(|e| JobError::Other(format!("failed to execute mysqldump: {e}")))?;
@@ -437,15 +468,7 @@ async fn dump_webserver(data_dir: Option<&str>) -> JobResult<Vec<u8>> {
     info!(path = %base, "archiving web-server data directory");
 
     let output = tokio::process::Command::new("tar")
-        .args([
-            "cf",
-            "-",
-            "-C",
-            base,
-            "--exclude",
-            "monitoring",
-            ".",
-        ])
+        .args(["cf", "-", "-C", base, "--exclude", "monitoring", "."])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
@@ -485,6 +508,8 @@ mod tests {
             prefix: String::new(),
             keep_latest_count: Some(5),
             backup_type: "database".to_string(),
+            database_user: None,
+            database_password: None,
             data_dir: None,
         }
     }

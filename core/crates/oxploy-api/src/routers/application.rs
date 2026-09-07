@@ -293,6 +293,19 @@ pub async fn deploy(
     app_active.application_status = Set(ApplicationStatus::Running);
     oxploy_infra::db::services::core::update_application(&state.db, app_active).await?;
 
+    // Resolve the internal container port from the application's port
+    // configuration (wiring-fixes task 3: hardcoded None always meant 80).
+    // The deploy job re-resolves this as a fallback for spawn sites that
+    // cannot query the ports table.
+    let internal_port =
+        match oxploy_infra::db::services::infra::find_ports_by_application(&state.db, &id).await {
+            Ok(ports) => ports.first().map(|p| p.target_port),
+            Err(e) => {
+                tracing::warn!(application_id = %id, error = %e, "failed to load ports");
+                None
+            }
+        };
+
     // Build the deploy job from the application model
     let mut job = oxploy_jobs::job::DeployJob {
         deployment_id: deployment.deployment_id.clone(),
@@ -318,13 +331,13 @@ pub async fn deploy(
         clean_cache: app.clean_cache,
         app_name: app.app_name.clone(),
         server_id: app.server_id.clone(),
-        internal_port: None,
+        internal_port,
         is_preview: false,
         preview_deployment_id: None,
         log_path: deployment.log_path.clone(),
-        ssh_key_path: None,
-        git_token: None,
-        gitea_url: None, // resolved below
+        ssh_key_path: None, // resolved from custom_git_ssh_key_id by the job
+        git_token: None,    // ditto (provider tokens land with notifications-git)
+        gitea_url: None,    // resolved below
     };
 
     // Resolve Gitea URL from the linked Gitea provider if applicable.
@@ -399,14 +412,26 @@ pub async fn stop(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    // Scale Swarm service to 0
-    let service_name = &existing.app_name;
-    if state.docker.inspect_service(service_name).await.is_ok() {
-        state
-            .docker
-            .scale_service(service_name, 0)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to stop service: {e}")))?;
+    // Scale the real Swarm service (oxploy-{app_name}) to 0. A 404 is not an
+    // error (nothing to stop); any other inspect failure surfaces instead of
+    // being silently swallowed (wiring-fixes task 1).
+    let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
+    match state.docker.inspect_service(&service_name).await {
+        Ok(_) => {
+            state
+                .docker
+                .scale_service(&service_name, 0)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to stop service: {e}")))?;
+        }
+        Err(oxploy_infra::error::InfraError::Docker(
+            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+        )) => {
+            tracing::info!(service = %service_name, "service not found, nothing to stop");
+        }
+        Err(e) => {
+            return Err(ApiError::Internal(format!("failed to inspect service: {e}")));
+        }
     }
 
     use oxploy_infra::db::entities::enums::ApplicationStatus;
@@ -429,14 +454,26 @@ pub async fn start(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    // Scale Swarm service back to configured replicas
-    let service_name = &existing.app_name;
-    if state.docker.inspect_service(service_name).await.is_ok() {
-        state
-            .docker
-            .scale_service(service_name, existing.replicas.max(1) as u64)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to start service: {e}")))?;
+    // Scale the real Swarm service back to the configured replicas.
+    let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
+    match state.docker.inspect_service(&service_name).await {
+        Ok(_) => {
+            state
+                .docker
+                .scale_service(&service_name, existing.replicas.max(1) as u64)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to start service: {e}")))?;
+        }
+        Err(oxploy_infra::error::InfraError::Docker(
+            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+        )) => {
+            return Err(ApiError::NotFound(format!(
+                "service {service_name} not found — deploy the application first"
+            )));
+        }
+        Err(e) => {
+            return Err(ApiError::Internal(format!("failed to inspect service: {e}")));
+        }
     }
 
     use oxploy_infra::db::entities::enums::ApplicationStatus;
@@ -470,19 +507,31 @@ pub async fn reload(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let service_name = &app.app_name;
-    if state.docker.inspect_service(service_name).await.is_ok() {
-        // Force a rolling restart by scaling to 0 then back to replicas
-        state
-            .docker
-            .scale_service(service_name, 0)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to reload service: {e}")))?;
-        state
-            .docker
-            .scale_service(service_name, app.replicas.max(1) as u64)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to restart service: {e}")))?;
+    let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
+    match state.docker.inspect_service(&service_name).await {
+        Ok(_) => {
+            // Force a rolling restart by scaling to 0 then back to replicas
+            state
+                .docker
+                .scale_service(&service_name, 0)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to reload service: {e}")))?;
+            state
+                .docker
+                .scale_service(&service_name, app.replicas.max(1) as u64)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to restart service: {e}")))?;
+        }
+        Err(oxploy_infra::error::InfraError::Docker(
+            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+        )) => {
+            return Err(ApiError::NotFound(format!(
+                "service {service_name} not found — deploy the application first"
+            )));
+        }
+        Err(e) => {
+            return Err(ApiError::Internal(format!("failed to inspect service: {e}")));
+        }
     }
 
     Ok(Json(serde_json::json!({"ok": true})))
@@ -944,9 +993,19 @@ pub async fn cancel_deployment(
         .await?;
     }
 
-    let service_name = &app.app_name;
-    if state.docker.inspect_service(service_name).await.is_ok() {
-        let _ = state.docker.scale_service(service_name, 0).await;
+    let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
+    match state.docker.inspect_service(&service_name).await {
+        Ok(_) => {
+            let _ = state.docker.scale_service(&service_name, 0).await;
+        }
+        Err(oxploy_infra::error::InfraError::Docker(
+            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+        )) => {
+            tracing::info!(service = %service_name, "service not found, skipping scale-down");
+        }
+        Err(e) => {
+            tracing::warn!(service = %service_name, error = %e, "failed to inspect service");
+        }
     }
 
     Ok(Json(serde_json::json!({
@@ -1211,12 +1270,19 @@ pub async fn drop_deployment(
             }
             Err(e) => {
                 tracing::error!(deployment_id = %deployment_id, error = %e, "drop deploy failed");
-                let _ = oxploy_infra::db::services::core::update_deployment_status(
+                if let Err(status_err) = oxploy_infra::db::services::core::update_deployment_status(
                     &db,
                     &deployment_id,
                     oxploy_infra::db::entities::enums::DeploymentStatus::Error,
                 )
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        deployment_id = %deployment_id,
+                        error = %status_err,
+                        "failed to mark deployment as Error — deployment may be stuck as Running"
+                    );
+                }
                 event_bus.broadcast(format!(
                     "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\",\"error\":\"{e}\"}}"
                 )).await;
@@ -1945,10 +2011,7 @@ mod tests {
             "enable_submodules": true
         }"#;
         let req: SaveGitProviderRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(
-            req.custom_git_url,
-            Some("https://git.example.com/repo.git".to_string())
-        );
+        assert_eq!(req.custom_git_url, Some("https://git.example.com/repo.git".to_string()));
         assert_eq!(req.custom_git_branch, Some("main".to_string()));
         assert_eq!(req.custom_git_build_path, Some("/build".to_string()));
         assert_eq!(req.custom_git_ssh_key_id, Some("ssh_key_01".to_string()));
@@ -2202,10 +2265,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
         assert_eq!(parsed["name"], resp.name);
         assert_eq!(parsed["description"], "Line1\nLine2\tTabbed");
-        assert_eq!(
-            parsed["repo_url"],
-            "https://github.com/org/repo?query=1&other=2"
-        );
+        assert_eq!(parsed["repo_url"], "https://github.com/org/repo?query=1&other=2");
         assert_eq!(parsed["branch"], "feature/branch-name");
     }
 
@@ -2219,9 +2279,6 @@ mod tests {
         // Object variant
         let json = r#"{"watch_paths": {"include": ["src/"]}}"#;
         let req: SaveGithubProviderRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(
-            req.watch_paths,
-            Some(serde_json::json!({"include": ["src/"]}))
-        );
+        assert_eq!(req.watch_paths, Some(serde_json::json!({"include": ["src/"]})));
     }
 }

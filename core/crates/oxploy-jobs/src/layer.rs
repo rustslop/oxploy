@@ -9,7 +9,7 @@
 
 #![allow(clippy::option_if_let_else)]
 
-use sea_orm::{ConnectionTrait, DatabaseConnection};
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use tracing::{debug, info, instrument};
 
 use crate::job::{ComposeDeployJob, DeployJob};
@@ -18,61 +18,110 @@ use crate::job::{ComposeDeployJob, DeployJob};
 // Advisory lock acquisition
 // ---------------------------------------------------------------------------
 
-/// Acquire a per-server advisory lock for deployment.
+/// Guard holding a transaction-bound advisory lock for the duration of a
+/// deployment (wiring-fixes task 6).
 ///
-/// Uses `pg_try_advisory_xact_lock(hashtext(server_id))`. Returns `Ok(true)` if
-/// the lock was acquired, `Ok(false)` if another deployment holds the lock,
-/// or an error on DB failure.
+/// `pg_try_advisory_xact_lock` is transaction-scoped: the lock is held for
+/// exactly as long as the wrapped transaction stays open. Holding the guard
+/// keeps the transaction (and therefore the lock) alive across the whole
+/// deploy; [`DeployLock::release`] commits the transaction and releases the
+/// lock. Dropping the guard rolls the transaction back, which also releases
+/// the lock. Local deploys (no server_id) need no lock and use the
+/// [`DeployLock::Local`] variant.
 ///
-/// **Important**: The lock is held for the duration of the database transaction.
-/// The caller must use `db.begin()` and commit/rollback to release the lock.
+/// [`DeployLock::release`]: DeployLock::release
+pub enum DeployLock {
+    /// An acquired transaction-bound advisory lock.
+    Held(sea_orm::DatabaseTransaction),
+    /// Local deploy (no server_id) — nothing to hold or release.
+    Local,
+}
+
+impl std::fmt::Debug for DeployLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Held(_) => f.debug_struct("DeployLock::Held").finish_non_exhaustive(),
+            Self::Local => f.write_str("DeployLock::Local"),
+        }
+    }
+}
+
+impl DeployLock {
+    /// Release the advisory lock by committing the holding transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`sea_orm::DbErr`] if the underlying commit fails.
+    pub async fn release(self) -> Result<(), sea_orm::DbErr> {
+        match self {
+            Self::Held(tx) => tx.commit().await,
+            Self::Local => Ok(()),
+        }
+    }
+}
+
+/// Acquire a per-server advisory lock for deployment, holding it for the
+/// lifetime of the returned guard.
+///
+/// Uses `pg_try_advisory_xact_lock(hashtext(server_id))` **inside an open
+/// transaction** so the lock is pinned to a single pooled connection and
+/// stays held until the guard is released. Returns `Ok(None)` if another
+/// deployment currently holds the lock.
+///
+/// # Errors
+///
+/// Returns a [`sea_orm::DbErr`] on database failure.
 #[instrument(skip(db), fields(server_id = %server_id))]
 pub async fn try_acquire_deploy_lock(
     db: &DatabaseConnection,
     server_id: &str,
-) -> Result<bool, sea_orm::DbErr> {
+) -> Result<Option<DeployLock>, sea_orm::DbErr> {
     // Use hashtext to convert the server_id string into an integer suitable for
     // advisory locks. pg_try_advisory_xact_lock returns true if the lock was
     // acquired, false if it is already held by another session.
+    let tx = db.begin().await?;
+
     let result = sea_orm::Statement::from_string(
         sea_orm::DatabaseBackend::Postgres,
         format!("SELECT pg_try_advisory_xact_lock(hashtext('{server_id}')) AS acquired"),
     );
 
-    let row = db.query_one(result).await?;
-    match row {
-        Some(row) => {
-            let acquired: bool = row.try_get_by_index(0).unwrap_or(false);
-            if acquired {
-                info!(server_id = %server_id, "acquired deployment advisory lock");
-            } else {
-                debug!(
-                    server_id = %server_id,
-                    "deployment advisory lock already held, re-enqueue"
-                );
-            }
-            Ok(acquired)
-        }
-        None => Ok(false),
+    let row = tx.query_one(result).await?;
+    let acquired = row.map(|row| row.try_get_by_index::<bool>(0).unwrap_or(false));
+
+    if acquired == Some(true) {
+        info!(server_id = %server_id, "acquired deployment advisory lock");
+        Ok(Some(DeployLock::Held(tx)))
+    } else {
+        debug!(
+            server_id = %server_id,
+            "deployment advisory lock already held, re-enqueue"
+        );
+        tx.rollback().await?;
+        Ok(None)
     }
 }
 
 /// Acquire an advisory lock for a deploy job.
 ///
 /// Convenience wrapper that extracts the server_id from a [`DeployJob`].
-/// Returns `Ok(true)` if no server_id (local deploy, always allowed) or if the
-/// lock was acquired.
+/// Returns `Ok(Some(guard))` if no server_id (local deploy, always allowed)
+/// or if the lock was acquired; `Ok(None)` if another deployment holds it.
+///
+/// # Errors
+///
+/// Returns a [`sea_orm::DbErr`] on database failure.
 #[instrument(skip(db, job), fields(server_id = ?job.server_id, app_name = %job.app_name))]
 pub async fn acquire_deploy_job_lock(
     db: &DatabaseConnection,
     job: &DeployJob,
-) -> Result<bool, sea_orm::DbErr> {
+) -> Result<Option<DeployLock>, sea_orm::DbErr> {
     match &job.server_id {
         Some(server_id) if !server_id.is_empty() => try_acquire_deploy_lock(db, server_id).await,
         _ => {
             // No server_id means local deploy -- no lock needed
             debug!("no server_id, skipping advisory lock");
-            Ok(true)
+            Ok(Some(DeployLock::Local))
         }
     }
 }
@@ -80,16 +129,20 @@ pub async fn acquire_deploy_job_lock(
 /// Acquire an advisory lock for a compose deploy job.
 ///
 /// Convenience wrapper for [`ComposeDeployJob`].
+///
+/// # Errors
+///
+/// Returns a [`sea_orm::DbErr`] on database failure.
 #[instrument(skip(db, job), fields(server_id = ?job.server_id, app_name = %job.app_name))]
 pub async fn acquire_compose_deploy_job_lock(
     db: &DatabaseConnection,
     job: &ComposeDeployJob,
-) -> Result<bool, sea_orm::DbErr> {
+) -> Result<Option<DeployLock>, sea_orm::DbErr> {
     match &job.server_id {
         Some(server_id) if !server_id.is_empty() => try_acquire_deploy_lock(db, server_id).await,
         _ => {
             debug!("no server_id, skipping advisory lock");
-            Ok(true)
+            Ok(Some(DeployLock::Local))
         }
     }
 }

@@ -40,7 +40,9 @@ pub async fn run_restore(
     s3: &S3Service,
     job: RestoreJob,
 ) -> JobResult<RestoreResult> {
-    // Suppress unused warning — reserved for future use (container lookup, logging).
+    // Reserved for future use (container lookup, persistence); restore
+    // outcome is written to the backup's log_path below (wiring-fixes
+    // task 11) and status updates flow through the API spawn site.
     let _ = db;
 
     info!(
@@ -49,22 +51,32 @@ pub async fn run_restore(
         "starting database restore from S3"
     );
 
+    append_restore_log(&job.log_path, &format!("--- Restore started for {} ---", job.app_name))
+        .await;
+
     // 1. Download backup from S3
     let data = s3.get_object(&job.s3_key).await.map_err(JobError::S3)?;
 
     let bytes_restored = data.len() as u64;
     info!(bytes = bytes_restored, "backup downloaded from S3");
+    append_restore_log(&job.log_path, &format!("Downloaded {bytes_restored} bytes from S3")).await;
 
     // 2. Find the running container for the service
-    let container_id = find_container_for_service(&job.service_name).await?;
+    let container_id = match find_container_for_service(&job.service_name).await {
+        Ok(id) => id,
+        Err(e) => {
+            append_restore_log(&job.log_path, &format!("restore failed: {e}")).await;
+            return Err(e);
+        }
+    };
 
     // 3. Dispatch to engine-specific restore
-    match &job.database_type {
+    let dispatch = match &job.database_type {
         DatabaseRestoreType::Postgres => {
-            restore_postgres(&container_id, &job.database, &job.database_user, &data).await?;
+            restore_postgres(&container_id, &job.database, &job.database_user, &data).await
         }
         DatabaseRestoreType::Mysql => {
-            restore_mysql(&container_id, &job.database, &job.database_password, &data).await?;
+            restore_mysql(&container_id, &job.database, &job.database_password, &data).await
         }
         DatabaseRestoreType::Mariadb => {
             restore_mariadb(
@@ -74,7 +86,7 @@ pub async fn run_restore(
                 &job.database_password,
                 &data,
             )
-            .await?;
+            .await
         }
         DatabaseRestoreType::Mongo => {
             restore_mongo(
@@ -84,30 +96,64 @@ pub async fn run_restore(
                 &job.database_password,
                 &data,
             )
-            .await?;
+            .await
         }
-        DatabaseRestoreType::Libsql => {
-            restore_libsql(&container_id, &job.database, &data).await?;
-        }
+        DatabaseRestoreType::Libsql => restore_libsql(&container_id, &job.database, &data).await,
         DatabaseRestoreType::Redis => {
-            restore_redis(&container_id, &job.database_password, &data).await?;
+            restore_redis(&container_id, &job.database_password, &data).await
         }
+    };
+
+    if let Err(e) = dispatch {
+        append_restore_log(&job.log_path, &format!("restore failed: {e}")).await;
+        return Err(e);
     }
 
     info!(backup_id = %job.backup_id, "restore completed successfully");
+    append_restore_log(&job.log_path, "Restore completed successfully").await;
 
     Ok(RestoreResult { backup_id: job.backup_id, s3_key: job.s3_key, bytes_restored })
+}
+
+/// Append a line to the restore log file (if configured), creating parent
+/// directories on demand (wiring-fixes task 11: restore outcome must be
+/// observable).
+async fn append_restore_log(log_path: &Option<String>, line: &str) {
+    use tokio::io::AsyncWriteExt;
+
+    let Some(path) = log_path else {
+        return;
+    };
+    if path.is_empty() {
+        return;
+    }
+    let file_path = std::path::Path::new(path);
+    if let Some(parent) = file_path.parent()
+        && let Err(e) = tokio::fs::create_dir_all(parent).await
+    {
+        warn!(path = %parent.display(), error = %e, "could not create restore log directory");
+        return;
+    }
+    if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await {
+        let _ = file.write_all(format!("{line}\n").as_bytes()).await;
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Container discovery
 // ---------------------------------------------------------------------------
 
-/// Find the running container ID for a Swarm service by name.
+/// Find the running container ID for a service by name.
 ///
-/// Equivalent to: `docker ps -q --filter "label=com.docker.swarm.service.name={service}"`
+/// Two-step lookup (wiring-fixes task 11):
+/// 1. Swarm label `com.docker.swarm.service.name={service}` (covers Swarm
+///    services addressed by their service name).
+/// 2. Name fallback — oxploy-deployed database containers are named after
+///    their app name and carry only `com.oxploy.*` labels, so match by
+///    container name (without the `oxploy-` prefix).
 #[instrument(skip(service_name), fields(service_name = %service_name))]
 async fn find_container_for_service(service_name: &str) -> JobResult<String> {
+    // Step 1: Swarm service-name label.
     let output = tokio::process::Command::new("docker")
         .args([
             "ps",
@@ -131,13 +177,30 @@ async fn find_container_for_service(service_name: &str) -> JobResult<String> {
     let container_id =
         String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or("").trim().to_string();
 
-    if container_id.is_empty() {
-        return Err(JobError::RestoreFailed(format!(
-            "no running container found for service {service_name}"
-        )));
+    if !container_id.is_empty() {
+        return Ok(container_id);
     }
 
-    Ok(container_id)
+    // Step 2: name fallback — oxploy-deployed database containers are named
+    // after their app_name and carry `com.oxploy.*` labels (not the Swarm
+    // service-name label), so match by container name instead.
+    let bare_name = service_name.strip_prefix("oxploy-").unwrap_or(service_name);
+    let output = tokio::process::Command::new("docker")
+        .args(["ps", "-q", "--filter", "status=running", "--filter", &format!("name={bare_name}")])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| JobError::Other(format!("failed to list containers: {e}")))?;
+
+    let container_id =
+        String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or("").trim().to_string();
+
+    if !container_id.is_empty() {
+        return Ok(container_id);
+    }
+
+    Err(JobError::RestoreFailed(format!("no running container found for service {service_name}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -417,11 +480,7 @@ async fn restore_libsql(container_id: &str, database: &str, data: &[u8]) -> JobR
 #[instrument(skip(container_id, password, data), fields(
     container_id = %container_id,
 ))]
-async fn restore_redis(
-    container_id: &str,
-    password: &str,
-    data: &[u8],
-) -> JobResult<()> {
+async fn restore_redis(container_id: &str, password: &str, data: &[u8]) -> JobResult<()> {
     let cmd = if password.is_empty() {
         "redis-cli --pipe".to_string()
     } else {
@@ -527,13 +586,7 @@ pub async fn run_volume_restore(
 #[instrument(skip(volume_name))]
 async fn check_volume_not_in_use(volume_name: &str) -> JobResult<()> {
     let output = tokio::process::Command::new("docker")
-        .args([
-            "ps",
-            "-a",
-            "-q",
-            "--filter",
-            &format!("volume={volume_name}"),
-        ])
+        .args(["ps", "-a", "-q", "--filter", &format!("volume={volume_name}")])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
@@ -687,14 +740,7 @@ pub async fn run_webserver_restore(
     }
 
     let mut child = tokio::process::Command::new("tar")
-        .args([
-            "xf",
-            "-",
-            "-C",
-            &job.data_dir,
-            "--exclude",
-            "monitoring",
-        ])
+        .args(["xf", "-", "-C", &job.data_dir, "--exclude", "monitoring"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .stdin(std::process::Stdio::piped())
@@ -724,11 +770,7 @@ pub async fn run_webserver_restore(
 
     info!(backup_id = %job.backup_id, "web-server restore completed successfully");
 
-    Ok(WebServerRestoreResult {
-        backup_id: job.backup_id,
-        s3_key: job.s3_key,
-        bytes_restored,
-    })
+    Ok(WebServerRestoreResult { backup_id: job.backup_id, s3_key: job.s3_key, bytes_restored })
 }
 
 // ---------------------------------------------------------------------------
@@ -793,6 +835,17 @@ mod tests {
     }
 
     #[test]
+    fn container_fallback_strips_oxploy_prefix_for_name_filter() {
+        // wiring-fixes task 11: oxploy-deployed DB containers are named after
+        // the bare app name; the name fallback must strip the prefix.
+        let service = "oxploy-my-app";
+        let bare = service.strip_prefix("oxploy-").unwrap_or(service);
+        assert_eq!(bare, "my-app");
+        let service2 = "plain-container";
+        assert_eq!(service2.strip_prefix("oxploy-").unwrap_or(service2), service2);
+    }
+
+    #[test]
     fn database_restore_type_roundtrip() {
         // Verify serialization roundtrip for all restore types.
         let types = vec![
@@ -849,9 +902,17 @@ mod tests {
     fn volume_restore_extract_command_structure() {
         // Verify the tar extract command uses correct flags
         let args = [
-            "run", "--rm", "-i", "-v",
+            "run",
+            "--rm",
+            "-i",
+            "-v",
             "myvol:/volume_data",
-            "alpine", "tar", "xf", "-", "-C", "/volume_data",
+            "alpine",
+            "tar",
+            "xf",
+            "-",
+            "-C",
+            "/volume_data",
         ];
         assert!(args.contains(&"--rm"), "helper container must be removed after");
         assert!(args.contains(&"-i"), "stdin must be open for piped data");

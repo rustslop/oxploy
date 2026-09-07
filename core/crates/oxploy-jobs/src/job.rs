@@ -142,6 +142,10 @@ pub struct BackupJob {
     pub keep_latest_count: Option<i32>,
     /// Backup type (database, compose, or web-server).
     pub backup_type: String,
+    /// Database user for dump authentication (wiring-fixes task 10).
+    pub database_user: Option<String>,
+    /// Database password for dump authentication (passed via MYSQL_PWD).
+    pub database_password: Option<String>,
     /// Data directory path (used for web-server backup to archive configs/certs).
     pub data_dir: Option<String>,
 }
@@ -441,6 +445,8 @@ mod tests {
             prefix: "backups".to_string(),
             keep_latest_count: Some(5),
             backup_type: "database".to_string(),
+            database_user: Some("postgres".to_string()),
+            database_password: None,
             data_dir: None,
         };
         let json = serde_json::to_string(&job).unwrap();

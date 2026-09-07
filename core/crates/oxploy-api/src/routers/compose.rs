@@ -233,6 +233,7 @@ pub async fn deploy(
     compose_active.compose_status = Set(ApplicationStatus::Running);
     oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
 
+    let compose_app_name = compose.app_name.clone();
     let job = oxploy_jobs::job::ComposeDeployJob {
         deployment_id: deployment.deployment_id.clone(),
         compose_id: compose.compose_id.clone(),
@@ -248,13 +249,26 @@ pub async fn deploy(
     };
 
     let db = state.db.clone();
-    let docker = state.docker.clone();
+    let event_bus = state.event_bus.clone();
     let deployment_id = deployment.deployment_id.clone();
+    let app_name_for_events = compose_app_name.clone();
     tokio::spawn(async move {
-        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, &docker, job));
+        // Broadcast lifecycle events so WS clients stream compose deploys
+        // (wiring-fixes task 7).
+        event_bus
+            .broadcast(format!(
+                "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name_for_events}\"}}"
+            ))
+            .await;
+        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, job));
         match deploy_future.await {
             Ok(_result) => {
                 tracing::info!(deployment_id = %deployment_id, "compose deploy completed");
+                event_bus
+                    .broadcast(format!(
+                        "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name_for_events}\"}}"
+                    ))
+                    .await;
             }
             Err(e) => {
                 tracing::error!(deployment_id = %deployment_id, error = %e, "compose deploy failed");
@@ -1104,13 +1118,24 @@ pub async fn deploy_template(
     };
 
     let db = state.db.clone();
-    let docker = state.docker.clone();
+    let event_bus = state.event_bus.clone();
     let deployment_id = deployment.deployment_id.clone();
+    let app_name_for_events = job.app_name.clone();
     tokio::spawn(async move {
-        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, &docker, job));
+        event_bus
+            .broadcast(format!(
+                "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name_for_events}\"}}"
+            ))
+            .await;
+        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, job));
         match deploy_future.await {
             Ok(_result) => {
                 tracing::info!(deployment_id = %deployment_id, "template compose deploy completed");
+                event_bus
+                    .broadcast(format!(
+                        "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name_for_events}\"}}"
+                    ))
+                    .await;
             }
             Err(e) => {
                 tracing::error!(deployment_id = %deployment_id, error = %e, "template compose deploy failed");
@@ -1208,13 +1233,24 @@ pub async fn import_compose(
     };
 
     let db = state.db.clone();
-    let docker = state.docker.clone();
+    let event_bus = state.event_bus.clone();
     let deployment_id = deployment.deployment_id.clone();
+    let app_name_for_events = job.app_name.clone();
     tokio::spawn(async move {
-        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, &docker, job));
+        event_bus
+            .broadcast(format!(
+                "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name_for_events}\"}}"
+            ))
+            .await;
+        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, job));
         match deploy_future.await {
             Ok(_result) => {
                 tracing::info!(deployment_id = %deployment_id, "import compose deploy completed");
+                event_bus
+                    .broadcast(format!(
+                        "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name_for_events}\"}}"
+                    ))
+                    .await;
             }
             Err(e) => {
                 tracing::error!(deployment_id = %deployment_id, error = %e, "import compose deploy failed");

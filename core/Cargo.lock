@@ -4263,6 +4263,7 @@ dependencies = [
  "futures",
  "futures-util",
  "garde",
+ "hmac 0.12.1",
  "http 1.4.0",
  "oxploy-auth",
  "oxploy-domain",

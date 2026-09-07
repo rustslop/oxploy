@@ -33,6 +33,17 @@
   ephemeral across redeploys (plans/databases-backups.md #1); compose deploy is
   raw-YAML-only and app Swarm services ignore mounts/ports/networks
   (plans/compose-templates.md, plans/apps-builds.md #1).
+- **Corrections from round 2 (wiring + schema audits)** — several "working" chains are
+  broken in code: Traefik routes to `{app_name}` but services are `oxploy-{app_name}`
+  (deployed apps unroutable); stop/start/reload silently no-op on the same mismatch;
+  private-repo clones always fail (git credentials never resolved); compose & web-server
+  manual backups always fail (enum stringification bug); DB restore always fails for
+  oxploy-deployed engines (container label mismatch) and compose volume restore passes
+  ciphertext S3 creds; the per-server advisory lock is a no-op (outside any transaction);
+  no deploy log file is ever written (dirs never created) so WS deploy logs are empty;
+  `deploy_with_logs` never deploys; Nixpacks can't run (binary absent from the image);
+  schema is missing migrations 0166–0190 (6 tables, 12 column groups). Authoritative list:
+  **plans/wiring-fixes.md** (21 links), **plans/schema-parity.md** (18), **plans/cli-install.md**.
 - **Admin:** ~30-page Svelte 5 SPA, real API bindings, 8 e2e spec files exist (coverage
   incomplete), some pages have pre-existing type errors.
 - **Reference:** `/Users/hmziq/os/deploy/dokploy` rebased onto upstream `canary`
@@ -250,14 +261,17 @@ the completion of all sub-plans.
 
 | Sub-plan | Area | Tasks | Net-new findings | Status |
 |----------|------|-------|------------------|--------|
-| [plans/apps-builds.md](plans/apps-builds.md) | Applications & builds | 13 (3×P0) | 11 | Open |
-| [plans/compose-templates.md](plans/compose-templates.md) | Compose & templates (absorbs B2/B3) | 11 (4×P0) | 10 | Open |
-| [plans/databases-backups.md](plans/databases-backups.md) | Databases & backups | 15 (3×P0) | 17 | Open |
-| [plans/servers-monitoring.md](plans/servers-monitoring.md) | Servers/cluster/docker/settings/monitoring | 14 (3×P0) | 15 | Open |
-| [plans/auth-org.md](plans/auth-org.md) | Auth, org & access | 13 (4×P0) | 17 | Open |
-| [plans/notifications-git.md](plans/notifications-git.md) | Notifications & git providers (extends B9/B17) | 10 (3×P0) | 8 | Open |
-| [plans/proxy-domains.md](plans/proxy-domains.md) | Proxy, domains, certs & misc (extends B15; new modules dns-provider/vault-provider) | 14 (2×P0) | 19 | Open |
-| [plans/admin-ui.md](plans/admin-ui.md) | Admin UI (extends C1–C6) | 12 | ~14 | Open |
+| [plans/apps-builds.md](plans/apps-builds.md) | Applications & builds | 13 (3×P0) | R1: 11 | Open |
+| [plans/compose-templates.md](plans/compose-templates.md) | Compose & templates (absorbs B2/B3) | 11 (4×P0) | R1: 10 | Open |
+| [plans/databases-backups.md](plans/databases-backups.md) | Databases & backups | 15 (3×P0) | R1: 17 | Open |
+| [plans/servers-monitoring.md](plans/servers-monitoring.md) | Servers/cluster/docker/settings/monitoring | 14 (3×P0) | R1: 15 | Open |
+| [plans/auth-org.md](plans/auth-org.md) | Auth, org & access | 13 (4×P0) | R1: 17 | Open |
+| [plans/notifications-git.md](plans/notifications-git.md) | Notifications & git providers (extends B9/B17) | 10 (3×P0) | R1: 8 | Open |
+| [plans/proxy-domains.md](plans/proxy-domains.md) | Proxy, domains, certs & misc (extends B15; new modules dns-provider/vault-provider) | 14 (2×P0) | R1: 19 | Open |
+| [plans/admin-ui.md](plans/admin-ui.md) | Admin UI (extends C1–C6; round-2 addendum §tasks 13–19) | 19 | R1: ~14, R2: 35 | Open |
+| [plans/wiring-fixes.md](plans/wiring-fixes.md) | **Broken happy paths — do first** (all P0) | 14 task groups / 21 links | R2: 21 | Open |
+| [plans/schema-parity.md](plans/schema-parity.md) | Migrations: 6 missing tables + 12 column drifts | 5 batches | R2: 18 | Open |
+| [plans/cli-install.md](plans/cli-install.md) | CLI, image, installer & config surface | 10 | R2: ~10 | Open |
 
 Backlog rows absorbed into sub-plans: B2, B3, B9, B15, B17 (remain listed in §4–§5 as
 pointers; the sub-plan task is authoritative). Tier A rows A3/A4 are prerequisites for
@@ -268,8 +282,8 @@ several sub-plan tasks (noted inline).
 | Round | Date | Auditors | Net-new | Sub-plans written | Converged |
 |-------|------|----------|---------|-------------------|-----------|
 | 1 | 2026-09-07 | 8 parallel area auditors + 1 convergence verifier | ~101 | 8 | ✅ Yes — all findings mapped; missed-surface sweep (stripe/wss/queues/apps-api/emails/setup/router inventory) found nothing plannable outside cloud scope |
+| 2 | 2026-09-07 | 4 blind-spot auditors (schema drift, wiring verification, CLI/install/config, UI component depth) + 1 convergence verifier | 84 (21 broken links, 18 schema gaps, 35 UI depth, 10 CLI/install) | 3 new (wiring-fixes, schema-parity, cli-install) + admin-ui addendum | ✅ Yes — pass found 1 gap (metrics-toggle UI); patched into admin-ui #17; blind spots now covered |
 
-Round 1 coverage is complete: the sub-plans collectively cover 100% of the net-new gap
-surface found. The loop re-arms on its triggers (upstream sync, major sub-plan landing).
-**Plan coverage ≠ implementation** — execution status lives in the sub-plan index above and
-each sub-plan's tasks.
+Round 2's lesson: Round 1 measured *feature presence*; Round 2 measured *presence vs. truth*
+(wiring) and *data-layer foundation* (schema). Future rounds should re-run the wiring
+verifier after each major sub-plan lands, and re-run all auditors on upstream sync.

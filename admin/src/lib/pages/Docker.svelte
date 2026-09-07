@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { Container, Box, Network, HardDrive, AlertCircle, Terminal } from "lucide-svelte";
+	import { Container, Box, Network, HardDrive, AlertCircle, Terminal, Activity, Layers, ShieldCheck, Copy, Check, FolderOpen, Trash2, Search, FileUp, Bot } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
@@ -12,13 +12,16 @@
 		DialogTitle,
 	} from "$lib/components/ui/dialog";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
-	import { dockerApi } from "$lib/api/client";
+	import { dockerApi, aiApi } from "$lib/api/client";
 
 	const tabs = [
 		{ id: "containers", label: "Containers", icon: Container },
 		{ id: "images", label: "Images", icon: Box },
 		{ id: "networks", label: "Networks", icon: Network },
 		{ id: "volumes", label: "Volumes", icon: HardDrive },
+		{ id: "events", label: "Events", icon: Activity },
+		{ id: "disk-usage", label: "Disk Usage", icon: Layers },
+		{ id: "health", label: "Health", icon: ShieldCheck },
 	] as const;
 
 	type TabId = (typeof tabs)[number]["id"];
@@ -29,6 +32,10 @@
 	const images = useQuery(() => dockerApi.images());
 	const networks = useQuery(() => dockerApi.networks());
 	const volumes = useQuery(() => dockerApi.volumes());
+	// plan task 5 — Events / Disk Usage / Health tabs
+	const events = useQuery(() => dockerApi.events(300, 200), 15_000);
+	const diskUsage = useQuery(() => dockerApi.diskUsage());
+	const health = useQuery(() => dockerApi.health(), 30_000);
 
 	const statusDot: Record<string, string> = {
 		running: "bg-emerald-500",
@@ -63,6 +70,151 @@
 	const restartMut = useMutation((id: string) => dockerApi.restartContainer(id), {
 		onSuccess: () => containers.refetch(),
 	});
+
+	// plan task 15 — inspect / copy-id / remove / file explorer / AI logs
+	let inspectId = $state<string | null>(null);
+	let inspectName = $state("");
+	let inspectData = $state<Record<string, unknown> | null>(null);
+	let inspectLoading = $state(false);
+	async function openInspect(id: string, name: string) {
+		inspectId = id;
+		inspectName = name;
+		inspectLoading = true;
+		inspectData = null;
+		try {
+			inspectData = await dockerApi.inspect(id);
+		} catch (e) {
+			console.error("Inspect failed", e);
+		} finally {
+			inspectLoading = false;
+		}
+	}
+
+	let copiedId = $state<string | null>(null);
+	async function copyId(id: string) {
+		try {
+			await navigator.clipboard.writeText(id);
+			copiedId = id;
+			setTimeout(() => (copiedId = null), 2000);
+		} catch (e) {
+			console.error("Copy failed", e);
+		}
+	}
+
+	let removingId = $state<string | null>(null);
+	let removingName = $state("");
+	const removeMut = useMutation((id: string) => dockerApi.removeContainer(id), {
+		onSuccess: () => {
+			removingId = null;
+			containers.refetch();
+		},
+	});
+
+	// File explorer
+	let filesId = $state<string | null>(null);
+	let filesName = $state("");
+	let filesPath = $state("/");
+	let filesListing = $state<string>("");
+	let filesLoading = $state(false);
+	let filesError = $state<string | null>(null);
+	let fileEditPath = $state<string | null>(null);
+	let fileEditContent = $state("");
+	let fileEditSaving = $state(false);
+	async function openFiles(id: string, name: string) {
+		filesId = id;
+		filesName = name;
+		filesPath = "/";
+		fileEditPath = null;
+		await loadListing("/");
+	}
+	async function loadListing(path: string) {
+		filesLoading = true;
+		filesError = null;
+		try {
+			const result = await dockerApi.files(filesId ?? "", path);
+			filesListing = result.stdout;
+			filesPath = path;
+		} catch (e) {
+			filesError = e instanceof Error ? e.message : String(e);
+		} finally {
+			filesLoading = false;
+		}
+	}
+	function joinPath(base: string, entry: string): string {
+		const clean = entry.split(" ").slice(-1)[0]?.replace(/\/+$/, "") ?? "";
+		return base.endsWith("/") ? `${base}${clean}` : `${base}/${clean}`;
+	}
+	function parentPath(path: string): string {
+		const parts = path.split("/").filter(Boolean);
+		parts.pop();
+		return `/${parts.join("/")}`;
+	}
+	async function openFile(entry: string) {
+		const target = joinPath(filesPath, entry);
+		try {
+			const result = await dockerApi.fileRead(filesId ?? "", target);
+			fileEditPath = target;
+			fileEditContent = result.stdout;
+		} catch (e) {
+			filesError = e instanceof Error ? e.message : String(e);
+		}
+	}
+	async function saveFile() {
+		if (!filesId || !fileEditPath) return;
+		fileEditSaving = true;
+		try {
+			await dockerApi.fileWrite(filesId, fileEditPath, fileEditContent);
+			await loadListing(filesPath);
+		} catch (e) {
+			filesError = e instanceof Error ? e.message : String(e);
+		} finally {
+			fileEditSaving = false;
+		}
+	}
+	async function deleteFile(entry: string) {
+		const target = joinPath(filesPath, entry);
+		try {
+			await dockerApi.fileDelete(filesId ?? "", target);
+			await loadListing(filesPath);
+		} catch (e) {
+			filesError = e instanceof Error ? e.message : String(e);
+		}
+	}
+	async function uploadFile(input: HTMLInputElement) {
+		const file = input.files?.[0];
+		if (!file || !filesId) return;
+		try {
+			await dockerApi.uploadFile(filesId, joinPath(filesPath, file.name), file);
+			await loadListing(filesPath);
+		} catch (e) {
+			filesError = e instanceof Error ? e.message : String(e);
+		} finally {
+			input.value = "";
+		}
+	}
+
+	// AI analyze-logs (proxy-domains task 11)
+	let aiOpen = $state(false);
+	let aiSummary = $state<string | null>(null);
+	let aiLoading = $state(false);
+	let aiError = $state<string | null>(null);
+	async function analyzeLogs() {
+		aiOpen = true;
+		aiLoading = true;
+		aiSummary = null;
+		aiError = null;
+		try {
+			const result = await aiApi.analyzeLogs({
+				logs: containerLogs.join("\n"),
+				log_type: "runtime",
+			});
+			aiSummary = result.summary;
+		} catch (e) {
+			aiError = e instanceof Error ? e.message : String(e);
+		} finally {
+			aiLoading = false;
+		}
+	}
 
 	function showLogs(containerId: string) {
 		selectedContainer = containerId;
@@ -222,6 +374,21 @@
 													<Button variant="ghost" size="sm" onclick={() => showLogs(c.Id)} title="Logs">
 														📋
 													</Button>
+													<Button variant="ghost" size="sm" onclick={() => copyId(c.Id)} title="Copy ID" aria-label="Copy container ID">
+														{#if copiedId === c.Id}
+															<Check class="size-4 text-emerald-500" />
+														{:else}
+															<Copy class="size-4" />
+														{/if}
+													</Button>
+													<Button variant="ghost" size="sm" onclick={() => openInspect(c.Id, c.Names?.[0]?.replace(/^\//, "") ?? c.Id.slice(0, 12))} title="Inspect" aria-label="Inspect container">
+														<Search class="size-4" />
+													</Button>
+													{#if c.State === "running"}
+														<Button variant="ghost" size="sm" onclick={() => openFiles(c.Id, c.Names?.[0]?.replace(/^\//, "") ?? c.Id.slice(0, 12))} title="Files" aria-label="Explore files">
+															<FolderOpen class="size-4" />
+														</Button>
+													{/if}
 													{#if c.State === "running"}
 														<Button variant="ghost" size="sm" onclick={() => { terminalContainerId = c.Id; terminalContainerName = c.Names?.[0]?.replace(/^\//, "") ?? "Container"; }} title="Terminal">
 															<Terminal class="size-4" />
@@ -231,6 +398,9 @@
 													{:else}
 														<Button variant="ghost" size="sm" onclick={() => startMut.mutate(c.Id)} title="Start">▶</Button>
 													{/if}
+													<Button variant="ghost" size="sm" onclick={() => { removingId = c.Id; removingName = c.Names?.[0]?.replace(/^\//, "") ?? c.Id.slice(0, 12); }} title="Remove" aria-label="Remove container">
+														<Trash2 class="size-4 text-destructive" />
+													</Button>
 												</div>
 											</td>
 										</tr>
@@ -355,6 +525,149 @@
 							</table>
 						</div>
 					{/if}
+
+				{:else if activeTab === "events"}
+					{#if events.isLoading}
+						<div class="animate-pulse flex flex-col gap-2">
+							{#each Array(6) as _}
+								<div class="h-10 bg-muted rounded-lg"></div>
+							{/each}
+						</div>
+					{:else if events.error}
+						<div class="flex flex-col items-center justify-center gap-3 py-20 text-center">
+							<AlertCircle class="size-8 text-red-500 opacity-60" />
+							<span class="text-sm text-muted-foreground">{events.error}</span>
+						</div>
+					{:else if (events.data?.events ?? []).length === 0}
+						<div class="flex flex-col items-center justify-center gap-3 py-20 text-center text-sm text-muted-foreground">
+							<Activity class="size-8 opacity-40" />
+							<span>No docker events in the last 5 minutes.</span>
+						</div>
+					{:else}
+						<p class="text-xs text-muted-foreground mb-3">Last 5 minutes — auto-refreshing every 15s ({events.data?.count ?? 0} events).</p>
+						<div class="rounded-xl border overflow-hidden">
+							<table class="w-full text-sm">
+								<thead>
+									<tr class="border-b bg-muted/30">
+										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Time</th>
+										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Type</th>
+										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Action</th>
+										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Actor</th>
+									</tr>
+								</thead>
+								<tbody class="divide-y">
+									{#each events.data?.events ?? [] as evt, i (i)}
+										<tr class="hover:bg-muted/40 transition-colors">
+											<td class="px-4 py-2.5 text-muted-foreground font-mono text-xs">
+												{evt.timeNano ? new Date(Number(evt.timeNano) / 1_000_000).toLocaleTimeString() : "-"}
+											</td>
+											<td class="px-4 py-2.5 font-mono text-xs">{evt.Type ?? "-"}</td>
+											<td class="px-4 py-2.5"><span class="text-xs px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">{evt.Action ?? "-"}</span></td>
+											<td class="px-4 py-2.5 text-muted-foreground font-mono text-xs truncate max-w-[280px]">{((evt.Actor as { Attributes?: Record<string, string>; ID?: string } | undefined)?.Attributes?.name) ?? (evt.Actor as { ID?: string } | undefined)?.ID ?? "-"}</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{/if}
+
+				{:else if activeTab === "disk-usage"}
+					{#if diskUsage.isLoading}
+						<div class="animate-pulse flex flex-col gap-2">
+							{#each Array(4) as _}
+								<div class="h-12 bg-muted rounded-lg"></div>
+							{/each}
+						</div>
+					{:else if diskUsage.data}
+						{@const du = diskUsage.data as {
+							LayersSize?: number;
+							Images?: unknown[];
+							Containers?: { Id?: string; Names?: string; Image?: string; SizeRw?: number; SizeRootFs?: number }[];
+							Volumes?: { Name?: string; UsageData?: { Size?: number } }[];
+							BuildCache?: unknown[];
+						}}
+						<div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+							<div class="rounded-xl border p-4 flex flex-col gap-1">
+								<span class="text-xs uppercase tracking-wider text-muted-foreground">Images</span>
+								<span class="text-2xl font-semibold tabular-nums">{du.Images?.length ?? 0}</span>
+							</div>
+							<div class="rounded-xl border p-4 flex flex-col gap-1">
+								<span class="text-xs uppercase tracking-wider text-muted-foreground">Containers</span>
+								<span class="text-2xl font-semibold tabular-nums">{du.Containers?.length ?? 0}</span>
+							</div>
+							<div class="rounded-xl border p-4 flex flex-col gap-1">
+								<span class="text-xs uppercase tracking-wider text-muted-foreground">Volumes</span>
+								<span class="text-2xl font-semibold tabular-nums">{du.Volumes?.length ?? 0}</span>
+							</div>
+							<div class="rounded-xl border p-4 flex flex-col gap-1">
+								<span class="text-xs uppercase tracking-wider text-muted-foreground">Build Cache</span>
+								<span class="text-2xl font-semibold tabular-nums">{du.BuildCache?.length ?? 0}</span>
+							</div>
+						</div>
+						<p class="text-sm text-muted-foreground mb-2">Layer data size: <span class="font-semibold text-foreground">{formatSize(du.LayersSize ?? 0)}</span></p>
+						<div class="rounded-xl border overflow-hidden">
+							<table class="w-full text-sm">
+								<thead>
+									<tr class="border-b bg-muted/30">
+										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Container</th>
+										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Image</th>
+										<th class="text-right font-medium px-4 py-3 text-muted-foreground">Size (RW)</th>
+										<th class="text-right font-medium px-4 py-3 text-muted-foreground">Size (rootfs)</th>
+									</tr>
+								</thead>
+								<tbody class="divide-y">
+									{#each du.Containers ?? [] as c (c.Id ?? Math.random())}
+										<tr class="hover:bg-muted/40 transition-colors">
+											<td class="px-4 py-2.5 font-mono text-xs truncate max-w-[240px]">{c.Names ?? c.Id?.slice(0, 12) ?? "-"}</td>
+											<td class="px-4 py-2.5 text-muted-foreground font-mono text-xs truncate max-w-[240px]">{c.Image ?? "-"}</td>
+											<td class="px-4 py-2.5 text-right tabular-nums">{formatSize(c.SizeRw ?? 0)}</td>
+											<td class="px-4 py-2.5 text-right tabular-nums">{formatSize(c.SizeRootFs ?? 0)}</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{:else}
+						<div class="flex flex-col items-center justify-center gap-3 py-20 text-center text-sm text-muted-foreground">
+							<Layers class="size-8 opacity-40" />
+							<span>Disk usage unavailable.</span>
+						</div>
+					{/if}
+
+				{:else if activeTab === "health"}
+					{#if health.isLoading}
+						<div class="animate-pulse flex flex-col gap-2 max-w-md">
+							{#each Array(2) as _}
+								<div class="h-16 bg-muted rounded-lg"></div>
+							{/each}
+						</div>
+					{:else if health.data}
+						<div class="flex flex-col gap-4 max-w-md">
+							<div class="rounded-xl border p-5 flex items-center justify-between">
+								<div class="flex flex-col">
+									<span class="text-sm font-medium">Docker daemon</span>
+									<span class="text-xs text-muted-foreground mt-0.5">Ping result from the local docker socket</span>
+								</div>
+								{#if health.data.healthy}
+									<span class="text-xs px-2 py-1 rounded-full bg-emerald-100 text-emerald-700 font-medium">Healthy</span>
+								{:else}
+									<span class="text-xs px-2 py-1 rounded-full bg-red-100 text-red-700 font-medium">Unreachable</span>
+								{/if}
+							</div>
+							<div class="rounded-xl border p-5 flex items-center justify-between">
+								<div class="flex flex-col">
+									<span class="text-sm font-medium">Daemon version</span>
+									<span class="text-xs text-muted-foreground mt-0.5">Reported by the docker API</span>
+								</div>
+								<span class="text-sm font-mono">{health.data.version ?? "-"}</span>
+							</div>
+						</div>
+					{:else}
+						<div class="flex flex-col items-center justify-center gap-3 py-20 text-center text-sm text-muted-foreground">
+							<ShieldCheck class="size-8 opacity-40" />
+							<span>Health unavailable.</span>
+						</div>
+					{/if}
 				{/if}
 			</div>
 		</div>
@@ -379,6 +692,10 @@
 					<span class="text-xs text-muted-foreground capitalize">{logsStatus}</span>
 				</div>
 				<div class="flex items-center gap-2">
+					<button class="inline-flex items-center gap-1 justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={analyzeLogs} disabled={aiLoading}>
+						<Bot class="size-3" />
+						{aiLoading ? "Analyzing..." : "AI Analysis"}
+					</button>
 					<button class="inline-flex items-center justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={clearLogs}>Clear</button>
 					{#if logsStatus === "disconnected"}
 						<button class="inline-flex items-center justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={reconnectLogStream}>Reconnect</button>
@@ -415,6 +732,148 @@
 		</div>
 	</div>
 {/if}
+
+<!-- Inspect Dialog (plan task 15) -->
+<Dialog open={inspectId !== null} onOpenChange={(v) => { if (!v) inspectId = null; }}>
+	<DialogContent class="max-w-3xl max-h-[80vh]">
+		<DialogHeader>
+			<DialogTitle>Inspect: {inspectName}</DialogTitle>
+		</DialogHeader>
+		{#if inspectLoading}
+			<p class="text-sm text-muted-foreground py-8 text-center">Loading inspect data...</p>
+		{:else if inspectData}
+			{@const mounts = (inspectData.Mounts ?? []) as { Source?: string; Destination?: string; Type?: string }[]}
+			{@const networks = Object.keys(((inspectData.NetworkSettings as Record<string, unknown> | undefined)?.Networks as Record<string, unknown> | undefined) ?? {})}
+			<div class="flex flex-col gap-4 overflow-y-auto max-h-[60vh]">
+				<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+					<div class="rounded-lg border p-4">
+						<h4 class="text-xs uppercase tracking-wider text-muted-foreground mb-2">Mounts</h4>
+						{#if mounts.length === 0}
+							<p class="text-sm text-muted-foreground">No mounts.</p>
+						{:else}
+							<ul class="flex flex-col gap-1.5">
+								{#each mounts as m, i (i)}
+									<li class="text-xs font-mono text-muted-foreground truncate">
+										<span class="px-1 py-0.5 rounded bg-muted">{m.Type ?? "volume"}</span>
+										{m.Source ?? "?"} → {m.Destination ?? "?"}
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+					<div class="rounded-lg border p-4">
+						<h4 class="text-xs uppercase tracking-wider text-muted-foreground mb-2">Networks</h4>
+						{#if networks.length === 0}
+							<p class="text-sm text-muted-foreground">No networks.</p>
+						{:else}
+							<div class="flex flex-wrap gap-1.5">
+								{#each networks as n (n)}
+									<span class="text-xs px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-mono">{n}</span>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				</div>
+				<div class="rounded-lg border">
+					<h4 class="text-xs uppercase tracking-wider text-muted-foreground px-4 pt-3 pb-2">Full inspect JSON</h4>
+					<pre class="text-xs font-mono whitespace-pre-wrap break-words p-4 pt-0 max-h-[300px] overflow-y-auto text-muted-foreground">{JSON.stringify(inspectData, null, 2)}</pre>
+				</div>
+			</div>
+		{:else}
+			<p class="text-sm text-red-600 py-4 text-center">Failed to inspect container.</p>
+		{/if}
+	</DialogContent>
+</Dialog>
+
+<!-- Remove Container Confirm (plan task 15) -->
+<Dialog open={removingId !== null} onOpenChange={(v) => { if (!v) removingId = null; }}>
+	<DialogContent>
+		<DialogHeader>
+			<DialogTitle>Remove Container</DialogTitle>
+		</DialogHeader>
+		<p class="text-sm text-muted-foreground py-2">
+			Are you sure you want to remove "{removingName}"? The container will be deleted; volumes are kept.
+		</p>
+		<div class="flex justify-end gap-2 pt-2">
+			<Button variant="outline" onclick={() => (removingId = null)}>Cancel</Button>
+			<Button variant="destructive" onclick={() => removingId && removeMut.mutate(removingId)} disabled={removeMut.isPending}>
+				{removeMut.isPending ? "Removing..." : "Remove"}
+			</Button>
+		</div>
+	</DialogContent>
+</Dialog>
+
+<!-- File Explorer Dialog (plan task 15) -->
+<Dialog open={filesId !== null} onOpenChange={(v) => { if (!v) filesId = null; }}>
+	<DialogContent class="max-w-2xl max-h-[80vh]">
+		<DialogHeader>
+			<DialogTitle>Files: {filesName}</DialogTitle>
+		</DialogHeader>
+		<div class="flex items-center justify-between gap-2 pb-2">
+			<div class="flex items-center gap-2 min-w-0">
+				<Button variant="outline" size="sm" onclick={() => loadListing(parentPath(filesPath))} disabled={filesPath === "/" || filesLoading}>Up</Button>
+				<code class="text-xs text-muted-foreground truncate">{filesPath}</code>
+			</div>
+			<label class="inline-flex items-center gap-1.5 text-xs cursor-pointer rounded-md border px-2 py-1 hover:bg-muted">
+				<FileUp class="size-3.5" />
+				Upload
+				<input type="file" class="hidden" onchange={(e) => uploadFile(e.currentTarget)} />
+			</label>
+		</div>
+		{#if filesError}
+			<p class="text-xs text-red-600">{filesError}</p>
+		{/if}
+		{#if fileEditPath !== null}
+			<div class="flex flex-col gap-2">
+				<div class="flex items-center justify-between">
+					<code class="text-xs text-muted-foreground truncate">{fileEditPath}</code>
+					<div class="flex gap-2">
+						<Button variant="outline" size="sm" onclick={() => (fileEditPath = null)}>Close</Button>
+						<Button size="sm" onclick={saveFile} disabled={fileEditSaving}>
+							{fileEditSaving ? "Saving..." : "Save"}
+						</Button>
+					</div>
+				</div>
+				<textarea
+					class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 min-h-[240px] rounded-lg border bg-transparent px-2.5 py-1 text-xs font-mono w-full outline-none resize-y"
+					bind:value={fileEditContent}
+				></textarea>
+			</div>
+		{:else if filesLoading}
+			<p class="text-sm text-muted-foreground py-8 text-center">Loading directory...</p>
+		{:else}
+			<pre class="text-xs font-mono whitespace-pre-wrap p-3 rounded-lg border bg-muted/30 max-h-[45vh] overflow-y-auto">{filesListing}</pre>
+			<p class="text-xs text-muted-foreground">
+				Directory entries render as raw <code>ls</code> output. Click a name below to open a file.
+			</p>
+			<div class="flex flex-col gap-1 max-h-[30vh] overflow-y-auto">
+				{#each filesListing.split("\n").filter((l) => l.trim().length > 0) as entry, i (i)}
+					{@const name = entry.split(" ").slice(-1)[0] ?? ""}
+					<div class="flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-muted/40">
+						<button class="text-xs font-mono truncate text-left" onclick={() => openFile(entry)}>{entry}</button>
+						<button class="text-muted-foreground hover:text-destructive text-xs" onclick={() => deleteFile(entry)} aria-label="Delete {name}">Delete</button>
+					</div>
+				{/each}
+			</div>
+		{/if}
+	</DialogContent>
+</Dialog>
+
+<!-- AI Log Analysis Dialog (plan task 15) -->
+<Dialog open={aiOpen} onOpenChange={(v) => (aiOpen = v)}>
+	<DialogContent class="max-w-2xl">
+		<DialogHeader>
+			<DialogTitle>AI Log Analysis</DialogTitle>
+		</DialogHeader>
+		{#if aiLoading}
+			<p class="text-sm text-muted-foreground py-8 text-center">Analyzing logs with the configured AI provider...</p>
+		{:else if aiError}
+			<p class="text-sm text-red-600">{aiError}</p>
+		{:else if aiSummary}
+			<p class="text-sm whitespace-pre-wrap leading-relaxed">{aiSummary}</p>
+		{/if}
+	</DialogContent>
+</Dialog>
 
 <!-- Container Terminal Dialog -->
 <Dialog open={terminalContainerId !== null} onOpenChange={(v) => { if (!v) terminalContainerId = null; }}>

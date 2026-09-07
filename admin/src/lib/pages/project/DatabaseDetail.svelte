@@ -100,7 +100,8 @@
 				since,
 				search: logSearch.trim() || undefined,
 			});
-			logLines = result.logs ?? [];
+			// Backend returns a single joined string — split AFTER fetch.
+			logLines = (result.logs ?? "").split("\n").filter((l: string) => l.length > 0);
 		} catch (e) {
 			logsError = e instanceof Error ? e.message : String(e);
 		} finally {

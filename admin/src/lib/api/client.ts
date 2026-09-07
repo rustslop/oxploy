@@ -1394,14 +1394,16 @@ function createDatabaseApi(prefix: DatabaseServiceType) {
 				body: JSON.stringify({ external_port }),
 			}),
 
-		// databases-backups task 8 — logs with tail/since/search
+		// databases-backups task 8 — logs with tail/since/search. NOTE: every
+		// engine returns ONE joined string (json!({"logs": logs.join("")}));
+		// split on newlines client-side after fetch.
 		logs: (id: string, params?: { tail?: number; since?: number; search?: string }) => {
 			const qs = new URLSearchParams();
 			if (params?.tail !== undefined) qs.set("tail", String(params.tail));
 			if (params?.since !== undefined) qs.set("since", String(params.since));
 			if (params?.search) qs.set("search", params.search);
 			const query = qs.toString();
-			return apiFetch<{ logs: string[] }>(`/${prefix}/${id}/logs${query ? `?${query}` : ""}`);
+			return apiFetch<{ logs: string }>(`/${prefix}/${id}/logs${query ? `?${query}` : ""}`);
 		},
 
 		// databases-backups task 7 — advanced settings update + rebuild

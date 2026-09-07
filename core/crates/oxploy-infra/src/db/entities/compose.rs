@@ -65,6 +65,9 @@ pub struct Model {
     pub gitea_id: Option<String>,
     #[sea_orm(column_name = "serverId")]
     pub server_id: Option<String>,
+    /// Per-service network attach config (upstream `serviceNetworks`:
+    /// `[{ serviceName, networkIds, detachDokployNetwork }]`).
+    pub service_networks: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

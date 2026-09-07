@@ -447,6 +447,8 @@ pub async fn create_application(
         server_id: Set(None),
         build_server_id: Set(None),
         build_registry_id: Set(None),
+        network_ids: Set(None),
+        detach_dokploy_network: Set(false),
     };
 
     model.insert(db).await
@@ -561,6 +563,7 @@ pub async fn create_compose(
         bitbucket_id: Set(None),
         gitea_id: Set(None),
         server_id: Set(None),
+        service_networks: Set(None),
     };
 
     model.insert(db).await

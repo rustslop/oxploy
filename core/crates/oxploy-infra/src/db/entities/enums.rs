@@ -611,3 +611,24 @@ pub enum RegistryType {
     #[sea_orm(string_value = "cloud")]
     Cloud,
 }
+
+/// Network driver enum (Docker network driver).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "network_driver")]
+pub enum NetworkDriver {
+    #[sea_orm(string_value = "bridge")]
+    Bridge,
+    #[sea_orm(string_value = "overlay")]
+    Overlay,
+}

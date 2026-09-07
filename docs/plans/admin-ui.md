@@ -31,3 +31,21 @@ The admin SPA covers upstream's page surface: the consolidated Overview page, on
 ## Verification gate
 
 Per CLAUDE.md UI-parity hard rule: every task ships `admin/__visual_parity__/{page}/` screenshots + delta report; `bun -C admin run check`/`lint` green.
+
+---
+
+## Round 2 addendum — component-depth audit (35 findings, grouped)
+
+Round-1 pass was page-level; this addendum covers in-page features (dialogs, per-row
+actions, detail tabs). Backend halves live in the referenced sub-plans; all UI tasks ship
+the visual-parity gate.
+
+| # | Pri | Task | Upstream ref | Backend dep |
+|---|-----|------|--------------|-------------|
+| 13 | P1 | Service-detail tabs: Schedules + Patches tabs on application & compose; Monitoring tab (per-service charts) on app/compose/DB; DB Logs tab (since/search); DB Advanced tab (image/command/args, volumes, networks, cluster, resources, rebuild) | `services/application/[id].tsx`, `compose/[id].tsx`, `postgres/[id].tsx`, `show-database-advanced-settings.tsx` | apps-builds #8, proxy-domains #12, servers-monitoring #4, databases-backups #7/#8 |
+| 14 | P1 | Application advanced dialogs: 11 swarm/cluster setting forms, custom docker command + args editor, build-server + build-registry selectors, per-app Traefik config view/edit dialog | `application/advanced/cluster/swarm-forms/*`, `add-command.tsx`, `show-build-server.tsx`, `advanced/traefik/*` | apps-builds #1/#11, wiring-fixes #2 |
+| 15 | P1 | Docker depth: container inspect/mounts/networks dialogs + copy-ID, remove-container confirm, file explorer + upload modal, log filters (line-count/since/status/search), AI analyze-logs dialog | `components/dashboard/docker/**` | servers-monitoring #9, proxy-domains #11 |
+| 16 | P1 | Server ops: per-server SSH terminal modal, server-actions dialogs (reload Traefik, toggle dashboard, reload config, clean deployment queue), storage-cleanup dialog (unused images/volumes/containers/build-cache + cleanup schedule toggle), create-form fields (description, serverType, enableDockerCleanup) | `settings/servers/**` | servers-monitoring #3/#7, databases-backups #3 |
+| 17 | P2 | Web Server ops: web-server/docker terminal modals, traefik logs modal, Traefik env editor, ports management (writable), auto-check-updates toggle, update server IP / web-server record, monitoring toggle (`metricsConfig.enabled`) + metrics-token display | `settings/web-server/*`, `web-server-settings.ts` metricsConfig | cli-install #4/#5, proxy-domains #1, servers-monitoring #4 |
+| 18 | P2 | Access scoping UI: per-member permissions dialog (project/service/traefik/docker/scheduling switches + accessed servers/git-providers), invitations tab (list/resend/cancel) + change-role dialog, enforce-SSO + remote-servers-only toggles | `settings/users/*`, `settings/servers/actions/*` | auth-org #1/#4/#6, schema-parity C |
+| 19 | P2 | Small dialogs batch: certificate upload dialog, git-provider edit + credential fields (4 providers), Networks management page (create/sync/assign), tag-manager bulk assignment, schedule run-manually action, AI test-connection + model list, registry test + edit, SSH-key generate, DB external-credentials panel + publish-external-port UI | `settings/**`, `components/dashboard/networks/*`, `postgres/general/show-external-*` | proxy-domains #4/#8/#10/#12/#13, notifications-git #8, databases-backups #6, schema-parity A/B |

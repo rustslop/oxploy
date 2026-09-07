@@ -278,11 +278,18 @@ pub async fn github_webhook(
                 let evt_app_name = app_name.clone();
                 tokio::spawn(async move {
                     // Broadcast lifecycle events for WS log streaming
-                    // (wiring-fixes task 12).
+                    // (wiring-fixes task 12). Built with serde_json::json! so
+                    // error strings containing quotes/backslashes stay valid
+                    // JSON (judge wiring-fixes round 1, finding 3).
                     event_bus
-                        .broadcast(format!(
-                            "{{\"type\":\"deploy_start\",\"deploymentId\":\"{dep_id}\",\"app\":\"{evt_app_name}\"}}"
-                        ))
+                        .broadcast(
+                            serde_json::json!({
+                                "type": "deploy_start",
+                                "deploymentId": dep_id,
+                                "app": evt_app_name,
+                            })
+                            .to_string(),
+                        )
                         .await;
                     let deploy_future =
                         Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
@@ -290,9 +297,14 @@ pub async fn github_webhook(
                         Ok(_) => {
                             tracing::info!(deployment_id = %dep_id, "webhook deploy completed");
                             event_bus
-                                .broadcast(format!(
-                                    "{{\"type\":\"deploy_done\",\"deploymentId\":\"{dep_id}\",\"app\":\"{evt_app_name}\"}}"
-                                ))
+                                .broadcast(
+                                    serde_json::json!({
+                                        "type": "deploy_done",
+                                        "deploymentId": dep_id,
+                                        "app": evt_app_name,
+                                    })
+                                    .to_string(),
+                                )
                                 .await;
                         }
                         Err(e) => {
@@ -312,9 +324,15 @@ pub async fn github_webhook(
                                 );
                             }
                             event_bus
-                                .broadcast(format!(
-                                    "{{\"type\":\"deploy_error\",\"deploymentId\":\"{dep_id}\",\"app\":\"{evt_app_name}\",\"error\":\"{e}\"}}"
-                                ))
+                                .broadcast(
+                                    serde_json::json!({
+                                        "type": "deploy_error",
+                                        "deploymentId": dep_id,
+                                        "app": evt_app_name,
+                                        "error": e.to_string(),
+                                    })
+                                    .to_string(),
+                                )
                                 .await;
                         }
                     }

@@ -23,6 +23,7 @@ time = { workspace = true }
 bollard = { workspace = true }
 sea-orm = { workspace = true }
 serde_json = { workspace = true }
+serde_yaml = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
 rand = { workspace = true }

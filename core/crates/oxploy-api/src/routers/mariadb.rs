@@ -477,7 +477,7 @@ pub async fn deploy_with_logs(
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("mariadb-deploy-{}", db_entry.app_name),
-        format!("/var/lib/oxploy/deployments/mariadb-{id}/log"),
+        format!("{}/deployments/mariadb-{id}/log", state.config.data_dir.trim_end_matches('/')),
         None,
         None,
     )

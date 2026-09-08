@@ -387,7 +387,11 @@ pub(crate) async fn spawn_matching_previews(
         let deployment = oxploy_infra::db::services::core::create_deployment(
             &state.db,
             format!("preview-deploy-{subdomain}"),
-            format!("/var/lib/oxploy/deployments/{}/log", preview.preview_deployment_id),
+            format!(
+                "{}/deployments/{}/log",
+                preview.preview_deployment_id,
+                state.config.data_dir.trim_end_matches('/')
+            ),
             Some(app.application_id.clone()),
             None,
         )

@@ -610,7 +610,7 @@ pub async fn deploy(
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("compose-deploy-{}", compose.app_name),
-        format!("/var/lib/oxploy/deployments/compose-{id}/log"),
+        format!("{}/deployments/compose-{id}/log", state.config.data_dir.trim_end_matches('/')),
         None,
         Some(id.clone()),
     )
@@ -679,7 +679,11 @@ pub async fn deploy_by_token(
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("compose-deploy-{}", compose.app_name),
-        format!("/var/lib/oxploy/deployments/compose-{}/log", compose.compose_id),
+        format!(
+            "{}/deployments/compose-{}/log",
+            compose.compose_id,
+            state.config.data_dir.trim_end_matches('/')
+        ),
         None,
         Some(compose.compose_id.clone()),
     )
@@ -1686,7 +1690,11 @@ pub async fn deploy_template(
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("template-deploy-{}", compose.app_name),
-        format!("/var/lib/oxploy/deployments/compose-{}/log", compose.compose_id),
+        format!(
+            "{}/deployments/compose-{}/log",
+            compose.compose_id,
+            state.config.data_dir.trim_end_matches('/')
+        ),
         None,
         Some(compose.compose_id.clone()),
     )
@@ -1817,7 +1825,11 @@ pub async fn import_compose(
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("import-deploy-{}", compose.app_name),
-        format!("/var/lib/oxploy/deployments/compose-{}/log", compose.compose_id),
+        format!(
+            "{}/deployments/compose-{}/log",
+            compose.compose_id,
+            state.config.data_dir.trim_end_matches('/')
+        ),
         None,
         Some(compose.compose_id.clone()),
     )

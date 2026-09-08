@@ -447,7 +447,7 @@ pub async fn deploy_with_logs(
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("redis-deploy-{}", db_entry.app_name),
-        format!("/var/lib/oxploy/deployments/redis-{id}/log"),
+        format!("{}/deployments/redis-{id}/log", state.config.data_dir.trim_end_matches('/')),
         None,
         None,
     )

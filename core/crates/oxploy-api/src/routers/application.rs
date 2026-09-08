@@ -481,8 +481,9 @@ pub async fn stop(
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
     // Scale the real Swarm service (oxploy-{app_name}) to 0. A 404 is not an
-    // error (nothing to stop); any other inspect failure surfaces instead of
-    // being silently swallowed (wiring-fixes task 1).
+    // error (nothing to stop); neither is 503 — the daemon is not a swarm
+    // manager, so no Swarm service can exist. Any other inspect failure
+    // surfaces instead of being silently swallowed (wiring-fixes task 1).
     let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
     match state.docker.inspect_service(&service_name).await {
         Ok(_) => {
@@ -493,9 +494,9 @@ pub async fn stop(
                 .map_err(|e| ApiError::Internal(format!("failed to stop service: {e}")))?;
         }
         Err(oxploy_infra::error::InfraError::Docker(
-            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+            bollard::errors::Error::DockerResponseServerError { status_code: 404 | 503, .. },
         )) => {
-            tracing::info!(service = %service_name, "service not found, nothing to stop");
+            tracing::info!(service = %service_name, "service absent, nothing to stop");
         }
         Err(e) => {
             return Err(ApiError::Internal(format!("failed to inspect service: {e}")));
@@ -522,7 +523,10 @@ pub async fn start(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    // Scale the real Swarm service back to the configured replicas.
+    // Scale the real Swarm service back to the configured replicas. A 404
+    // means the application was never deployed; 503 means the daemon is not a
+    // swarm manager, so no Swarm service can exist — in that case there is
+    // nothing to scale and the start only updates the recorded status.
     let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
     match state.docker.inspect_service(&service_name).await {
         Ok(_) => {
@@ -531,6 +535,14 @@ pub async fn start(
                 .scale_service(&service_name, existing.replicas.max(1) as u64)
                 .await
                 .map_err(|e| ApiError::Internal(format!("failed to start service: {e}")))?;
+        }
+        Err(oxploy_infra::error::InfraError::Docker(
+            bollard::errors::Error::DockerResponseServerError { status_code: 503, .. },
+        )) => {
+            tracing::info!(
+                service = %service_name,
+                "daemon is not a swarm manager, nothing to scale"
+            );
         }
         Err(oxploy_infra::error::InfraError::Docker(
             bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },

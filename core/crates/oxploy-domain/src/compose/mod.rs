@@ -26,27 +26,27 @@ use tracing::instrument;
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ComposeSpecification {
     /// Compose file version (e.g., "3.8")
-    #[serde(rename = "version")]
+    #[serde(rename = "version", skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 
     /// Service definitions
-    #[serde(rename = "services")]
+    #[serde(rename = "services", skip_serializing_if = "Option::is_none")]
     pub services: Option<HashMap<String, ServiceDefinition>>,
 
     /// Volume definitions
-    #[serde(rename = "volumes")]
+    #[serde(rename = "volumes", skip_serializing_if = "Option::is_none")]
     pub volumes: Option<HashMap<String, VolumeDefinition>>,
 
     /// Network definitions
-    #[serde(rename = "networks")]
+    #[serde(rename = "networks", skip_serializing_if = "Option::is_none")]
     pub networks: Option<HashMap<String, NetworkDefinition>>,
 
     /// Config definitions
-    #[serde(rename = "configs")]
+    #[serde(rename = "configs", skip_serializing_if = "Option::is_none")]
     pub configs: Option<HashMap<String, ConfigDefinition>>,
 
     /// Secret definitions
-    #[serde(rename = "secrets")]
+    #[serde(rename = "secrets", skip_serializing_if = "Option::is_none")]
     pub secrets: Option<HashMap<String, SecretDefinition>>,
 }
 
@@ -56,83 +56,83 @@ pub struct ComposeSpecification {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ServiceDefinition {
     /// Docker image
-    #[serde(rename = "image")]
+    #[serde(rename = "image", skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
 
     /// Build configuration
-    #[serde(rename = "build")]
+    #[serde(rename = "build", skip_serializing_if = "Option::is_none")]
     pub build: Option<serde_yaml::Value>,
 
     /// Container name override
-    #[serde(rename = "container_name")]
+    #[serde(rename = "container_name", skip_serializing_if = "Option::is_none")]
     pub container_name: Option<String>,
 
     /// Service dependencies
-    #[serde(rename = "depends_on")]
+    #[serde(rename = "depends_on", skip_serializing_if = "Option::is_none")]
     pub depends_on: Option<serde_yaml::Value>,
 
     /// Environment variables
-    #[serde(rename = "environment")]
+    #[serde(rename = "environment", skip_serializing_if = "Option::is_none")]
     pub environment: Option<serde_yaml::Value>,
 
     /// `env_file` references
-    #[serde(rename = "env_file")]
+    #[serde(rename = "env_file", skip_serializing_if = "Option::is_none")]
     pub env_file: Option<serde_yaml::Value>,
 
     /// Port mappings
-    #[serde(rename = "ports")]
+    #[serde(rename = "ports", skip_serializing_if = "Option::is_none")]
     pub ports: Option<Vec<serde_yaml::Value>>,
 
     /// Volume mounts
-    #[serde(rename = "volumes")]
+    #[serde(rename = "volumes", skip_serializing_if = "Option::is_none")]
     pub volumes: Option<Vec<serde_yaml::Value>>,
 
     /// Network references
-    #[serde(rename = "networks")]
+    #[serde(rename = "networks", skip_serializing_if = "Option::is_none")]
     pub networks: Option<serde_yaml::Value>,
 
     /// Config references
-    #[serde(rename = "configs")]
+    #[serde(rename = "configs", skip_serializing_if = "Option::is_none")]
     pub configs: Option<serde_yaml::Value>,
 
     /// Secret references
-    #[serde(rename = "secrets")]
+    #[serde(rename = "secrets", skip_serializing_if = "Option::is_none")]
     pub secrets: Option<serde_yaml::Value>,
 
     /// Command override
-    #[serde(rename = "command")]
+    #[serde(rename = "command", skip_serializing_if = "Option::is_none")]
     pub command: Option<serde_yaml::Value>,
 
     /// Entry point override
-    #[serde(rename = "entrypoint")]
+    #[serde(rename = "entrypoint", skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<serde_yaml::Value>,
 
     /// Restart policy
-    #[serde(rename = "restart")]
+    #[serde(rename = "restart", skip_serializing_if = "Option::is_none")]
     pub restart: Option<String>,
 
     /// Docker labels
-    #[serde(rename = "labels")]
+    #[serde(rename = "labels", skip_serializing_if = "Option::is_none")]
     pub labels: Option<serde_yaml::Value>,
 
     /// Health check configuration
-    #[serde(rename = "healthcheck")]
+    #[serde(rename = "healthcheck", skip_serializing_if = "Option::is_none")]
     pub healthcheck: Option<serde_yaml::Value>,
 
     /// Deploy configuration (for Swarm/stack)
-    #[serde(rename = "deploy")]
+    #[serde(rename = "deploy", skip_serializing_if = "Option::is_none")]
     pub deploy: Option<serde_yaml::Value>,
 
     /// Links (legacy)
-    #[serde(rename = "links")]
+    #[serde(rename = "links", skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<String>>,
 
     /// Extends another service
-    #[serde(rename = "extends")]
+    #[serde(rename = "extends", skip_serializing_if = "Option::is_none")]
     pub extends: Option<serde_yaml::Value>,
 
     /// Volumes from another service
-    #[serde(rename = "volumes_from")]
+    #[serde(rename = "volumes_from", skip_serializing_if = "Option::is_none")]
     pub volumes_from: Option<Vec<String>>,
 
     /// Additional properties not explicitly modeled
@@ -146,23 +146,23 @@ pub struct ServiceDefinition {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct VolumeDefinition {
     /// Driver name (e.g., "local")
-    #[serde(rename = "driver")]
+    #[serde(rename = "driver", skip_serializing_if = "Option::is_none")]
     pub driver: Option<String>,
 
     /// Driver options
-    #[serde(rename = "driver_opts")]
+    #[serde(rename = "driver_opts", skip_serializing_if = "Option::is_none")]
     pub driver_opts: Option<HashMap<String, String>>,
 
     /// Labels
-    #[serde(rename = "labels")]
+    #[serde(rename = "labels", skip_serializing_if = "Option::is_none")]
     pub labels: Option<serde_yaml::Value>,
 
     /// External flag
-    #[serde(rename = "external")]
+    #[serde(rename = "external", skip_serializing_if = "Option::is_none")]
     pub external: Option<serde_yaml::Value>,
 
     /// Name override
-    #[serde(rename = "name")]
+    #[serde(rename = "name", skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
     /// Additional properties
@@ -176,31 +176,31 @@ pub struct VolumeDefinition {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct NetworkDefinition {
     /// Driver name (e.g., "bridge", "overlay")
-    #[serde(rename = "driver")]
+    #[serde(rename = "driver", skip_serializing_if = "Option::is_none")]
     pub driver: Option<String>,
 
     /// Driver options
-    #[serde(rename = "driver_opts")]
+    #[serde(rename = "driver_opts", skip_serializing_if = "Option::is_none")]
     pub driver_opts: Option<HashMap<String, String>>,
 
     /// External flag
-    #[serde(rename = "external")]
+    #[serde(rename = "external", skip_serializing_if = "Option::is_none")]
     pub external: Option<serde_yaml::Value>,
 
     /// Whether the network is attachable
-    #[serde(rename = "attachable")]
+    #[serde(rename = "attachable", skip_serializing_if = "Option::is_none")]
     pub attachable: Option<bool>,
 
     /// Internal flag
-    #[serde(rename = "internal")]
+    #[serde(rename = "internal", skip_serializing_if = "Option::is_none")]
     pub internal: Option<bool>,
 
     /// Labels
-    #[serde(rename = "labels")]
+    #[serde(rename = "labels", skip_serializing_if = "Option::is_none")]
     pub labels: Option<serde_yaml::Value>,
 
     /// Name override
-    #[serde(rename = "name")]
+    #[serde(rename = "name", skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
     /// Additional properties
@@ -214,27 +214,27 @@ pub struct NetworkDefinition {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ConfigDefinition {
     /// File path for the config
-    #[serde(rename = "file")]
+    #[serde(rename = "file", skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
 
     /// External flag
-    #[serde(rename = "external")]
+    #[serde(rename = "external", skip_serializing_if = "Option::is_none")]
     pub external: Option<serde_yaml::Value>,
 
     /// Name override
-    #[serde(rename = "name")]
+    #[serde(rename = "name", skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
     /// Environment variable source
-    #[serde(rename = "environment")]
+    #[serde(rename = "environment", skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
 
     /// Content as string
-    #[serde(rename = "content")]
+    #[serde(rename = "content", skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
 
     /// Template driver
-    #[serde(rename = "template_driver")]
+    #[serde(rename = "template_driver", skip_serializing_if = "Option::is_none")]
     pub template_driver: Option<String>,
 
     /// Additional properties
@@ -248,23 +248,23 @@ pub struct ConfigDefinition {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct SecretDefinition {
     /// File path for the secret
-    #[serde(rename = "file")]
+    #[serde(rename = "file", skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
 
     /// External flag
-    #[serde(rename = "external")]
+    #[serde(rename = "external", skip_serializing_if = "Option::is_none")]
     pub external: Option<serde_yaml::Value>,
 
     /// Name override
-    #[serde(rename = "name")]
+    #[serde(rename = "name", skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
     /// Environment variable source
-    #[serde(rename = "environment")]
+    #[serde(rename = "environment", skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
 
     /// Template driver
-    #[serde(rename = "template_driver")]
+    #[serde(rename = "template_driver", skip_serializing_if = "Option::is_none")]
     pub template_driver: Option<String>,
 
     /// Additional properties

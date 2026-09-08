@@ -230,7 +230,7 @@ async fn spawn_deploys_for_apps(
         let deployment = oxploy_infra::db::services::core::create_deployment(
             &state.db,
             format!("{provider_label} push to {}", app.branch.as_deref().unwrap_or("default")),
-            format!("/etc/oxploy/logs/{app_name}/deploy.log"),
+            format!("{}/logs/{}/deploy.log", state.config.data_dir, app_name),
             Some(app.application_id.clone()),
             None,
         )
@@ -268,6 +268,7 @@ async fn spawn_deploys_for_apps(
             ssh_key_path: None,
             git_token: None,
             gitea_url: None,
+            data_dir: state.config.data_dir.clone(),
         };
 
         let db = state.db.clone();
@@ -428,6 +429,7 @@ pub(crate) async fn spawn_matching_previews(
             ssh_key_path: None,
             git_token: None,
             gitea_url: None,
+            data_dir: state.config.data_dir.clone(),
         };
 
         let db = state.db.clone();

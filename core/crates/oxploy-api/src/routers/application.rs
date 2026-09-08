@@ -169,10 +169,10 @@ pub async fn create_application(
     // Source type from the create body (run-2 finding 14) — same mapping as
     // PATCH below; previously every create silently defaulted to Github.
     if let Some(ref source_type) = body.source_type {
-        active.source_type = Set(parse_source_type(source_type));
+        active.source_type = Set(parse_source_type(source_type)?);
     }
     if let Some(ref build_type) = body.build_type {
-        active.build_type = Set(parse_build_type(build_type));
+        active.build_type = Set(parse_build_type(build_type)?);
     }
     if let Some(docker_image) = body.docker_image {
         active.docker_image = Set(Some(docker_image));
@@ -263,34 +263,53 @@ pub struct UpdateApplicationRequest {
 }
 
 /// Map a request `source_type` string to the entity enum. Unknown values
-/// fall back to `git` with a warning (same behavior the PATCH path had).
-fn parse_source_type(source_type: &str) -> SourceType {
+/// are REJECTED with a 422 (fixarea-H: silent coercion to `git` silently
+/// misconfigured applications on typos).
+fn parse_source_type(source_type: &str) -> Result<SourceType, ApiError> {
     match source_type {
-        "github" => SourceType::Github,
-        "gitlab" => SourceType::Gitlab,
-        "bitbucket" => SourceType::Bitbucket,
-        "gitea" => SourceType::Gitea,
-        "docker" => SourceType::Docker,
-        other => {
-            tracing::warn!(source_type = other, "unknown source type, defaulting to git");
-            SourceType::Git
-        }
+        "github" => Ok(SourceType::Github),
+        "gitlab" => Ok(SourceType::Gitlab),
+        "bitbucket" => Ok(SourceType::Bitbucket),
+        "gitea" => Ok(SourceType::Gitea),
+        "docker" => Ok(SourceType::Docker),
+        "git" => Ok(SourceType::Git),
+        other => Err(ApiError::Validation {
+                fields: [(
+                "source_type".to_owned(),
+                vec![format!(
+                    "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, docker)"
+                )],
+            )]
+            .into_iter()
+            .collect(),
+        }),
     }
 }
 
-/// Map a request `build_type` string to the entity enum. Unknown values
-/// default to nixpacks (same behavior the PATCH path had).
-fn parse_build_type(build_type: &str) -> BuildType {
+/// Map a request `build_type` string to the entity enum. Unknown values are
+/// REJECTED with a 422 (fixarea-H: silent coercion to nixpacks silently
+/// misconfigured applications on typos). Both the canonical snake_case
+/// spelling (`heroku_buildpacks`, what the FE sends) and the wire spelling
+/// the GET response emits (`herokubuildpacks`) are accepted, so a
+/// GET -> PATCH round-trip of a fetched application is lossless.
+fn parse_build_type(build_type: &str) -> Result<BuildType, ApiError> {
     match build_type {
-        "dockerfile" => BuildType::Dockerfile,
-        "static" => BuildType::Static,
-        "railpack" => BuildType::Railpack,
-        "heroku_buildpacks" => BuildType::HerokuBuildpacks,
-        "paketo_buildpacks" => BuildType::PaketoBuildpacks,
-        other => {
-            tracing::debug!(build_type = other, "defaulting build type to nixpacks");
-            BuildType::Nixpacks
-        }
+        "dockerfile" => Ok(BuildType::Dockerfile),
+        "nixpacks" => Ok(BuildType::Nixpacks),
+        "static" => Ok(BuildType::Static),
+        "railpack" => Ok(BuildType::Railpack),
+        "heroku_buildpacks" | "herokubuildpacks" => Ok(BuildType::HerokuBuildpacks),
+        "paketo_buildpacks" | "paketobuildpacks" => Ok(BuildType::PaketoBuildpacks),
+        other => Err(ApiError::Validation {
+            fields: [(
+                "build_type".to_owned(),
+                vec![format!(
+                    "unknown build type '{other}' (expected one of dockerfile, nixpacks, static, railpack, heroku_buildpacks, paketo_buildpacks)"
+                )],
+            )]
+            .into_iter()
+            .collect(),
+        }),
     }
 }
 
@@ -322,10 +341,10 @@ pub async fn update_application(
         active.branch = Set(Some(branch));
     }
     if let Some(ref source_type) = body.source_type {
-        active.source_type = Set(parse_source_type(source_type));
+        active.source_type = Set(parse_source_type(source_type)?);
     }
     if let Some(ref build_type) = body.build_type {
-        active.build_type = Set(parse_build_type(build_type));
+        active.build_type = Set(parse_build_type(build_type)?);
     }
     if let Some(ref repo_url) = body.repo_url {
         active.repository = Set(Some(repo_url.clone()));
@@ -466,6 +485,7 @@ pub(crate) async fn spawn_application_deploy(
         ssh_key_path: None, // resolved from custom_git_ssh_key_id by the job
         git_token: None,    // ditto (provider tokens land with notifications-git)
         gitea_url: None,    // resolved below
+        data_dir: state.config.data_dir.clone(),
     };
 
     // Resolve Gitea URL from the linked Gitea provider if applicable.
@@ -833,15 +853,7 @@ pub async fn save_build_type(
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
-    active.build_type = Set(match body.build_type.as_str() {
-        "dockerfile" => BuildType::Dockerfile,
-        "nixpacks" => BuildType::Nixpacks,
-        "static" => BuildType::Static,
-        "railpack" => BuildType::Railpack,
-        "heroku_buildpacks" => BuildType::HerokuBuildpacks,
-        "paketo_buildpacks" => BuildType::PaketoBuildpacks,
-        _ => BuildType::Nixpacks,
-    });
+    active.build_type = Set(parse_build_type(&body.build_type)?);
     if let Some(v) = body.dockerfile {
         active.dockerfile = Set(Some(v));
     }
@@ -1525,6 +1537,7 @@ pub async fn drop_deployment(
         ssh_key_path: None,
         git_token: None,
         gitea_url: None,
+        data_dir: state.config.data_dir.clone(),
     };
 
     let db = state.db.clone();
@@ -1771,7 +1784,7 @@ pub async fn read_logs(
             .or_else(|| chrono::DateTime::parse_from_rfc3339(s).map(|dt| dt.timestamp()).ok())
     });
 
-    let log_stream = state.docker.container_logs(&container_id, params.tail, since);
+    let log_stream = state.docker.container_logs_once(&container_id, params.tail, since);
 
     use futures::StreamExt;
     let mut logs: Vec<String> = log_stream
@@ -2688,5 +2701,26 @@ mod tests {
         let json = r#"{"watch_paths": {"include": ["src/"]}}"#;
         let req: SaveGithubProviderRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.watch_paths, Some(serde_json::json!({"include": ["src/"]})));
+    }
+
+    #[test]
+    fn parse_build_type_strict_and_alias_tolerant() {
+        use super::*;
+        // Canonical spellings (what the FE sends).
+        assert!(matches!(parse_build_type("nixpacks"), Ok(BuildType::Nixpacks)));
+        assert!(matches!(parse_build_type("heroku_buildpacks"), Ok(BuildType::HerokuBuildpacks)));
+        // Wire spellings (what the GET serializer emits) must round-trip.
+        assert!(matches!(parse_build_type("herokubuildpacks"), Ok(BuildType::HerokuBuildpacks)));
+        assert!(matches!(parse_build_type("paketobuildpacks"), Ok(BuildType::PaketoBuildpacks)));
+        // Unknown values are rejected, not coerced.
+        assert!(parse_build_type("typo-build").is_err());
+    }
+
+    #[test]
+    fn parse_source_type_strict() {
+        use super::*;
+        assert!(matches!(parse_source_type("git"), Ok(SourceType::Git)));
+        assert!(matches!(parse_source_type("github"), Ok(SourceType::Github)));
+        assert!(parse_source_type("guthub").is_err());
     }
 }

@@ -435,7 +435,7 @@ pub async fn delete_compose(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    remove_compose_artifacts(&compose, params.delete_volumes).await;
+    remove_compose_artifacts(&compose, params.delete_volumes, &state.config.data_dir).await;
 
     oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
@@ -446,6 +446,7 @@ pub async fn delete_compose(
 async fn remove_compose_artifacts(
     compose: &oxploy_infra::db::entities::compose::Model,
     delete_volumes: bool,
+    data_dir: &str,
 ) {
     let app_name = &compose.app_name;
     let is_stack =
@@ -483,11 +484,8 @@ async fn remove_compose_artifacts(
 
     // Remove the compose code directory. The app_name is user-controlled at
     // creation; route the path through OxployPath so nothing outside
-    // /etc/oxploy/compose can be deleted.
-    let compose_root = oxploy_domain::path::OxployPath::new(
-        oxploy_domain::constants::DEFAULT_BASE_PATH,
-    )
-    .and_then(|base| {
+    // {data_dir}/compose can be deleted.
+    let compose_root = oxploy_domain::path::OxployPath::new(data_dir).and_then(|base| {
         base.resolve(&format!("{}/{}", oxploy_domain::constants::COMPOSE_PATH, app_name))
     });
     let compose_root = match compose_root {
@@ -536,6 +534,7 @@ pub(crate) fn spawn_compose_deploy(
         server_id: compose.server_id.clone(),
         log_path: deployment.log_path.clone(),
         fresh_volumes,
+        data_dir: state.config.data_dir.clone(),
     };
 
     let db = state.db.clone();
@@ -774,7 +773,7 @@ pub async fn start(
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let app_name = existing.app_name.clone();
-    let compose_dir = std::path::PathBuf::from(oxploy_domain::constants::DEFAULT_BASE_PATH)
+    let compose_dir = std::path::PathBuf::from(&state.config.data_dir)
         .join(oxploy_domain::constants::COMPOSE_PATH)
         .join(&app_name)
         .join("code");
@@ -1164,7 +1163,7 @@ pub async fn read_logs(
     }
 
     let container_id = matching[0].id.clone().unwrap_or_default();
-    let log_stream = state.docker.container_logs(&container_id, 100, None);
+    let log_stream = state.docker.container_logs_once(&container_id, 100, None);
 
     use futures::StreamExt;
     let logs: Vec<String> = log_stream
@@ -1291,7 +1290,7 @@ pub async fn get_converted_compose(
 
     // Prefer the deployed file in the code directory (carries domain labels);
     // fall back to the stored raw file.
-    let compose_dir = std::path::PathBuf::from(oxploy_domain::constants::DEFAULT_BASE_PATH)
+    let compose_dir = std::path::PathBuf::from(&state.config.data_dir)
         .join(oxploy_domain::constants::COMPOSE_PATH)
         .join(&compose.app_name)
         .join("code");

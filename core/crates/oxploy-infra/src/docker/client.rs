@@ -243,6 +243,30 @@ impl DockerClient {
         self.docker.logs(id, Some(builder.build()))
     }
 
+    /// Fetch container logs WITHOUT follow semantics: the stream terminates
+    /// after the last available log line, so a `.collect()` over it always
+    /// resolves (fixarea-H: the follow variant never ends on quiet
+    /// containers and hung `GET /{service}/{id}/logs` handlers).
+    #[instrument(skip(self))]
+    pub fn container_logs_once(
+        &self,
+        id: &str,
+        tail: u64,
+        since: Option<i64>,
+    ) -> impl Stream<Item = Result<LogOutput, bollard::errors::Error>> {
+        let mut builder = LogsOptionsBuilder::default()
+            .stdout(true)
+            .stderr(true)
+            .tail(&tail.to_string())
+            .follow(false);
+        if let Some(ts) = since
+            && let Ok(ts_i32) = ts.try_into()
+        {
+            builder = builder.since(ts_i32);
+        }
+        self.docker.logs(id, Some(builder.build()))
+    }
+
     /// Create and start a container.
     #[instrument(skip(self, env, labels))]
     pub async fn create_and_start(

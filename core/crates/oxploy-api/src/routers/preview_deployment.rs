@@ -271,6 +271,7 @@ pub async fn preview_deploy(
         ssh_key_path: None, // resolved from custom_git_ssh_key_id by the job
         git_token: None,
         gitea_url: None,
+        data_dir: state.config.data_dir.clone(),
     };
 
     let db = state.db.clone();
@@ -334,7 +335,9 @@ pub async fn destroy_preview_deploy(
     let _ = state.docker.stop_container(&container_name, Some(5)).await;
     let _ = state.docker.remove_container(&container_name, true).await;
     let _ = tokio::fs::remove_file(
-        std::path::Path::new("/etc/oxploy/traefik/dynamic")
+        std::path::Path::new(&state.config.data_dir)
+            .join("traefik")
+            .join("dynamic")
             .join(format!("{}.yml", preview.app_name)),
     )
     .await;

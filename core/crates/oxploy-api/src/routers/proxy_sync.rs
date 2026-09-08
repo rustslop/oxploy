@@ -26,18 +26,31 @@ use oxploy_infra::db::entities::security::Model as SecurityModel;
 use sea_orm::DatabaseConnection;
 use tracing::{instrument, warn};
 
-/// Traefik dynamic-config directory (CLAUDE.md invariant: /etc/oxploy root).
-pub const TRAEFIK_DYNAMIC_DIR: &str = "/etc/oxploy/traefik/dynamic";
+/// Traefik dynamic-config directory, rooted at the configured data dir
+/// (`{data_dir}/traefik/dynamic`) — never hardcoded `/etc/oxploy` at runtime
+/// (fixarea-H: the daemon may not own `/etc`).
+pub fn traefik_dynamic_dir(data_dir: &str) -> PathBuf {
+    PathBuf::from(data_dir).join("traefik").join("dynamic")
+}
 
-/// Directory holding uploaded custom-certificate files.
-pub const TRAEFIK_CERTIFICATES_DIR: &str = "/etc/oxploy/traefik/certificates";
+/// Directory holding uploaded custom-certificate files
+/// (`{data_dir}/traefik/certificates`).
+pub fn traefik_certificates_dir(data_dir: &str) -> PathBuf {
+    PathBuf::from(data_dir).join("traefik").join("certificates")
+}
 
-/// Static Traefik config (edited for the ACME DNS-01 challenge).
-pub const TRAEFIK_STATIC_CONFIG: &str = "/etc/oxploy/traefik/traefik.yml";
+/// Static Traefik config (`{data_dir}/traefik/traefik.yml`), edited for the
+/// ACME DNS-01 challenge.
+pub fn traefik_static_config(data_dir: &str) -> PathBuf {
+    PathBuf::from(data_dir).join("traefik").join("traefik.yml")
+}
 
-/// DNS-01 credential env file (0600) — the canonical record supervisors /
-/// `oxploy setup` re-apply at boot.
-pub const DNS_CHALLENGE_ENV_FILE: &str = "/etc/oxploy/traefik/dns-challenge.env";
+/// DNS-01 credential env file (0600) at
+/// `{data_dir}/traefik/dns-challenge.env` — the canonical record supervisors
+/// / `oxploy setup` re-apply at boot.
+pub fn dns_challenge_env_file(data_dir: &str) -> PathBuf {
+    PathBuf::from(data_dir).join("traefik").join("dns-challenge.env")
+}
 
 // ---------------------------------------------------------------------------
 // Input validation (header-injection guards)
@@ -469,8 +482,8 @@ fn camel_case_keys(mapping: serde_yaml::Mapping) -> serde_yaml::Mapping {
 /// Regenerate and atomically write the live Traefik dynamic config for an
 /// application after a domain/security/redirect mutation.
 #[instrument(skip(db), fields(application_id = %application_id))]
-pub async fn sync_application_proxy(db: &DatabaseConnection, application_id: &str) {
-    if let Err(e) = sync_application_proxy_result(db, application_id).await {
+pub async fn sync_application_proxy(db: &DatabaseConnection, application_id: &str, data_dir: &str) {
+    if let Err(e) = sync_application_proxy_result(db, application_id, data_dir).await {
         warn!(application_id, error = ?e, "failed to sync live Traefik config");
     }
 }
@@ -479,6 +492,7 @@ pub async fn sync_application_proxy(db: &DatabaseConnection, application_id: &st
 pub async fn sync_application_proxy_result(
     db: &DatabaseConnection,
     application_id: &str,
+    data_dir: &str,
 ) -> Result<(), ApiError> {
     let app =
         oxploy_infra::db::services::core::find_application_by_id(db, application_id)
@@ -508,7 +522,7 @@ pub async fn sync_application_proxy_result(
     let yaml = to_file_provider_yaml(&config)
         .map_err(|e| ApiError::Internal(format!("failed to serialize proxy config: {e}")))?;
 
-    let path = std::path::Path::new(TRAEFIK_DYNAMIC_DIR).join(format!("{}.yml", app.app_name));
+    let path = traefik_dynamic_dir(data_dir).join(format!("{}.yml", app.app_name));
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| ApiError::Internal(format!("mkdir {}: {e}", parent.display())))?;
@@ -528,8 +542,8 @@ async fn resolve_base_port(db: &DatabaseConnection, application_id: &str) -> i32
 /// Remove the live dynamic config for an application (domain delete when no
 /// domains remain).
 #[instrument(skip_all, fields(app_name = %app_name))]
-pub fn remove_proxy_config(app_name: &str) -> Result<(), ApiError> {
-    let path = std::path::Path::new(TRAEFIK_DYNAMIC_DIR).join(format!("{app_name}.yml"));
+pub fn remove_proxy_config(app_name: &str, data_dir: &str) -> Result<(), ApiError> {
+    let path = traefik_dynamic_dir(data_dir).join(format!("{app_name}.yml"));
     let _ = oxploy_traefik::writer::delete_config(&path);
     Ok(())
 }
@@ -539,7 +553,7 @@ pub fn remove_proxy_config(app_name: &str) -> Result<(), ApiError> {
 // ---------------------------------------------------------------------------
 
 /// Write uploaded certificate chain + private key under
-/// `/etc/oxploy/traefik/certificates/{cert_id}/` and register them in a
+/// `{data_dir}/traefik/certificates/{cert_id}/` and register them in a
 /// per-certificate dynamic config file (`tls.certificates`).
 ///
 /// The private key is written with 0600 permissions and never logged.
@@ -547,6 +561,7 @@ pub fn write_certificate_files(
     cert_id: &str,
     certificate_chain: &str,
     private_key: &str,
+    data_dir: &str,
 ) -> Result<PathBuf, ApiError> {
     if certificate_chain.trim().is_empty() || private_key.trim().is_empty() {
         return Err(ApiError::BadRequest("certificateChain and privateKey are required".into()));
@@ -560,7 +575,7 @@ pub fn write_certificate_files(
         return Err(ApiError::BadRequest("privateKey does not look like a PEM private key".into()));
     }
 
-    let dir = PathBuf::from(TRAEFIK_CERTIFICATES_DIR).join(cert_id);
+    let dir = traefik_certificates_dir(data_dir).join(cert_id);
     std::fs::create_dir_all(&dir)
         .map_err(|e| ApiError::Internal(format!("mkdir {}: {e}", dir.display())))?;
 
@@ -585,7 +600,7 @@ pub fn write_certificate_files(
         chain_path.display(),
         key_path.display()
     );
-    let dyn_path = PathBuf::from(TRAEFIK_DYNAMIC_DIR).join(format!("certificate-{cert_id}.yml"));
+    let dyn_path = traefik_dynamic_dir(data_dir).join(format!("certificate-{cert_id}.yml"));
     if let Some(parent) = dyn_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| ApiError::Internal(format!("mkdir {}: {e}", parent.display())))?;
@@ -598,12 +613,12 @@ pub fn write_certificate_files(
 
 /// Remove certificate files + dynamic config entry.
 #[instrument(skip_all, fields(cert_id = %cert_id))]
-pub fn remove_certificate_files(cert_id: &str) {
-    let dir = PathBuf::from(TRAEFIK_CERTIFICATES_DIR).join(cert_id);
+pub fn remove_certificate_files(cert_id: &str, data_dir: &str) {
+    let dir = traefik_certificates_dir(data_dir).join(cert_id);
     if let Err(e) = std::fs::remove_dir_all(&dir) {
         warn!(path = %dir.display(), error = %e, "failed to remove certificate files");
     }
-    let dyn_path = PathBuf::from(TRAEFIK_DYNAMIC_DIR).join(format!("certificate-{cert_id}.yml"));
+    let dyn_path = traefik_dynamic_dir(data_dir).join(format!("certificate-{cert_id}.yml"));
     let _ = oxploy_traefik::writer::delete_config(&dyn_path);
 }
 
@@ -678,8 +693,9 @@ pub async fn apply_dns_challenge(
     creds: &HashMap<String, String>,
 ) -> Result<(), ApiError> {
     let env = dns_challenge_env(provider_type, creds)?;
-    write_dns_challenge_yaml(provider_type)?;
-    write_dns_challenge_env_file(&env)?;
+    let data_dir = state.config.data_dir.as_str();
+    write_dns_challenge_yaml(provider_type, data_dir)?;
+    write_dns_challenge_env_file(&env, data_dir)?;
     // Recreate with BOTH env sources: the fresh DNS-01 credentials (just
     // written above, re-read from the file) AND the generic traefik.env
     // entries (credentials win on conflicts), so the recreation never drops
@@ -693,10 +709,10 @@ pub async fn apply_dns_challenge(
 
 /// Write the dnsChallenge provider selection into the static config
 /// (credentials intentionally omitted — they travel via process env).
-fn write_dns_challenge_yaml(provider_type: &str) -> Result<(), ApiError> {
-    let path = std::path::Path::new(TRAEFIK_STATIC_CONFIG);
+fn write_dns_challenge_yaml(provider_type: &str, data_dir: &str) -> Result<(), ApiError> {
+    let path = traefik_static_config(data_dir);
     let mut root: serde_yaml::Value = if path.exists() {
-        let raw = std::fs::read_to_string(path)
+        let raw = std::fs::read_to_string(&path)
             .map_err(|e| ApiError::Internal(format!("read traefik.yml: {e}")))?;
         serde_yaml::from_str(&raw)
             .map_err(|e| ApiError::Internal(format!("parse traefik.yml: {e}")))?
@@ -736,14 +752,17 @@ fn write_dns_challenge_yaml(provider_type: &str) -> Result<(), ApiError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| ApiError::Internal(format!("mkdir: {e}")))?;
     }
-    oxploy_traefik::writer::write_raw_config(path, yaml.as_bytes())
+    oxploy_traefik::writer::write_raw_config(&path, yaml.as_bytes())
         .map_err(|e| ApiError::Internal(format!("write traefik.yml: {e}")))?;
     Ok(())
 }
 
 /// Env file consumed by supervisors / `oxploy setup` at boot (0600).
-fn write_dns_challenge_env_file(env: &HashMap<String, String>) -> Result<(), ApiError> {
-    let path = std::path::Path::new(DNS_CHALLENGE_ENV_FILE);
+fn write_dns_challenge_env_file(
+    env: &HashMap<String, String>,
+    data_dir: &str,
+) -> Result<(), ApiError> {
+    let path = dns_challenge_env_file(data_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| ApiError::Internal(format!("mkdir: {e}")))?;
     }
@@ -761,7 +780,7 @@ fn write_dns_challenge_env_file(env: &HashMap<String, String>) -> Result<(), Api
             body.push('\n');
         }
     }
-    oxploy_traefik::writer::write_raw_config(path, body.as_bytes())
+    oxploy_traefik::writer::write_raw_config(&path, body.as_bytes())
         .map_err(|e| ApiError::Internal(format!("write dns-challenge.env: {e}")))?;
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
@@ -781,7 +800,7 @@ pub(crate) async fn recreate_traefik_container(
 ) -> Result<(), ApiError> {
     let proxy = oxploy_traefik::TraefikProxy::default();
     let spec = proxy.container_spec_with_env(
-        std::path::Path::new("/etc/oxploy/traefik"),
+        &std::path::Path::new(&state.config.data_dir).join("traefik"),
         "oxploy-network",
         extra_env,
     );
@@ -809,9 +828,9 @@ pub(crate) async fn recreate_traefik_container(
 /// keep the generic `traefik.env` entries so the admin's saved env survives
 /// the recreation.
 pub async fn clear_dns_challenge(state: &AppState) -> Result<(), ApiError> {
-    let path = std::path::Path::new(TRAEFIK_STATIC_CONFIG);
+    let path = traefik_static_config(&state.config.data_dir);
     if path.exists() {
-        let raw = std::fs::read_to_string(path)
+        let raw = std::fs::read_to_string(&path)
             .map_err(|e| ApiError::Internal(format!("read traefik.yml: {e}")))?;
         let mut root: serde_yaml::Value = serde_yaml::from_str(&raw)
             .map_err(|e| ApiError::Internal(format!("parse traefik.yml: {e}")))?;
@@ -828,10 +847,10 @@ pub async fn clear_dns_challenge(state: &AppState) -> Result<(), ApiError> {
 
         let yaml = serde_yaml::to_string(&root)
             .map_err(|e| ApiError::Internal(format!("serialize traefik.yml: {e}")))?;
-        oxploy_traefik::writer::write_raw_config(path, yaml.as_bytes())
+        oxploy_traefik::writer::write_raw_config(&path, yaml.as_bytes())
             .map_err(|e| ApiError::Internal(format!("write traefik.yml: {e}")))?;
     }
-    let _ = std::fs::remove_file(DNS_CHALLENGE_ENV_FILE);
+    let _ = std::fs::remove_file(dns_challenge_env_file(&state.config.data_dir));
     if let Err(e) =
         recreate_traefik_container(state, generic_proxy_env(&state.config.data_dir)).await
     {
@@ -847,7 +866,7 @@ pub async fn clear_dns_challenge(state: &AppState) -> Result<(), ApiError> {
 /// Read an env file into raw `KEY=value` lines, skipping blanks and
 /// `#` comments. Missing file → empty list.
 pub(crate) fn read_env_file_lines(path: &std::path::Path) -> Vec<String> {
-    match std::fs::read_to_string(path) {
+    match std::fs::read_to_string(&path) {
         Ok(raw) => raw
             .lines()
             .map(str::trim)
@@ -884,7 +903,7 @@ pub(crate) fn generic_proxy_env(data_dir: &str) -> HashMap<String, String> {
 /// it is machine-managed and clobbering it (e.g. with a stale token typed
 /// into the settings editor) would break cert issuance.
 pub(crate) fn merged_proxy_process_env(data_dir: &str) -> HashMap<String, String> {
-    merged_proxy_env_from(data_dir, std::path::Path::new(DNS_CHALLENGE_ENV_FILE))
+    merged_proxy_env_from(data_dir, &dns_challenge_env_file(data_dir))
 }
 
 /// Pure variant of [`merged_proxy_process_env`] taking the credential-file
@@ -1123,7 +1142,9 @@ mod tests {
 
     #[test]
     fn write_certificate_files_rejects_non_pem() {
-        assert!(write_certificate_files("x", "not a cert", "not a key").is_err());
+        assert!(
+            write_certificate_files("x", "not a cert", "not a key", "/tmp/oxploy-test").is_err()
+        );
     }
 
     #[test]

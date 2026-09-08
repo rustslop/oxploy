@@ -240,8 +240,8 @@ pub async fn toggle_dashboard(
     // Apply step: the dashboard flag lives in Traefik's static config — write
     // it so the restart below actually flips the dashboard (no-op when no
     // static config exists yet, i.e. Traefik not installed).
-    let static_config = std::path::Path::new(crate::routers::proxy_sync::TRAEFIK_STATIC_CONFIG);
-    if let Err(e) = set_dashboard_flag(static_config, body.enabled) {
+    let static_config = crate::routers::proxy_sync::traefik_static_config(&state.config.data_dir);
+    if let Err(e) = set_dashboard_flag(&static_config, body.enabled) {
         tracing::warn!(error = ?e, "dashboard saved but static config update failed");
     }
     // Restart the container so the static config is re-read. Best-effort —

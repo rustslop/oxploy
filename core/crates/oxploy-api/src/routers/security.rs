@@ -82,7 +82,8 @@ pub async fn create_security(
     )
     .await?;
     // Basic-auth credentials changed — regenerate the live proxy config.
-    proxy_sync::sync_application_proxy(&state.db, &item.application_id).await;
+    proxy_sync::sync_application_proxy(&state.db, &item.application_id, &state.config.data_dir)
+        .await;
     Ok(Json(SecurityResponse::from(item)))
 }
 
@@ -119,7 +120,8 @@ pub async fn update_security(
     }
     let updated = active.update(&state.db).await?;
 
-    proxy_sync::sync_application_proxy(&state.db, &updated.application_id).await;
+    proxy_sync::sync_application_proxy(&state.db, &updated.application_id, &state.config.data_dir)
+        .await;
     Ok(Json(SecurityResponse::from(updated)))
 }
 
@@ -150,7 +152,7 @@ pub async fn delete_security(
         .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
     let application_id = existing.application_id;
     oxploy_infra::db::services::infra::delete_security(&state.db, &id).await?;
-    proxy_sync::sync_application_proxy(&state.db, &application_id).await;
+    proxy_sync::sync_application_proxy(&state.db, &application_id, &state.config.data_dir).await;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

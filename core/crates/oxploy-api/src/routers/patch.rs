@@ -219,19 +219,22 @@ pub async fn apply_single_patch(
     }
 
     // Determine the target directory from the associated entity.
-    // The patch repo path mirrors Dokploy's: /etc/oxploy/patch-repos/{type}/{appName}/code
+    // The patch repo path mirrors Dokploy's: {data_dir}/patch-repos/{type}/{appName}/code
     let (repo_path, entity_kind) = if let Some(ref app_id) = patch.application_id {
         let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, app_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
-        let base = std::path::PathBuf::from("/etc/oxploy/patch-repos/application");
+        let base = std::path::PathBuf::from(&state.config.data_dir)
+            .join("patch-repos")
+            .join("application");
         let path = base.join(&app.app_name).join("code");
         (path, "application")
     } else if let Some(ref compose_id) = patch.compose_id {
         let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
-        let base = std::path::PathBuf::from("/etc/oxploy/patch-repos/compose");
+        let base =
+            std::path::PathBuf::from(&state.config.data_dir).join("patch-repos").join("compose");
         let path = base.join(&compose.app_name).join("code");
         (path, "compose")
     } else {

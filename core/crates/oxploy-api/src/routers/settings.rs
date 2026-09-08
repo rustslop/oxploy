@@ -196,8 +196,9 @@ pub struct ToggleDashboardRequest {
 /// Enable or disable the Traefik dashboard.
 ///
 /// Persists the preference on the `web_server_settings.traefik_dashboard`
-/// column (so it survives refetch/restart), then applies it by restarting the
-/// Traefik container (best-effort — absent Traefik must not lose the setting).
+/// column, writes the flag into the Traefik static config (`api.dashboard`)
+/// so a restart can actually flip it, then applies by restarting the Traefik
+/// container (best-effort — absent Traefik must not lose the setting).
 #[instrument(skip_all)]
 pub async fn toggle_dashboard(
     auth: AuthUser,
@@ -236,9 +237,15 @@ pub async fn toggle_dashboard(
         }
     }
 
-    // Apply step: the dashboard flag lives in Traefik's static config, so the
-    // container must restart to pick it up. Best-effort — if Traefik is not
-    // installed the persisted preference still stands.
+    // Apply step: the dashboard flag lives in Traefik's static config — write
+    // it so the restart below actually flips the dashboard (no-op when no
+    // static config exists yet, i.e. Traefik not installed).
+    let static_config = std::path::Path::new(crate::routers::proxy_sync::TRAEFIK_STATIC_CONFIG);
+    if let Err(e) = set_dashboard_flag(static_config, body.enabled) {
+        tracing::warn!(error = ?e, "dashboard saved but static config update failed");
+    }
+    // Restart the container so the static config is re-read. Best-effort —
+    // if Traefik is not installed the persisted preference still stands.
     if let Err(e) = state.docker.restart_container("traefik", None).await {
         tracing::warn!(error = %e, "dashboard saved but Traefik restart failed");
     }
@@ -247,6 +254,44 @@ pub async fn toggle_dashboard(
         "status": "ok",
         "dashboard": body.enabled
     })))
+}
+
+/// Surgically set `api.dashboard` in the Traefik static config YAML.
+///
+/// Edits the raw YAML tree (same approach as the DNS-01 challenge writer) so
+/// unknown/templated fields — entryPoints http3, providers, resolvers — are
+/// preserved instead of being normalized away by the typed config model.
+/// Missing file → no-op (nothing installed to configure).
+fn set_dashboard_flag(path: &std::path::Path, enabled: bool) -> Result<(), ApiError> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| ApiError::Internal(format!("read traefik.yml: {e}")))?;
+    let mut root: serde_yaml::Value = serde_yaml::from_str(&raw)
+        .map_err(|e| ApiError::Internal(format!("parse traefik.yml: {e}")))?;
+
+    if let serde_yaml::Value::Mapping(map) = &mut root {
+        let api = map
+            .entry(serde_yaml::Value::String("api".to_owned()))
+            .or_insert_with(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+        if let serde_yaml::Value::Mapping(api) = api {
+            api.insert(
+                serde_yaml::Value::String("dashboard".to_owned()),
+                serde_yaml::Value::Bool(enabled),
+            );
+        } else {
+            return Err(ApiError::Internal("api block in traefik.yml is not a mapping".into()));
+        }
+    } else {
+        return Err(ApiError::Internal("traefik.yml is not a mapping".into()));
+    }
+
+    let yaml = serde_yaml::to_string(&root)
+        .map_err(|e| ApiError::Internal(format!("serialize traefik.yml: {e}")))?;
+    oxploy_traefik::writer::write_raw_config(path, yaml.as_bytes())
+        .map_err(|e| ApiError::Internal(format!("write traefik.yml: {e}")))?;
+    Ok(())
 }
 
 /// Read the main Traefik configuration file.
@@ -355,15 +400,35 @@ pub async fn update_middleware_traefik_config(
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
 
-/// Read the Traefik container environment variables.
+/// Name of the proxy container this server manages (created by `oxploy setup`
+/// and recreated by the dns-challenge / env-apply flows).
+fn managed_proxy_container_name() -> &'static str {
+    oxploy_traefik::TRAEFIK_CONTAINER_NAME
+}
+
+/// Read the Traefik environment variables.
+///
+/// Source of truth is the persisted `{data_dir}/traefik/traefik.env` file so
+/// saved edits round-trip; the live container's env is only consulted when
+/// the file does not exist yet (first run on an existing install).
 #[instrument(skip_all)]
 pub async fn read_traefik_env(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let inspect =
-        state.docker.inspect_container("traefik").await.map_err(traefik_required_error)?;
+
+    let env_file = traefik_env_file_path(&state.config.data_dir);
+    if env_file.exists() {
+        let lines = crate::routers::proxy_sync::read_env_file_lines(&env_file);
+        return Ok(Json(serde_json::json!({ "env": lines })));
+    }
+
+    let inspect = state
+        .docker
+        .inspect_container(managed_proxy_container_name())
+        .await
+        .map_err(traefik_required_error)?;
     let env_vars = inspect.config.and_then(|c| c.env).unwrap_or_default();
     Ok(Json(serde_json::json!({ "env": env_vars })))
 }
@@ -374,8 +439,10 @@ pub struct WriteTraefikEnvRequest {
     pub env: HashMap<String, String>,
 }
 
-/// Path of the persisted Traefik env file (one `KEY=value` per line), the
-/// same file consumed when the Traefik container is (re)created.
+/// Path of the persisted Traefik env file (one `KEY=value` per line) — the
+/// source of truth for the settings editor and one of the two env files
+/// (with dns-challenge.env) fed into the proxy container's process env on
+/// recreation.
 fn traefik_env_file_path(data_dir: &str) -> std::path::PathBuf {
     std::path::Path::new(data_dir).join("traefik").join("traefik.env")
 }
@@ -383,9 +450,12 @@ fn traefik_env_file_path(data_dir: &str) -> std::path::PathBuf {
 /// Write the Traefik environment variables.
 ///
 /// Persists the entries to `{data_dir}/traefik/traefik.env` (0600, atomic
-/// write — same contract as the dns-challenge.env file). Env changes only
-/// take effect when the Traefik container is (re)created, so the file is the
-/// durable record and `oxploy setup`/container recreation is the apply step.
+/// write — same contract as the dns-challenge.env file), then — when the
+/// managed proxy container exists — recreates it with the merged process env
+/// (traefik.env + dns-challenge.env, credentials winning on conflicts) via
+/// the same `container_spec_with_env` path the DNS-01 flow uses, so saved
+/// values reach the Traefik process immediately. Without the container the
+/// save stands and applies at container creation.
 #[instrument(skip_all)]
 pub async fn write_traefik_env(
     auth: AuthUser,
@@ -431,9 +501,34 @@ pub async fn write_traefik_env(
             .map_err(|e| ApiError::Internal(format!("chmod traefik.env: {e}")))?;
     }
 
+    // Apply step: only when the managed proxy container exists — never
+    // deploy Traefik uninvited. Best-effort like the DNS-01 flow: the save
+    // stands even if the recreation fails.
+    let applied = match state.docker.inspect_container(managed_proxy_container_name()).await {
+        Ok(_) => {
+            let merged = crate::routers::proxy_sync::merged_proxy_process_env(
+                &state.config.data_dir,
+                HashMap::new(),
+            );
+            match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(error = ?e, "traefik.env saved but container recreation failed");
+                    false
+                }
+            }
+        }
+        Err(_) => false,
+    };
+
     Ok(Json(serde_json::json!({
         "status": "ok",
-        "message": "Traefik environment saved — applied when the Traefik container is (re)created"
+        "applied": applied,
+        "message": if applied {
+            "Traefik environment saved and applied to the running Traefik container"
+        } else {
+            "Traefik environment saved — applied when the Traefik container is created"
+        }
     })))
 }
 
@@ -1660,5 +1755,136 @@ mod tests {
         let json = r#"{"env": {}}"#;
         let req: WriteTraefikEnvRequest = serde_json::from_str(json).unwrap();
         assert!(req.env.is_empty());
+    }
+
+    // ---- traefik.env round-trip + merged proxy env ----
+
+    use crate::routers::proxy_sync::{
+        env_lines_to_map, generic_proxy_env, merged_proxy_process_env, read_env_file_lines,
+    };
+    use std::collections::HashMap;
+
+    #[test]
+    fn traefik_env_file_round_trips_saved_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("traefik.env");
+        std::fs::write(
+            &path,
+            b"TRAEFIK_LOG_LEVEL=DEBUG\n\n# comment\nTRAEFIK_API_DASHBOARD=true\n",
+        )
+        .unwrap();
+
+        let lines = read_env_file_lines(&path);
+        assert_eq!(lines, vec!["TRAEFIK_LOG_LEVEL=DEBUG", "TRAEFIK_API_DASHBOARD=true"]);
+        let map = env_lines_to_map(&lines);
+        assert_eq!(map.get("TRAEFIK_LOG_LEVEL").map(String::as_str), Some("DEBUG"));
+        assert_eq!(map.get("TRAEFIK_API_DASHBOARD").map(String::as_str), Some("true"));
+    }
+
+    #[test]
+    fn generic_proxy_env_reads_data_dir_traefik_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let traefik_dir = tmp.path().join("traefik");
+        std::fs::create_dir_all(&traefik_dir).unwrap();
+        std::fs::write(traefik_dir.join("traefik.env"), b"MY_KEY=my-value\n").unwrap();
+
+        let env = generic_proxy_env(tmp.path().to_str().unwrap());
+        assert_eq!(env.get("MY_KEY").map(String::as_str), Some("my-value"));
+        // Missing file must degrade to an empty map, never panic.
+        assert!(generic_proxy_env("/nonexistent-oxploy-data").is_empty());
+    }
+
+    #[test]
+    fn merged_proxy_env_feeds_both_files_with_dns_credentials_winning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let traefik_dir = tmp.path().join("traefik");
+        std::fs::create_dir_all(&traefik_dir).unwrap();
+        std::fs::write(
+            traefik_dir.join("traefik.env"),
+            b"TRAEFIK_LOG_LEVEL=DEBUG\nCF_DNS_API_TOKEN=stale-admin-token\n",
+        )
+        .unwrap();
+
+        let mut dns = HashMap::new();
+        dns.insert("CF_DNS_API_TOKEN".to_owned(), "fresh-credential".to_owned());
+
+        let merged = merged_proxy_process_env(tmp.path().to_str().unwrap(), dns);
+        assert_eq!(merged.get("TRAEFIK_LOG_LEVEL").map(String::as_str), Some("DEBUG"));
+        // Credential file wins on conflicts — clobbering it would break cert issuance.
+        assert_eq!(merged.get("CF_DNS_API_TOKEN").map(String::as_str), Some("fresh-credential"));
+    }
+
+    /// Container-spec level proof of env delivery: the merged map passed to
+    /// `container_spec_with_env` (the same mechanism the DNS-01 flow uses to
+    /// inject credentials into the Traefik process env) lands in the
+    /// container spec's env.
+    #[test]
+    fn container_spec_carries_merged_proxy_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let traefik_dir = tmp.path().join("traefik");
+        std::fs::create_dir_all(&traefik_dir).unwrap();
+        std::fs::write(
+            traefik_dir.join("traefik.env"),
+            b"OXPLOY_PROOF_KEY=proof-value\nTRAEFIK_LOG_LEVEL=DEBUG\n",
+        )
+        .unwrap();
+
+        let merged = merged_proxy_process_env(tmp.path().to_str().unwrap(), HashMap::new());
+        let spec = oxploy_traefik::TraefikProxy::default().container_spec_with_env(
+            std::path::Path::new("/etc/oxploy/traefik"),
+            "oxploy-network",
+            merged,
+        );
+        assert_eq!(spec.env.get("OXPLOY_PROOF_KEY").map(String::as_str), Some("proof-value"));
+        assert_eq!(spec.env.get("TRAEFIK_LOG_LEVEL").map(String::as_str), Some("DEBUG"));
+        assert_eq!(spec.name, "oxploy-traefik");
+    }
+
+    // ---- dashboard static-config flag ----
+
+    #[test]
+    fn set_dashboard_flag_flips_api_dashboard_and_preserves_other_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("traefik.yml");
+        std::fs::write(
+            &path,
+            "providers:\n  file:\n    directory: /etc/oxploy/traefik/dynamic\n\napi:\n  insecure: true\n\nentryPoints:\n  web:\n    address: \":80\"\n",
+        )
+        .unwrap();
+
+        set_dashboard_flag(&path, true).unwrap();
+        let after_on: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after_on["api"]["dashboard"], serde_yaml::Value::Bool(true));
+        // Templated/unknown fields survive the surgical edit.
+        assert_eq!(after_on["api"]["insecure"], serde_yaml::Value::Bool(true));
+        assert_eq!(after_on["entryPoints"]["web"]["address"], ":80");
+        assert_eq!(after_on["providers"]["file"]["directory"], "/etc/oxploy/traefik/dynamic");
+
+        set_dashboard_flag(&path, false).unwrap();
+        let after_off: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after_off["api"]["dashboard"], serde_yaml::Value::Bool(false));
+    }
+
+    #[test]
+    fn set_dashboard_flag_creates_api_block_when_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("traefik.yml");
+        std::fs::write(&path, "providers:\n  file:\n    directory: /d\n").unwrap();
+
+        set_dashboard_flag(&path, true).unwrap();
+        let after: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["api"]["dashboard"], serde_yaml::Value::Bool(true));
+    }
+
+    #[test]
+    fn set_dashboard_flag_is_noop_without_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("missing.yml");
+        // Must not error and must not create the file.
+        set_dashboard_flag(&path, true).unwrap();
+        assert!(!path.exists());
     }
 }

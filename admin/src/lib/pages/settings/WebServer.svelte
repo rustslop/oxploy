@@ -303,7 +303,7 @@
 					<div class="flex flex-col gap-4">
 						<h2 class="text-sm font-semibold">Traefik Environment Variables</h2>
 						<p class="text-xs text-muted-foreground">
-							Saved to the server's Traefik env file (traefik.env) — values are applied to the container when Traefik is (re)created.
+							Saved to the server's Traefik env file (traefik.env) and applied to the running Traefik container on save (merged with the DNS-challenge credentials); without a Traefik container the values apply at container creation.
 						</p>
 						{#if envUnavailable}
 							<div class="flex flex-col items-center justify-center gap-2 py-8 text-center border border-amber-300/60 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20 rounded-lg px-4">

@@ -35,6 +35,10 @@ pub const TRAEFIK_CERTIFICATES_DIR: &str = "/etc/oxploy/traefik/certificates";
 /// Static Traefik config (edited for the ACME DNS-01 challenge).
 pub const TRAEFIK_STATIC_CONFIG: &str = "/etc/oxploy/traefik/traefik.yml";
 
+/// DNS-01 credential env file (0600) — the canonical record supervisors /
+/// `oxploy setup` re-apply at boot.
+pub const DNS_CHALLENGE_ENV_FILE: &str = "/etc/oxploy/traefik/dns-challenge.env";
+
 // ---------------------------------------------------------------------------
 // Input validation (header-injection guards)
 // ---------------------------------------------------------------------------
@@ -676,7 +680,11 @@ pub async fn apply_dns_challenge(
     let env = dns_challenge_env(provider_type, creds)?;
     write_dns_challenge_yaml(provider_type)?;
     write_dns_challenge_env_file(&env)?;
-    if let Err(e) = recreate_traefik_container(state, env).await {
+    // Recreate with BOTH env sources: the new DNS-01 credentials AND the
+    // generic traefik.env entries (credentials win on conflicts), so the
+    // recreation never drops the admin's saved env.
+    let merged = merged_proxy_process_env(&state.config.data_dir, env);
+    if let Err(e) = recreate_traefik_container(state, merged).await {
         tracing::warn!(error = ?e, "failed to recreate traefik container with dns-challenge env");
     }
     Ok(())
@@ -734,7 +742,7 @@ fn write_dns_challenge_yaml(provider_type: &str) -> Result<(), ApiError> {
 
 /// Env file consumed by supervisors / `oxploy setup` at boot (0600).
 fn write_dns_challenge_env_file(env: &HashMap<String, String>) -> Result<(), ApiError> {
-    let path = std::path::Path::new("/etc/oxploy/traefik/dns-challenge.env");
+    let path = std::path::Path::new(DNS_CHALLENGE_ENV_FILE);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| ApiError::Internal(format!("mkdir: {e}")))?;
     }
@@ -766,7 +774,7 @@ fn write_dns_challenge_env_file(env: &HashMap<String, String>) -> Result<(), Api
 /// dynamic config; the dynamic configs also survive because they live on
 /// the host filesystem.
 #[instrument(skip(state, extra_env), fields(container = "oxploy-traefik"))]
-async fn recreate_traefik_container(
+pub(crate) async fn recreate_traefik_container(
     state: &AppState,
     extra_env: HashMap<String, String>,
 ) -> Result<(), ApiError> {
@@ -796,9 +804,9 @@ async fn recreate_traefik_container(
     Ok(())
 }
 
-/// Disable the DNS-01 challenge: remove the dnsChallenge block from the
-/// static config, delete the credential env file, and recreate the proxy
-/// container without the credential env.
+/// Recreate the `oxploy-traefik` container WITHOUT the credential env, but
+/// keep the generic `traefik.env` entries so the admin's saved env survives
+/// the recreation.
 pub async fn clear_dns_challenge(state: &AppState) -> Result<(), ApiError> {
     let path = std::path::Path::new(TRAEFIK_STATIC_CONFIG);
     if path.exists() {
@@ -822,11 +830,64 @@ pub async fn clear_dns_challenge(state: &AppState) -> Result<(), ApiError> {
         oxploy_traefik::writer::write_raw_config(path, yaml.as_bytes())
             .map_err(|e| ApiError::Internal(format!("write traefik.yml: {e}")))?;
     }
-    let _ = std::fs::remove_file("/etc/oxploy/traefik/dns-challenge.env");
-    if let Err(e) = recreate_traefik_container(state, HashMap::new()).await {
+    let _ = std::fs::remove_file(DNS_CHALLENGE_ENV_FILE);
+    if let Err(e) =
+        recreate_traefik_container(state, generic_proxy_env(&state.config.data_dir)).await
+    {
         tracing::warn!(error = ?e, "failed to recreate traefik container without dns-challenge env");
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Proxy process-env files (traefik.env + dns-challenge.env)
+// ---------------------------------------------------------------------------
+
+/// Read an env file into raw `KEY=value` lines, skipping blanks and
+/// `#` comments. Missing file → empty list.
+pub(crate) fn read_env_file_lines(path: &std::path::Path) -> Vec<String> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_owned)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Parse `KEY=value` lines into a map (first `=` splits; lines without one
+/// or with an empty key are ignored).
+pub(crate) fn env_lines_to_map(lines: &[String]) -> HashMap<String, String> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            if key.is_empty() { None } else { Some((key.to_owned(), value.to_owned())) }
+        })
+        .collect()
+}
+
+/// The generic proxy env entries managed by the settings editor
+/// (`{data_dir}/traefik/traefik.env`).
+pub(crate) fn generic_proxy_env(data_dir: &str) -> HashMap<String, String> {
+    env_lines_to_map(&read_env_file_lines(
+        &std::path::Path::new(data_dir).join("traefik").join("traefik.env"),
+    ))
+}
+
+/// Merge the proxy container's process env: the generic `traefik.env`
+/// entries PLUS the DNS-01 credential entries. The credential file wins on
+/// key conflicts — it is machine-managed and clobbering it (e.g. with a
+/// stale token typed into the settings editor) would break cert issuance.
+pub(crate) fn merged_proxy_process_env(
+    data_dir: &str,
+    dns_env: HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut merged = generic_proxy_env(data_dir);
+    merged.extend(dns_env);
+    merged
 }
 
 #[cfg(test)]

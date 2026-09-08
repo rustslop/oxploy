@@ -91,14 +91,17 @@ impl Default for TraefikProxy {
     }
 }
 
+/// Name of the managed Traefik container (single source for inspect /
+/// restart / recreate flows).
+pub const TRAEFIK_CONTAINER_NAME: &str = "oxploy-traefik";
+
 impl ReverseProxy for TraefikProxy {
     fn proxy_type(&self) -> ProxyType {
         ProxyType::Traefik
     }
 
-    #[allow(clippy::unnecessary_literal_bound)]
     fn container_name(&self) -> &str {
-        "oxploy-traefik"
+        TRAEFIK_CONTAINER_NAME
     }
 
     fn generate_labels(&self, input: &ProxyLabelInput) -> HashMap<String, String> {

@@ -22,6 +22,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use std::fmt::Write as _;
 use tracing::instrument;
 
 /// Login request body.
@@ -51,31 +52,30 @@ pub async fn login(
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     body.validate()?;
     reject_enforced_sso(&state).await?;
-    let user_model = match auth_service::find_user_by_email(&state.db, &body.email).await? {
-        Some(u) => u,
-        None => {
+    let user_model =
+        if let Some(u) = auth_service::find_user_by_email(&state.db, &body.email).await? {
+            u
+        } else {
             // Unknown email: burn the same argon2 work so response timing
             // does not reveal which emails are registered.
             burn_password_work(&body.password);
             return Err(ApiError::Unauthorized);
-        }
-    };
-
-    let account =
-        match auth_service::find_credentials_account_by_user(&state.db, &user_model.id).await? {
-            Some(a) => a,
-            None => {
-                burn_password_work(&body.password);
-                return Err(ApiError::Unauthorized);
-            }
         };
 
-    let password_hash = match account.password {
-        Some(h) => h,
-        None => {
-            burn_password_work(&body.password);
-            return Err(ApiError::Unauthorized);
-        }
+    let account = if let Some(a) =
+        auth_service::find_credentials_account_by_user(&state.db, &user_model.id).await?
+    {
+        a
+    } else {
+        burn_password_work(&body.password);
+        return Err(ApiError::Unauthorized);
+    };
+
+    let password_hash = if let Some(h) = account.password {
+        h
+    } else {
+        burn_password_work(&body.password);
+        return Err(ApiError::Unauthorized);
     };
     let valid =
         verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
@@ -160,7 +160,7 @@ fn burn_password_work(password: &str) {
 /// Reject banned users with a uniform error (no reason leakage).
 fn ensure_not_banned(user: &user::Model) -> Result<(), ApiError> {
     let banned = user.banned == Some(true)
-        && user.ban_expires.map(|exp| exp > chrono::Utc::now().naive_utc()).unwrap_or(true);
+        && user.ban_expires.is_none_or(|exp| exp > chrono::Utc::now().naive_utc());
     if banned {
         return Err(ApiError::Forbidden("account is banned".into()));
     }
@@ -365,7 +365,7 @@ pub async fn verify_2fa(
     }
 
     let update = user::ActiveModel {
-        id: Set(auth.user_id().clone()),
+        id: Set(auth.user_id()),
         two_factor_enabled: Set(Some(true)),
         ..Default::default()
     };
@@ -485,7 +485,7 @@ pub async fn disable_2fa(
     }
 
     let update = user::ActiveModel {
-        id: Set(auth.user_id().clone()),
+        id: Set(auth.user_id()),
         two_factor_enabled: Set(Some(false)),
         ..Default::default()
     };
@@ -951,7 +951,9 @@ fn urlencode(s: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(b as char);
             }
-            _ => out.push_str(&format!("%{b:02X}")),
+            _ => {
+                let _ = write!(out, "%{b:02X}");
+            }
         }
     }
     out
@@ -1210,7 +1212,8 @@ async fn send_password_reset_email(
     let email_sender = oxploy_notifications::channels::EmailSender::new(
         oxploy_notifications::channels::EmailConfig {
             smtp_server: config.smtp_server,
-            smtp_port: config.smtp_port as u16,
+            smtp_port: u16::try_from(config.smtp_port)
+                .map_err(|_| "smtp port out of range 0-65535".to_string())?,
             username: config.username,
             password: config.password,
             from_address: config.from_address,
@@ -1258,7 +1261,8 @@ async fn send_verification_email_helper(
     let email_sender = oxploy_notifications::channels::EmailSender::new(
         oxploy_notifications::channels::EmailConfig {
             smtp_server: config.smtp_server,
-            smtp_port: config.smtp_port as u16,
+            smtp_port: u16::try_from(config.smtp_port)
+                .map_err(|_| "smtp port out of range 0-65535".to_string())?,
             username: config.username,
             password: config.password,
             from_address: config.from_address,

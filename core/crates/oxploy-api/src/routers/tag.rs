@@ -285,7 +285,7 @@ mod tests {
         let resp = TagResponse {
             id: "01J0000000000000000000003".into(),
             name: "dev".into(),
-            color: Some("".into()),
+            color: Some(String::new()),
             organization_id: "01JZZ0000000000000000004".into(),
             created_at: "2025-03-01T00:00:00Z".into(),
         };
@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn test_create_tag_request_validate_empty_name() {
         let req =
-            CreateTagRequest { name: "".into(), color: None, organization_id: "org-1".into() };
+            CreateTagRequest { name: String::new(), color: None, organization_id: "org-1".into() };
         assert!(req.validate().is_err());
     }
 

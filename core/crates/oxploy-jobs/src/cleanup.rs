@@ -72,7 +72,7 @@ pub async fn run_cleanup(
                 .any(|c| c.image.as_deref() == repo_tags.first().map(String::as_str));
 
             if !image_in_use && !repo_tags.is_empty() {
-                let tag = repo_tags.first().map(String::as_str).unwrap_or("unknown");
+                let tag = repo_tags.first().map_or("unknown", String::as_str);
                 match docker.remove_image(tag).await {
                     Ok(_deleted) => {
                         // bollard ImageDeleteResponseItem doesn't expose size
@@ -179,8 +179,7 @@ pub async fn cleanup_old_deployments(
         .filter(|c| {
             c.labels
                 .as_ref()
-                .map(|l| l.get("com.oxploy.app-name").map(|v| v == app_name).unwrap_or(false))
-                .unwrap_or(false)
+                .is_some_and(|l| l.get("com.oxploy.app-name").is_some_and(|v| v == app_name))
         })
         .filter(|c| c.state != Some(ContainerSummaryStateEnum::RUNNING))
         .collect();

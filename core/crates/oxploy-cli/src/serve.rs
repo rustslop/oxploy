@@ -36,6 +36,8 @@ pub struct ServeArgs {
 }
 
 /// Start the HTTP server with graceful shutdown.
+// Complexity is inherent: startup sequence wires every subsystem in order.
+#[allow(clippy::cognitive_complexity)]
 pub async fn run(args: ServeArgs) -> Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Oxploy starting");
 
@@ -164,15 +166,21 @@ async fn self_heal_traefik_config(data_dir: &str) {
 /// Wait for Ctrl+C or SIGTERM.
 async fn shutdown_signal() {
     let ctrl_c = async {
-        tokio::signal::ctrl_c().await.expect("failed to install Ctrl+C handler");
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %e, "failed to install Ctrl+C handler — shutting down anyway");
+        }
     };
 
     #[cfg(unix)]
     let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install SIGTERM handler")
-            .recv()
-            .await;
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "failed to install SIGTERM handler — shutting down anyway");
+            }
+        }
     };
 
     #[cfg(not(unix))]
@@ -229,7 +237,7 @@ fn mask_db_url(url: &str) -> String {
         if let Some(at_sign) = rest.find('@') {
             let credentials = &rest[..at_sign];
             if let Some(colon) = credentials.find(':') {
-                let prefix = &url[..at_pos + 3 + colon + 1];
+                let prefix = &url[..=(at_pos + 3 + colon)];
                 let suffix = &url[at_pos + 3 + at_sign..];
                 return format!("{prefix}****{suffix}");
             }

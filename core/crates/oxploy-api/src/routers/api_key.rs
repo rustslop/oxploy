@@ -105,7 +105,7 @@ pub async fn create_api_key(
     let prefix = key_body.get(..8).unwrap_or(key_body).to_string();
     let start = raw_key.get(..16).unwrap_or(&raw_key).to_string();
 
-    let user_id = auth.user_id().to_string();
+    let user_id = auth.user_id();
     let now = chrono::Utc::now().naive_utc();
 
     let expires_at = body

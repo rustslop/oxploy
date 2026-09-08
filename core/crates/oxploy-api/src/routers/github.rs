@@ -38,7 +38,7 @@ fn verify_github_signature(
         .map_err(|e| format!("invalid hmac key: {e}"))?;
     mac.update(body);
     let computed = mac.finalize().into_bytes();
-    let computed_hex: String = computed.iter().map(|b| format!("{b:02x}")).collect();
+    let computed_hex: String = hex::encode(computed);
 
     // Constant-time-ish comparison via length + byte equality on hex strings.
     if computed_hex.len() == hex_sig.len()

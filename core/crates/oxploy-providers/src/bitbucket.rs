@@ -12,6 +12,7 @@ use tracing::instrument;
 
 use crate::error::{ProviderError, reqwest_to_provider_error};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
+use std::fmt::Write as _;
 
 const PROVIDER: &str = "bitbucket";
 const BITBUCKET_API: &str = "https://api.bitbucket.org/2.0";
@@ -193,13 +194,13 @@ impl BitbucketClient {
     ) -> Result<Vec<RepoInfo>, ProviderError> {
         let mut url = format!("{BITBUCKET_API}/repositories?role=member");
         if let Some(ws) = workspace {
-            url.push_str(&format!("&workspace={ws}"));
+            let _ = write!(url, "&workspace={ws}");
         }
         if let Some(p) = page {
-            url.push_str(&format!("&page={p}"));
+            let _ = write!(url, "&page={p}");
         }
         if let Some(pl) = pagelen {
-            url.push_str(&format!("&pagelen={pl}"));
+            let _ = write!(url, "&pagelen={pl}");
         }
 
         let resp = self

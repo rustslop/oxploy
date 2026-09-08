@@ -274,13 +274,12 @@ fn parse_source_type(source_type: &str) -> Result<SourceType, ApiError> {
         "docker" => Ok(SourceType::Docker),
         "git" => Ok(SourceType::Git),
         other => Err(ApiError::Validation {
-                fields: [(
+                fields: std::iter::once((
                 "source_type".to_owned(),
                 vec![format!(
                     "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, docker)"
                 )],
-            )]
-            .into_iter()
+            )).into_iter()
             .collect(),
         }),
     }
@@ -301,13 +300,12 @@ fn parse_build_type(build_type: &str) -> Result<BuildType, ApiError> {
         "heroku_buildpacks" | "herokubuildpacks" => Ok(BuildType::HerokuBuildpacks),
         "paketo_buildpacks" | "paketobuildpacks" => Ok(BuildType::PaketoBuildpacks),
         other => Err(ApiError::Validation {
-            fields: [(
+            fields: std::iter::once((
                 "build_type".to_owned(),
                 vec![format!(
                     "unknown build type '{other}' (expected one of dockerfile, nixpacks, static, railpack, heroku_buildpacks, paketo_buildpacks)"
                 )],
-            )]
-            .into_iter()
+            )).into_iter()
             .collect(),
         }),
     }
@@ -1232,7 +1230,7 @@ pub async fn cancel_deployment(
         oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
 
     if let Some(latest) = deployments.into_iter().find(|d| {
-        d.status.as_ref().map_or(false, |s| {
+        d.status.as_ref().is_some_and(|s| {
             matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
         })
     }) {
@@ -1278,7 +1276,7 @@ pub async fn clean_queues(
 
     let mut cleaned = 0u64;
     for d in deployments {
-        if d.status.as_ref().map_or(false, |s| {
+        if d.status.as_ref().is_some_and(|s| {
             matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
         }) {
             oxploy_infra::db::services::core::update_deployment_status(
@@ -1326,7 +1324,7 @@ pub async fn kill_build(
     let build_prefix = format!("oxploy-build-{}", app.app_name);
     let mut killed = 0u64;
     for c in &containers {
-        let names = c.names.as_ref().cloned().unwrap_or_default();
+        let names = c.names.clone().unwrap_or_default();
         if names.iter().any(|n| n.contains(&build_prefix)) {
             if let Some(cid) = c.id.as_deref() {
                 if state.docker.stop_container(cid, Some(0)).await.is_ok() {
@@ -2014,7 +2012,7 @@ mod tests {
     fn test_create_application_request_empty_description() {
         let json = r#"{"name": "app", "project_id": "p1", "description": ""}"#;
         let req: CreateApplicationRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.description, Some("".to_string()));
+        assert_eq!(req.description, Some(String::new()));
     }
 
     #[test]
@@ -2528,7 +2526,7 @@ mod tests {
     fn test_search_applications_params_empty_query() {
         let json = r#"{"q": ""}"#;
         let req: SearchApplicationsParams = serde_json::from_str(json).unwrap();
-        assert_eq!(req.q, Some("".to_string()));
+        assert_eq!(req.q, Some(String::new()));
     }
 
     #[test]
@@ -2571,7 +2569,7 @@ mod tests {
     fn test_read_logs_params_empty_search() {
         let json = r#"{"search": ""}"#;
         let req: ReadLogsParams = serde_json::from_str(json).unwrap();
-        assert_eq!(req.search, Some("".to_string()));
+        assert_eq!(req.search, Some(String::new()));
     }
 
     // -----------------------------------------------------------------------
@@ -2634,21 +2632,21 @@ mod tests {
     #[test]
     fn test_application_response_empty_strings() {
         let resp = ApplicationResponse {
-            id: "".to_string(),
-            name: "".to_string(),
-            app_name: "".to_string(),
+            id: String::new(),
+            name: String::new(),
+            app_name: String::new(),
             description: None,
-            environment_id: "".to_string(),
+            environment_id: String::new(),
             server_id: None,
-            build_type: "".to_string(),
-            source_type: "".to_string(),
-            application_status: "".to_string(),
+            build_type: String::new(),
+            source_type: String::new(),
+            application_status: String::new(),
             repo_url: None,
             branch: None,
             docker_image: None,
             registry_url: None,
-            created_at: "".to_string(),
-            updated_at: "".to_string(),
+            created_at: String::new(),
+            updated_at: String::new(),
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["id"], "");

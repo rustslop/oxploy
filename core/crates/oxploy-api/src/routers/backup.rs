@@ -48,14 +48,14 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
         Self {
             id: m.backup_id,
             app_name: m.app_name,
-            service_type: backup_type_to_str(&m.backup_type).to_owned(),
+            service_type: backup_type_to_str(m.backup_type).to_owned(),
             destination_id: m.destination_id,
             schedule: m.schedule,
             enabled: m.enabled.unwrap_or(false),
             database: m.database,
             prefix: m.prefix,
             keep_latest_count: m.keep_latest_count,
-            database_type: database_type_to_str(&m.database_type).to_owned(),
+            database_type: database_type_to_str(m.database_type).to_owned(),
         }
     }
 }
@@ -879,7 +879,7 @@ pub async fn manual_backup_postgres(
         .ok_or_else(|| ApiError::NotFound(format!("postgres {pg_id} not found")))?;
 
     let service_name = pg.app_name.clone();
-    let database = pg.database_name.clone();
+    let database = pg.database_name;
 
     spawn_backup_job(state, backup, "postgres", &service_name, &database);
     Ok(Json(ManualBackupResponse { ok: true, message: "postgres backup job started".to_owned() }))
@@ -905,7 +905,7 @@ pub async fn manual_backup_mysql(
         .ok_or_else(|| ApiError::NotFound(format!("mysql {mysql_id} not found")))?;
 
     let service_name = mysql.app_name.clone();
-    let database = mysql.database_name.clone();
+    let database = mysql.database_name;
 
     spawn_backup_job(state, backup, "mysql", &service_name, &database);
     Ok(Json(ManualBackupResponse { ok: true, message: "mysql backup job started".to_owned() }))
@@ -931,7 +931,7 @@ pub async fn manual_backup_mariadb(
         .ok_or_else(|| ApiError::NotFound(format!("mariadb {mariadb_id} not found")))?;
 
     let service_name = mariadb.app_name.clone();
-    let database = mariadb.database_name.clone();
+    let database = mariadb.database_name;
 
     spawn_backup_job(state, backup, "mariadb", &service_name, &database);
     Ok(Json(ManualBackupResponse { ok: true, message: "mariadb backup job started".to_owned() }))
@@ -958,7 +958,7 @@ pub async fn manual_backup_mongo(
 
     let service_name = mongo.app_name.clone();
     // Mongo uses `name` as the database name.
-    let database = mongo.name.clone();
+    let database = mongo.name;
 
     spawn_backup_job(state, backup, "mongo", &service_name, &database);
     Ok(Json(ManualBackupResponse { ok: true, message: "mongo backup job started".to_owned() }))
@@ -985,7 +985,7 @@ pub async fn manual_backup_libsql(
 
     let service_name = libsql.app_name.clone();
     // LibSQL uses `name` as the database name.
-    let database = libsql.name.clone();
+    let database = libsql.name;
 
     spawn_backup_job(state, backup, "libsql", &service_name, &database);
     Ok(Json(ManualBackupResponse { ok: true, message: "libsql backup job started".to_owned() }))
@@ -1415,7 +1415,7 @@ pub async fn restore_with_logs(
 /// never matched the lowercase comparisons in the backup job — compose and
 /// web-server backups fell through to `dump_database` and failed
 /// (wiring-fixes task 9). Match on the enum instead.
-fn backup_type_to_str(backup_type: &BackupType) -> &'static str {
+fn backup_type_to_str(backup_type: BackupType) -> &'static str {
     match backup_type {
         BackupType::Compose => "compose",
         BackupType::Database => "database",
@@ -1427,7 +1427,7 @@ fn backup_type_to_str(backup_type: &BackupType) -> &'static str {
 /// `serde_json::to_string` on a unit variant yields a quoted JSON literal
 /// (e.g. the 11-char value `"WebServer"` with embedded quote characters),
 /// which never matches client equality checks against the bare string.
-fn database_type_to_str(database_type: &DatabaseType) -> &'static str {
+fn database_type_to_str(database_type: DatabaseType) -> &'static str {
     match database_type {
         DatabaseType::Postgres => "Postgres",
         DatabaseType::Mariadb => "Mariadb",
@@ -1482,7 +1482,7 @@ fn spawn_backup_job(
     let backup_type_str = if database_type == "web-server" {
         "web-server".to_owned()
     } else {
-        backup_type_to_str(&backup.backup_type).to_owned()
+        backup_type_to_str(backup.backup_type).to_owned()
     };
     let database_type = database_type.to_owned();
     let service_name = service_name.to_owned();
@@ -1664,11 +1664,11 @@ mod tests {
             };
             let json = serde_json::to_value(BackupResponse::from(m)).unwrap();
             let s = json["database_type"].as_str().expect("plain string");
-            assert_eq!(s, database_type_to_str(&ty));
+            assert_eq!(s, database_type_to_str(ty));
             assert!(!s.starts_with('"'), "must not embed quote characters");
         }
         // The exact value the admin UI filters on (WebServer.svelte).
-        assert_eq!(database_type_to_str(&DatabaseType::WebServer), "WebServer");
+        assert_eq!(database_type_to_str(DatabaseType::WebServer), "WebServer");
     }
 
     // =========================================================================

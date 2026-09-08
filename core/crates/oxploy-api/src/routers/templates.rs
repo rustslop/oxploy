@@ -19,6 +19,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use std::fmt::Write as _;
 use tracing::instrument;
 
 // ---------------------------------------------------------------------------
@@ -31,8 +32,7 @@ use tracing::instrument;
 /// `{data_dir}/templates`.
 fn templates_dir(state: &AppState) -> PathBuf {
     std::env::var("OXPLOY_TEMPLATES_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(&state.config.data_dir).join("templates"))
+        .map_or_else(|_| PathBuf::from(&state.config.data_dir).join("templates"), PathBuf::from)
 }
 
 /// Sanitise a template name extracted from a filename.
@@ -180,7 +180,7 @@ pub async fn list_templates(
         };
 
         // Accept .toml and .json template files
-        let is_valid_ext = path.extension().map_or(false, |ext| ext == "toml" || ext == "json");
+        let is_valid_ext = path.extension().is_some_and(|ext| ext == "toml" || ext == "json");
         if !is_valid_ext {
             continue;
         }
@@ -194,7 +194,10 @@ pub async fn list_templates(
             Err(_) => continue,
         };
 
-        let raw: serde_json::Value = if file_name.ends_with(".toml") {
+        let raw: serde_json::Value = if std::path::Path::new(file_name)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+        {
             // Parse TOML then convert to JSON Value for uniform access
             match toml::from_str::<toml::Value>(&content) {
                 Ok(toml_val) => match serde_json::to_value(toml_val) {
@@ -511,7 +514,7 @@ fn build_complete_template(
                 .filter_map(|item| {
                     Some(oxploy_templates::processors::DomainConfig {
                         service_name: item.get("serviceName")?.as_str()?.to_owned(),
-                        port: item.get("port")?.as_u64()? as u16,
+                        port: u16::try_from(item.get("port")?.as_u64()?).ok()?,
                         path: item.get("path").and_then(|v| v.as_str()).map(String::from),
                         host: item.get("host").and_then(|v| v.as_str()).map(String::from),
                     })
@@ -527,7 +530,7 @@ fn build_complete_template(
         .cloned()
         .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
     let template_env: oxploy_templates::processors::TemplateEnv = serde_json::from_value(env)
-        .unwrap_or(oxploy_templates::processors::TemplateEnv::Object(HashMap::new()));
+        .unwrap_or_else(|_| oxploy_templates::processors::TemplateEnv::Object(HashMap::new()));
 
     // Parse mounts from config
     let mounts: Option<Vec<oxploy_templates::processors::MountConfig>> =
@@ -707,38 +710,40 @@ fn generate_compose_from_processed(
     let (domain, port) = processed
         .domains
         .first()
-        .map(|d| (d.host.clone().unwrap_or_default(), d.port))
-        .unwrap_or_else(|| (String::new(), 80));
+        .map_or_else(|| (String::new(), 80), |d| (d.host.clone().unwrap_or_default(), d.port));
 
     // Build a basic compose from the template data
     let mut compose = String::new();
     compose.push_str("version: \"3.8\"\nservices:\n");
 
     // Main service
-    compose.push_str(&format!("  {service_name}:\n"));
+    let _ = writeln!(compose, "  {service_name}:");
     compose.push_str("    restart: unless-stopped\n");
 
     // Add Traefik labels if we have a domain
     if !domain.is_empty() {
         compose.push_str("    labels:\n");
-        compose.push_str(&format!("      - \"traefik.enable=true\"\n"));
-        compose.push_str(&format!(
-            "      - \"traefik.http.routers.{service_name}.rule=Host(`{domain}`)\"\n"
-        ));
-        compose.push_str(&format!(
-            "      - \"traefik.http.routers.{service_name}.entrypoints=websecure\"\n"
-        ));
-        compose.push_str(&format!("      - \"traefik.http.routers.{service_name}.tls=true\"\n"));
-        compose.push_str(&format!(
-            "      - \"traefik.http.services.{service_name}.loadbalancer.server.port={port}\"\n"
-        ));
+        compose.push_str("      - \"traefik.enable=true\"\n");
+        let _ = writeln!(
+            compose,
+            "      - \"traefik.http.routers.{service_name}.rule=Host(`{domain})\""
+        );
+        let _ = writeln!(
+            compose,
+            "      - \"traefik.http.routers.{service_name}.entrypoints=websecure\""
+        );
+        let _ = writeln!(compose, "      - \"traefik.http.routers.{service_name}.tls=true\"");
+        let _ = writeln!(
+            compose,
+            "      - \"traefik.http.services.{service_name}.loadbalancer.server.port={port}\""
+        );
     }
 
     // Add environment variables
     if !env_pairs.is_empty() {
         compose.push_str("    environment:\n");
         for (k, v) in &env_pairs {
-            compose.push_str(&format!("      - {k}={v}\n"));
+            let _ = writeln!(compose, "      - {k}={v}");
         }
     }
 
@@ -746,7 +751,7 @@ fn generate_compose_from_processed(
     if !processed.mounts.is_empty() {
         compose.push_str("    # Template mounts (configure as volumes):\n");
         for m in &processed.mounts {
-            compose.push_str(&format!("    #   {file_path}\n", file_path = m.file_path));
+            let _ = writeln!(compose, "    #   {file_path}", file_path = m.file_path);
         }
     }
 

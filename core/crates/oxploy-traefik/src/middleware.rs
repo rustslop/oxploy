@@ -251,6 +251,8 @@ pub fn build_redirect_regex_middleware(
 ///
 /// Maps to: `dokploy buildTraefikMiddlewares`
 #[instrument(skip(security_configs, redirect_configs), fields(app = %app_name))]
+// Complexity is inherent to the 1:1 port of Dokploy middleware generation (per-kind match ladder).
+#[allow(clippy::cognitive_complexity)]
 pub fn generate_app_middlewares(
     app_name: &str,
     security_configs: &[SecurityConfig],
@@ -299,6 +301,8 @@ pub fn generate_app_middlewares(
 /// where the caller wants fine-grained control over which middleware types
 /// to include.
 #[instrument(skip(rate_limit, ip_whitelist, headers, strip_prefix), fields(app = %app_name))]
+// Complexity is inherent to the 1:1 port of Dokploy middleware generation (per-kind match ladder).
+#[allow(clippy::cognitive_complexity)]
 pub fn generate_app_advanced_middlewares(
     app_name: &str,
     rate_limit: Option<&RateLimitConfig>,
@@ -354,7 +358,7 @@ pub fn generate_https_redirect_config(
     let mut routers = HashMap::new();
     let mut middlewares = HashMap::new();
 
-    routers.insert(router_name.clone(), {
+    routers.insert(router_name, {
         let mut r =
             TraefikRouter::new(format!("Host(`{domain}`)"), format!("noop-{app_name}-redirect"));
         r.entrypoints = vec!["web".to_owned()];

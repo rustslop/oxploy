@@ -7,6 +7,7 @@ use tracing::instrument;
 
 use crate::error::{ProviderError, reqwest_to_provider_error};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
+use std::fmt::Write as _;
 
 const PROVIDER: &str = "gitea";
 
@@ -134,10 +135,10 @@ impl GiteaClient {
     ) -> Result<Vec<RepoInfo>, ProviderError> {
         let mut url = format!("{}/api/v1/user/repos", self.base_url);
         if let Some(p) = page {
-            url.push_str(&format!("?page={p}"));
+            let _ = write!(url, "?page={p}");
         }
         if let Some(l) = limit {
-            url.push_str(&format!("&limit={l}"));
+            let _ = write!(url, "&limit={l}");
         }
 
         let resp = self

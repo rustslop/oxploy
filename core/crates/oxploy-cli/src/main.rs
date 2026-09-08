@@ -1,12 +1,8 @@
 //! Oxploy CLI entry point.
 #![deny(unsafe_code)]
-#![allow(
-    clippy::print_stdout,
-    clippy::expect_used,
-    clippy::uninlined_format_args,
-    clippy::field_reassign_with_default,
-    clippy::needless_update
-)]
+// A CLI prints to stdout by design; the deny lints otherwise stay enforced.
+#![allow(clippy::print_stdout)]
+#![cfg_attr(test, allow(clippy::expect_used))]
 
 use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;
@@ -182,14 +178,18 @@ async fn main() -> anyhow::Result<()> {
             let db = Database::connect(&database_url).await?;
             oxploy_infra::db::migrations::Migrator::up(&db, None).await?;
 
-            let password = password.unwrap_or_else(|| {
+            let password = if let Some(p) = password {
+                p
+            } else {
                 use std::io::{self, Write};
                 print!("Enter admin password: ");
-                io::stdout().flush().expect("flush");
+                io::stdout().flush().map_err(|e| anyhow::anyhow!("failed to flush stdout: {e}"))?;
                 let mut buf = String::new();
-                io::stdin().read_line(&mut buf).expect("read");
+                io::stdin()
+                    .read_line(&mut buf)
+                    .map_err(|e| anyhow::anyhow!("failed to read password: {e}"))?;
                 buf.trim().to_owned()
-            });
+            };
 
             let hash = hash_password(&password)?;
             let user = auth::create_user(&db, email.clone(), true).await?;
@@ -485,6 +485,8 @@ async fn cmd_reset_2fa(email: &str, database_url: &str) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Poll the database connection until it succeeds or the timeout is reached.
+// Complexity is inherent: CLI retry ladder with distinct failure diagnosis per attempt stage.
+#[allow(clippy::cognitive_complexity)]
 async fn cmd_wait_for_db(
     database_url: &str,
     timeout_secs: u64,
@@ -743,7 +745,7 @@ fn mask_db_url(url: &str) -> String {
         if let Some(at_sign) = rest.find('@') {
             let credentials = &rest[..at_sign];
             if let Some(colon) = credentials.find(':') {
-                let prefix = &url[..at_pos + 3 + colon + 1];
+                let prefix = &url[..=(at_pos + 3 + colon)];
                 let suffix = &url[at_pos + 3 + at_sign..];
                 return format!("{prefix}****{suffix}");
             }

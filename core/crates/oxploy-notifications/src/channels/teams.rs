@@ -62,9 +62,12 @@ impl super::NotificationSender for TeamsSender {
                 "facts": facts,
                 "markdown": true,
             }],
-            "potentialAction": message.url.as_deref().map(|u| serde_json::json!([
-                { "@type": "OpenUri", "name": "Open", "targets": [{ "os": "default", "uri": u }] }
-            ])).unwrap_or_else(|| serde_json::json!([])),
+            "potentialAction": message.url.as_deref().map_or_else(
+                || serde_json::json!([]),
+                |u| serde_json::json!([
+                    { "@type": "OpenUri", "name": "Open", "targets": [{ "os": "default", "uri": u }] }
+                ]),
+            ),
         });
 
         let resp = self

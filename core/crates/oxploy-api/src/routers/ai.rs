@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn test_create_ai_request_validate_empty_name() {
         let req = CreateAiRequest {
-            name: "".into(),
+            name: String::new(),
             api_url: "https://example.com".into(),
             api_key: "key".into(),
             model: "gpt-4".into(),
@@ -260,7 +260,7 @@ mod tests {
     fn test_create_ai_request_validate_empty_api_url() {
         let req = CreateAiRequest {
             name: "Test".into(),
-            api_url: "".into(),
+            api_url: String::new(),
             api_key: "key".into(),
             model: "gpt-4".into(),
             is_enabled: None,
@@ -275,7 +275,7 @@ mod tests {
             name: "Test".into(),
             api_url: "https://example.com".into(),
             api_key: "key".into(),
-            model: "".into(),
+            model: String::new(),
             is_enabled: None,
             organization_id: "org".into(),
         };
@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn test_update_ai_request_validate_empty_name() {
         let req = UpdateAiRequest {
-            name: Some("".into()),
+            name: Some(String::new()),
             api_url: None,
             api_key: None,
             model: Some("gpt-4".into()),

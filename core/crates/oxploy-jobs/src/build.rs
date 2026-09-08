@@ -18,6 +18,7 @@ use oxploy_infra::docker::DockerClient;
 
 use crate::JobError;
 use crate::deploy::{BuildContext, RegistryAuth};
+use std::fmt::Write as _;
 
 // ---------------------------------------------------------------------------
 // Build result
@@ -155,12 +156,10 @@ fn dockerfile_build_args(
     // The build context honors dockerContextPath when set (relative to the
     // repo/build dir); the Dockerfile path itself stays relative to the
     // context root.
-    let context_path = ctx
-        .docker_context_path
-        .clone()
-        .filter(|p| !p.is_empty())
-        .map(|p| std::path::Path::new(build_dir).join(p).to_string_lossy().into_owned())
-        .unwrap_or_else(|| build_dir.to_owned());
+    let context_path = ctx.docker_context_path.clone().filter(|p| !p.is_empty()).map_or_else(
+        || build_dir.to_owned(),
+        |p| std::path::Path::new(build_dir).join(p).to_string_lossy().into_owned(),
+    );
 
     let mut args = vec![
         "build".to_owned(),
@@ -230,7 +229,7 @@ async fn write_context_env_file(ctx: &BuildContext) -> Result<(), JobError> {
     keys.sort();
     for key in keys {
         let value = &ctx.env_vars[&key];
-        content.push_str(&format!("{key}={value}\n"));
+        let _ = writeln!(content, "{key}={value}");
     }
     let path = ctx.build_dir.join(".env");
     tokio::fs::write(&path, content).await.map_err(JobError::Io)?;

@@ -136,7 +136,7 @@ pub async fn restore_rollback(
     // Create a new deployment record for the rollback
     let title = format!(
         "Rollback to v{} (image: {})",
-        rollback.version.map(|v| v.to_string()).unwrap_or_else(|| "?".to_string()),
+        rollback.version.map_or_else(|| "?".to_string(), |v| v.to_string()),
         image,
     );
 
@@ -284,7 +284,8 @@ mod tests {
 
     #[test]
     fn test_create_rollback_request_validate_empty_deployment_id() {
-        let req = CreateRollbackRequest { deployment_id: "".into(), version: None, image: None };
+        let req =
+            CreateRollbackRequest { deployment_id: String::new(), version: None, image: None };
         assert!(req.validate().is_err());
     }
 

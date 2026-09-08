@@ -221,8 +221,7 @@ pub async fn get_node_apps(
             .status
             .as_ref()
             .and_then(|s| s.state)
-            .map(|s| format!("{s:?}").to_lowercase())
-            .unwrap_or_else(|| "unknown".to_string());
+            .map_or_else(|| "unknown".to_string(), |s| format!("{s:?}").to_lowercase());
         apps.push(serde_json::json!({
             "serviceId": service_id,
             "serviceName": service_name,

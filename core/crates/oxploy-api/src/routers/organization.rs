@@ -819,7 +819,8 @@ async fn send_invitation_email(state: &AppState, to: &str, invite_url: &str) -> 
     let email_sender = oxploy_notifications::channels::EmailSender::new(
         oxploy_notifications::channels::EmailConfig {
             smtp_server: config.smtp_server,
-            smtp_port: config.smtp_port as u16,
+            smtp_port: u16::try_from(config.smtp_port)
+                .map_err(|_| "smtp port out of range 0-65535".to_string())?,
             username: config.username,
             password: config.password,
             from_address: config.from_address,
@@ -904,7 +905,7 @@ mod tests {
 
     #[test]
     fn create_organization_request_validate_name_empty() {
-        let req = CreateOrganizationRequest { name: "".into(), owner_id: "usr_1".into() };
+        let req = CreateOrganizationRequest { name: String::new(), owner_id: "usr_1".into() };
         assert!(req.validate().is_err());
     }
 
@@ -923,7 +924,7 @@ mod tests {
     #[test]
     fn create_organization_request_validate_owner_id_skipped() {
         // owner_id has #[garde(skip)] so empty is allowed
-        let req = CreateOrganizationRequest { name: "ok".into(), owner_id: "".into() };
+        let req = CreateOrganizationRequest { name: "ok".into(), owner_id: String::new() };
         assert!(req.validate().is_ok());
     }
 
@@ -987,7 +988,7 @@ mod tests {
     #[test]
     fn update_organization_request_validate_name_empty() {
         let req =
-            UpdateOrganizationRequest { name: Some("".into()), slug: None, default_role: None };
+            UpdateOrganizationRequest { name: Some(String::new()), slug: None, default_role: None };
         assert!(req.validate().is_err());
     }
 
@@ -1005,7 +1006,7 @@ mod tests {
     fn update_organization_request_validate_slug_empty_allowed() {
         // slug has only max=255 (no min), so empty is valid
         let req =
-            UpdateOrganizationRequest { name: None, slug: Some("".into()), default_role: None };
+            UpdateOrganizationRequest { name: None, slug: Some(String::new()), default_role: None };
         assert!(req.validate().is_ok());
     }
 

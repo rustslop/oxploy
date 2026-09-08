@@ -15,6 +15,7 @@ use oxploy_domain::compose::ComposeSpecification;
 use oxploy_infra::db::entities::enums::CertificateType;
 
 use crate::JobError;
+use std::fmt::Write as _;
 
 /// The Traefik entrypoint used for plain HTTP.
 const WEB_ENTRYPOINT: &str = "web";
@@ -209,7 +210,7 @@ pub fn build_env_file_content(
     suffix: &str,
 ) -> String {
     let mut content = format!("APP_NAME={app_name}\n");
-    content.push_str(&format!("COMPOSE_PROJECT_NAME={app_name}\n"));
+    let _ = writeln!(content, "COMPOSE_PROJECT_NAME={app_name}");
     if let Some(env) = env.filter(|e| !e.is_empty()) {
         content.push_str(env);
         if !env.ends_with('\n') {
@@ -220,7 +221,7 @@ pub fn build_env_file_content(
         content.push_str("\nDOCKER_CONFIG=/root/.docker\n");
     }
     if randomize {
-        content.push_str(&format!("\nCOMPOSE_PREFIX={suffix}\n"));
+        let _ = writeln!(content, "\nCOMPOSE_PREFIX={suffix}");
     }
     content
 }

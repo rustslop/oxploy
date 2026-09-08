@@ -410,7 +410,7 @@ pub fn generate_traefik_me_domain(app_name: &str, server_ip: &str) -> String {
     use rand::RngCore as _;
     let mut bytes = [0u8; 3];
     rand::rng().fill_bytes(&mut bytes);
-    let hash: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let hash: String = hex::encode(bytes);
     let effective_ip = if server_ip.is_empty() { "127.0.0.1" } else { server_ip };
     let slug_ip = effective_ip.replace(['.', ':'], "-");
     let truncated: String = app_name.chars().take(40).collect();

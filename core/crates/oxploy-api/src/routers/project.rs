@@ -75,21 +75,20 @@ pub async fn create_project(
 ) -> Result<Json<ProjectResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Project)?;
     body.validate()?;
-    let org_id = match body.organization_id {
-        Some(id) => id,
-        None => {
-            let orgs = oxploy_infra::db::services::core::find_all_organizations(&state.db).await?;
-            if let Some(org) = orgs.into_iter().next() {
-                org.id
-            } else {
-                let org = oxploy_infra::db::services::core::create_organization(
-                    &state.db,
-                    "Default Organization".to_string(),
-                    auth.user_id(),
-                )
-                .await?;
-                org.id
-            }
+    let org_id = if let Some(id) = body.organization_id {
+        id
+    } else {
+        let orgs = oxploy_infra::db::services::core::find_all_organizations(&state.db).await?;
+        if let Some(org) = orgs.into_iter().next() {
+            org.id
+        } else {
+            let org = oxploy_infra::db::services::core::create_organization(
+                &state.db,
+                "Default Organization".to_string(),
+                auth.user_id(),
+            )
+            .await?;
+            org.id
         }
     };
     let project =

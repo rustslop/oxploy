@@ -49,8 +49,7 @@ async fn effective_limit(db: &DatabaseConnection, server_id: Option<&str>) -> Jo
         .one(db)
         .await
         .map_err(JobError::Database)?
-        .map(|s| s.builds_concurrency.max(1))
-        .unwrap_or(global);
+        .map_or(global, |s| s.builds_concurrency.max(1));
 
     Ok(per_server)
 }

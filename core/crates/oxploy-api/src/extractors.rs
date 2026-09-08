@@ -164,9 +164,9 @@ impl FromRequestParts<AppState> for MaybeAuthUser {
 }
 
 /// Resolve a DB user's `role` field into an [`AuthContext`].
-fn resolve_auth_context(user_id: String, role: &str) -> AuthContext {
+fn resolve_auth_context(user_id: &str, role: &str) -> AuthContext {
     let member_role = if role == "admin" { MemberRole::Owner } else { MemberRole::Member };
-    let uid = oxploy_domain::id::UserId::parse(&user_id)
+    let uid = oxploy_domain::id::UserId::parse(user_id)
         .unwrap_or_else(|_| oxploy_domain::id::UserId::new());
     AuthContext::from_role(uid, member_role)
 }
@@ -307,7 +307,7 @@ async fn try_session_cookie(
     // Resolve the user's role into an AuthContext.
     let user =
         auth_service::find_user_by_id(db, &session.user_id).await?.ok_or(ApiError::Unauthorized)?;
-    let ctx = resolve_auth_context(session.user_id, &user.role);
+    let ctx = resolve_auth_context(&session.user_id, &user.role);
 
     Ok(Some(AuthUser { ctx }))
 }

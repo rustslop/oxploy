@@ -344,20 +344,22 @@ mod tests {
     #[test]
     fn test_join_cluster_request_validate_empty_remote_address() {
         let req =
-            JoinClusterRequest { remote_address: "".into(), join_token: "SWMTKN-1-abc".into() };
+            JoinClusterRequest { remote_address: String::new(), join_token: "SWMTKN-1-abc".into() };
         assert!(req.validate().is_err());
     }
 
     #[test]
     fn test_join_cluster_request_validate_empty_join_token() {
-        let req =
-            JoinClusterRequest { remote_address: "10.0.0.1:2377".into(), join_token: "".into() };
+        let req = JoinClusterRequest {
+            remote_address: "10.0.0.1:2377".into(),
+            join_token: String::new(),
+        };
         assert!(req.validate().is_err());
     }
 
     #[test]
     fn test_join_cluster_request_validate_both_empty() {
-        let req = JoinClusterRequest { remote_address: "".into(), join_token: "".into() };
+        let req = JoinClusterRequest { remote_address: String::new(), join_token: String::new() };
         assert!(req.validate().is_err());
     }
 }

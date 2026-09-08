@@ -107,13 +107,12 @@ fn map_schedule_type(
         "server" => Ok(ScheduleType::Server),
         "dokploy-server" | "dokployserver" => Ok(ScheduleType::DokployServer),
         other => Err(ApiError::Validation {
-            fields: [(
+            fields: std::iter::once((
                 "schedule_type".to_owned(),
                 vec![format!(
                     "unknown schedule type '{other}' (expected one of application, compose, server, dokploy-server)"
                 )],
-            )]
-            .into_iter()
+            )).into_iter()
             .collect(),
         }),
     }
@@ -468,7 +467,7 @@ mod tests {
     #[test]
     fn create_schedule_request_validate_name_empty() {
         let req = CreateScheduleRequest {
-            name: "".into(),
+            name: String::new(),
             cron_expression: "0 * * * *".into(),
             command: None,
             shell_type: None,
@@ -497,7 +496,7 @@ mod tests {
     fn create_schedule_request_validate_cron_empty() {
         let req = CreateScheduleRequest {
             name: "ok".into(),
-            cron_expression: "".into(),
+            cron_expression: String::new(),
             command: None,
             shell_type: None,
             schedule_type: "application".into(),
@@ -542,7 +541,7 @@ mod tests {
             cron_expression: "0 * * * *".into(),
             command: None,
             shell_type: None,
-            schedule_type: "".into(),
+            schedule_type: String::new(),
             service_id: "app_1".into(),
             enabled: None,
         };
@@ -556,9 +555,9 @@ mod tests {
             name: "ok".into(),
             cron_expression: "0 * * * *".into(),
             command: None,
-            shell_type: Some("".into()),
+            shell_type: Some(String::new()),
             schedule_type: "application".into(),
-            service_id: "".into(),
+            service_id: String::new(),
             enabled: None,
         };
         assert!(req.validate().is_ok());
@@ -618,7 +617,7 @@ mod tests {
     #[test]
     fn update_schedule_request_validate_name_empty() {
         let req = UpdateScheduleRequest {
-            name: Some("".into()),
+            name: Some(String::new()),
             cron_expression: None,
             command: None,
             enabled: None,
@@ -641,7 +640,7 @@ mod tests {
     fn update_schedule_request_validate_cron_empty() {
         let req = UpdateScheduleRequest {
             name: None,
-            cron_expression: Some("".into()),
+            cron_expression: Some(String::new()),
             command: None,
             enabled: None,
         };

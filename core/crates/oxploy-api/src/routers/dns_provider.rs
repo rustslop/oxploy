@@ -123,9 +123,7 @@ fn decrypt_config(
     Ok(serde_json::Value::Object(out))
 }
 
-fn creds_map(
-    config: &serde_json::Value,
-) -> Result<std::collections::HashMap<String, String>, ApiError> {
+fn creds_map(config: &serde_json::Value) -> std::collections::HashMap<String, String> {
     let mut out = std::collections::HashMap::new();
     if let serde_json::Value::Object(map) = config {
         for (k, v) in map {
@@ -134,7 +132,7 @@ fn creds_map(
             }
         }
     }
-    Ok(out)
+    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,7 +238,7 @@ pub async fn update_dns_provider(
     // (task 5) when this provider backs the letsencrypt resolver.
     let provider_type = format!("{:?}", updated.provider_type).to_lowercase();
     if let Ok(config) = decrypt_config(state.encryption_key.as_deref(), &updated.config)
-        && let Ok(creds) = creds_map(&config)
+        && let creds = creds_map(&config)
         && let Err(e) = proxy_sync::apply_dns_challenge(&state, &provider_type, &creds).await
     {
         tracing::warn!(
@@ -307,7 +305,7 @@ fn require_cloudflare(provider: &entity::Model, key: Option<&Vec<u8>>) -> Result
         )));
     }
     let config = decrypt_config(key, &provider.config)?;
-    creds_map(&config)?
+    creds_map(&config)
         .get("dnsApiToken")
         .cloned()
         .ok_or_else(|| ApiError::BadRequest("dnsApiToken missing from provider config".into()))

@@ -207,6 +207,8 @@ pub async fn run_application_deploy(
     info!("starting application deployment");
 
     let deployment_id = job.deployment_id.clone();
+    let application_id = job.application_id.clone();
+    let log_path = job.log_path.clone();
     let app_name = job.app_name.clone();
 
     let result = run_application_deploy_inner(db, docker, job).await;
@@ -234,11 +236,16 @@ pub async fn run_application_deploy(
 
     if let Err(ref e) = result {
         warn!(error = %e, "application deployment failed, updating status");
-        if let Err(status_err) =
-            update_deployment_status(db, &deployment_id, DeploymentStatus::Error).await
-        {
-            warn!(error = %status_err, "failed to update deployment status to error");
-        }
+        mark_deployment_error(db, &deployment_id, &log_path, &e.to_string()).await;
+        // Reconcile the application status (run-2 finding 12): upstream
+        // dokploy sets applicationStatus to "error" when the deploy fails
+        // (dokploy services/application.ts updateApplicationStatus(..., "error")).
+        update_application_status(
+            db,
+            &application_id,
+            oxploy_infra::db::entities::enums::ApplicationStatus::Error,
+        )
+        .await;
     }
 
     result
@@ -342,8 +349,27 @@ async fn run_application_deploy_inner(
 
     let build_output = match source_type {
         "docker" => {
-            // For pre-built images, pull from registry
-            deploy_docker_image(db, docker, &job, &image_tag).await?
+            // For pre-built images, resolve the application's `docker_image`
+            // verbatim (run-2 finding 10): docker-source pulls are never
+            // invented from the local-registry tag — that prefix is reserved
+            // for images BUILT locally by the dockerfile/nixpacks paths.
+            // A docker-source application without an image fails fast with a
+            // clear error instead of pulling a nonexistent
+            // `localhost:5000/{app}:{deploymentId}` reference.
+            let image = job
+                .docker_image
+                .clone()
+                .or_else(|| app.docker_image.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| JobError::Other(format!(
+                    "application '{}' uses the Docker image source but has no docker_image configured; set one before deploying",
+                    job.app_name
+                )))?;
+            let image = normalize_docker_image_tag(&image);
+            append_log(&Some(job.log_path.clone()), &format!("Deploying pre-built image {image}"))
+                .await;
+            deploy_docker_image(db, docker, &job, &image).await?
         }
         _ => {
             // For git/github/gitlab/bitbucket/gitea sources: clone + build
@@ -517,6 +543,9 @@ pub async fn run_compose_deploy(
     job: ComposeDeployJob,
 ) -> JobResult<ComposeDeployResult> {
     let app_name = job.app_name.clone();
+    let deployment_id = job.deployment_id.clone();
+    let compose_id = job.compose_id.clone();
+    let log_path = job.log_path.clone();
     let result = run_compose_deploy_inner(db, docker, job).await;
 
     // Notification fan-out (notifications-git task 1).
@@ -530,6 +559,16 @@ pub async fn run_compose_deploy(
             .await;
         }
         Err(e) => {
+            // Observability contract (run-2 findings 11/12): record the
+            // failure reason on the deployment row, append it to the deploy
+            // log, and reconcile the compose status back from idle/running.
+            mark_deployment_error(db, &deployment_id, &log_path, &e.to_string()).await;
+            update_compose_status(
+                db,
+                &compose_id,
+                oxploy_infra::db::entities::enums::ApplicationStatus::Error,
+            )
+            .await;
             crate::notify_event(
                 db,
                 oxploy_notifications::NotificationEvent::AppBuildError,
@@ -1087,6 +1126,54 @@ async fn connect_traefik_to_network(network: &str) {
             info!(network = %network, "connected dokploy-traefik to isolated network");
         }
         _ => debug!(network = %network, "dokploy-traefik already connected or connect failed"),
+    }
+}
+
+/// Mark a failed deployment: status=error, `error_message` populated with the
+/// failure reason, `finished_at` stamped, and the reason appended to the
+/// deploy log so `/deployments/{id}/logs` shows why it failed (run-2
+/// finding 11 — previously status=error with `error_message` NULL and an
+/// empty log).
+async fn mark_deployment_error(
+    db: &DatabaseConnection,
+    deployment_id: &str,
+    log_path: &str,
+    message: &str,
+) {
+    use oxploy_infra::db::entities::deployment;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    append_log(&Some(log_path.to_owned()), &format!("Deployment failed: {message}")).await;
+    match deployment::Entity::find_by_id(deployment_id.to_owned()).one(db).await {
+        Ok(Some(existing)) => {
+            let mut active: deployment::ActiveModel = existing.into();
+            active.status = Set(Some(DeploymentStatus::Error));
+            active.error_message = Set(Some(message.to_owned()));
+            active.finished_at = Set(Some(chrono::Utc::now().to_rfc3339()));
+            if let Err(e) = active.update(db).await {
+                warn!(deployment_id, error = %e, "failed to mark deployment as error");
+            }
+        }
+        Ok(None) => warn!(deployment_id, "deployment row not found, cannot mark error"),
+        Err(e) => warn!(deployment_id, error = %e, "failed to load deployment for error marking"),
+    }
+}
+
+/// Reconcile an application's status after a deploy outcome (best-effort).
+async fn update_application_status(
+    db: &DatabaseConnection,
+    application_id: &str,
+    status: oxploy_infra::db::entities::enums::ApplicationStatus,
+) {
+    use oxploy_infra::db::entities::application;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    if let Ok(Some(existing)) = find_application_by_id(db, application_id).await {
+        let mut active: application::ActiveModel = existing.into();
+        active.application_status = Set(status);
+        if let Err(e) = active.update(db).await {
+            warn!(application_id, error = %e, "failed to update application status");
+        }
     }
 }
 
@@ -1773,28 +1860,35 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
 // Docker image pull
 // ---------------------------------------------------------------------------
 
+/// Normalize a user-provided image reference for a pull: a bare name without
+/// tag or digest defaults to `:latest` (docker CLI parity). Registry-qualified
+/// names with a port (e.g. `localhost:5000/nginx`) are left intact — the
+/// colon inside the host part is not a tag separator.
+fn normalize_docker_image_tag(image: &str) -> String {
+    let has_digest = image.contains('@');
+    let last_slash = image.rfind('/').map_or(0, |i| i + 1);
+    let has_tag = image[last_slash..].contains(':');
+    if has_digest || has_tag { image.to_owned() } else { format!("{image}:latest") }
+}
+
 /// Pull a pre-built Docker image from a registry.
 ///
 /// If a `registry_id` is set on the job, the registry credentials are
 /// resolved from the database and used to authenticate the pull.
-#[instrument(skip(docker, job, db), fields(image = %image_tag))]
+#[instrument(skip(docker, job, db), fields(image = %image))]
 async fn deploy_docker_image(
     db: &DatabaseConnection,
     docker: &DockerClient,
     job: &DeployJob,
-    image_tag: &str,
+    image: &str,
 ) -> JobResult<crate::build::BuildOutput> {
-    // Prefer docker_image, then repository (which stores the image name for docker source type)
-    let actual_image =
-        job.docker_image.as_deref().or(job.repository.as_deref()).unwrap_or(image_tag);
-
-    info!(image = %actual_image, "pulling Docker image");
+    info!(image = %image, "pulling Docker image");
 
     // Resolve registry auth for pulling from private registries
     let registry_auth = resolve_registry_auth(db, job.registry_id.as_deref()).await?;
     let auth = registry_auth.as_ref().map(|ra| ra.to_auth_config());
 
-    let mut stream = docker.pull_image_with_auth(actual_image, auth);
+    let mut stream = docker.pull_image_with_auth(image, auth);
     while let Some(result) = stream.next().await {
         match result {
             Ok(info) => {
@@ -1807,9 +1901,9 @@ async fn deploy_docker_image(
         }
     }
 
-    info!(image = %actual_image, "Docker image pulled");
+    info!(image = %image, "Docker image pulled");
 
-    Ok(crate::build::BuildOutput { image_tag: actual_image.to_owned(), size_bytes: None })
+    Ok(crate::build::BuildOutput { image_tag: image.to_owned(), size_bytes: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -2294,6 +2388,34 @@ mod tests {
             git_token: None,
             gitea_url: None,
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // normalize_docker_image_tag
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_normalize_bare_name_defaults_to_latest() {
+        assert_eq!(normalize_docker_image_tag("nginx"), "nginx:latest");
+    }
+
+    #[test]
+    fn test_normalize_keeps_explicit_tag() {
+        assert_eq!(normalize_docker_image_tag("nginx:alpine"), "nginx:alpine");
+    }
+
+    #[test]
+    fn test_normalize_keeps_registry_port_without_inventing_tag() {
+        // The colon in `localhost:5000` is a host port, not a tag separator.
+        assert_eq!(
+            normalize_docker_image_tag("localhost:5000/myapp"),
+            "localhost:5000/myapp:latest"
+        );
+    }
+
+    #[test]
+    fn test_normalize_keeps_digest() {
+        assert_eq!(normalize_docker_image_tag("nginx@sha256:abc"), "nginx@sha256:abc");
     }
 
     // -----------------------------------------------------------------------

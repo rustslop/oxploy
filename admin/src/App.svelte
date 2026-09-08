@@ -1,54 +1,18 @@
 <script lang="ts">
 	import { router } from "svelte-spa-router";
 	import Router from "svelte-spa-router";
+	import { wrap } from "svelte-spa-router/wrap";
+	import type { AsyncSvelteComponent } from "svelte-spa-router/wrap";
 	import { QueryClient, QueryClientProvider } from "@tanstack/svelte-query";
 
 	import DashboardLayout from "./lib/layouts/DashboardLayout.svelte";
 
 	import SearchCommand from "./lib/components/SearchCommand.svelte";
 
-	import Login from "./lib/pages/auth/Login.svelte";
-	import Register from "./lib/pages/auth/Register.svelte";
-	import ForgotPassword from "./lib/pages/auth/ForgotPassword.svelte";
-	import ResetPassword from "./lib/pages/auth/ResetPassword.svelte";
-	import Dashboard from "./lib/pages/Dashboard.svelte";
-	import Overview from "./lib/pages/Overview.svelte";
-	import Projects from "./lib/pages/Projects.svelte";
-	import Deployments from "./lib/pages/Deployments.svelte";
-	import Docker from "./lib/pages/Docker.svelte";
-	import Monitoring from "./lib/pages/Monitoring.svelte";
-	import Schedules from "./lib/pages/Schedules.svelte";
-	import Swarm from "./lib/pages/Swarm.svelte";
-	import AccessLogs from "./lib/pages/AccessLogs.svelte";
-	import Requests from "./lib/pages/Requests.svelte";
-	import Traefik from "./lib/pages/Traefik.svelte";
-	import AcceptInvitation from "./lib/pages/AcceptInvitation.svelte";
-	import WebServer from "./lib/pages/settings/WebServer.svelte";
-	import Profile from "./lib/pages/settings/Profile.svelte";
-	import Servers from "./lib/pages/settings/Servers.svelte";
-	import Users from "./lib/pages/settings/Users.svelte";
-	import SSHKeys from "./lib/pages/settings/SSHKeys.svelte";
-	import AI from "./lib/pages/settings/AI.svelte";
-	import Tags from "./lib/pages/settings/Tags.svelte";
-	import GitProviders from "./lib/pages/settings/GitProviders.svelte";
-	import Registry from "./lib/pages/settings/Registry.svelte";
-	import Destinations from "./lib/pages/settings/Destinations.svelte";
-	import Certificates from "./lib/pages/settings/Certificates.svelte";
-	import Cluster from "./lib/pages/settings/Cluster.svelte";
-	import Notifications from "./lib/pages/settings/Notifications.svelte";
-	import TwoFactor from "./lib/pages/settings/TwoFactor.svelte";
-	import AuditLogs from "./lib/pages/settings/AuditLogs.svelte";
-	import Sessions from "./lib/pages/settings/Sessions.svelte";
-	import ApiKeys from "./lib/pages/settings/ApiKeys.svelte";
-	import DeploymentsSettings from "./lib/pages/settings/Deployments.svelte";
-	import Dns from "./lib/pages/settings/Dns.svelte";
-	import Secrets from "./lib/pages/settings/Secrets.svelte";
-	import Networks from "./lib/pages/settings/Networks.svelte";
-	import Redirects from "./lib/pages/settings/Redirects.svelte";
-	import Environment from "./lib/pages/project/Environment.svelte";
-	import ApplicationDetail from "./lib/pages/project/ApplicationDetail.svelte";
-	import ComposeDetail from "./lib/pages/project/ComposeDetail.svelte";
-	import DatabaseDetail from "./lib/pages/project/DatabaseDetail.svelte";
+	// Pages are lazy-loaded via dynamic import() so each route gets its own chunk
+	// (route-level code splitting); `wrap` is svelte-spa-router's typed helper
+	// for async route components.
+	const lazy = (load: AsyncSvelteComponent) => wrap({ asyncComponent: load });
 
 	const queryClient = new QueryClient({
 		defaultOptions: {
@@ -60,54 +24,82 @@
 	});
 
 	const routes = {
-		"/": Login,
-		"/register": Register,
-		"/forgot-password": ForgotPassword,
-		"/reset-password": ResetPassword,
-		"/dashboard": Dashboard,
-		"/dashboard/overview": Overview,
-		"/dashboard/projects": Projects,
-		"/dashboard/project/:projectId/environment/:envId/application/:serviceId": ApplicationDetail,
-		"/dashboard/project/:projectId/environment/:envId/compose/:serviceId": ComposeDetail,
-		"/dashboard/project/:projectId/environment/:envId/postgres/:serviceId": DatabaseDetail,
-		"/dashboard/project/:projectId/environment/:envId/mysql/:serviceId": DatabaseDetail,
-		"/dashboard/project/:projectId/environment/:envId/mariadb/:serviceId": DatabaseDetail,
-		"/dashboard/project/:projectId/environment/:envId/mongo/:serviceId": DatabaseDetail,
-		"/dashboard/project/:projectId/environment/:envId/redis/:serviceId": DatabaseDetail,
-		"/dashboard/project/:projectId/environment/:envId/libsql/:serviceId": DatabaseDetail,
-		"/dashboard/project/:projectId/environment/:envId": Environment,
-		"/dashboard/deployments": Deployments,
-		"/dashboard/docker": Docker,
-		"/dashboard/monitoring": Monitoring,
-		"/dashboard/schedules": Schedules,
-		"/dashboard/swarm": Swarm,
-		"/dashboard/access-logs": AccessLogs,
-		"/dashboard/requests": Requests,
-		"/dashboard/traefik": Traefik,
-		"/dashboard/settings/server": WebServer,
-		"/dashboard/settings/profile": Profile,
-		"/dashboard/settings/servers": Servers,
-		"/dashboard/settings/users": Users,
-		"/dashboard/settings/ssh-keys": SSHKeys,
-		"/dashboard/settings/ai": AI,
-		"/dashboard/settings/tags": Tags,
-		"/dashboard/settings/git-providers": GitProviders,
-		"/dashboard/settings/registry": Registry,
-		"/dashboard/settings/destinations": Destinations,
-		"/dashboard/settings/certificates": Certificates,
-		"/dashboard/settings/cluster": Cluster,
-		"/dashboard/settings/notifications": Notifications,
-		"/dashboard/settings/2fa": TwoFactor,
-		"/dashboard/settings/audit-logs": AuditLogs,
-		"/dashboard/settings/sessions": Sessions,
-		"/dashboard/settings/api-keys": ApiKeys,
-		"/dashboard/settings/deployments": DeploymentsSettings,
-		"/dashboard/settings/dns": Dns,
-		"/dashboard/settings/secrets": Secrets,
-		"/dashboard/settings/networks": Networks,
-		"/dashboard/settings/redirects": Redirects,
-		"/accept-invitation": AcceptInvitation,
-		"*": Login,
+		"/": lazy(() => import("./lib/pages/auth/Login.svelte")),
+		"/register": lazy(() => import("./lib/pages/auth/Register.svelte")),
+		"/forgot-password": lazy(() => import("./lib/pages/auth/ForgotPassword.svelte")),
+		"/reset-password": lazy(() => import("./lib/pages/auth/ResetPassword.svelte")),
+		"/dashboard": lazy(() => import("./lib/pages/Dashboard.svelte")),
+		"/dashboard/overview": lazy(() => import("./lib/pages/Overview.svelte")),
+		"/dashboard/projects": lazy(() => import("./lib/pages/Projects.svelte")),
+		"/dashboard/project/:projectId/environment/:envId/application/:serviceId": lazy(() =>
+			import("./lib/pages/project/ApplicationDetail.svelte"),
+		),
+		"/dashboard/project/:projectId/environment/:envId/compose/:serviceId": lazy(() =>
+			import("./lib/pages/project/ComposeDetail.svelte"),
+		),
+		"/dashboard/project/:projectId/environment/:envId/postgres/:serviceId": lazy(() =>
+			import("./lib/pages/project/DatabaseDetail.svelte"),
+		),
+		"/dashboard/project/:projectId/environment/:envId/mysql/:serviceId": lazy(() =>
+			import("./lib/pages/project/DatabaseDetail.svelte"),
+		),
+		"/dashboard/project/:projectId/environment/:envId/mariadb/:serviceId": lazy(() =>
+			import("./lib/pages/project/DatabaseDetail.svelte"),
+		),
+		"/dashboard/project/:projectId/environment/:envId/mongo/:serviceId": lazy(() =>
+			import("./lib/pages/project/DatabaseDetail.svelte"),
+		),
+		"/dashboard/project/:projectId/environment/:envId/redis/:serviceId": lazy(() =>
+			import("./lib/pages/project/DatabaseDetail.svelte"),
+		),
+		"/dashboard/project/:projectId/environment/:envId/libsql/:serviceId": lazy(() =>
+			import("./lib/pages/project/DatabaseDetail.svelte"),
+		),
+		"/dashboard/project/:projectId/environment/:envId": lazy(() =>
+			import("./lib/pages/project/Environment.svelte"),
+		),
+		"/dashboard/deployments": lazy(() => import("./lib/pages/Deployments.svelte")),
+		"/dashboard/docker": lazy(() => import("./lib/pages/Docker.svelte")),
+		"/dashboard/monitoring": lazy(() => import("./lib/pages/Monitoring.svelte")),
+		"/dashboard/schedules": lazy(() => import("./lib/pages/Schedules.svelte")),
+		"/dashboard/swarm": lazy(() => import("./lib/pages/Swarm.svelte")),
+		"/dashboard/access-logs": lazy(() => import("./lib/pages/AccessLogs.svelte")),
+		"/dashboard/requests": lazy(() => import("./lib/pages/Requests.svelte")),
+		"/dashboard/traefik": lazy(() => import("./lib/pages/Traefik.svelte")),
+		"/dashboard/settings/server": lazy(() => import("./lib/pages/settings/WebServer.svelte")),
+		"/dashboard/settings/profile": lazy(() => import("./lib/pages/settings/Profile.svelte")),
+		"/dashboard/settings/servers": lazy(() => import("./lib/pages/settings/Servers.svelte")),
+		"/dashboard/settings/users": lazy(() => import("./lib/pages/settings/Users.svelte")),
+		"/dashboard/settings/ssh-keys": lazy(() => import("./lib/pages/settings/SSHKeys.svelte")),
+		"/dashboard/settings/ai": lazy(() => import("./lib/pages/settings/AI.svelte")),
+		"/dashboard/settings/tags": lazy(() => import("./lib/pages/settings/Tags.svelte")),
+		"/dashboard/settings/git-providers": lazy(() =>
+			import("./lib/pages/settings/GitProviders.svelte"),
+		),
+		"/dashboard/settings/registry": lazy(() => import("./lib/pages/settings/Registry.svelte")),
+		"/dashboard/settings/destinations": lazy(() =>
+			import("./lib/pages/settings/Destinations.svelte"),
+		),
+		"/dashboard/settings/certificates": lazy(() =>
+			import("./lib/pages/settings/Certificates.svelte"),
+		),
+		"/dashboard/settings/cluster": lazy(() => import("./lib/pages/settings/Cluster.svelte")),
+		"/dashboard/settings/notifications": lazy(() =>
+			import("./lib/pages/settings/Notifications.svelte"),
+		),
+		"/dashboard/settings/2fa": lazy(() => import("./lib/pages/settings/TwoFactor.svelte")),
+		"/dashboard/settings/audit-logs": lazy(() => import("./lib/pages/settings/AuditLogs.svelte")),
+		"/dashboard/settings/sessions": lazy(() => import("./lib/pages/settings/Sessions.svelte")),
+		"/dashboard/settings/api-keys": lazy(() => import("./lib/pages/settings/ApiKeys.svelte")),
+		"/dashboard/settings/deployments": lazy(() =>
+			import("./lib/pages/settings/Deployments.svelte"),
+		),
+		"/dashboard/settings/dns": lazy(() => import("./lib/pages/settings/Dns.svelte")),
+		"/dashboard/settings/secrets": lazy(() => import("./lib/pages/settings/Secrets.svelte")),
+		"/dashboard/settings/networks": lazy(() => import("./lib/pages/settings/Networks.svelte")),
+		"/dashboard/settings/redirects": lazy(() => import("./lib/pages/settings/Redirects.svelte")),
+		"/accept-invitation": lazy(() => import("./lib/pages/AcceptInvitation.svelte")),
+		"*": lazy(() => import("./lib/pages/auth/Login.svelte")),
 	};
 
 	const isDashboard = $derived(router.location.startsWith("/dashboard"));

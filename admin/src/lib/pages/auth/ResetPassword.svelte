@@ -192,7 +192,14 @@
 		<!-- Footer links -->
 		<div class="flex flex-row justify-between flex-wrap">
 			<div class="mt-4 flex flex-row justify-center gap-2 text-center text-sm">
-				<a href="/" class="text-muted-foreground hover:underline">
+				<a
+					href="#/"
+					class="text-muted-foreground hover:underline"
+					onclick={(e) => {
+						e.preventDefault();
+						push("/");
+					}}
+				>
 					Back to sign in
 				</a>
 			</div>

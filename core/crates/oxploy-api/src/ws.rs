@@ -43,6 +43,120 @@ use oxploy_domain::permissions::{Action, ResourceType};
 /// Keep-alive ping interval in seconds.
 const PING_INTERVAL_SECS: u64 = 45;
 
+/// Interval for re-validating the credentials of live WS connections.
+///
+/// A live PTY/exec socket must not outlive its auth: revocation, expiry,
+/// the 24h rolling window, or an admin ban (which revokes sessions) all
+/// terminate the connection on the next tick.
+const REAUTH_INTERVAL_SECS: u64 = 30;
+
+/// Close code sent when a live connection's credentials stop validating.
+const CLOSE_AUTH_EXPIRED: u16 = 4001;
+
+/// Credential captured at upgrade time and re-validated periodically.
+#[derive(Clone)]
+pub(crate) enum WsCredential {
+    /// Raw session token (from the `__Host-oxploy_session` cookie).
+    Session(String),
+    /// Raw API key (from `Sec-WebSocket-Protocol: bearer.{key}`).
+    ApiKey(String),
+}
+
+impl WsCredential {
+    /// Extract the re-validatable credential from the upgrade request
+    /// headers (same sources the `AuthUser` extractor accepts).
+    #[must_use]
+    pub fn from_headers(headers: &axum::http::HeaderMap) -> Option<Self> {
+        if let Some(value) =
+            headers.get(axum::http::header::SEC_WEBSOCKET_PROTOCOL).and_then(|v| v.to_str().ok())
+            && let Some(key) = oxploy_auth::ws_auth::extract_ws_bearer(value)
+        {
+            return Some(Self::ApiKey(key.to_owned()));
+        }
+        if let Some(value) = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok())
+            && let Some(token) = oxploy_auth::ws_auth::extract_ws_session_cookie(value)
+        {
+            return Some(Self::Session(token.to_owned()));
+        }
+        None
+    }
+}
+
+/// Re-run the full auth checks (session revocation/expiry/24h window, or
+/// API-key validity) against the live store. `false` means the connection
+/// must be closed.
+pub(crate) async fn ws_credential_still_valid(state: &AppState, cred: &WsCredential) -> bool {
+    use oxploy_infra::db::services::auth as auth_service;
+    match cred {
+        WsCredential::Session(token) => {
+            match auth_service::find_session_by_token(
+                &state.db,
+                &oxploy_auth::hash_session_token(token),
+            )
+            .await
+            {
+                Ok(Some(session)) => crate::extractors::session_checks_pass(
+                    session.is_revoked,
+                    session.expires_at,
+                    session.last_active_at,
+                ),
+                Ok(None) | Err(_) => false,
+            }
+        }
+        WsCredential::ApiKey(key) => crate::extractors::authenticate_api_key(&state.db, key)
+            .await
+            .map(|user| user.is_some())
+            .unwrap_or(false),
+    }
+}
+
+/// Send the auth-expired close frame and signal the loop to break.
+async fn close_auth_expired(socket: &mut WebSocket) {
+    use axum::extract::ws::CloseFrame;
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code: CLOSE_AUTH_EXPIRED,
+            reason: "auth expired or revoked".into(),
+        })))
+        .await;
+}
+
+#[cfg(test)]
+mod ws_reauth_tests {
+    use super::WsCredential;
+
+    #[test]
+    fn credential_from_session_cookie_header() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            "__Host-oxploy_session=abc123".parse().expect("valid header value"),
+        );
+        assert!(matches!(
+            WsCredential::from_headers(&headers),
+            Some(WsCredential::Session(token)) if token == "abc123"
+        ));
+    }
+
+    #[test]
+    fn credential_from_bearer_subprotocol_header() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::SEC_WEBSOCKET_PROTOCOL,
+            "bearer.oxploy_key".parse().expect("valid header value"),
+        );
+        assert!(matches!(
+            WsCredential::from_headers(&headers),
+            Some(WsCredential::ApiKey(key)) if key == "oxploy_key"
+        ));
+    }
+
+    #[test]
+    fn credential_missing_when_no_auth_headers() {
+        assert!(WsCredential::from_headers(&axum::http::HeaderMap::new()).is_none());
+    }
+}
+
 /// Data directory used for deployment and drawer log files.
 const DATA_DIR: &str = "/etc/oxploy";
 
@@ -85,27 +199,34 @@ pub struct DeploymentLogsQuery {
 ///
 /// If `container_id` is provided, uses Docker exec instead of SSH.
 /// If `server_id` is "local", connects to the local machine's shell.
-#[instrument(skip(ws, state, auth))]
+#[instrument(skip(ws, state, auth, headers))]
 pub async fn terminal_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Query(query): Query<TerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Interactive shell on a remote server — mirror the REST server terminal
     // routes (Execute/Server).
     auth.require_permission(Action::Execute, ResourceType::Server)?;
-    Ok(ws.on_upgrade(move |socket| handle_terminal(socket, state, query)))
+    let reauth = WsCredential::from_headers(&headers);
+    Ok(ws.on_upgrade(move |socket| handle_terminal(socket, state, query, reauth)))
 }
 
 /// Handle interactive SSH/Docker terminal session.
-async fn handle_terminal(mut socket: WebSocket, state: AppState, query: TerminalQuery) {
+async fn handle_terminal(
+    mut socket: WebSocket,
+    state: AppState,
+    query: TerminalQuery,
+    reauth: Option<WsCredential>,
+) {
     let cols = query.cols.unwrap_or(80);
     let rows = query.rows.unwrap_or(24);
 
     // If container_id is provided, delegate to Docker exec terminal
     if let Some(container_id) = &query.container_id {
-        handle_docker_exec_terminal(&mut socket, &state, container_id, cols, rows).await;
+        handle_docker_exec_terminal(&mut socket, &state, container_id, cols, rows, reauth).await;
         return;
     }
 
@@ -179,6 +300,7 @@ async fn handle_terminal(mut socket: WebSocket, state: AppState, query: Terminal
     };
 
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
 
     loop {
         tokio::select! {
@@ -223,6 +345,14 @@ async fn handle_terminal(mut socket: WebSocket, state: AppState, query: Terminal
                     break;
                 }
             }
+            _ = reauth_interval.tick() => {
+                if let Some(cred) = &reauth
+                    && !ws_credential_still_valid(&state, cred).await
+                {
+                    close_auth_expired(&mut socket).await;
+                    break;
+                }
+            }
         }
     }
 }
@@ -234,12 +364,12 @@ async fn handle_docker_exec_terminal(
     container_id: &str,
     cols: u16,
     rows: u16,
+    reauth: Option<WsCredential>,
 ) {
     use bollard::exec::StartExecResults;
     use tokio::io::AsyncWriteExt;
 
     let docker = &state.docker;
-
     let exec_id = match docker
         .create_exec(
             container_id,
@@ -273,6 +403,7 @@ async fn handle_docker_exec_terminal(
     };
 
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
 
     loop {
         tokio::select! {
@@ -314,6 +445,14 @@ async fn handle_docker_exec_terminal(
                     break;
                 }
             }
+            _ = reauth_interval.tick() => {
+                if let Some(cred) = &reauth
+                    && !ws_credential_still_valid(state, cred).await
+                {
+                    close_auth_expired(socket).await;
+                    break;
+                }
+            }
         }
     }
 }
@@ -323,23 +462,31 @@ async fn handle_docker_exec_terminal(
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for container log streaming.
-#[instrument(skip(ws, state, auth))]
+#[instrument(skip(ws, state, auth, headers))]
 pub async fn container_logs_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Path(container_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    Ok(ws.on_upgrade(move |socket| stream_container_logs(socket, state, container_id)))
+    let reauth = WsCredential::from_headers(&headers);
+    Ok(ws.on_upgrade(move |socket| stream_container_logs(socket, state, container_id, reauth)))
 }
 
 /// Stream Docker container logs to the connected client.
-async fn stream_container_logs(mut socket: WebSocket, state: AppState, container_id: String) {
+async fn stream_container_logs(
+    mut socket: WebSocket,
+    state: AppState,
+    container_id: String,
+    reauth: Option<WsCredential>,
+) {
     let docker = &state.docker;
     let log_stream = docker.container_logs(&container_id, 500, None);
     let mut stream = std::pin::pin!(log_stream);
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
 
     loop {
         tokio::select! {
@@ -378,6 +525,14 @@ async fn stream_container_logs(mut socket: WebSocket, state: AppState, container
                     break;
                 }
             }
+            _ = reauth_interval.tick() => {
+                if let Some(cred) = &reauth
+                    && !ws_credential_still_valid(&state, cred).await
+                {
+                    close_auth_expired(&mut socket).await;
+                    break;
+                }
+            }
         }
     }
 }
@@ -387,22 +542,29 @@ async fn stream_container_logs(mut socket: WebSocket, state: AppState, container
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for interactive container terminal.
-#[instrument(skip(ws, state, auth))]
+#[instrument(skip(ws, state, auth, headers))]
 pub async fn container_terminal_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Path(container_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Exec shell in a container — mirror the REST docker exec routes
     // (Execute/Docker).
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    Ok(ws.on_upgrade(move |socket| handle_container_terminal(socket, state, container_id)))
+    let reauth = WsCredential::from_headers(&headers);
+    Ok(ws.on_upgrade(move |socket| handle_container_terminal(socket, state, container_id, reauth)))
 }
 
 /// Bidirectional terminal: create a Docker exec, relay WebSocket input as
 /// stdin, stream exec stdout/stderr back as WebSocket messages.
-async fn handle_container_terminal(mut socket: WebSocket, state: AppState, container_id: String) {
+async fn handle_container_terminal(
+    mut socket: WebSocket,
+    state: AppState,
+    container_id: String,
+    reauth: Option<WsCredential>,
+) {
     // Create the exec instance in the container
     let exec_id = match state
         .docker
@@ -441,6 +603,7 @@ async fn handle_container_terminal(mut socket: WebSocket, state: AppState, conta
     let mut exec_output = std::pin::pin!(output);
     let mut stdin_handle = std::pin::pin!(input);
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
 
     loop {
         tokio::select! {
@@ -501,6 +664,14 @@ async fn handle_container_terminal(mut socket: WebSocket, state: AppState, conta
                     break;
                 }
             }
+            _ = reauth_interval.tick() => {
+                if let Some(cred) = &reauth
+                    && !ws_credential_still_valid(&state, cred).await
+                {
+                    close_auth_expired(&mut socket).await;
+                    break;
+                }
+            }
         }
     }
 }
@@ -510,15 +681,17 @@ async fn handle_container_terminal(mut socket: WebSocket, state: AppState, conta
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for deployment log streaming.
-#[instrument(skip(ws, state, auth))]
+#[instrument(skip(ws, state, auth, headers))]
 pub async fn deployment_logs_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Path(deployment_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    Ok(ws.on_upgrade(move |socket| stream_deployment_logs(socket, state, deployment_id)))
+    let reauth = WsCredential::from_headers(&headers);
+    Ok(ws.on_upgrade(move |socket| stream_deployment_logs(socket, state, deployment_id, reauth)))
 }
 
 /// Stream deployment log lines to the connected client.
@@ -527,7 +700,12 @@ pub async fn deployment_logs_ws(
 /// [`DeploymentEventBus`]. File polling acts as a reliable fallback;
 /// the event bus provides instant status transitions (building, running,
 /// done, error).
-async fn stream_deployment_logs(mut socket: WebSocket, state: AppState, deployment_id: String) {
+async fn stream_deployment_logs(
+    mut socket: WebSocket,
+    state: AppState,
+    deployment_id: String,
+    reauth: Option<WsCredential>,
+) {
     // Look up deployment to get the log path
     let deployment =
         oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &deployment_id).await;
@@ -547,6 +725,7 @@ async fn stream_deployment_logs(mut socket: WebSocket, state: AppState, deployme
     let mut event_rx = state.event_bus.subscribe().await;
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
     let mut offset: u64 = 0;
 
     loop {
@@ -587,6 +766,14 @@ async fn stream_deployment_logs(mut socket: WebSocket, state: AppState, deployme
                     break;
                 }
             }
+            _ = reauth_interval.tick() => {
+                if let Some(cred) = &reauth
+                    && !ws_credential_still_valid(&state, cred).await
+                {
+                    close_auth_expired(&mut socket).await;
+                    break;
+                }
+            }
             msg = socket.recv() => {
                 match msg {
                     Some(Ok(Message::Close(_))) | None => break,
@@ -605,22 +792,30 @@ async fn stream_deployment_logs(mut socket: WebSocket, state: AppState, deployme
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for container stats monitoring.
-#[instrument(skip(ws, state, auth))]
+#[instrument(skip(ws, state, auth, headers))]
 pub async fn container_stats_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Path(container_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    Ok(ws.on_upgrade(move |socket| stream_container_stats(socket, state, container_id)))
+    let reauth = WsCredential::from_headers(&headers);
+    Ok(ws.on_upgrade(move |socket| stream_container_stats(socket, state, container_id, reauth)))
 }
 
 /// Stream Docker container stats (CPU, memory, network, block I/O).
-async fn stream_container_stats(mut socket: WebSocket, state: AppState, container_id: String) {
+async fn stream_container_stats(
+    mut socket: WebSocket,
+    state: AppState,
+    container_id: String,
+    reauth: Option<WsCredential>,
+) {
     let stats_stream = state.docker.stats(&container_id);
     let mut stream = std::pin::pin!(stats_stream);
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
 
     loop {
         tokio::select! {
@@ -649,6 +844,14 @@ async fn stream_container_stats(mut socket: WebSocket, state: AppState, containe
                     break;
                 }
             }
+            _ = reauth_interval.tick() => {
+                if let Some(cred) = &reauth
+                    && !ws_credential_still_valid(&state, cred).await
+                {
+                    close_auth_expired(&mut socket).await;
+                    break;
+                }
+            }
         }
     }
 }
@@ -661,19 +864,26 @@ async fn stream_container_stats(mut socket: WebSocket, state: AppState, containe
 ///
 /// Streams the contents of a log file under the data directory, tracking
 /// file offset so only new lines are sent.
-#[instrument(skip(ws, state, auth))]
+#[instrument(skip(ws, state, auth, headers))]
 pub async fn drawer_logs_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Query(query): Query<DrawerLogsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    Ok(ws.on_upgrade(move |socket| stream_drawer_logs(socket, state, query.path)))
+    let reauth = WsCredential::from_headers(&headers);
+    Ok(ws.on_upgrade(move |socket| stream_drawer_logs(socket, state, query.path, reauth)))
 }
 
 /// Stream a log file to the connected client, tailing for new content.
-async fn stream_drawer_logs(mut socket: WebSocket, _state: AppState, path: String) {
+async fn stream_drawer_logs(
+    mut socket: WebSocket,
+    state: AppState,
+    path: String,
+    reauth: Option<WsCredential>,
+) {
     // Build the full path, rejecting path traversal attempts
     let full_path = std::path::Path::new(DATA_DIR).join(&path);
 
@@ -701,6 +911,7 @@ async fn stream_drawer_logs(mut socket: WebSocket, _state: AppState, path: Strin
 
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
     let mut offset: u64 = 0;
 
     loop {
@@ -730,6 +941,14 @@ async fn stream_drawer_logs(mut socket: WebSocket, _state: AppState, path: Strin
             }
             _ = ping_interval.tick() => {
                 if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                    break;
+                }
+            }
+            _ = reauth_interval.tick() => {
+                if let Some(cred) = &reauth
+                    && !ws_credential_still_valid(&state, cred).await
+                {
+                    close_auth_expired(&mut socket).await;
                     break;
                 }
             }

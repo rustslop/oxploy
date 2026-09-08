@@ -530,6 +530,32 @@ pub async fn update_two_factor_backup_codes(
     active.update(db).await
 }
 
+/// Atomically replace the stored backup-code blob, but only if it is still
+/// the previously-read `expected` value (optimistic concurrency).
+///
+/// Returns `Ok(true)` when this caller won the update (rows_affected == 1)
+/// and `Ok(false)` when another concurrent redemption changed the blob first
+/// — exactly one concurrent winner per read.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the conditional update fails.
+#[instrument(skip_all)]
+pub async fn replace_backup_codes_if_unchanged(
+    db: &DatabaseConnection,
+    id: &str,
+    expected: &str,
+    replacement: &str,
+) -> Result<bool, DbErr> {
+    let result = two_factor::Entity::update_many()
+        .col_expr(two_factor::Column::BackupCodes, sea_orm::sea_query::Expr::value(replacement))
+        .filter(two_factor::Column::Id.eq(id))
+        .filter(two_factor::Column::BackupCodes.eq(expected))
+        .exec(db)
+        .await?;
+    Ok(result.rows_affected == 1)
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1067,6 +1093,43 @@ mod tests {
 
         assert_eq!(found.id, record.id);
         assert_eq!(found.secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    /// Concurrent recovery-code redemptions: only the caller that read the
+    /// current blob wins the conditional update; the loser sees `false`.
+    #[tokio::test]
+    async fn replace_backup_codes_if_unchanged_allows_exactly_one_winner() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "2fa-race@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+        let record =
+            create_two_factor(&db, user.id.clone(), "SECRET".into(), "[\"h1\",\"h2\"]".into())
+                .await
+                .expect("failed to create 2fa record");
+
+        // First redemption (read blob "[\"h1\",\"h2\"]") wins.
+        let first =
+            replace_backup_codes_if_unchanged(&db, &record.id, "[\"h1\",\"h2\"]", "[\"h2\"]")
+                .await
+                .expect("conditional update failed");
+        assert!(first, "first redemption must win");
+
+        // Second concurrent redemption from the same stale read loses.
+        let second =
+            replace_backup_codes_if_unchanged(&db, &record.id, "[\"h1\",\"h2\"]", "[\"h1\"]")
+                .await
+                .expect("conditional update failed");
+        assert!(!second, "stale redemption must lose the race");
+
+        // Stored blob is the winner's write.
+        let stored = find_two_factor_by_user(&db, &user.id)
+            .await
+            .expect("failed to find 2fa")
+            .expect("2fa not found");
+        assert_eq!(stored.backup_codes, "[\"h2\"]");
     }
 
     #[tokio::test]

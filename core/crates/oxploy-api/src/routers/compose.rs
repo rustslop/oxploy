@@ -650,14 +650,22 @@ pub async fn deploy_by_token(
         return Err(ApiError::NotFound("compose not found".to_owned()));
     }
 
-    let compose = oxploy_infra::db::entities::compose::Entity::find()
+    let compose = match oxploy_infra::db::entities::compose::Entity::find()
         .filter(
             oxploy_infra::db::entities::compose::Column::RefreshToken
                 .eq(oxploy_auth::hash_session_token(&refresh_token)),
         )
         .one(&state.db)
         .await?
-        .ok_or_else(|| ApiError::NotFound("compose not found".to_owned()))?;
+    {
+        Some(compose) => compose,
+        // Lazy migration: rows written before tokens were hashed at rest
+        // still hold the plaintext token — constant-time compare, then
+        // re-hash + persist on match so the row converges to hashed form.
+        None => legacy_token_match(&state.db, &refresh_token)
+            .await?
+            .ok_or_else(|| ApiError::NotFound("compose not found".to_owned()))?,
+    };
 
     // Watch-path filtering: a push that touches no watched path does not
     // deploy; without changed files, deploy.
@@ -982,6 +990,36 @@ pub async fn kill_build(
 // ---------------------------------------------------------------------------
 // Config & Utility
 // ---------------------------------------------------------------------------
+
+/// Legacy-plaintext deploy-token fallback (lazy hash migration).
+///
+/// Scans rows with a non-null `refresh_token`, constant-time compares each
+/// stored value against the presented token, and on match re-hashes and
+/// persists the token before returning the compose. Hashed rows never
+/// compare equal against the raw token, so only legacy rows migrate.
+async fn legacy_token_match(
+    db: &sea_orm::DatabaseConnection,
+    raw_token: &str,
+) -> Result<Option<oxploy_infra::db::entities::compose::Model>, sea_orm::DbErr> {
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+
+    let candidates = oxploy_infra::db::entities::compose::Entity::find()
+        .filter(oxploy_infra::db::entities::compose::Column::RefreshToken.is_not_null())
+        .all(db)
+        .await?;
+
+    for candidate in candidates {
+        let Some(stored) = candidate.refresh_token.as_ref() else { continue };
+        if super::constant_time_eq(stored.as_bytes(), raw_token.as_bytes()) {
+            let mut active: oxploy_infra::db::entities::compose::ActiveModel =
+                candidate.clone().into();
+            active.refresh_token = Set(Some(oxploy_auth::hash_session_token(raw_token)));
+            let _ = active.update(db).await?;
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
 
 /// Refresh the compose service's deploy token (regenerates webhook deploy token).
 ///

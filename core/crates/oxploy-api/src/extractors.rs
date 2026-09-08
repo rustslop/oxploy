@@ -171,6 +171,35 @@ fn resolve_auth_context(user_id: String, role: &str) -> AuthContext {
     AuthContext::from_role(uid, member_role)
 }
 
+/// Pure session liveness checks: not revoked, 3-day absolute expiry, and the
+/// 24h rolling refresh window (CLAUDE.md: "3-day expiry, 24 h rolling
+/// refresh"). Shared by the request extractor and the periodic WebSocket
+/// re-validation so live sockets die on revocation/expiry/ban-timeout too.
+pub(crate) fn session_checks_pass(
+    is_revoked: bool,
+    expires_at: chrono::NaiveDateTime,
+    last_active_at: Option<chrono::NaiveDateTime>,
+) -> bool {
+    if is_revoked {
+        return false;
+    }
+
+    let now = chrono::Utc::now().naive_utc();
+    if expires_at <= now {
+        return false;
+    }
+
+    #[allow(clippy::cast_possible_wrap)] // constant: 24h in seconds, cannot wrap
+    const REFRESH_WINDOW_SECS: i64 = oxploy_domain::constants::SESSION_REFRESH_WINDOW_SECS as i64;
+    if let Some(last_active) = last_active_at
+        && (now - last_active).num_seconds() > REFRESH_WINDOW_SECS
+    {
+        return false;
+    }
+
+    true
+}
+
 /// Try to extract an API key from the `Sec-WebSocket-Protocol: bearer.{key}` header.
 async fn try_api_key_from_ws_protocol(
     parts: &Parts,
@@ -204,7 +233,10 @@ async fn try_api_key_from_auth_header(
 }
 
 /// Look up an API key in the database and return the associated user.
-async fn authenticate_api_key(
+///
+/// Crate-visible: the WebSocket re-validation loop re-runs the same checks
+/// on live sockets (revocation via `enabled`, hash verification).
+pub(crate) async fn authenticate_api_key(
     db: &sea_orm::DatabaseConnection,
     raw_key: &str,
 ) -> Result<Option<AuthUser>, ApiError> {
@@ -261,25 +293,7 @@ async fn try_session_cookie(
         return Ok(None);
     };
 
-    // Check revocation.
-    if session.is_revoked {
-        return Ok(None);
-    }
-
-    // Check expiration (3-day absolute max).
-    let now = chrono::Utc::now().naive_utc();
-    if session.expires_at <= now {
-        return Ok(None);
-    }
-
-    // Enforce the 24h rolling refresh window (CLAUDE.md: "3-day expiry,
-    // 24 h rolling refresh"): a session unused for more than 24 h is
-    // treated as expired even if the absolute max has not passed.
-    #[allow(clippy::cast_possible_wrap)] // constant: 24h in seconds, cannot wrap
-    const REFRESH_WINDOW_SECS: i64 = oxploy_domain::constants::SESSION_REFRESH_WINDOW_SECS as i64;
-    if let Some(last_active) = session.last_active_at
-        && (now - last_active).num_seconds() > REFRESH_WINDOW_SECS
-    {
+    if !session_checks_pass(session.is_revoked, session.expires_at, session.last_active_at) {
         return Ok(None);
     }
 
@@ -296,4 +310,48 @@ async fn try_session_cookie(
     let ctx = resolve_auth_context(session.user_id, &user.role);
 
     Ok(Some(AuthUser { ctx }))
+}
+
+#[cfg(test)]
+mod session_check_tests {
+    use super::session_checks_pass;
+    use chrono::{Duration, Utc};
+
+    #[test]
+    fn live_session_passes() {
+        let now = Utc::now().naive_utc();
+        assert!(session_checks_pass(false, now + Duration::hours(1), Some(now)));
+    }
+
+    #[test]
+    fn revoked_session_fails() {
+        let now = Utc::now().naive_utc();
+        assert!(!session_checks_pass(true, now + Duration::hours(1), Some(now)));
+    }
+
+    #[test]
+    fn expired_session_fails() {
+        let now = Utc::now().naive_utc();
+        assert!(!session_checks_pass(false, now - Duration::seconds(1), Some(now)));
+    }
+
+    #[test]
+    fn idle_beyond_24h_window_fails() {
+        let now = Utc::now().naive_utc();
+        assert!(!session_checks_pass(
+            false,
+            now + Duration::hours(1),
+            Some(now - Duration::hours(25)),
+        ));
+    }
+
+    #[test]
+    fn recently_active_session_passes() {
+        let now = Utc::now().naive_utc();
+        assert!(session_checks_pass(
+            false,
+            now + Duration::hours(1),
+            Some(now - Duration::hours(23)),
+        ));
+    }
 }

@@ -411,8 +411,9 @@ pub async fn challenge_2fa(
         return create_session_and_cookie(&state, &headers, user_model.id).await;
     }
 
-    // Try recovery code — single-use: a consumed code is removed from the
-    // stored hashes so it can never authenticate again.
+    // Try recovery code — single-use AND atomic: the consumption is a
+    // conditional UPDATE (backup_codes still equals the blob we verified
+    // against), so concurrent redemptions of the same code cannot both win.
     let hashed_codes: Vec<String> = serde_json::from_str(&tf.backup_codes).unwrap_or_default();
     for (index, hash) in hashed_codes.iter().enumerate() {
         if verify_password(&body.code, hash).unwrap_or(false) {
@@ -420,15 +421,28 @@ pub async fn challenge_2fa(
             let mut remaining = hashed_codes.clone();
             remaining.remove(index);
             let remaining_json = serde_json::to_string(&remaining).unwrap_or_default();
-            if let Err(e) =
-                auth_service::update_two_factor_backup_codes(&state.db, &tf.id, remaining_json)
-                    .await
+            match auth_service::replace_backup_codes_if_unchanged(
+                &state.db,
+                &tf.id,
+                &tf.backup_codes,
+                &remaining_json,
+            )
+            .await
             {
-                tracing::error!(
-                    two_factor_id = %tf.id,
-                    error = %e,
-                    "failed to consume used recovery code — code remains valid"
-                );
+                Ok(true) => {}
+                Ok(false) => {
+                    // Another redemption of the same blob won the race; the
+                    // code must be treated as already consumed.
+                    return Err(challenge_miss(&body.code));
+                }
+                Err(e) => {
+                    tracing::error!(
+                        two_factor_id = %tf.id,
+                        error = %e,
+                        "failed to consume used recovery code — refusing login"
+                    );
+                    return Err(ApiError::Unauthorized);
+                }
             }
             return create_session_and_cookie(&state, &headers, user_model.id).await;
         }

@@ -680,10 +680,11 @@ pub async fn apply_dns_challenge(
     let env = dns_challenge_env(provider_type, creds)?;
     write_dns_challenge_yaml(provider_type)?;
     write_dns_challenge_env_file(&env)?;
-    // Recreate with BOTH env sources: the new DNS-01 credentials AND the
-    // generic traefik.env entries (credentials win on conflicts), so the
-    // recreation never drops the admin's saved env.
-    let merged = merged_proxy_process_env(&state.config.data_dir, env);
+    // Recreate with BOTH env sources: the fresh DNS-01 credentials (just
+    // written above, re-read from the file) AND the generic traefik.env
+    // entries (credentials win on conflicts), so the recreation never drops
+    // the admin's saved env.
+    let merged = merged_proxy_process_env(&state.config.data_dir);
     if let Err(e) = recreate_traefik_container(state, merged).await {
         tracing::warn!(error = ?e, "failed to recreate traefik container with dns-challenge env");
     }
@@ -877,16 +878,23 @@ pub(crate) fn generic_proxy_env(data_dir: &str) -> HashMap<String, String> {
     ))
 }
 
-/// Merge the proxy container's process env: the generic `traefik.env`
-/// entries PLUS the DNS-01 credential entries. The credential file wins on
-/// key conflicts — it is machine-managed and clobbering it (e.g. with a
-/// stale token typed into the settings editor) would break cert issuance.
-pub(crate) fn merged_proxy_process_env(
+/// Merge the proxy container's process env from BOTH env files: the generic
+/// `traefik.env` entries PLUS the DNS-01 credential entries from
+/// [`DNS_CHALLENGE_ENV_FILE`]. The credential file wins on key conflicts —
+/// it is machine-managed and clobbering it (e.g. with a stale token typed
+/// into the settings editor) would break cert issuance.
+pub(crate) fn merged_proxy_process_env(data_dir: &str) -> HashMap<String, String> {
+    merged_proxy_env_from(data_dir, std::path::Path::new(DNS_CHALLENGE_ENV_FILE))
+}
+
+/// Pure variant of [`merged_proxy_process_env`] taking the credential-file
+/// path explicitly (testable without /etc/oxploy).
+pub(crate) fn merged_proxy_env_from(
     data_dir: &str,
-    dns_env: HashMap<String, String>,
+    dns_env_file: &std::path::Path,
 ) -> HashMap<String, String> {
     let mut merged = generic_proxy_env(data_dir);
-    merged.extend(dns_env);
+    merged.extend(env_lines_to_map(&read_env_file_lines(dns_env_file)));
     merged
 }
 

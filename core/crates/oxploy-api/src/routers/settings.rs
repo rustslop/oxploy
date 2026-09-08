@@ -503,13 +503,13 @@ pub async fn write_traefik_env(
 
     // Apply step: only when the managed proxy container exists — never
     // deploy Traefik uninvited. Best-effort like the DNS-01 flow: the save
-    // stands even if the recreation fails.
+    // stands even if the recreation fails. The recreated container's env is
+    // merged from BOTH files (traefik.env + dns-challenge.env, credentials
+    // winning) so an env save never drops the DNS-01 credentials.
     let applied = match state.docker.inspect_container(managed_proxy_container_name()).await {
         Ok(_) => {
-            let merged = crate::routers::proxy_sync::merged_proxy_process_env(
-                &state.config.data_dir,
-                HashMap::new(),
-            );
+            let merged =
+                crate::routers::proxy_sync::merged_proxy_process_env(&state.config.data_dir);
             match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
                 Ok(()) => true,
                 Err(e) => {
@@ -1760,9 +1760,8 @@ mod tests {
     // ---- traefik.env round-trip + merged proxy env ----
 
     use crate::routers::proxy_sync::{
-        env_lines_to_map, generic_proxy_env, merged_proxy_process_env, read_env_file_lines,
+        env_lines_to_map, generic_proxy_env, merged_proxy_env_from, read_env_file_lines,
     };
-    use std::collections::HashMap;
 
     #[test]
     fn traefik_env_file_round_trips_saved_entries() {
@@ -1804,20 +1803,20 @@ mod tests {
             b"TRAEFIK_LOG_LEVEL=DEBUG\nCF_DNS_API_TOKEN=stale-admin-token\n",
         )
         .unwrap();
+        let dns_file = tmp.path().join("dns-challenge.env");
+        std::fs::write(&dns_file, b"CF_DNS_API_TOKEN=fresh-credential\n").unwrap();
 
-        let mut dns = HashMap::new();
-        dns.insert("CF_DNS_API_TOKEN".to_owned(), "fresh-credential".to_owned());
-
-        let merged = merged_proxy_process_env(tmp.path().to_str().unwrap(), dns);
+        let merged = merged_proxy_env_from(tmp.path().to_str().unwrap(), &dns_file);
         assert_eq!(merged.get("TRAEFIK_LOG_LEVEL").map(String::as_str), Some("DEBUG"));
         // Credential file wins on conflicts — clobbering it would break cert issuance.
         assert_eq!(merged.get("CF_DNS_API_TOKEN").map(String::as_str), Some("fresh-credential"));
     }
 
-    /// Container-spec level proof of env delivery: the merged map passed to
-    /// `container_spec_with_env` (the same mechanism the DNS-01 flow uses to
-    /// inject credentials into the Traefik process env) lands in the
-    /// container spec's env.
+    /// Container-spec level proof of env delivery: the merged map — read
+    /// from BOTH traefik.env AND the dns-challenge credential file, exactly
+    /// what the POST /settings/traefik-env apply step and the DNS-01 flow
+    /// pass to `container_spec_with_env` — lands in the container spec's env
+    /// with the traefik.env entries AND the credentials present.
     #[test]
     fn container_spec_carries_merged_proxy_env() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1828,15 +1827,20 @@ mod tests {
             b"OXPLOY_PROOF_KEY=proof-value\nTRAEFIK_LOG_LEVEL=DEBUG\n",
         )
         .unwrap();
+        let dns_file = tmp.path().join("dns-challenge.env");
+        std::fs::write(&dns_file, b"CF_DNS_API_TOKEN=cred-token\n").unwrap();
 
-        let merged = merged_proxy_process_env(tmp.path().to_str().unwrap(), HashMap::new());
+        let merged = merged_proxy_env_from(tmp.path().to_str().unwrap(), &dns_file);
         let spec = oxploy_traefik::TraefikProxy::default().container_spec_with_env(
             std::path::Path::new("/etc/oxploy/traefik"),
             "oxploy-network",
             merged,
         );
+        // traefik.env entry...
         assert_eq!(spec.env.get("OXPLOY_PROOF_KEY").map(String::as_str), Some("proof-value"));
         assert_eq!(spec.env.get("TRAEFIK_LOG_LEVEL").map(String::as_str), Some("DEBUG"));
+        // ...AND the dns-challenge credential.
+        assert_eq!(spec.env.get("CF_DNS_API_TOKEN").map(String::as_str), Some("cred-token"));
         assert_eq!(spec.name, "oxploy-traefik");
     }
 

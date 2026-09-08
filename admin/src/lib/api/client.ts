@@ -1091,6 +1091,7 @@ export interface OverviewStats {
 	deployments_running: number;
 	deployments_queued: number;
 	deployments_total: number;
+	databases: number;
 	backups: number;
 	domains: number;
 	servers: number;

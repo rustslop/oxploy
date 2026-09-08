@@ -59,7 +59,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
         Self {
             id: m.notification_id,
             name: m.name,
-            notification_type: serde_json::to_string(&m.notification_type).unwrap_or_default(),
+            notification_type: format!("{:?}", m.notification_type).to_lowercase(),
             service_type: None,
             service_id: None,
             app_deploy: m.app_deploy,

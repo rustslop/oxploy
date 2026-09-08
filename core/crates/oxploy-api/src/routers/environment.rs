@@ -42,20 +42,31 @@ impl From<oxploy_infra::db::entities::environment::Model> for EnvironmentRespons
 pub struct CreateEnvironmentRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
+    /// Optional explicit project id. The path segment wins unless this
+    /// conflicts with it (then 422/400). The admin FE sends `{name}` only.
     #[garde(skip)]
-    pub project_id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 #[instrument(skip_all)]
 pub async fn create_environment(
     auth: AuthUser,
     State(state): State<AppState>,
+    Path(project_id): Path<String>,
     Json(body): Json<CreateEnvironmentRequest>,
 ) -> Result<Json<EnvironmentResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Environment)?;
     body.validate()?;
+    if let Some(body_project) = &body.project_id
+        && body_project != &project_id
+    {
+        return Err(ApiError::BadRequest(
+            "body project_id conflicts with the path projectId".into(),
+        ));
+    }
     let env =
-        oxploy_infra::db::services::core::create_environment(&state.db, body.name, body.project_id)
+        oxploy_infra::db::services::core::create_environment(&state.db, body.name, project_id)
             .await?;
     Ok(Json(EnvironmentResponse::from(env)))
 }
@@ -247,10 +258,17 @@ mod tests {
 
     #[test]
     fn test_create_environment_request_deserialize() {
-        let json = r#"{"name":"staging","project_id":"proj_01"}"#;
+        let json = r#"{"name":"staging"}"#;
         let req: CreateEnvironmentRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.name, "staging");
-        assert_eq!(req.project_id, "proj_01");
+        assert!(req.project_id.is_none());
+    }
+
+    #[test]
+    fn test_create_environment_request_explicit_project() {
+        let json = r#"{"name":"staging","project_id":"proj_01"}"#;
+        let req: CreateEnvironmentRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.project_id.as_deref(), Some("proj_01"));
     }
 
     #[test]

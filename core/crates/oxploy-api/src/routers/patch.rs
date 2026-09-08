@@ -34,7 +34,7 @@ impl From<oxploy_infra::db::entities::patch::Model> for PatchResponse {
     fn from(m: oxploy_infra::db::entities::patch::Model) -> Self {
         Self {
             id: m.patch_id,
-            patch_type: serde_json::to_string(&m.patch_type).unwrap_or_default(),
+            patch_type: format!("{:?}", m.patch_type).to_lowercase(),
             file_path: m.file_path,
             content: m.content,
             enabled: m.enabled,
@@ -283,7 +283,7 @@ pub async fn apply_single_patch(
     Ok(Json(ApplyPatchResponse {
         patch_id: patch.patch_id,
         file_path: patch.file_path,
-        patch_type: serde_json::to_string(&patch.patch_type).unwrap_or_default(),
+        patch_type: format!("{:?}", patch.patch_type).to_lowercase(),
         message: format!("patch applied successfully to {entity_kind}"),
     }))
 }

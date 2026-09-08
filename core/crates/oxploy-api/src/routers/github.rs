@@ -80,7 +80,7 @@ pub async fn list_github_installations(
         .map(|p| GithubProviderResponse {
             id: p.git_provider_id,
             name: p.name,
-            provider_type: serde_json::to_string(&p.provider_type).unwrap_or_default(),
+            provider_type: format!("{:?}", p.provider_type).to_lowercase(),
             created_at: p.created_at,
         })
         .collect();

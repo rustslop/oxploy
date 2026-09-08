@@ -34,12 +34,12 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
     fn from(m: oxploy_infra::db::entities::mount::Model) -> Self {
         Self {
             id: m.mount_id,
-            mount_type: serde_json::to_string(&m.mount_type).unwrap_or_default(),
+            mount_type: format!("{:?}", m.mount_type).to_lowercase(),
             host_path: m.host_path,
             volume_name: m.volume_name,
             file_path: m.file_path,
             content: m.content,
-            service_type: serde_json::to_string(&m.service_type).unwrap_or_default(),
+            service_type: format!("{:?}", m.service_type).to_lowercase(),
             mount_path: m.mount_path,
             application_id: m.application_id,
             compose_id: m.compose_id,

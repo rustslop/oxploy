@@ -38,7 +38,7 @@ impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResp
             name: m.name,
             volume_name: m.volume_name,
             prefix: m.prefix,
-            service_type: serde_json::to_string(&m.service_type).unwrap_or_default(),
+            service_type: format!("{:?}", m.service_type).to_lowercase(),
             app_name: m.app_name,
             cron_expression: m.cron_expression,
             turn_off: m.turn_off,

@@ -37,6 +37,8 @@ pub struct ApplicationResponse {
     pub application_status: String,
     pub repo_url: Option<String>,
     pub branch: Option<String>,
+    pub docker_image: Option<String>,
+    pub registry_url: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -59,6 +61,8 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             application_status: format!("{:?}", m.application_status).to_lowercase(),
             repo_url,
             branch: m.branch,
+            docker_image: m.docker_image,
+            registry_url: m.registry_url,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -101,6 +105,20 @@ pub struct CreateApplicationRequest {
     pub repo_url: Option<String>,
     #[garde(skip)]
     pub branch: Option<String>,
+    #[garde(skip)]
+    pub docker_image: Option<String>,
+    #[garde(skip)]
+    pub registry_url: Option<String>,
+    #[garde(skip)]
+    pub build_secrets: Option<String>,
+    #[garde(skip)]
+    pub owner: Option<String>,
+    #[garde(skip)]
+    pub repository: Option<String>,
+    #[garde(skip)]
+    pub custom_git_url: Option<String>,
+    #[garde(skip)]
+    pub custom_git_branch: Option<String>,
 }
 
 /// Create a new application.
@@ -148,6 +166,35 @@ pub async fn create_application(
         // Parse "owner/repo" from URL -- simplified: store as-is.
         active.repository = Set(repo_url.split('/').last().map(|s| s.to_string()));
     }
+    // Source type from the create body (run-2 finding 14) — same mapping as
+    // PATCH below; previously every create silently defaulted to Github.
+    if let Some(ref source_type) = body.source_type {
+        active.source_type = Set(parse_source_type(source_type));
+    }
+    if let Some(ref build_type) = body.build_type {
+        active.build_type = Set(parse_build_type(build_type));
+    }
+    if let Some(docker_image) = body.docker_image {
+        active.docker_image = Set(Some(docker_image));
+    }
+    if let Some(registry_url) = body.registry_url {
+        active.registry_url = Set(Some(registry_url));
+    }
+    if let Some(build_secrets) = body.build_secrets {
+        active.build_secrets = Set(Some(build_secrets));
+    }
+    if let Some(owner) = body.owner {
+        active.owner = Set(Some(owner));
+    }
+    if let Some(repository) = body.repository {
+        active.repository = Set(Some(repository));
+    }
+    if let Some(url) = body.custom_git_url {
+        active.custom_git_url = Set(Some(url));
+    }
+    if let Some(branch) = body.custom_git_branch {
+        active.custom_git_branch = Set(Some(branch));
+    }
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(ApplicationResponse::from(updated)))
@@ -186,6 +233,56 @@ pub struct UpdateApplicationRequest {
     pub branch: Option<String>,
     #[garde(skip)]
     pub env_vars: Option<serde_json::Value>,
+    /// Docker-source fields the entity supports that were previously
+    /// silently dropped on PATCH (run-2 finding 9) — `docker_image` at
+    /// minimum, plus the other FE `Partial<Application>` round-trip fields
+    /// the entity stores as plain columns.
+    #[garde(skip)]
+    pub docker_image: Option<String>,
+    #[garde(skip)]
+    pub registry_url: Option<String>,
+    #[garde(skip)]
+    pub build_secrets: Option<String>,
+    #[garde(skip)]
+    pub owner: Option<String>,
+    #[garde(skip)]
+    pub repository: Option<String>,
+    #[garde(skip)]
+    pub custom_git_url: Option<String>,
+    #[garde(skip)]
+    pub custom_git_branch: Option<String>,
+}
+
+/// Map a request `source_type` string to the entity enum. Unknown values
+/// fall back to `git` with a warning (same behavior the PATCH path had).
+fn parse_source_type(source_type: &str) -> SourceType {
+    match source_type {
+        "github" => SourceType::Github,
+        "gitlab" => SourceType::Gitlab,
+        "bitbucket" => SourceType::Bitbucket,
+        "gitea" => SourceType::Gitea,
+        "docker" => SourceType::Docker,
+        other => {
+            tracing::warn!(source_type = other, "unknown source type, defaulting to git");
+            SourceType::Git
+        }
+    }
+}
+
+/// Map a request `build_type` string to the entity enum. Unknown values
+/// default to nixpacks (same behavior the PATCH path had).
+fn parse_build_type(build_type: &str) -> BuildType {
+    match build_type {
+        "dockerfile" => BuildType::Dockerfile,
+        "static" => BuildType::Static,
+        "railpack" => BuildType::Railpack,
+        "heroku_buildpacks" => BuildType::HerokuBuildpacks,
+        "paketo_buildpacks" => BuildType::PaketoBuildpacks,
+        other => {
+            tracing::debug!(build_type = other, "defaulting build type to nixpacks");
+            BuildType::Nixpacks
+        }
+    }
 }
 
 /// Update an application by ID.
@@ -216,38 +313,37 @@ pub async fn update_application(
         active.branch = Set(Some(branch));
     }
     if let Some(ref source_type) = body.source_type {
-        use oxploy_infra::db::entities::enums::SourceType;
-        active.source_type = Set(match source_type.as_str() {
-            "github" => SourceType::Github,
-            "gitlab" => SourceType::Gitlab,
-            "bitbucket" => SourceType::Bitbucket,
-            "gitea" => SourceType::Gitea,
-            "docker" => SourceType::Docker,
-            other => {
-                tracing::warn!(source_type = other, "unknown source type, defaulting to git");
-                SourceType::Git
-            }
-        });
+        active.source_type = Set(parse_source_type(source_type));
     }
     if let Some(ref build_type) = body.build_type {
-        use oxploy_infra::db::entities::enums::BuildType;
-        active.build_type = Set(match build_type.as_str() {
-            "dockerfile" => BuildType::Dockerfile,
-            "static" => BuildType::Static,
-            "railpack" => BuildType::Railpack,
-            "heroku_buildpacks" => BuildType::HerokuBuildpacks,
-            "paketo_buildpacks" => BuildType::PaketoBuildpacks,
-            other => {
-                tracing::debug!(build_type = other, "defaulting build type to nixpacks");
-                BuildType::Nixpacks
-            }
-        });
+        active.build_type = Set(parse_build_type(build_type));
     }
     if let Some(ref repo_url) = body.repo_url {
         active.repository = Set(Some(repo_url.clone()));
     }
     if let Some(env_vars) = body.env_vars {
         active.env = Set(Some(env_vars.to_string()));
+    }
+    if let Some(docker_image) = body.docker_image {
+        active.docker_image = Set(Some(docker_image));
+    }
+    if let Some(registry_url) = body.registry_url {
+        active.registry_url = Set(Some(registry_url));
+    }
+    if let Some(build_secrets) = body.build_secrets {
+        active.build_secrets = Set(Some(build_secrets));
+    }
+    if let Some(owner) = body.owner {
+        active.owner = Set(Some(owner));
+    }
+    if let Some(repository) = body.repository {
+        active.repository = Set(Some(repository));
+    }
+    if let Some(url) = body.custom_git_url {
+        active.custom_git_url = Set(Some(url));
+    }
+    if let Some(branch) = body.custom_git_branch {
+        active.custom_git_branch = Set(Some(branch));
     }
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -1694,6 +1790,8 @@ mod tests {
             application_status: "running".to_string(),
             repo_url: Some("https://github.com/owner/repo".to_string()),
             branch: Some("main".to_string()),
+            docker_image: None,
+            registry_url: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -1727,6 +1825,8 @@ mod tests {
             application_status: "idle".to_string(),
             repo_url: None,
             branch: None,
+            docker_image: None,
+            registry_url: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -1751,6 +1851,8 @@ mod tests {
             application_status: "running".to_string(),
             repo_url: None,
             branch: Some("develop".to_string()),
+            docker_image: None,
+            registry_url: None,
             created_at: "2025-06-15T10:00:00Z".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -1783,6 +1885,8 @@ mod tests {
             application_status: "idle".to_string(),
             repo_url: None,
             branch: None,
+            docker_image: None,
+            registry_url: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -2469,6 +2573,8 @@ mod tests {
             application_status: "".to_string(),
             repo_url: None,
             branch: None,
+            docker_image: None,
+            registry_url: None,
             created_at: "".to_string(),
             updated_at: "".to_string(),
         };
@@ -2498,6 +2604,8 @@ mod tests {
             application_status: "running".to_string(),
             repo_url: Some("https://github.com/org/repo?query=1&other=2".to_string()),
             branch: Some("feature/branch-name".to_string()),
+            docker_image: None,
+            registry_url: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };

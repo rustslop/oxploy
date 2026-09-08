@@ -439,12 +439,22 @@ install_compose() {
     if [ -f "$ENV_FILE" ]; then
         load_env_file "$ENV_FILE"
     fi
+    compose_key_before=""
     if [ -f "$COMPOSE_ENV_FILE" ]; then
         load_env_file "$COMPOSE_ENV_FILE"
+        compose_key_before="${OXPLOY_DATA_KEY:-}"
     fi
     # env > existing key file > marker loud-refusal > generate (shared with
     # standalone; saves the canonical key file).
     resolve_data_key_install
+    # Defer #30: on a keyed install, a stale/divergent key copy in
+    # $COMPOSE_ENV_FILE must NOT silently win (and must not be silently
+    # overwritten by a different resolved key either) — refuse loudly so the
+    # operator reconciles which key the data is actually encrypted with.
+    if [ "${OXPLOY_KEYED:-}" = "1" ] && [ -n "$compose_key_before" ] \
+        && [ "$compose_key_before" != "$OXPLOY_DATA_KEY" ]; then
+        error "Refusing to reinstall: $COMPOSE_ENV_FILE carries an OXPLOY_DATA_KEY that differs from the resolved key ($DATA_KEY_FILE or the environment). Decide which key your data is encrypted with: restore the matching $COMPOSE_ENV_FILE or $DATA_KEY_FILE (or pass OXPLOY_DATA_KEY explicitly) before continuing — proceeding would either re-encrypt nothing and break reads, or overwrite the record with the wrong key."
+    fi
 
     if [ -z "${OXPLOY_SECRET:-}" ]; then
         OXPLOY_SECRET="$(gen_secret 32)"
@@ -460,7 +470,7 @@ install_compose() {
     # fields loaded above are persisted back so a compose install on a host
     # that also has (or later needs) a standalone install never destroys its
     # credential record.
-    marker_args=("OXPLOY_KEYED=1" "OXPLOY_PORT=$OXPLOY_PORT")
+    marker_args=("OXPLOY_KEYED=1" "OXPLOY_PORT=$OXPLOY_PORT" "OXPLOY_INSTALL_MODE=compose")
     if [ -n "${DATABASE_URL:-}" ]; then marker_args+=("DATABASE_URL=$DATABASE_URL"); fi
     if [ -n "${OXPLOY_SECRET:-}" ]; then marker_args+=("OXPLOY_SECRET=$OXPLOY_SECRET"); fi
     if [ -n "${PG_PASSWORD:-}" ]; then marker_args+=("PG_PASSWORD=$PG_PASSWORD"); fi
@@ -537,7 +547,8 @@ install_standalone() {
         "PG_PASSWORD=$PG_PASSWORD" \
         "OXPLOY_IMAGE=$OXPLOY_IMAGE" \
         "OXPLOY_PORT=$OXPLOY_PORT" \
-        "OXPLOY_KEYED=1"
+        "OXPLOY_KEYED=1" \
+        "OXPLOY_INSTALL_MODE=standalone"
 
     init_swarm
     ensure_network
@@ -628,6 +639,21 @@ update_standalone() {
 # ── Run ──────────────────────────────────────────────────────────────────
 
 if [ "$ACTION" = "update" ]; then
+    # Defer #31: honor the persisted install MODE over directory-shape
+    # detection — a repo CHECKOUT (which always ships docker-compose.dev.yml)
+    # with a STANDALONE install inside it must not be rerouted into
+    # update_compose (which would hit the keyed refusal or recreate a
+    # compose stack that was never installed).
+    if [ -f "$ENV_FILE" ]; then
+        persisted_mode="$(grep -E '^OXPLOY_INSTALL_MODE=' "$ENV_FILE" | tail -1 || true)"
+        persisted_mode="${persisted_mode#*=}"
+        persisted_mode="${persisted_mode//\'/}"
+        persisted_mode="${persisted_mode//\"/}"
+        case "$persisted_mode" in
+            compose) MODE="compose" ;;
+            standalone) MODE="standalone" ;;
+        esac
+    fi
     if [ "$MODE" = "compose" ]; then
         update_compose
     else

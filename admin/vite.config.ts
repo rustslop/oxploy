@@ -17,7 +17,34 @@ export default defineConfig({
 		sourcemap: false,
 		rollupOptions: {
 			output: {
-				manualChunks: undefined,
+				// Vendor code-splitting (defer V-bundle-split): route pages
+				// already lazy-load via dynamic import() in App.svelte; this
+				// splits the heavy vendor libs out of the entry chunk so the
+				// first paint only pulls the runtime + current route.
+				manualChunks(id) {
+					if (!id.includes("/node_modules/")) return undefined;
+					if (id.includes("/node_modules/svelte/") || id.includes("/node_modules/@svelte/")) {
+						return "vendor-svelte";
+					}
+					if (
+						id.includes("/node_modules/@tanstack/") ||
+						id.includes("/node_modules/svelte-spa-router/")
+					) {
+						return "vendor-query";
+					}
+					if (
+						id.includes("/node_modules/lucide-svelte/") ||
+						id.includes("/node_modules/@lucide/") ||
+						id.includes("/node_modules/tailwindcss/") ||
+						id.includes("/node_modules/@tailwindcss/") ||
+						id.includes("/node_modules/clsx/") ||
+						id.includes("/node_modules/tailwind-merge/") ||
+						id.includes("/node_modules/class-variance-authority/")
+					) {
+						return "vendor-ui";
+					}
+					return "vendor-misc";
+				},
 			},
 		},
 	},

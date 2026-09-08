@@ -163,3 +163,32 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
     (Schedules page type select gains a Server option targeting a server id);
     a dedicated per-server schedule browser remains unbuilt. Task 10 import-existing PUNTED (no backend route); AI-assisted
     create limited to the existing /compose/ai/* surface.
+
+## run-3 fixarea-K (2026-09-07) — supersedes parts of entries 16/17/20/22/23
+
+24. **Traefik file manager — DELETE + path-aware routes landed** (supersedes
+    entry 16's "no backend route" and entry 17): `/settings/traefik-file` is
+    now path-aware (bare name → `dynamic/{name}.yml`, dotted name → exact
+    path, traversal-guarded) and supports DELETE (static `traefik.yml`
+    refused). Remaining divergences: no per-server filter (single
+    self-hosted proxy), editor stays a monospace textarea (no Monaco).
+25. **Web Server ports editor is now REAL** (supersedes the entry-22 amber
+    notice): `update_traefik_ports` persists to
+    `{data_dir}/traefik/ports.env` (0600) and recreates the managed proxy
+    container when present; the amber "no-op stub" notice was removed.
+    Divergences kept: comma-separated input instead of structured
+    entrypoint editors; metricsConfig/metrics-token panel still omitted
+    (USER-DECISION DIV-20).
+26. **Impersonation banner shipped** (closes entry 23's punt):
+    `/users/me` now returns `is_impersonated` (session `impersonated_by`
+    join) and DashboardLayout renders an amber banner. Upstream's
+    "exit impersonation" button is not wired (no dedicated exit route —
+    logout returns to the admin login as before).
+27. **Git Providers page gains Edit** (dialog + PATCH /git-providers/{id}).
+    URL column still renders "—" (no url column in the oxploy entity —
+    provider credentials live in the per-type token stores).
+28. **Application Resources tab**: Restart Policy / Health Check Path /
+    Privileged Mode controls are now DISABLED with a "not yet supported"
+    note — the backend has no columns for them and the FE no longer sends
+    them on PATCH (previously they rendered as editable and silently
+    dropped). Upstream parity returns when the columns land.

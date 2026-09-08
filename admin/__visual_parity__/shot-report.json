@@ -1,0 +1,297 @@
+[
+  {
+    "slug": "dashboard",
+    "ok": true,
+    "bodyLen": 1083,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "overview",
+    "ok": true,
+    "bodyLen": 1021,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "projects",
+    "ok": true,
+    "bodyLen": 474,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "application-detail",
+    "ok": true,
+    "bodyLen": 931,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "compose-detail",
+    "ok": true,
+    "bodyLen": 676,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "postgres-detail",
+    "ok": true,
+    "bodyLen": 664,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "deployments",
+    "ok": true,
+    "bodyLen": 978,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "docker",
+    "ok": true,
+    "bodyLen": 714,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "monitoring",
+    "ok": true,
+    "bodyLen": 676,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "schedules",
+    "ok": true,
+    "bodyLen": 483,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "swarm",
+    "ok": true,
+    "bodyLen": 521,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "access-logs",
+    "ok": true,
+    "bodyLen": 581,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "requests",
+    "ok": true,
+    "bodyLen": 603,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "traefik",
+    "ok": true,
+    "bodyLen": 648,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-server",
+    "ok": true,
+    "bodyLen": 1276,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-profile",
+    "ok": true,
+    "bodyLen": 583,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-servers",
+    "ok": true,
+    "bodyLen": 540,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-users",
+    "ok": true,
+    "bodyLen": 730,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-ssh-keys",
+    "ok": true,
+    "bodyLen": 525,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-ai",
+    "ok": true,
+    "bodyLen": 484,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-tags",
+    "ok": true,
+    "bodyLen": 463,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-git-providers",
+    "ok": true,
+    "bodyLen": 536,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-registry",
+    "ok": true,
+    "bodyLen": 532,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-destinations",
+    "ok": true,
+    "bodyLen": 506,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-certificates",
+    "ok": true,
+    "bodyLen": 567,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-cluster",
+    "ok": true,
+    "bodyLen": 549,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-notifications",
+    "ok": true,
+    "bodyLen": 485,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-2fa",
+    "ok": true,
+    "bodyLen": 630,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-audit-logs",
+    "ok": true,
+    "bodyLen": 2121,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-sessions",
+    "ok": true,
+    "bodyLen": 4267,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-api-keys",
+    "ok": true,
+    "bodyLen": 550,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-deployments",
+    "ok": true,
+    "bodyLen": 958,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-dns",
+    "ok": true,
+    "bodyLen": 698,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-secrets",
+    "ok": true,
+    "bodyLen": 634,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-networks",
+    "ok": true,
+    "bodyLen": 768,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "settings-redirects",
+    "ok": true,
+    "bodyLen": 582,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  },
+  {
+    "slug": "login",
+    "ok": true,
+    "console": [],
+    "pageerrors": [],
+    "bad": []
+  }
+]

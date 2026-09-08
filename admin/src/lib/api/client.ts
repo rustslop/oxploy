@@ -17,11 +17,24 @@ export async function apiFetch<T>(
 		headers: { "Content-Type": "application/json" },
 		...options,
 	});
+	// The server's SPA root-fallback answers unmatched /api routes with
+	// HTTP 200 + text/html. Treat that as an error instead of letting
+	// res.json() blow up (or worse, mask the failure as success).
+	if (res.ok && (res.headers.get("content-type") || "").includes("text/html")) {
+		throw new Error(`API route not found — html fallback (${path})`);
+	}
 	if (!res.ok) {
 		const body = await res.json().catch(() => ({}));
-		throw new Error(body.detail || res.statusText);
+		throw new Error(body.detail || `${res.status} ${res.statusText}`.trim());
 	}
 	return res.json();
+}
+
+/** Canonical app_name derivation (mirrors dokploy cleanAppName in
+ * packages/server/src/db/schema/utils.ts): trim, spaces -> hyphens,
+ * lowercase. */
+export function cleanAppName(name: string): string {
+	return name.trim().replace(/ /g, "-").toLowerCase();
 }
 
 async function apiFetchList<T>(path: string): Promise<T[]> {
@@ -1404,10 +1417,17 @@ export const gitSourceApi = {
 			body: JSON.stringify(body),
 		}),
 
-	saveDocker: (applicationId: string, body: Record<string, unknown>) =>
-		apiFetch<{ ok: boolean }>(`/applications/${applicationId}/source/docker`, {
-			method: "PUT",
-			body: JSON.stringify(body),
+	// NOTE: there is no PUT /applications/{id}/source/docker route server-side
+	// (the SPA html-fallback used to mask it as success). The working path is
+	// PATCH /applications/{id} — docker_image (and registry_url) persist there.
+	saveDocker: (applicationId: string, body: { docker_image: string; registry_url?: string | null; username?: string | null; password?: string | null }) =>
+		apiFetch<Application>(`/applications/${applicationId}`, {
+			method: "PATCH",
+			body: JSON.stringify({
+				source_type: "docker",
+				docker_image: body.docker_image,
+				...(body.registry_url ? { registry_url: body.registry_url } : {}),
+			}),
 		}),
 
 	uploadZip: (applicationId: string, formData: FormData) =>
@@ -1641,10 +1661,16 @@ function createDatabaseApi(prefix: DatabaseServiceType) {
 
 		get: (id: string) => apiFetch<DatabaseService>(`/${prefix}/${id}`),
 
+		// Backend Create{Engine}Request requires app_name — derive it the way
+		// upstream dokploy does (cleanAppName: lowercase, spaces -> hyphens)
+		// when the caller didn't provide one.
 		create: (body: CreateDatabaseBody) =>
 			apiFetch<DatabaseService>(`/${prefix}`, {
 				method: "POST",
-				body: JSON.stringify(body),
+				body: JSON.stringify({
+					...body,
+					app_name: body.app_name ?? cleanAppName(body.name),
+				}),
 			}),
 
 		delete: (id: string) =>

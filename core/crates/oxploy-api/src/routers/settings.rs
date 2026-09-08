@@ -214,27 +214,26 @@ pub async fn toggle_dashboard(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?;
 
-    match existing {
-        Some(row) => {
-            let mut active: web_server_settings::ActiveModel = row.into();
-            active.traefik_dashboard = Set(body.enabled);
-            active.update(&state.db).await.map_err(|e| {
-                ApiError::Internal(format!("failed to persist dashboard state: {e}"))
-            })?;
-        }
-        None => {
-            // Singleton row does not exist yet — create it with the
-            // conventional id "default" (the column has no server-side
-            // default, and every settings handler looks the row up by it).
-            let active = web_server_settings::ActiveModel {
-                id: Set("default".to_owned()),
-                traefik_dashboard: Set(body.enabled),
-                ..Default::default()
-            };
-            active.insert(&state.db).await.map_err(|e| {
-                ApiError::Internal(format!("failed to persist dashboard state: {e}"))
-            })?;
-        }
+    if let Some(row) = existing {
+        let mut active: web_server_settings::ActiveModel = row.into();
+        active.traefik_dashboard = Set(body.enabled);
+        active
+            .update(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to persist dashboard state: {e}")))?;
+    } else {
+        // Singleton row does not exist yet — create it with the
+        // conventional id "default" (the column has no server-side
+        // default, and every settings handler looks the row up by it).
+        let active = web_server_settings::ActiveModel {
+            id: Set("default".to_owned()),
+            traefik_dashboard: Set(body.enabled),
+            ..Default::default()
+        };
+        active
+            .insert(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to persist dashboard state: {e}")))?;
     }
 
     // Apply step: the dashboard flag lives in Traefik's static config — write
@@ -544,7 +543,7 @@ pub async fn have_traefik_dashboard_port_enabled(
             let enabled = inspect
                 .host_config
                 .and_then(|hc| hc.port_bindings)
-                .map_or(false, |pb| pb.contains_key("8080/tcp"));
+                .is_some_and(|pb| pb.contains_key("8080/tcp"));
             Ok(Json(serde_json::json!({ "enabled": enabled })))
         }
         Err(_) => Ok(Json(serde_json::json!({ "enabled": false }))),
@@ -611,7 +610,7 @@ pub async fn read_directories(
         if let Ok(entries) = std::fs::read_dir(&traefik_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                let is_dir = entry.file_type().map_or(false, |t| t.is_dir());
+                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
                 files.push(serde_json::json!({
                     "name": name,
                     "is_directory": is_dir
@@ -927,7 +926,7 @@ pub async fn get_builds_concurrency(
     // Mirror the setter's create-on-write default shape; absent row means
     // the setter has never run — report the same default the job layer
     // enforces when unset.
-    let builds_concurrency = row.map(|r| r.builds_concurrency).unwrap_or(1);
+    let builds_concurrency = row.map_or(1, |r| r.builds_concurrency);
     Ok(Json(serde_json::json!({
         "buildsConcurrency": builds_concurrency,
     })))
@@ -953,23 +952,20 @@ pub async fn update_builds_concurrency(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?;
 
-    let updated = match existing {
-        Some(row) => {
-            let mut active: web_server_settings::ActiveModel = row.into();
-            active.builds_concurrency = sea_orm::Set(body.builds_concurrency);
-            active.update(&state.db).await
-        }
-        None => {
-            // Singleton row does not exist yet — create it with the
-            // conventional id "default" (the column has no server-side
-            // default, and every settings handler looks the row up by it).
-            let active = web_server_settings::ActiveModel {
-                id: sea_orm::Set("default".to_owned()),
-                builds_concurrency: sea_orm::Set(body.builds_concurrency),
-                ..Default::default()
-            };
-            active.insert(&state.db).await
-        }
+    let updated = if let Some(row) = existing {
+        let mut active: web_server_settings::ActiveModel = row.into();
+        active.builds_concurrency = sea_orm::Set(body.builds_concurrency);
+        active.update(&state.db).await
+    } else {
+        // Singleton row does not exist yet — create it with the
+        // conventional id "default" (the column has no server-side
+        // default, and every settings handler looks the row up by it).
+        let active = web_server_settings::ActiveModel {
+            id: sea_orm::Set("default".to_owned()),
+            builds_concurrency: sea_orm::Set(body.builds_concurrency),
+            ..Default::default()
+        };
+        active.insert(&state.db).await
     }
     .map_err(|e| ApiError::Internal(format!("failed to persist builds concurrency: {e}")))?;
 
@@ -1089,7 +1085,7 @@ pub async fn read_stats(
     let mut all_samples: Vec<serde_json::Value> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(storage.base_dir()) {
         for entry in entries.flatten() {
-            if entry.file_type().map_or(false, |t| t.is_dir()) {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 if let Some(app_name) = entry.file_name().to_str() {
                     let samples = storage.load(app_name);
                     for sample in samples {

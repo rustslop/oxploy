@@ -339,31 +339,29 @@ pub async fn sso_callback(
     // auto-join the provider's organization with its default role.
     let user_model =
         oxploy_infra::db::services::auth::find_user_by_email(&state.db, &email).await?;
-    let user = match user_model {
-        Some(u) => u,
-        None => {
-            if payload.user_id.is_some() {
-                return Err(ApiError::NotFound(format!(
-                    "no account for {email} — sign in first, then link"
-                )));
-            }
-            // Auto-signup only for the provider's authorized email domain.
-            let expected = format!("@{}", provider.domain.trim_start_matches('@'));
-            if !email.to_ascii_lowercase().ends_with(&expected) {
-                return Err(ApiError::Forbidden(
-                    "email domain is not authorized for this SSO provider".into(),
-                ));
-            }
-            let created =
-                oxploy_infra::db::services::auth::create_user(&state.db, email.clone(), false)
-                    .await?;
-            if let Some(org_id) = &provider.organization_id {
-                if let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await {
-                    tracing::warn!(error = %e, org_id = %org_id, "SSO auto-join failed");
-                }
-            }
-            created
+    let user = if let Some(u) = user_model {
+        u
+    } else {
+        if payload.user_id.is_some() {
+            return Err(ApiError::NotFound(format!(
+                "no account for {email} — sign in first, then link"
+            )));
         }
+        // Auto-signup only for the provider's authorized email domain.
+        let expected = format!("@{}", provider.domain.trim_start_matches('@'));
+        if !email.to_ascii_lowercase().ends_with(&expected) {
+            return Err(ApiError::Forbidden(
+                "email domain is not authorized for this SSO provider".into(),
+            ));
+        }
+        let created =
+            oxploy_infra::db::services::auth::create_user(&state.db, email.clone(), false).await?;
+        if let Some(org_id) = &provider.organization_id {
+            if let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await {
+                tracing::warn!(error = %e, org_id = %org_id, "SSO auto-join failed");
+            }
+        }
+        created
     };
 
     if user.banned == Some(true) {

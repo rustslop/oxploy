@@ -1053,6 +1053,20 @@ pub fn build_ws_router(state: AppState) -> Router<AppState> {
 /// standard `'\''` sequence. The result is always exactly one shell word —
 /// no metacharacter (`"`, `$`, backtick, `;`, whitespace, ...) inside `s`
 /// can break out.
+/// Validate a user-supplied port (DB `i32`) into `u16` instead of truncating.
+pub(crate) fn valid_port(port: i32) -> Result<u16, crate::error::ApiError> {
+    u16::try_from(port).map_err(|_| {
+        crate::error::ApiError::BadRequest(format!("port {port} is out of range 0-65535"))
+    })
+}
+
+/// Validate a pagination param (wire `i64`) into `u32` instead of truncating.
+pub(crate) fn valid_page(v: i64, name: &str) -> Result<u32, crate::error::ApiError> {
+    u32::try_from(v).map_err(|_| {
+        crate::error::ApiError::BadRequest(format!("{name} must be a non-negative integer"))
+    })
+}
+
 #[must_use]
 pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))

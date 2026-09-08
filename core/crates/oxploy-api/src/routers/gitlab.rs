@@ -160,7 +160,11 @@ pub async fn list_repositories(
         let search = params.search.as_deref();
 
         match client
-            .list_repositories(Some(params.page as u32), Some(params.per_page as u32), search)
+            .list_repositories(
+                Some(super::valid_page(params.page, "page")?),
+                Some(super::valid_page(params.per_page, "per_page")?),
+                search,
+            )
             .await
         {
             Ok(repos) => {

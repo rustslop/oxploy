@@ -91,8 +91,7 @@ pub async fn run_backup(
             // ".dump" appears in the prefix/app name.
             let key_key = s3_key
                 .strip_suffix(".dump")
-                .map(|stem| format!("{stem}.key.txt"))
-                .unwrap_or_else(|| format!("{s3_key}.key.txt"));
+                .map_or_else(|| format!("{s3_key}.key.txt"), |stem| format!("{stem}.key.txt"));
             match s3.put_object(&key_key, key_hex.as_bytes()).await {
                 Ok(()) => info!(s3_key = %key_key, "exported encryption key alongside backup"),
                 Err(e) => warn!(s3_key = %key_key, error = %e, "failed to export encryption key"),

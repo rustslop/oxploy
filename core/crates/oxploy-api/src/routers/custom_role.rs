@@ -123,6 +123,8 @@ pub struct UpdatePermissionsRequest {
 ///
 /// - JSON `null` or missing field -> `None` (don't change)
 /// - JSON `[]` or `["a:b"]` -> `Some(Some(vec))` (set to value)
+// Triple-state PATCH semantics: null = clear, absent = keep, value = set.
+#[allow(clippy::option_option)]
 fn deserialize_optional_vec<'de, D, T>(deserializer: D) -> Result<Option<Option<Vec<T>>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -173,19 +175,21 @@ fn validate_permissions(permissions: &[String]) -> Result<(), ApiError> {
             .split_once(':')
             .ok_or_else(|| {
                 ApiError::Validation {
-                    fields: [
-                        ("permissions".to_owned(), vec![format!(
+                    fields: std::iter::once((
+                        "permissions".to_owned(),
+                        vec![format!(
                             "invalid permission format: \"{perm_str}\", expected \"resource_type:action\""
-                        )])].into_iter().collect(),
+                        )]),
+                    ).into_iter().collect(),
                 }
             })?;
 
         if ResourceType::from_str(resource_str).is_err() {
             return Err(ApiError::Validation {
-                fields: [(
+                fields: std::iter::once((
                     "permissions".to_owned(),
                     vec![format!("unknown resource type: \"{resource_str}\"")],
-                )]
+                ))
                 .into_iter()
                 .collect(),
             });
@@ -193,10 +197,10 @@ fn validate_permissions(permissions: &[String]) -> Result<(), ApiError> {
 
         if Action::from_str(action_str).is_err() {
             return Err(ApiError::Validation {
-                fields: [(
+                fields: std::iter::once((
                     "permissions".to_owned(),
                     vec![format!("unknown action: \"{action_str}\"")],
-                )]
+                ))
                 .into_iter()
                 .collect(),
             });
@@ -605,7 +609,7 @@ mod tests {
 
     #[test]
     fn test_create_role_request_validate_empty_name() {
-        let req = CreateRoleRequest { name: "".into(), description: None, permissions: vec![] };
+        let req = CreateRoleRequest { name: String::new(), description: None, permissions: vec![] };
         assert!(req.validate().is_err());
     }
 

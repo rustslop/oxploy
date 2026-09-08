@@ -137,7 +137,7 @@ fn extract_label_keys(labels: &serde_yaml::Value) -> Vec<String> {
                 .filter_map(|v| {
                     v.as_str().map(|s| {
                         // "key=value" -> extract "key"
-                        s.split_once('=').map(|(k, _)| k).unwrap_or(s).to_string()
+                        s.split_once('=').map_or(s, |(k, _)| k).to_string()
                     })
                 })
                 .collect()

@@ -150,48 +150,45 @@ async fn upsert_network_row(
         .map_err(|e| ApiError::Internal(format!("failed to load network row: {e}")))?;
 
     let now = chrono::Utc::now().to_rfc3339();
-    match existing {
-        Some(model) => {
-            let needs_update = model
-                .docker_id
-                .as_deref()
-                .is_some_and(|id| docker_id.as_deref().is_some_and(|new_id| new_id != id));
-            if needs_update {
-                let mut active: oxploy_infra::db::entities::network::ActiveModel = model.into();
-                active.docker_id = Set(docker_id);
-                active
-                    .update(&state.db)
-                    .await
-                    .map_err(|e| ApiError::Internal(format!("failed to sync network row: {e}")))
-            } else {
-                Ok(model)
-            }
-        }
-        None => {
-            let driver_enum = match driver {
-                "overlay" => NetworkDriver::Overlay,
-                _ => NetworkDriver::Bridge,
-            };
-            let active = oxploy_infra::db::entities::network::ActiveModel {
-                network_id: Set(format!("net_{}", Uuid::new_v4().simple())),
-                name: Set(name.to_string()),
-                docker_id: Set(docker_id),
-                driver: Set(driver_enum),
-                internal: Set(internal),
-                attachable: Set(attachable),
-                enable_ipv4: Set(true),
-                enable_ipv6: Set(enable_ipv6),
-                mtu: Set(None),
-                ipam: Set(None),
-                created_at: Set(now),
-                organization_id: Set(resolve_organization_id(state, None).await?),
-                server_id: Set(None),
-            };
+    if let Some(model) = existing {
+        let needs_update = model
+            .docker_id
+            .as_deref()
+            .is_some_and(|id| docker_id.as_deref().is_some_and(|new_id| new_id != id));
+        if needs_update {
+            let mut active: oxploy_infra::db::entities::network::ActiveModel = model.into();
+            active.docker_id = Set(docker_id);
             active
-                .insert(&state.db)
+                .update(&state.db)
                 .await
-                .map_err(|e| ApiError::Internal(format!("failed to persist network: {e}")))
+                .map_err(|e| ApiError::Internal(format!("failed to sync network row: {e}")))
+        } else {
+            Ok(model)
         }
+    } else {
+        let driver_enum = match driver {
+            "overlay" => NetworkDriver::Overlay,
+            _ => NetworkDriver::Bridge,
+        };
+        let active = oxploy_infra::db::entities::network::ActiveModel {
+            network_id: Set(format!("net_{}", Uuid::new_v4().simple())),
+            name: Set(name.to_string()),
+            docker_id: Set(docker_id),
+            driver: Set(driver_enum),
+            internal: Set(internal),
+            attachable: Set(attachable),
+            enable_ipv4: Set(true),
+            enable_ipv6: Set(enable_ipv6),
+            mtu: Set(None),
+            ipam: Set(None),
+            created_at: Set(now),
+            organization_id: Set(resolve_organization_id(state, None).await?),
+            server_id: Set(None),
+        };
+        active
+            .insert(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to persist network: {e}")))
     }
 }
 
@@ -236,16 +233,15 @@ pub async fn create_network(
     };
 
     // 1. Create in Docker first (idempotence: reuse existing network).
-    let docker_id = match state.docker.inspect_network(&body.name).await {
-        Ok(inspect) => inspect.id,
-        Err(_) => {
-            let response = state
-                .docker
-                .create_network(&body.name, &body.driver)
-                .await
-                .map_err(|e| ApiError::Upstream(format!("failed to create network: {e}")))?;
-            Some(response.id)
-        }
+    let docker_id = if let Ok(inspect) = state.docker.inspect_network(&body.name).await {
+        inspect.id
+    } else {
+        let response = state
+            .docker
+            .create_network(&body.name, &body.driver)
+            .await
+            .map_err(|e| ApiError::Upstream(format!("failed to create network: {e}")))?;
+        Some(response.id)
     };
 
     // 2. Persist the row (falls back to the default org when the request

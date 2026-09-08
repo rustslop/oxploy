@@ -271,7 +271,7 @@ pub async fn change_password(
         .col_expr(session::Column::IsRevoked, sea_orm::sea_query::Expr::value(true))
         .filter(session::Column::UserId.eq(&auth.user_id()))
         .filter(session::Column::IsRevoked.eq(false))
-        .filter(current_session_id.as_deref().map_or(sea_orm::Condition::any(), |sid| {
+        .filter(current_session_id.as_deref().map_or_else(sea_orm::Condition::any, |sid| {
             sea_orm::Condition::all().add(session::Column::Id.ne(sid))
         }))
         .exec(&state.db)
@@ -491,7 +491,7 @@ pub async fn get_permissions(
         );
         obj.insert(
             "accessedGitProviders".into(),
-            member_row.accessed_git_providers.clone().unwrap_or(serde_json::Value::Null),
+            member_row.accessed_git_providers.unwrap_or(serde_json::Value::Null),
         );
     }
 
@@ -570,9 +570,9 @@ mod tests {
             id: "01J0000000000000000000002".into(),
             email: "test@example.com".into(),
             is_admin: false,
-            first_name: Some("".into()),
-            last_name: Some("".into()),
-            avatar_url: Some("".into()),
+            first_name: Some(String::new()),
+            last_name: Some(String::new()),
+            avatar_url: Some(String::new()),
             two_factor_enabled: false,
             created_at: "2025-03-01T00:00:00Z".into(),
         };
@@ -628,7 +628,7 @@ mod tests {
     #[test]
     fn test_create_user_request_validate_empty_email() {
         let req = CreateUserRequest {
-            email: "".into(),
+            email: String::new(),
             password: "longpassword".into(),
             first_name: None,
             last_name: None,
@@ -781,7 +781,7 @@ mod tests {
     #[test]
     fn test_update_user_request_validate_empty_email() {
         let req = UpdateUserRequest {
-            email: Some("".into()),
+            email: Some(String::new()),
             first_name: None,
             last_name: None,
             password: None,
@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn test_update_profile_request_validate_empty_email() {
         let req =
-            UpdateProfileRequest { first_name: None, last_name: None, email: Some("".into()) };
+            UpdateProfileRequest { first_name: None, last_name: None, email: Some(String::new()) };
         assert!(req.validate().is_err());
     }
 
@@ -984,7 +984,7 @@ mod tests {
     #[test]
     fn test_change_password_request_validate_empty_current_password() {
         let req = ChangePasswordRequest {
-            current_password: "".into(),
+            current_password: String::new(),
             new_password: "newlongpassword".into(),
         };
         assert!(req.validate().is_err());

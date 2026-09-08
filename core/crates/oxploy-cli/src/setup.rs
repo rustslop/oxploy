@@ -44,6 +44,8 @@ pub const DATA_SUBDIRS: &[&str] = &[
 ];
 
 /// Run the setup command.
+// Complexity is inherent: setup wizard runs provisioning steps in order.
+#[allow(clippy::cognitive_complexity)]
 pub async fn run(proxy_str: &str, data_dir: &str, database_url: Option<&str>) -> Result<()> {
     let proxy_type = ProxyType::from_str_ci(proxy_str).map_err(anyhow::Error::msg)?;
 
@@ -105,6 +107,8 @@ pub async fn run(proxy_str: &str, data_dir: &str, database_url: Option<&str>) ->
     Ok(())
 }
 
+// Complexity is inherent: swarm init must handle already-initialized and node-type cases.
+#[allow(clippy::cognitive_complexity)]
 async fn init_swarm(docker: &DockerClient) -> Result<()> {
     match docker.is_swarm_active().await {
         Ok(true) => {
@@ -162,6 +166,8 @@ pub fn create_data_dirs(base: &Path) -> Result<()> {
     Ok(())
 }
 
+// Complexity is inherent: proxy bootstrap branches on traefik/caddy and existing containers.
+#[allow(clippy::cognitive_complexity)]
 async fn start_proxy_container(
     docker: &DockerClient,
     proxy: &dyn ReverseProxy,
@@ -454,6 +460,8 @@ fn remap_traefik_ports_with(
     }
 }
 
+// Complexity is inherent: postgres bootstrap handles first-run vs existing deployment.
+#[allow(clippy::cognitive_complexity)]
 async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
     let service_name = "oxploy-postgres";
     let cred_path = std::path::Path::new(data_dir).join(".postgres-connection");
@@ -462,18 +470,19 @@ async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
     if let Ok(inspect) = docker.inspect_service(service_name).await {
         info!("Postgres service already running — ensuring port 5432 is published");
 
-        let mut update_spec = bollard::models::ServiceSpec::default();
-        update_spec.endpoint_spec = Some(bollard::models::EndpointSpec {
-            mode: Some(bollard::models::EndpointSpecModeEnum::VIP),
-            ports: Some(vec![bollard::models::EndpointPortConfig {
-                protocol: Some(bollard::models::EndpointPortConfigProtocolEnum::TCP),
-                published_port: Some(5432_i64),
-                target_port: Some(5432_i64),
-                publish_mode: Some(bollard::models::EndpointPortConfigPublishModeEnum::HOST),
-                ..Default::default()
-            }]),
+        let update_spec = bollard::models::ServiceSpec {
+            endpoint_spec: Some(bollard::models::EndpointSpec {
+                mode: Some(bollard::models::EndpointSpecModeEnum::VIP),
+                ports: Some(vec![bollard::models::EndpointPortConfig {
+                    protocol: Some(bollard::models::EndpointPortConfigProtocolEnum::TCP),
+                    published_port: Some(5432_i64),
+                    target_port: Some(5432_i64),
+                    publish_mode: Some(bollard::models::EndpointPortConfigPublishModeEnum::HOST),
+                    ..Default::default()
+                }]),
+            }),
             ..Default::default()
-        });
+        };
 
         let version = inspect.version.unwrap_or_default().index.unwrap_or_default();
         if let Err(e) = docker.update_service(service_name, update_spec, version).await {
@@ -493,52 +502,55 @@ async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
     info!("Deploying Postgres as Swarm service...");
 
     let password = generate_password();
-    let mut task = bollard::service::TaskSpec::default();
 
-    let mut container_spec = bollard::service::TaskSpecContainerSpec::default();
-    container_spec.image = Some("postgres:16-alpine".to_string());
-    container_spec.env = Some(vec![
-        "POSTGRES_USER=oxploy".to_string(),
-        format!("POSTGRES_PASSWORD={password}"),
-        "POSTGRES_DB=oxploy".to_string(),
-    ]);
-    container_spec.mounts = Some(vec![bollard::service::Mount {
-        target: Some("/var/lib/postgresql/data".to_string()),
-        source: Some("oxploy-postgres-data".to_string()),
-        typ: Some(bollard::service::MountTypeEnum::VOLUME),
-        ..Default::default()
-    }]);
-
-    task.container_spec = Some(container_spec);
-    task.networks = Some(vec![bollard::service::NetworkAttachmentConfig {
-        target: Some("oxploy-network".to_string()),
-        ..Default::default()
-    }]);
-    // Set placement constraint via the task spec's placement field
-    let mut placement = bollard::service::TaskSpecPlacement::default();
-    placement.constraints = Some(vec!["node.role == manager".to_string()]);
-    task.placement = Some(placement);
-
-    let mut service_spec = bollard::models::ServiceSpec::default();
-    service_spec.name = Some(service_name.to_string());
-    service_spec.task_template = Some(task);
-    service_spec.mode = Some(bollard::service::ServiceSpecMode {
-        replicated: Some(bollard::service::ServiceSpecModeReplicated { replicas: Some(1) }),
-        ..Default::default()
-    });
-
-    // Publish port 5432 to localhost so `oxploy serve` can connect
-    service_spec.endpoint_spec = Some(bollard::models::EndpointSpec {
-        mode: Some(bollard::models::EndpointSpecModeEnum::VIP),
-        ports: Some(vec![bollard::models::EndpointPortConfig {
-            protocol: Some(bollard::models::EndpointPortConfigProtocolEnum::TCP),
-            published_port: Some(5432_i64),
-            target_port: Some(5432_i64),
-            publish_mode: Some(bollard::models::EndpointPortConfigPublishModeEnum::HOST),
+    let task = bollard::service::TaskSpec {
+        container_spec: Some(bollard::service::TaskSpecContainerSpec {
+            image: Some("postgres:16-alpine".to_string()),
+            env: Some(vec![
+                "POSTGRES_USER=oxploy".to_string(),
+                format!("POSTGRES_PASSWORD={password}"),
+                "POSTGRES_DB=oxploy".to_string(),
+            ]),
+            mounts: Some(vec![bollard::service::Mount {
+                target: Some("/var/lib/postgresql/data".to_string()),
+                source: Some("oxploy-postgres-data".to_string()),
+                typ: Some(bollard::service::MountTypeEnum::VOLUME),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        networks: Some(vec![bollard::service::NetworkAttachmentConfig {
+            target: Some("oxploy-network".to_string()),
             ..Default::default()
         }]),
+        // Placement constraint: run on the swarm manager node.
+        placement: Some(bollard::service::TaskSpecPlacement {
+            constraints: Some(vec!["node.role == manager".to_string()]),
+            ..Default::default()
+        }),
         ..Default::default()
-    });
+    };
+
+    // Publish port 5432 to localhost so `oxploy serve` can connect
+    let service_spec = bollard::models::ServiceSpec {
+        name: Some(service_name.to_string()),
+        task_template: Some(task),
+        mode: Some(bollard::service::ServiceSpecMode {
+            replicated: Some(bollard::service::ServiceSpecModeReplicated { replicas: Some(1) }),
+            ..Default::default()
+        }),
+        endpoint_spec: Some(bollard::models::EndpointSpec {
+            mode: Some(bollard::models::EndpointSpecModeEnum::VIP),
+            ports: Some(vec![bollard::models::EndpointPortConfig {
+                protocol: Some(bollard::models::EndpointPortConfigProtocolEnum::TCP),
+                published_port: Some(5432_i64),
+                target_port: Some(5432_i64),
+                publish_mode: Some(bollard::models::EndpointPortConfigPublishModeEnum::HOST),
+                ..Default::default()
+            }]),
+        }),
+        ..Default::default()
+    };
 
     docker.create_service(service_spec).await?;
 
@@ -726,11 +738,13 @@ mod tests {
     // ---- container_env_matches ----------------------------------------------
 
     fn inspect_with_env(entries: Vec<String>) -> bollard::models::ContainerInspectResponse {
-        let mut inspect = bollard::models::ContainerInspectResponse::default();
-        let mut config = bollard::models::ContainerConfig::default();
-        config.env = Some(entries);
-        inspect.config = Some(config);
-        inspect
+        bollard::models::ContainerInspectResponse {
+            config: Some(bollard::models::ContainerConfig {
+                env: Some(entries),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
     }
 
     #[test]

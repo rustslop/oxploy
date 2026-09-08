@@ -473,8 +473,7 @@ async fn run_trim<E: ProcessExecutor>(executor: &E, command: &str) -> String {
     executor
         .exec(command)
         .await
-        .map(|o| o.stdout.trim().to_string())
-        .unwrap_or_else(|_| "unknown".to_string())
+        .map_or_else(|_| "unknown".to_string(), |o| o.stdout.trim().to_string())
 }
 
 /// Check a remote directory exists.

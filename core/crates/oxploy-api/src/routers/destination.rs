@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_name_empty() {
         let req = CreateDestinationRequest {
-            name: "".into(),
+            name: String::new(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
             bucket: "b".into(),
@@ -430,7 +430,7 @@ mod tests {
     fn create_destination_request_validate_access_key_empty() {
         let req = CreateDestinationRequest {
             name: "ok".into(),
-            access_key: "".into(),
+            access_key: String::new(),
             secret_access_key: "secret123".into(),
             bucket: "b".into(),
             region: "us-east-1".into(),
@@ -445,7 +445,7 @@ mod tests {
         let req = CreateDestinationRequest {
             name: "ok".into(),
             access_key: "AKIA".into(),
-            secret_access_key: "".into(),
+            secret_access_key: String::new(),
             bucket: "b".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.amazonaws.com".into(),
@@ -460,7 +460,7 @@ mod tests {
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
-            bucket: "".into(),
+            bucket: String::new(),
             region: "us-east-1".into(),
             endpoint: "https://s3.amazonaws.com".into(),
             organization_id: "org_1".into(),
@@ -475,7 +475,7 @@ mod tests {
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
             bucket: "b".into(),
-            region: "".into(),
+            region: String::new(),
             endpoint: "https://s3.amazonaws.com".into(),
             organization_id: "org_1".into(),
         };
@@ -490,7 +490,7 @@ mod tests {
             secret_access_key: "secret123".into(),
             bucket: "b".into(),
             region: "us-east-1".into(),
-            endpoint: "".into(),
+            endpoint: String::new(),
             organization_id: "org_1".into(),
         };
         // endpoint has min=1 so empty should fail
@@ -521,7 +521,7 @@ mod tests {
             bucket: "b".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.amazonaws.com".into(),
-            organization_id: "".into(),
+            organization_id: String::new(),
         };
         assert!(req.validate().is_ok());
     }

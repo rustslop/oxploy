@@ -511,6 +511,8 @@ async fn dispatch_scheduled_job(
 /// Execute an Application schedule: find the running container and exec the command.
 ///
 /// Maps to: dokploy/packages/server/src/utils/schedules/utils.ts lines 60-66
+// Complexity is inherent to the schedule dispatch mirrors upstream Dokploy branch-per-target logic.
+#[allow(clippy::cognitive_complexity)]
 async fn dispatch_application_schedule(
     db: &DatabaseConnection,
     docker: &DockerClient,
@@ -587,6 +589,8 @@ async fn dispatch_application_schedule(
 /// Execute a Compose schedule: find the running container and exec the command.
 ///
 /// Maps to: dokploy/packages/server/src/utils/schedules/utils.ts lines 68-72
+// Complexity is inherent to the schedule dispatch mirrors upstream Dokploy branch-per-target logic.
+#[allow(clippy::cognitive_complexity)]
 async fn dispatch_compose_schedule(
     db: &DatabaseConnection,
     docker: &DockerClient,
@@ -708,6 +712,8 @@ fn shell_to_str(shell: ShellType) -> &'static str {
 /// wiring-fixes task 14. Without a server_id the command runs locally.
 /// A non-zero exit is an error, so failures are recorded instead of being
 /// silently swallowed.
+// Complexity is inherent to the schedule dispatch mirrors upstream Dokploy branch-per-target logic.
+#[allow(clippy::cognitive_complexity)]
 async fn dispatch_server_schedule(
     db: &DatabaseConnection,
     schedule_id: &str,

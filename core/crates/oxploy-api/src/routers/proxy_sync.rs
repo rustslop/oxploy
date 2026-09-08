@@ -157,10 +157,10 @@ pub fn build_app_config(
 
     // Per-redirect regex middlewares.
     for r in redirects {
-        let name = r
-            .unique_config_key
-            .map(|k| format!("oxploy-{app_name}-redirect-{k}"))
-            .unwrap_or_else(|| format!("oxploy-{app_name}-redirect"));
+        let name = r.unique_config_key.map_or_else(
+            || format!("oxploy-{app_name}-redirect"),
+            |k| format!("oxploy-{app_name}-redirect-{k}"),
+        );
         let mut mapping = serde_yaml::Mapping::new();
         mapping.insert(
             serde_yaml::Value::String("regex".to_owned()),
@@ -191,7 +191,7 @@ pub fn build_app_config(
 
     if enabled.is_empty() {
         let router_name = format!("oxploy-{app_name}-router");
-        let mut router = TraefikRouter::new(host_rule_for(app_name), traefik_service_name.clone());
+        let mut router = TraefikRouter::new(host_rule_for(app_name), traefik_service_name);
         if let Some(auth) = &auth_mw {
             router.middlewares.push(auth.clone());
         }
@@ -446,7 +446,7 @@ fn camel_case_tls(tls: &serde_yaml::Mapping) -> serde_yaml::Mapping {
     for (k, v) in tls {
         let key = k.as_str().map(str::to_owned).unwrap_or_default();
         match key.as_str() {
-            "enabled" => continue,
+            "enabled" => {}
             "cert_resolver" => {
                 out.insert(serde_yaml::Value::String("certResolver".to_owned()), v.clone());
             }
@@ -534,7 +534,7 @@ pub async fn sync_application_proxy_result(
 
 async fn resolve_base_port(db: &DatabaseConnection, application_id: &str) -> i32 {
     match oxploy_infra::db::services::infra::find_ports_by_application(db, application_id).await {
-        Ok(ports) => ports.first().map(|p| p.target_port).unwrap_or(80),
+        Ok(ports) => ports.first().map_or(80, |p| p.target_port),
         Err(_) => 80,
     }
 }
@@ -627,6 +627,8 @@ pub fn remove_certificate_files(cert_id: &str, data_dir: &str) {
 // ---------------------------------------------------------------------------
 
 /// Provider-specific Traefik dnsChallenge env vars for a credential map.
+// Private-call-chain helper; every caller passes a std-hashed HashMap.
+#[allow(clippy::implicit_hasher)]
 pub fn dns_challenge_env(
     provider_type: &str,
     creds: &HashMap<String, String>,
@@ -687,6 +689,8 @@ pub fn dns_challenge_env(
 /// 3. recreates the running `oxploy-traefik` container with the credentials
 ///    injected as env so DNS-01 works immediately (best-effort — the
 ///    bind-mounted config survives recreation).
+// Private-call-chain helper; every caller passes a std-hashed HashMap.
+#[allow(clippy::implicit_hasher)]
 pub async fn apply_dns_challenge(
     state: &AppState,
     provider_type: &str,

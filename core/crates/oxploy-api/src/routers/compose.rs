@@ -136,30 +136,27 @@ pub async fn create_compose(
     // Resolve the environment the compose is parented to: an explicit
     // `environment_id` wins (validated to exist); otherwise the project's
     // default environment. Never the project id itself (run-2 finding 8).
-    let environment_id = match body.environment_id.as_deref() {
-        Some(eid) => {
-            oxploy_infra::db::services::core::find_environment_by_id(&state.db, eid)
-                .await?
-                .ok_or_else(|| ApiError::BadRequest(format!("environment {eid} not found")))?;
-            eid.to_owned()
-        }
-        None => {
-            let envs = oxploy_infra::db::services::core::find_environments_by_project(
-                &state.db,
-                &body.project_id,
-            )
-            .await?;
-            envs.iter()
-                .find(|e| e.is_default)
-                .or_else(|| envs.first())
-                .map(|e| e.environment_id.clone())
-                .ok_or_else(|| {
-                    ApiError::BadRequest(format!(
-                        "no environment found for project {}",
-                        body.project_id
-                    ))
-                })?
-        }
+    let environment_id = if let Some(eid) = body.environment_id.as_deref() {
+        oxploy_infra::db::services::core::find_environment_by_id(&state.db, eid)
+            .await?
+            .ok_or_else(|| ApiError::BadRequest(format!("environment {eid} not found")))?;
+        eid.to_owned()
+    } else {
+        let envs = oxploy_infra::db::services::core::find_environments_by_project(
+            &state.db,
+            &body.project_id,
+        )
+        .await?;
+        envs.iter()
+            .find(|e| e.is_default)
+            .or_else(|| envs.first())
+            .map(|e| e.environment_id.clone())
+            .ok_or_else(|| {
+                ApiError::BadRequest(format!(
+                    "no environment found for project {}",
+                    body.project_id
+                ))
+            })?
     };
 
     let compose = oxploy_infra::db::services::core::create_compose(
@@ -443,6 +440,8 @@ pub async fn delete_compose(
 
 /// Tear down a compose's docker artifacts and on-disk code directory
 /// (best-effort per step; mirrors upstream `removeCompose`).
+// Complexity is inherent: teardown must try every artifact cleanup even when earlier steps fail.
+#[allow(clippy::cognitive_complexity)]
 async fn remove_compose_artifacts(
     compose: &oxploy_infra::db::entities::compose::Model,
     delete_volumes: bool,
@@ -857,7 +856,7 @@ pub async fn cancel_deployment(
         .await?;
 
     for d in deployments {
-        if d.status.as_ref().map_or(false, |s| {
+        if d.status.as_ref().is_some_and(|s| {
             matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
         }) {
             oxploy_infra::db::services::core::update_deployment_status(
@@ -904,7 +903,7 @@ pub async fn clean_queues(
 
     let mut cleaned = 0u64;
     for d in deployments {
-        if d.status.as_ref().map_or(false, |s| {
+        if d.status.as_ref().is_some_and(|s| {
             matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
         }) {
             oxploy_infra::db::services::core::update_deployment_status(
@@ -973,7 +972,7 @@ pub async fn kill_build(
     let build_prefix = format!("oxploy-build-{}", compose.app_name);
     let mut killed = 0u64;
     for c in &containers {
-        let names = c.names.as_ref().cloned().unwrap_or_default();
+        let names = c.names.clone().unwrap_or_default();
         if names.iter().any(|n| n.contains(&build_prefix)) {
             if let Some(cid) = c.id.as_deref() {
                 if state.docker.stop_container(cid, Some(0)).await.is_ok() {
@@ -1111,10 +1110,7 @@ pub async fn search(
         items.retain(|c| {
             c.name.to_lowercase().contains(&q_lower)
                 || c.app_name.to_lowercase().contains(&q_lower)
-                || c.description
-                    .as_deref()
-                    .map(|d| d.to_lowercase().contains(&q_lower))
-                    .unwrap_or(false)
+                || c.description.as_deref().is_some_and(|d| d.to_lowercase().contains(&q_lower))
         });
     }
 
@@ -1223,10 +1219,12 @@ pub async fn load_services(
 
     let compose_content = &compose.compose_file;
     let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(compose_content);
-    let services =
-        parsed.ok().and_then(|v| v.get("services").cloned()).unwrap_or(serde_yaml::Value::Null);
+    let services = parsed
+        .ok()
+        .and_then(|v| v.get("services").cloned())
+        .unwrap_or_else(|| serde_yaml::Value::Null);
 
-    Ok(Json(serde_json::to_value(&services).unwrap_or(serde_json::json!({}))))
+    Ok(Json(serde_json::to_value(&services).unwrap_or_else(|_| serde_json::json!({}))))
 }
 
 /// Load mounts by service from the compose file.
@@ -1247,7 +1245,7 @@ pub async fn load_mounts_by_service(
     let mounts = parsed
         .ok()
         .and_then(|v| v.get("services")?.get(&params.service)?.get("volumes").cloned())
-        .unwrap_or(serde_yaml::Value::Null);
+        .unwrap_or_else(|| serde_yaml::Value::Null);
 
     Ok(Json(serde_json::to_value(&mounts).unwrap_or(serde_json::json!([]))))
 }
@@ -1472,12 +1470,11 @@ pub async fn templates(
             .map_err(|e| ApiError::Internal(format!("failed to read templates dir: {e}")))?;
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().map_or(false, |e| e == "json") {
-                if let Ok(content) = std::fs::read_to_string(&path)
-                    && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&content)
-                {
-                    templates.push(meta);
-                }
+            if path.extension().is_some_and(|e| e == "json")
+                && let Ok(content) = std::fs::read_to_string(&path)
+                && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&content)
+            {
+                templates.push(meta);
             }
         }
     }
@@ -1776,26 +1773,23 @@ async fn persist_template_records(
     use sea_orm::{ActiveModelTrait, Set};
 
     for (i, domain) in processed.domains.iter().enumerate() {
-        let mut active: oxploy_infra::db::entities::domain::ActiveModel = Default::default();
-        active.domain_id = Set(format!("dom_{compose_id}_{i}"));
-        active.host = Set(domain.host.clone().unwrap_or_default());
-        active.https = Set(true);
-        active.port = Set(Some(i32::from(domain.port)));
-        active.service_name = Set(Some(domain.service_name.clone()));
-        active.path = Set(domain.path.clone());
-        active.domain_type = Set(Some(DomainType::Compose));
-        active.unique_config_key = Set(Some(i32::try_from(i + 1).unwrap_or(1)));
-        active.created_at = Set(chrono::Utc::now().to_rfc3339());
-        active.compose_id = Set(Some(compose_id.to_owned()));
-        active.custom_cert_resolver = Set(None);
-        active.application_id = Set(None);
-        active.preview_deployment_id = Set(None);
-        active.certificate_type = Set(CertificateType::None);
-        active.internal_path = Set(None);
-        active.strip_path = Set(false);
-        active.middlewares = Set(None);
-        active.enabled = Set(true);
-        active.forward_auth_enabled = Set(false);
+        let active = oxploy_infra::db::entities::domain::ActiveModel {
+            domain_id: Set(format!("dom_{compose_id}_{i}")),
+            host: Set(domain.host.clone().unwrap_or_default()),
+            https: Set(true),
+            port: Set(Some(i32::from(domain.port))),
+            service_name: Set(Some(domain.service_name.clone())),
+            path: Set(domain.path.clone()),
+            domain_type: Set(Some(DomainType::Compose)),
+            unique_config_key: Set(Some(i32::try_from(i + 1).unwrap_or(1))),
+            created_at: Set(chrono::Utc::now().to_rfc3339()),
+            compose_id: Set(Some(compose_id.to_owned())),
+            certificate_type: Set(CertificateType::None),
+            strip_path: Set(false),
+            enabled: Set(true),
+            forward_auth_enabled: Set(false),
+            ..Default::default()
+        };
         active
             .insert(db)
             .await
@@ -1803,17 +1797,16 @@ async fn persist_template_records(
     }
 
     for (i, mount) in processed.mounts.iter().enumerate() {
-        let mut active: oxploy_infra::db::entities::mount::ActiveModel = Default::default();
-        active.mount_id = Set(format!("mnt_{compose_id}_{i}"));
-        active.mount_type = Set(MountType::File);
-        active.host_path = Set(None);
-        active.volume_name = Set(None);
-        active.file_path = Set(Some(mount.file_path.clone()));
-        active.content = Set(Some(mount.content.clone()));
-        active.service_type = Set(ServiceType::Compose);
-        active.mount_path = Set(mount.file_path.clone());
-        active.application_id = Set(None);
-        active.compose_id = Set(Some(compose_id.to_owned()));
+        let active = oxploy_infra::db::entities::mount::ActiveModel {
+            mount_id: Set(format!("mnt_{compose_id}_{i}")),
+            mount_type: Set(MountType::File),
+            file_path: Set(Some(mount.file_path.clone())),
+            content: Set(Some(mount.content.clone())),
+            service_type: Set(ServiceType::Compose),
+            mount_path: Set(mount.file_path.clone()),
+            compose_id: Set(Some(compose_id.to_owned())),
+            ..Default::default()
+        };
         active
             .insert(db)
             .await

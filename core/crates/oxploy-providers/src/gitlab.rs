@@ -7,6 +7,7 @@ use tracing::instrument;
 
 use crate::error::{ProviderError, reqwest_to_provider_error};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
+use std::fmt::Write as _;
 
 const PROVIDER: &str = "gitlab";
 
@@ -101,13 +102,13 @@ impl GitLabClient {
     ) -> Result<Vec<RepoInfo>, ProviderError> {
         let mut url = format!("{}/api/v4/projects?membership=true", self.base_url);
         if let Some(p) = page {
-            url.push_str(&format!("&page={p}"));
+            let _ = write!(url, "&page={p}");
         }
         if let Some(pp) = per_page {
-            url.push_str(&format!("&per_page={pp}"));
+            let _ = write!(url, "&per_page={pp}");
         }
         if let Some(s) = search {
-            url.push_str(&format!("&search={}", urlencoding(s)));
+            let _ = write!(url, "&search={}", urlencoding(s));
         }
 
         let resp = self

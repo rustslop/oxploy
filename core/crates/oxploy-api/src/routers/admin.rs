@@ -18,6 +18,8 @@ use tracing::instrument;
 /// Record an auth/admin event in the audit log (auth-org plan task 9).
 ///
 /// Best-effort: audit failures are logged, never surfaced as API errors.
+// Audit trail record: fixed event shape, extra args keep call sites uniform.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_auth_audit(
     db: &sea_orm::DatabaseConnection,
     organization_id: Option<&str>,
@@ -466,8 +468,11 @@ mod tests {
 
     #[test]
     fn test_admin_setup_request_validate_empty_email() {
-        let req =
-            AdminSetupRequest { email: "".into(), password: "longpassword123".into(), name: None };
+        let req = AdminSetupRequest {
+            email: String::new(),
+            password: "longpassword123".into(),
+            name: None,
+        };
         assert!(req.validate().is_err());
     }
 

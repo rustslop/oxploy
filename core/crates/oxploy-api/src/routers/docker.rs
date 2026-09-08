@@ -333,8 +333,7 @@ pub async fn server_health(
             .await
             .ok()
             .and_then(|v| v.version)
-            .map(|ver| serde_json::Value::String(ver))
-            .unwrap_or(serde_json::Value::Null)
+            .map_or(serde_json::Value::Null, |ver| serde_json::Value::String(ver))
     } else {
         serde_json::Value::Null
     };

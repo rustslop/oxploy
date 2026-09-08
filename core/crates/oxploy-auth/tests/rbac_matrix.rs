@@ -122,7 +122,7 @@ fn test_role_hierarchy() {
 fn test_api_key_context() {
     let user_id = UserId::new();
     let permissions = oxploy_domain::permissions::PermissionSet::read_only();
-    let ctx = AuthContext::api_key_context(user_id.clone(), permissions);
+    let ctx = AuthContext::api_key_context(user_id, permissions);
 
     assert!(ctx.is_api_key);
     assert!(!ctx.is_admin());

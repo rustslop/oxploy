@@ -420,7 +420,7 @@ pub async fn with_ssh_key(
         if let Ok(Some(key)) =
             oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await
         {
-            response["sshKeyName"] = serde_json::Value::String(key.name.clone());
+            response["sshKeyName"] = serde_json::Value::String(key.name);
             response["sshKeyId"] = serde_json::Value::String(ssh_key_id.clone());
         }
     }
@@ -763,7 +763,7 @@ pub async fn setup_server(
         oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
     let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
         &server.ip_address,
-        server.port as u16,
+        super::valid_port(server.port)?,
         &server.username,
         &ssh_key.private_key,
         None,
@@ -805,7 +805,7 @@ pub async fn check_server_prerequisites(
         oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
     let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
         &server.ip_address,
-        server.port as u16,
+        super::valid_port(server.port)?,
         &server.username,
         &ssh_key.private_key,
         None,
@@ -1303,11 +1303,11 @@ mod tests {
             ip_address: "10.0.0.1".to_string(),
             port: -1,
             username: "root".to_string(),
-            status: "".to_string(),
-            server_type: "".to_string(),
+            status: String::new(),
+            server_type: String::new(),
             organization_id: "org_1".to_string(),
-            created_at: "".to_string(),
-            updated_at: "".to_string(),
+            created_at: String::new(),
+            updated_at: String::new(),
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["port"], -1);

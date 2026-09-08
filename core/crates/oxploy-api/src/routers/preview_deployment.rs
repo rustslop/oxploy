@@ -267,7 +267,7 @@ pub async fn preview_deploy(
         internal_port: app.preview_port,
         is_preview: true,
         preview_deployment_id: Some(preview.preview_deployment_id.clone()),
-        log_path: deployment.log_path.clone(),
+        log_path: deployment.log_path,
         ssh_key_path: None, // resolved from custom_git_ssh_key_id by the job
         git_token: None,
         gitea_url: None,
@@ -308,7 +308,7 @@ pub async fn destroy_preview_deploy(
     auth.require_permission(Action::Delete, ResourceType::PreviewDeployment)?;
 
     // Verify the parent application exists.
-    let _app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
 
@@ -331,7 +331,7 @@ pub async fn destroy_preview_deploy(
     let service_name = oxploy_infra::docker::swarm_service_name(&preview.app_name);
     let _ = state.docker.remove_service(&service_name).await;
     let container_name =
-        format!("{}-preview-{}", _app.app_name, &preview_id[..8.min(preview_id.len())]);
+        format!("{}-preview-{}", app.app_name, &preview_id[..8.min(preview_id.len())]);
     let _ = state.docker.stop_container(&container_name, Some(5)).await;
     let _ = state.docker.remove_container(&container_name, true).await;
     let _ = tokio::fs::remove_file(

@@ -15,6 +15,7 @@ use std::path::Path;
 use oxploy_proxy::{
     ProxyAppConfig, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType, ReverseProxy,
 };
+use std::fmt::Write as _;
 use tracing::{debug, info};
 
 /// Caddy reverse proxy implementation.
@@ -107,7 +108,7 @@ impl ReverseProxy for CaddyProxy {
         };
 
         let mut content = format!("{domains} {{\n");
-        content.push_str(&format!("    reverse_proxy {app_name}:{}\n", config.port));
+        let _ = writeln!(content, "    reverse_proxy {app_name}:{}", config.port);
 
         if config.https {
             // Caddy auto-HTTPS by default — no extra config needed.

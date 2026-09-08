@@ -174,11 +174,10 @@ fn process_domains(
     domains
         .iter()
         .map(|domain| {
-            let host = domain
-                .host
-                .as_deref()
-                .map(|h| process_value(h, variables, schema))
-                .unwrap_or_else(|| generate_random_domain(schema));
+            let host = domain.host.as_deref().map_or_else(
+                || generate_random_domain(schema),
+                |h| process_value(h, variables, schema),
+            );
             DomainConfig {
                 service_name: domain.service_name.clone(),
                 port: domain.port,

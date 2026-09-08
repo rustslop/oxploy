@@ -1239,12 +1239,7 @@ pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &
         .await
         .ok()
         .flatten()
-        .map(|m| m.organization_id)
-        .unwrap_or_else(|| {
-            // Fallback: try any membership
-            // (synchronous-looking but we need to handle this in a non-async way)
-            "default".to_owned()
-        })
+        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
 }
 
 /// Find any organization ID for a user (first membership found).
@@ -1256,6 +1251,5 @@ pub async fn find_any_organization_id(db: &DatabaseConnection, user_id: &str) ->
         .await
         .ok()
         .flatten()
-        .map(|m| m.organization_id)
-        .unwrap_or_else(|| "default".to_owned())
+        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
 }

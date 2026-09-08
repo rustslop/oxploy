@@ -4,6 +4,7 @@
 //! authorization-URL construction used by the sign-in redirect flow.
 
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 
 /// OIDC provider configuration, persisted as JSON on `sso_provider.oidc_config`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,7 +67,7 @@ fn urlencode(input: &str) -> String {
                 out.push(byte as char);
             }
             _ => {
-                out.push_str(&format!("%{byte:02X}"));
+                let _ = write!(out, "%{byte:02X}");
             }
         }
     }

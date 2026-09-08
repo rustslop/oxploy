@@ -346,6 +346,8 @@ async fn spawn_deploys_for_apps(
 /// Mirrors the authed `preview_deploy` flow: creates the preview record +
 /// deployment and builds the PR branch as the generated preview subdomain.
 /// Only fires for applications with preview deployments enabled.
+// Webhook fan-out context; grouping the params would churn all callers.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_matching_previews(
     state: &AppState,
     owner: &str,
@@ -538,7 +540,7 @@ mod tests {
     #[test]
     fn test_create_git_provider_request_validate_empty_name() {
         let req = CreateGitProviderRequest {
-            name: "".into(),
+            name: String::new(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
             user_id: "user-1".into(),
@@ -561,7 +563,7 @@ mod tests {
     fn test_create_git_provider_request_validate_empty_provider_type() {
         let req = CreateGitProviderRequest {
             name: "my-provider".into(),
-            provider_type: "".into(),
+            provider_type: String::new(),
             organization_id: "org-1".into(),
             user_id: "user-1".into(),
         };
@@ -574,7 +576,7 @@ mod tests {
             name: "my-provider".into(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
-            user_id: "".into(),
+            user_id: String::new(),
         };
         assert!(req.validate().is_err());
     }

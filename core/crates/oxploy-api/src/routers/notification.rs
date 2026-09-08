@@ -519,7 +519,7 @@ async fn run_test_notification(
             };
             let config = oxploy_notifications::channels::EmailConfig {
                 smtp_server: email.smtp_server,
-                smtp_port: email.smtp_port as u16,
+                smtp_port: super::valid_port(email.smtp_port)?,
                 username: email.username,
                 password: email.password,
                 from_address: email.from_address,
@@ -536,37 +536,36 @@ async fn run_test_notification(
         _ => Err(format!("Test not implemented for {notification_type_str}")),
     };
 
-    match register_result {
-        Err(msg) => Ok(Json(serde_json::json!({
+    if let Err(msg) = register_result {
+        Ok(Json(serde_json::json!({
             "sent": false,
             "message": msg,
             "notification_id": id,
             "notification_type": notification_type_str,
-        }))),
-        Ok(()) => {
-            let channel = match notification.notification_type {
-                enums::NotificationType::Slack => NotificationChannel::Slack,
-                enums::NotificationType::Discord => NotificationChannel::Discord,
-                enums::NotificationType::Telegram => NotificationChannel::Telegram,
-                enums::NotificationType::Gotify => NotificationChannel::Gotify,
-                enums::NotificationType::Ntfy => NotificationChannel::Ntfy,
-                enums::NotificationType::Email => NotificationChannel::Email,
-                _ => NotificationChannel::Webhook,
-            };
-            match dispatcher.send_to(channel, &notification.name, &message).await {
-                Ok(()) => Ok(Json(serde_json::json!({
-                    "sent": true,
-                    "message": "Test notification sent successfully",
-                    "notification_id": id,
-                    "notification_type": notification_type_str,
-                }))),
-                Err(e) => Ok(Json(serde_json::json!({
-                    "sent": false,
-                    "message": e.to_string(),
-                    "notification_id": id,
-                    "notification_type": notification_type_str,
-                }))),
-            }
+        })))
+    } else {
+        let channel = match notification.notification_type {
+            enums::NotificationType::Slack => NotificationChannel::Slack,
+            enums::NotificationType::Discord => NotificationChannel::Discord,
+            enums::NotificationType::Telegram => NotificationChannel::Telegram,
+            enums::NotificationType::Gotify => NotificationChannel::Gotify,
+            enums::NotificationType::Ntfy => NotificationChannel::Ntfy,
+            enums::NotificationType::Email => NotificationChannel::Email,
+            _ => NotificationChannel::Webhook,
+        };
+        match dispatcher.send_to(channel, &notification.name, &message).await {
+            Ok(()) => Ok(Json(serde_json::json!({
+                "sent": true,
+                "message": "Test notification sent successfully",
+                "notification_id": id,
+                "notification_type": notification_type_str,
+            }))),
+            Err(e) => Ok(Json(serde_json::json!({
+                "sent": false,
+                "message": e.to_string(),
+                "notification_id": id,
+                "notification_type": notification_type_str,
+            }))),
         }
     }
 }
@@ -612,9 +611,11 @@ pub async fn test_all_notifications(
     })))
 }
 
-/// Body for the public threshold receiver webhook (notifications-git task
-/// 10; master-plan B9 — external monitors post threshold breaches here and
-/// oxploy fans them out to server-threshold-subscribed channels).
+/// Body for the public threshold receiver webhook.
+///
+/// Notifications-git task 10; master-plan B9 — external monitors post
+/// threshold breaches here and oxploy fans them out to
+/// server-threshold-subscribed channels.
 #[derive(Debug, Deserialize)]
 pub struct ThresholdReceiverRequest {
     /// Display name of the monitored server.
@@ -1903,7 +1904,7 @@ pub async fn test_email(
     let mut dispatcher = NotificationDispatcher::new();
     let config = oxploy_notifications::channels::EmailConfig {
         smtp_server: email.smtp_server,
-        smtp_port: email.smtp_port as u16,
+        smtp_port: super::valid_port(email.smtp_port)?,
         username: email.username,
         password: email.password,
         from_address: email.from_address,

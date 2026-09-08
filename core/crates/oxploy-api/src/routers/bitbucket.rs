@@ -166,7 +166,11 @@ pub async fn list_repositories(
         let workspace = bb_config.bitbucket_workspace_name.as_deref();
 
         match client
-            .list_repositories(workspace, Some(params.page as u32), Some(params.per_page as u32))
+            .list_repositories(
+                workspace,
+                Some(super::valid_page(params.page, "page")?),
+                Some(super::valid_page(params.per_page, "per_page")?),
+            )
             .await
         {
             Ok(repos) => {

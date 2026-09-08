@@ -156,7 +156,12 @@ pub async fn list_repositories(
 
         let client = oxploy_providers::gitea::GiteaClient::new(&gitea_config.gitea_url, &token);
 
-        match client.list_repositories(Some(params.page as u32), Some(params.per_page as u32)).await
+        match client
+            .list_repositories(
+                Some(super::valid_page(params.page, "page")?),
+                Some(super::valid_page(params.per_page, "per_page")?),
+            )
+            .await
         {
             Ok(repos) => {
                 for r in repos {

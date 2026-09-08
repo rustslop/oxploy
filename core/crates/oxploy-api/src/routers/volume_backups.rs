@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn test_create_volume_backup_request_validate_empty_name() {
         let req = CreateVolumeBackupRequest {
-            name: "".into(),
+            name: String::new(),
             volume_name: "v".into(),
             prefix: "p".into(),
             service_type: "s".into(),
@@ -340,7 +340,7 @@ mod tests {
     fn test_create_volume_backup_request_validate_empty_volume_name() {
         let req = CreateVolumeBackupRequest {
             name: "n".into(),
-            volume_name: "".into(),
+            volume_name: String::new(),
             prefix: "p".into(),
             service_type: "s".into(),
             app_name: "a".into(),
@@ -357,7 +357,7 @@ mod tests {
         let req = CreateVolumeBackupRequest {
             name: "n".into(),
             volume_name: "v".into(),
-            prefix: "".into(),
+            prefix: String::new(),
             service_type: "s".into(),
             app_name: "a".into(),
             cron_expression: "* * * * *".into(),
@@ -374,7 +374,7 @@ mod tests {
             name: "n".into(),
             volume_name: "v".into(),
             prefix: "p".into(),
-            service_type: "".into(),
+            service_type: String::new(),
             app_name: "a".into(),
             cron_expression: "* * * * *".into(),
             turn_off: None,
@@ -391,7 +391,7 @@ mod tests {
             volume_name: "v".into(),
             prefix: "p".into(),
             service_type: "s".into(),
-            app_name: "".into(),
+            app_name: String::new(),
             cron_expression: "* * * * *".into(),
             turn_off: None,
             destination_id: "d".into(),
@@ -408,7 +408,7 @@ mod tests {
             prefix: "p".into(),
             service_type: "s".into(),
             app_name: "a".into(),
-            cron_expression: "".into(),
+            cron_expression: String::new(),
             turn_off: None,
             destination_id: "d".into(),
             application_id: None,
@@ -426,7 +426,7 @@ mod tests {
             app_name: "a".into(),
             cron_expression: "* * * * *".into(),
             turn_off: None,
-            destination_id: "".into(),
+            destination_id: String::new(),
             application_id: None,
         };
         assert!(req.validate().is_err());

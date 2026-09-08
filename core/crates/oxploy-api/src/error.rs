@@ -128,6 +128,8 @@ impl From<sea_orm::DbErr> for ApiError {
 }
 
 impl From<oxploy_auth::AuthError> for ApiError {
+    // Complexity is inherent: exhaustive error-mapping ladder over AuthError variants.
+    #[allow(clippy::cognitive_complexity)]
     fn from(err: oxploy_auth::AuthError) -> Self {
         use oxploy_auth::AuthError;
         match &err {

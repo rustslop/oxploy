@@ -212,6 +212,8 @@ pub async fn terminal_ws(
 }
 
 /// Handle interactive SSH/Docker terminal session.
+// Complexity is inherent: interactive terminal loop: select over PTY/stdin/reauth/ping arms.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_terminal(
     mut socket: WebSocket,
     state: AppState,
@@ -247,6 +249,8 @@ async fn handle_terminal(
 
     // Connect via SSH using the server's credentials
     // Server has ip_address, port, username, and an optional ssh_key_id reference
+    // Range-checked instead of a truncating cast; invalid stored ports fall back to SSH default.
+    let server_port = u16::try_from(server.port).unwrap_or(22);
     let ssh_result = if let Some(ssh_key_id) = &server.ssh_key_id {
         // Look up the SSH key to get the private key content
         match oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await {
@@ -254,7 +258,7 @@ async fn handle_terminal(
                 // The private_key field stores the key content
                 oxploy_infra::ssh::SshClient::connect_with_key_memory(
                     &server.ip_address,
-                    server.port as u16,
+                    server_port,
                     &server.username,
                     &key.private_key,
                     None,
@@ -355,6 +359,8 @@ async fn handle_terminal(
 }
 
 /// Handle Docker exec terminal when container_id is provided.
+// Complexity is inherent: interactive exec loop: select over stdout/stdin/reauth/ping arms.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_docker_exec_terminal(
     socket: &mut WebSocket,
     state: &AppState,
@@ -556,6 +562,8 @@ pub async fn container_terminal_ws(
 
 /// Bidirectional terminal: create a Docker exec, relay WebSocket input as
 /// stdin, stream exec stdout/stderr back as WebSocket messages.
+// Complexity is inherent: interactive container loop: select over attach/stdin/reauth/ping arms.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_container_terminal(
     mut socket: WebSocket,
     state: AppState,
@@ -697,6 +705,8 @@ pub async fn deployment_logs_ws(
 /// [`DeploymentEventBus`]. File polling acts as a reliable fallback;
 /// the event bus provides instant status transitions (building, running,
 /// done, error).
+// Complexity is inherent: live log tail: select over follow stream/reauth/ping arms.
+#[allow(clippy::cognitive_complexity)]
 async fn stream_deployment_logs(
     mut socket: WebSocket,
     state: AppState,

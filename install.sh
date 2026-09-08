@@ -238,9 +238,29 @@ port_occupied() {
     return 1
 }
 
+# 0 when the given host port is published by a running OXPLOY container —
+# the standalone container is named 'oxploy' and the compose service must be
+# named 'oxploy' (verify_compose_key_wired), so its container name always
+# contains it. Such a listener is the previous install being replaced by this
+# very run, not a foreign conflict (compose recreates the service; the
+# standalone path stops+removes the old container in recreate_oxploy_container).
+port_held_by_oxploy() {
+    local port="$1" name
+    while IFS= read -r name; do
+        case "$name" in
+            *oxploy*) return 0 ;;
+        esac
+    done < <(docker ps --filter "publish=$port" --format '{{.Names}}')
+    return 1
+}
+
 check_ports() {
     if port_occupied "$OXPLOY_PORT"; then
-        error "Port $OXPLOY_PORT is already in use — free it or set OXPLOY_PORT."
+        if port_held_by_oxploy "$OXPLOY_PORT"; then
+            warn "Port $OXPLOY_PORT is held by the existing oxploy container — it will be stopped and replaced by this install."
+        else
+            error "Port $OXPLOY_PORT is already in use — free it or set OXPLOY_PORT."
+        fi
     fi
     local p
     for p in 80 443; do

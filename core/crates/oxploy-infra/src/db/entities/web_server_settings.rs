@@ -36,6 +36,8 @@ pub struct Model {
     /// Concurrent build slots platform-wide (upstream 0172).
     #[sea_orm(column_name = "buildsConcurrency")]
     pub builds_concurrency: i32,
+    /// Traefik dashboard enabled — persisted by POST /settings/toggle-dashboard.
+    pub traefik_dashboard: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

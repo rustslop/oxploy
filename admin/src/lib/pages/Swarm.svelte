@@ -16,12 +16,17 @@
 				<span class="text-xs text-muted-foreground">Docker Swarm Cluster</span>
 			</div>
 
-			<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-				<div>
-					<h2 class="text-sm font-semibold mb-3">Nodes</h2>
-					{#if nodes.isLoading}
-						<div class="animate-pulse h-20 bg-muted rounded-lg"></div>
-					{:else if (nodes.data ?? []).length === 0}
+				<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+					<div>
+						<h2 class="text-sm font-semibold mb-3">Nodes</h2>
+						{#if nodes.isLoading}
+							<div class="animate-pulse h-20 bg-muted rounded-lg"></div>
+						{:else if nodes.error}
+							<div class="flex flex-col items-center justify-center gap-3 py-10 text-center border border-amber-300/60 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20 rounded-lg px-4">
+								<Server class="size-8 text-muted-foreground/40" />
+								<p class="text-sm text-muted-foreground max-w-md">{nodes.error}</p>
+							</div>
+						{:else if (nodes.data ?? []).length === 0}
 						<div class="flex flex-col items-center justify-center gap-3 py-10 text-center border rounded-lg">
 							<Server class="size-8 text-muted-foreground/40" />
 							<p class="text-sm text-muted-foreground">No swarm nodes</p>
@@ -39,11 +44,16 @@
 					{/if}
 				</div>
 
-				<div>
-					<h2 class="text-sm font-semibold mb-3">Services</h2>
-					{#if services.isLoading}
-						<div class="animate-pulse h-20 bg-muted rounded-lg"></div>
-					{:else if (services.data ?? []).length === 0}
+					<div>
+						<h2 class="text-sm font-semibold mb-3">Services</h2>
+						{#if services.isLoading}
+							<div class="animate-pulse h-20 bg-muted rounded-lg"></div>
+						{:else if services.error}
+							<div class="flex flex-col items-center justify-center gap-3 py-10 text-center border border-amber-300/60 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20 rounded-lg px-4">
+								<PieChart class="size-8 text-muted-foreground/40" />
+								<p class="text-sm text-muted-foreground max-w-md">{services.error}</p>
+							</div>
+						{:else if (services.data ?? []).length === 0}
 						<div class="flex flex-col items-center justify-center gap-3 py-10 text-center border rounded-lg">
 							<PieChart class="size-8 text-muted-foreground/40" />
 							<p class="text-sm text-muted-foreground">No swarm services</p>

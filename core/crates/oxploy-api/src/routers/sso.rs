@@ -394,12 +394,7 @@ pub async fn sso_callback(
     )
     .await;
 
-    let secure = std::env::var("OXPLOY_COOKIE_SECURE")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or_else(|_| {
-            !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000"
-        });
-    let cookie = oxploy_auth::create_session_cookie(&token, secure);
+    let cookie = oxploy_auth::create_session_cookie(&token);
     let mut out = HeaderMap::new();
     out.insert(
         axum::http::header::SET_COOKIE,

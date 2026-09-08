@@ -156,8 +156,12 @@ async fn login_returns_set_cookie_header() {
     let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
     let cookie =
         resp.headers().get("set-cookie").expect("should have set-cookie header").to_str().unwrap();
-    assert!(cookie.contains("oxploy_session"));
+    // CLAUDE.md binding rule: __Host- prefix + Secure + HttpOnly + SameSite=Lax.
+    assert!(cookie.starts_with("__Host-oxploy_session="));
+    assert!(cookie.contains("Secure"));
     assert!(cookie.contains("HttpOnly"));
+    assert!(cookie.contains("SameSite=Lax"));
+    assert!(cookie.contains("Path=/"));
 }
 
 #[tokio::test]

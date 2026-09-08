@@ -59,6 +59,9 @@
 	let portsValue = $state("80, 443");
 	let traefikEnvText = $state("");
 	let envLoading = $state(false);
+	// Human reason the Traefik env editor is unavailable (e.g. Traefik not
+	// installed) — renders an informative disabled state instead of a toast.
+	let envUnavailable = $state<string | null>(null);
 
 	$effect(() => {
 		if (settings.data) {
@@ -108,7 +111,7 @@
 	const dashboardMut = useMutation(
 		(enabled: boolean) => serverSettingsApi.toggleDashboard(enabled),
 		{
-			onSuccess: () => { showToast(true, "Dashboard toggle queued."); settings.refetch(); },
+			onSuccess: () => { showToast(true, "Dashboard preference saved."); settings.refetch(); },
 			onError: (err) => showToast(false, `Failed: ${err}`),
 		},
 	);
@@ -134,8 +137,9 @@
 		try {
 			const result = await serverSettingsApi.getTraefikEnv();
 			traefikEnvText = (result.env ?? []).join("\n");
+			envUnavailable = null;
 		} catch (e) {
-			showToast(false, "Failed to load Traefik env");
+			envUnavailable = e instanceof Error ? e.message : "Failed to load Traefik env";
 		} finally {
 			envLoading = false;
 		}
@@ -298,19 +302,29 @@
 					<!-- Traefik env editor (plan task 17) -->
 					<div class="flex flex-col gap-4">
 						<h2 class="text-sm font-semibold">Traefik Environment Variables</h2>
-						<p class="text-xs text-amber-600">Not yet persisted by the backend (handler is a no-op stub) — values apply only after a backend update.</p>
-						<textarea
-							class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 min-h-[120px] rounded-lg border bg-transparent px-3 py-2 text-xs font-mono w-full outline-none resize-y"
-							bind:value={traefikEnvText}
-							placeholder="KEY=value per line"
-							spellcheck="false"
-						></textarea>
-						<div class="flex gap-2">
-							<Button variant="outline" size="sm" onclick={loadTraefikEnv} disabled={envLoading}>Reload</Button>
-							<Button size="sm" onclick={() => saveEnvMut.mutate(undefined)} disabled={saveEnvMut.isPending}>
-								{saveEnvMut.isPending ? "Saving..." : "Save Env"}
-							</Button>
-						</div>
+						<p class="text-xs text-muted-foreground">
+							Saved to the server's Traefik env file (traefik.env) — values are applied to the container when Traefik is (re)created.
+						</p>
+						{#if envUnavailable}
+							<div class="flex flex-col items-center justify-center gap-2 py-8 text-center border border-amber-300/60 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20 rounded-lg px-4">
+								<Globe class="size-6 text-muted-foreground/40" />
+								<p class="text-sm text-muted-foreground max-w-md">{envUnavailable}</p>
+								<Button variant="outline" size="sm" onclick={loadTraefikEnv} disabled={envLoading}>Retry</Button>
+							</div>
+						{:else}
+							<textarea
+								class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 min-h-[120px] rounded-lg border bg-transparent px-3 py-2 text-xs font-mono w-full outline-none resize-y"
+								bind:value={traefikEnvText}
+								placeholder="KEY=value per line"
+								spellcheck="false"
+							></textarea>
+							<div class="flex gap-2">
+								<Button variant="outline" size="sm" onclick={loadTraefikEnv} disabled={envLoading}>Reload</Button>
+								<Button size="sm" onclick={() => saveEnvMut.mutate(undefined)} disabled={saveEnvMut.isPending}>
+									{saveEnvMut.isPending ? "Saving..." : "Save Env"}
+								</Button>
+							</div>
+						{/if}
 					</div>
 
 					<div class="flex flex-col gap-4">

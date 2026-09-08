@@ -270,9 +270,7 @@ pub async fn logout(
         }
     }
 
-    let secure =
-        !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000";
-    let clear_cookie = create_clear_cookie(secure);
+    let clear_cookie = create_clear_cookie();
     let mut headers = HeaderMap::new();
     headers.insert(
         SET_COOKIE,
@@ -486,15 +484,9 @@ async fn create_session_and_cookie(
     )
     .await?;
 
-    // In local dev (HTTP) cookies cannot have Secure flag, so disable it.
-    // In production behind a reverse proxy (HTTPS), enable Secure.
-    let secure = std::env::var("OXPLOY_COOKIE_SECURE")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or_else(|_| {
-            // Default: secure if NOT binding to localhost
-            !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000"
-        });
-    let cookie = create_session_cookie(&token, secure);
+    // Always `__Host-oxploy_session` + Secure (CLAUDE.md binding rule);
+    // browsers accept Secure cookies on http://localhost for local dev.
+    let cookie = create_session_cookie(&token);
     let mut headers = HeaderMap::new();
     headers.insert(
         SET_COOKIE,
@@ -1044,12 +1036,7 @@ pub async fn oauth_callback(
     )
     .await;
 
-    let secure = std::env::var("OXPLOY_COOKIE_SECURE")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or_else(|_| {
-            !state.config.bind_addr.starts_with("127.") && state.config.bind_addr != "0.0.0.0:3000"
-        });
-    let cookie = create_session_cookie(&token, secure);
+    let cookie = create_session_cookie(&token);
     let mut out = HeaderMap::new();
     out.insert(
         SET_COOKIE,

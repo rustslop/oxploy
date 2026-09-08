@@ -1,7 +1,7 @@
 //! Docker Swarm service management endpoints.
 
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
-use crate::error::ApiError;
+use crate::error::{ApiError, swarm_required_error};
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
@@ -40,7 +40,7 @@ pub async fn list_swarm_services(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SwarmServiceSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let services = state.docker.list_services(None).await?;
+    let services = state.docker.list_services(None).await.map_err(swarm_required_error)?;
 
     let summaries: Vec<SwarmServiceSummary> = services
         .into_iter()
@@ -88,7 +88,7 @@ pub async fn list_swarm_nodes(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SwarmNodeSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let nodes = state.docker.list_nodes().await?;
+    let nodes = state.docker.list_nodes().await.map_err(swarm_required_error)?;
 
     let summaries: Vec<SwarmNodeSummary> = nodes
         .into_iter()
@@ -157,7 +157,7 @@ pub async fn deploy_swarm_service(
         ..Default::default()
     };
 
-    let response = state.docker.create_service(service_spec).await?;
+    let response = state.docker.create_service(service_spec).await.map_err(swarm_required_error)?;
 
     tracing::info!(
         service_id = ?response.id,

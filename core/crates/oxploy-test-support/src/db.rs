@@ -17,7 +17,8 @@ pub async fn test_db() -> sea_orm::DatabaseConnection {
 
 /// Create an in-memory SQLite database with the auth schema applied.
 ///
-/// Tables created: `user`, `session`, `apikey`, `two_factor`, `account`.
+/// Tables created: `user`, `session`, `apikey`, `two_factor`, `account`,
+/// `web_server_settings`.
 ///
 /// This is a lightweight alternative to running the full Postgres migration
 /// suite. Enum columns are stored as TEXT (SQLite has no native ENUM type).
@@ -179,6 +180,39 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
     ))
     .await
     .expect("failed to create account table");
+
+    // ── web_server_settings ───────────────────────────────────────────
+    // Queried by every auth entry point (reject_enforced_sso) — must exist
+    // or login/register 500. Mirrors entity `web_server_settings` exactly.
+    db.execute(Statement::from_string::<&str>(
+        DatabaseBackend::Sqlite,
+        r#"
+        CREATE TABLE IF NOT EXISTS "web_server_settings" (
+            "id"          TEXT PRIMARY KEY,
+            "server_ip"   TEXT,
+            "certificate_type" TEXT NOT NULL DEFAULT 'none',
+            "https"       INTEGER NOT NULL DEFAULT 0,
+            "host"        TEXT,
+            "lets_encrypt_email" TEXT,
+            "ssh_private_key" TEXT,
+            "enable_docker_cleanup" INTEGER NOT NULL DEFAULT 1,
+            "log_cleanup_cron" TEXT DEFAULT '0 0 * * *',
+            "metrics_config" TEXT,
+            "whitelabeling_config" TEXT,
+            "cleanup_cache_applications" INTEGER NOT NULL DEFAULT 0,
+            "cleanup_cache_on_previews" INTEGER NOT NULL DEFAULT 0,
+            "cleanup_cache_on_compose" INTEGER NOT NULL DEFAULT 0,
+            "created_at"  TIMESTAMP,
+            "updated_at"  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            "remoteServersOnly" INTEGER NOT NULL DEFAULT 0,
+            "enforceSSO"  INTEGER NOT NULL DEFAULT 0,
+            "buildsConcurrency" INTEGER NOT NULL DEFAULT 1
+        )
+        "#
+        .into(),
+    ))
+    .await
+    .expect("failed to create web_server_settings table");
 
     db
 }

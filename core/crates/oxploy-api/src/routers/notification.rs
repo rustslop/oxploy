@@ -13,6 +13,7 @@ use crate::state::AppState;
 use axum::{
     Json,
     extract::{Path, Query, State},
+    http::{HeaderMap, header::AUTHORIZATION},
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
@@ -22,6 +23,11 @@ use tracing::instrument;
 
 /// Default organization ID used when no explicit org is provided.
 const DEFAULT_ORG_ID: &str = "default";
+
+/// Shared bearer token enabling the public threshold receiver (defer #15).
+/// Fail-closed: while unset/empty, the receiver answers 503. There is
+/// deliberately NO fail-open override (unlike the git-webhook stopgap).
+const THRESHOLD_RECEIVER_TOKEN_ENV: &str = "OXPLOY_THRESHOLD_RECEIVER_TOKEN";
 
 /// Response for notification resources.
 #[derive(Debug, Serialize)]
@@ -621,16 +627,83 @@ pub struct ThresholdReceiverRequest {
     pub threshold: f64,
 }
 
+/// Byte equality without content-dependent early exit (bearer-token
+/// comparison for the threshold receiver). A length mismatch still returns
+/// early — leaking only the token length is the accepted standard for
+/// token comparison (same tradeoff as `subtle`-style MAC verification).
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Extract the credentials part of an `Authorization` header when it is a
+/// bearer token (`Bearer <token>`, scheme matched case-insensitively per
+/// RFC 7235 §5.1). `None` for missing/malformed headers.
+fn bearer_credentials(authorization: Option<&str>) -> Option<&str> {
+    let mut parts = authorization?.splitn(2, ' ');
+    let scheme = parts.next()?;
+    let token = parts.next()?.trim();
+    if scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() { Some(token) } else { None }
+}
+
+/// Bearer-auth gate for the public threshold receiver (defer #15, ruled).
+///
+/// Fail-closed: when `OXPLOY_THRESHOLD_RECEIVER_TOKEN` is unset or empty the
+/// endpoint is DISABLED (503 Service Unavailable, same RFC 9457 pattern as
+/// the git-webhook `webhook_unsigned_rejected` stopgap). When set, requests
+/// must carry `Authorization: Bearer <token>`, compared in constant time
+/// (401 otherwise). Unlike the git-webhook stopgap there is NO env override
+/// that restores anonymous access.
+fn require_receiver_token(
+    configured: Option<&str>,
+    authorization: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(expected) = configured.filter(|t| !t.is_empty()) else {
+        return Err(ApiError::Unavailable(format!(
+            "threshold receiver is disabled: no shared bearer token is configured. Set \
+             {THRESHOLD_RECEIVER_TOKEN_ENV} to enable the endpoint."
+        )));
+    };
+    let authorized = bearer_credentials(authorization)
+        .is_some_and(|supplied| constant_time_eq(supplied.as_bytes(), expected.as_bytes()));
+    if !authorized {
+        tracing::warn!("threshold receiver rejected a request without a valid bearer token");
+        return Err(ApiError::Unauthorized);
+    }
+    Ok(())
+}
+
 /// Public incoming webhook for threshold alerts.
 ///
-/// Unauthenticated by design (external monitoring agents cannot hold
-/// sessions) but rate-limited per IP (CLAUDE.md hard rule 13) and body-size
-/// limited at the router. Payloads contain no secrets.
+/// Bearer-authenticated (defer #15): external monitors post with
+/// `Authorization: Bearer $OXPLOY_THRESHOLD_RECEIVER_TOKEN`. The gate runs
+/// BEFORE body parsing (raw `Bytes` extractor, like the GitHub webhook) so
+/// unauthenticated requests get the RFC 9457 503/401 — never the extractor's
+/// plain-text JSON rejection. Fail-closed — the endpoint answers 503 while
+/// the token env is unset/empty. Also rate-limited per IP (CLAUDE.md hard
+/// rule 13) and body-size limited at the router. Payloads contain no secrets.
 #[instrument(skip_all)]
 pub async fn receive_threshold_alert(
     State(state): State<AppState>,
-    Json(body): Json<ThresholdReceiverRequest>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    // 1. Bearer gate FIRST — a malformed unauthenticated body must not
+    // short-circuit into axum's plain-text `Json` rejection.
+    let configured = std::env::var(THRESHOLD_RECEIVER_TOKEN_ENV).ok();
+    require_receiver_token(
+        configured.as_deref(),
+        headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()),
+    )?;
+    // 2. Then parse the payload onto the ApiError/RFC 9457 path.
+    let body: ThresholdReceiverRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::BadRequest(format!("invalid threshold payload: {e}")))?;
     if body.server_name.len() > 255 || body.metric.len() > 64 {
         return Err(ApiError::BadRequest(
             "server_name must be <=255 chars and metric <=64 chars".to_owned(),
@@ -2684,5 +2757,71 @@ mod tests {
         assert_eq!(req.priority, Some(0));
         assert_eq!(req.retry, Some(0));
         assert_eq!(req.expire, Some(0));
+    }
+
+    // ---- Threshold receiver bearer auth (defer #15) ----
+    //
+    // The handler reads OXPLOY_THRESHOLD_RECEIVER_TOKEN at request time and
+    // forwards it into the pure gate below; tests target the gate directly
+    // because env mutation is `unsafe` in edition 2024 (unsafe_code denied)
+    // and shared per process.
+
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    #[test]
+    fn receiver_auth_fails_closed_when_token_unconfigured() {
+        // Unset OR empty env — and even a supplied header must not resurrect
+        // the disabled endpoint.
+        for err in [
+            require_receiver_token(None, None).expect_err("unset token must fail closed"),
+            require_receiver_token(None, Some("Bearer guess"))
+                .expect_err("header cannot bypass a disabled receiver"),
+            require_receiver_token(Some(""), Some("Bearer guess"))
+                .expect_err("empty token must fail closed"),
+        ] {
+            assert!(matches!(err, ApiError::Unavailable(_)));
+            assert_eq!(
+                err.into_response().status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unconfigured receiver must answer 503 (RFC 9457 body)"
+            );
+        }
+    }
+
+    #[test]
+    fn receiver_auth_rejects_wrong_bearer_token_with_401() {
+        let err = require_receiver_token(Some("secret-token"), Some("Bearer wrong-token"))
+            .expect_err("wrong token must be rejected");
+        assert!(matches!(err, ApiError::Unauthorized));
+        assert_eq!(err.into_response().status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn receiver_auth_rejects_missing_or_malformed_header_with_401() {
+        for header in
+            [None, Some(""), Some("secret-token"), Some("Basic dXNlcjpwYXNz"), Some("Bearer ")]
+        {
+            let err = require_receiver_token(Some("secret-token"), header)
+                .expect_err("missing or malformed bearer header must be rejected");
+            assert_eq!(err.into_response().status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[test]
+    fn receiver_auth_accepts_correct_bearer_token() {
+        require_receiver_token(Some("secret-token"), Some("Bearer secret-token"))
+            .expect("matching bearer token must pass the gate (200 path)");
+        // Auth scheme matching is case-insensitive per RFC 7235 §5.1.
+        require_receiver_token(Some("secret-token"), Some("bearer secret-token"))
+            .expect("case-insensitive scheme must pass the gate");
+    }
+
+    #[test]
+    fn constant_time_eq_basic_correctness() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"abcd"), "length mismatch differs");
+        assert!(constant_time_eq(b"", b""));
     }
 }

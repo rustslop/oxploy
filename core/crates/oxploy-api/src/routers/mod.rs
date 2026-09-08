@@ -913,8 +913,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
 
 /// Public notification receiver routes.
 ///
-/// Unauthenticated by design (monitoring agents cannot hold sessions) but
-/// rate-limited per IP (CLAUDE.md hard rule 13) and body-size limited.
+/// Bearer-authenticated (`OXPLOY_THRESHOLD_RECEIVER_TOKEN`, fail-closed —
+/// see `notification::require_receiver_token`) and rate-limited per IP
+/// (CLAUDE.md hard rule 13) and body-size limited.
 fn build_notification_receiver_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
     let routes = Router::new()
         .route("/notifications/receiver/threshold", post(notification::receive_threshold_alert))

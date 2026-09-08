@@ -374,10 +374,24 @@ rotate_engine!(rotate_libsql, libsql, database_password);
 
 /// Resolve the old/new keys (flags override env) and run the rotation.
 ///
+/// # Stop the server first
+///
+/// STOP the oxploy server before rotating. Rotation holds no DB row locks
+/// against a live reader: a running server still holds the OLD
+/// `OXPLOY_DATA_KEY` in memory and may read or write `enc:` rows while this
+/// transaction rewrites them, so both processes race the same rows (and the
+/// server would keep writing ciphertext under the old key afterwards).
+/// Stop the server → run this command → point the server at the new key →
+/// start it.
+///
 /// # Errors
 ///
 /// Fails on missing/invalid keys, equal keys, DB errors, or any row that
 /// cannot be decrypted under the old key (after transaction rollback).
+// All three arguments are secret material (raw key flags and a DATABASE_URL
+// that embeds the Postgres password) — skip the whole span rather than risk
+// key or credential leakage into traces.
+#[tracing::instrument(skip_all)]
 pub async fn run(old_flag: Option<&str>, new_flag: Option<&str>, database_url: &str) -> Result<()> {
     let old_raw =
         match (old_flag, std::env::var("OXPLOY_OLD_DATA_KEY").ok().filter(|v| !v.is_empty())) {

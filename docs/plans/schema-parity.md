@@ -24,7 +24,7 @@ Column-for-column parity with upstream's schema for every feature oxploy plans t
 
 | Columns | Tables | Gates |
 |---------|--------|-------|
-| `network_ids[]`, `detach_dokploy_network` | application + 6 DB engines; `service_networks` jsonb on compose | Network attach (wiring-fixes #3, databases-backups #1) |
+| `networkIds[]`, `detachDokployNetwork` | application + 6 DB engines; `serviceNetworks` jsonb on compose | Network attach (wiring-fixes #3, databases-backups #1) |
 | `icon`, `create_env_file` | compose (application already has them) | Compose UI + env file (compose-templates #4) |
 | `enabled`, `forward_auth_enabled` | domain | Domain toggle (proxy-domains #1), forward-auth hook |
 | `include_encryption_key` | backup | Encrypted-backup restore (databases-backups #12) |
@@ -41,7 +41,7 @@ Column-for-column parity with upstream's schema for every feature oxploy plans t
 
 | # | Task | Acceptance |
 |---|------|------------|
-| 1 | Migration batch A (feature-critical): `network` table + `network_ids`/`detach_dokploy_network`/`service_networks` columns | Entities compile; old rows migrate cleanly |
+| 1 | Migration batch A (feature-critical): `network` table + `networkIds`/`detachDokployNetwork`/`serviceNetworks` columns | Entities compile; old rows migrate cleanly |
 | 2 | Migration batch B: `dns_provider`, `vault_provider` tables + enums | Round-1 proxy-domains tasks unblocked |
 | 3 | Migration batch C: drift columns (compose icon/env-file, domain enabled/forward-auth, backup encryption-key, enforce_sso/remote_servers_only, builds_concurrency, default_role, github_url, onboarding_completed_at, 2FA lockout, schedule org-scope, libsql description) | All entities expose new fields; API accepts where planned |
 | 4 | Migration batch D (cloud-gated features): `forward_auth_settings`, `scim_provider`, `passkey` | Tables exist; feature code stays behind `cfg(feature = "cloud")` / auth-org #10 |

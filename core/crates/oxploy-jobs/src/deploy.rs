@@ -358,16 +358,11 @@ async fn run_application_deploy_inner(
             // A docker-source application without an image fails fast with a
             // clear error instead of pulling a nonexistent
             // `localhost:5000/{app}:{deploymentId}` reference.
-            let image = job
-                .docker_image
-                .clone()
-                .or_else(|| app.docker_image.clone())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| JobError::Other(format!(
-                    "application '{}' uses the Docker image source but has no docker_image configured; set one before deploying",
-                    job.app_name
-                )))?;
+            let image = resolve_docker_source_image(
+                job.docker_image.as_deref(),
+                app.docker_image.as_deref(),
+                &job.app_name,
+            )?;
             let image = normalize_docker_image_tag(&image);
             append_log(&Some(job.log_path.clone()), &format!("Deploying pre-built image {image}"))
                 .await;
@@ -1888,6 +1883,32 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
 /// tag or digest defaults to `:latest` (docker CLI parity). Registry-qualified
 /// names with a port (e.g. `localhost:5000/nginx`) are left intact — the
 /// colon inside the host part is not a tag separator.
+/// Resolve the image reference for a docker-source deploy (run-2 finding 10).
+///
+/// Job-level override wins over the application column; blank strings count
+/// as unset. Fails fast with a clear error when neither is configured — a
+/// docker-source application must name an image, never an invented
+/// `localhost:5000/{app}:{deploymentId}` reference.
+///
+/// # Errors
+///
+/// [`JobError::Other`] when no image is configured.
+fn resolve_docker_source_image(
+    job_image: Option<&str>,
+    app_image: Option<&str>,
+    app_name: &str,
+) -> Result<String, JobError> {
+    job_image
+        .or(app_image)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            JobError::Other(format!(
+                "application '{app_name}' uses the Docker image source but has no docker_image configured; set one before deploying"
+            ))
+        })
+}
+
 fn normalize_docker_image_tag(image: &str) -> String {
     let has_digest = image.contains('@');
     let last_slash = image.rfind('/').map_or(0, |i| i + 1);
@@ -2248,6 +2269,23 @@ async fn generate_traefik_config(
 fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_yaml::Error> {
     let mut value = serde_yaml::to_value(config)?;
 
+    // Normalize router TLS mappings to the file-provider shape (defer #4 —
+    // same rewrite as the router-side copy in proxy_sync.rs):
+    // `cert_resolver` -> `certResolver`, `enabled` dropped.
+    if let Some(http) = value.get_mut("http").and_then(|h| h.as_mapping_mut())
+        && let Some(routers) = http.get_mut("routers").and_then(|r| r.as_mapping_mut())
+    {
+        let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
+            std::mem::take(routers).into_iter().collect();
+        for (name, mut router) in entries {
+            if let Some(tls) = router.get_mut("tls").and_then(|t| t.as_mapping_mut()) {
+                let normalized = camel_case_tls(tls);
+                *tls = normalized;
+            }
+            routers.insert(name, router);
+        }
+    }
+
     let Some(http) = value
         .get_mut("http")
         .and_then(|h| h.as_mapping_mut())
@@ -2294,7 +2332,7 @@ fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_
             let mut wrapper = serde_yaml::Mapping::new();
             wrapper.insert(
                 serde_yaml::Value::String(type_key.to_owned()),
-                serde_yaml::Value::Mapping(params),
+                serde_yaml::Value::Mapping(camel_case_keys(params)),
             );
             serde_yaml::Value::Mapping(wrapper)
         };
@@ -2302,6 +2340,42 @@ fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_
     }
 
     serde_yaml::to_string(&value)
+}
+
+/// Rewrite a TLS mapping to the file-provider key shape (drop `enabled`,
+/// `cert_resolver` -> `certResolver`). Mirrors proxy_sync.rs (defer #4).
+fn camel_case_tls(tls: &serde_yaml::Mapping) -> serde_yaml::Mapping {
+    let mut out = serde_yaml::Mapping::new();
+    for (k, v) in tls {
+        let key = k.as_str().map(str::to_owned).unwrap_or_default();
+        match key.as_str() {
+            "enabled" => {}
+            "cert_resolver" => {
+                out.insert(serde_yaml::Value::String("certResolver".to_owned()), v.clone());
+            }
+            other => {
+                out.insert(serde_yaml::Value::String(other.to_owned()), v.clone());
+            }
+        }
+    }
+    out
+}
+
+/// CamelCase known snake_case param keys inside a middleware body
+/// (`custom_response_headers` -> `customResponseHeaders`,
+/// `source_range` -> `sourceRange`). Mirrors proxy_sync.rs (defer #4).
+fn camel_case_keys(mapping: serde_yaml::Mapping) -> serde_yaml::Mapping {
+    let mut out = serde_yaml::Mapping::new();
+    for (k, v) in mapping {
+        let key = k.as_str().map(str::to_owned).unwrap_or_default();
+        let renamed = match key.as_str() {
+            "custom_response_headers" => "customResponseHeaders".to_owned(),
+            "source_range" => "sourceRange".to_owned(),
+            other => other.to_owned(),
+        };
+        out.insert(serde_yaml::Value::String(renamed), v);
+    }
+    out
 }
 
 /// Write Traefik dynamic-config YAML to `path` atomically.
@@ -2441,6 +2515,26 @@ mod tests {
     #[test]
     fn test_normalize_keeps_digest() {
         assert_eq!(normalize_docker_image_tag("nginx@sha256:abc"), "nginx@sha256:abc");
+    }
+
+    #[test]
+    fn docker_source_without_image_fails_fast() {
+        // Defer R-fastfail-tests: a docker-source application with no image
+        // anywhere must fail fast with the clear error, not fall through to
+        // a fabricated local-registry reference.
+        let err = resolve_docker_source_image(None, None, "myapp").unwrap_err();
+        assert!(err.to_string().contains("no docker_image configured"));
+
+        // Blank strings count as unset.
+        assert!(resolve_docker_source_image(Some("   "), None, "myapp").is_err());
+
+        // Job-level image wins over the application column.
+        let got = resolve_docker_source_image(Some("job/img:1"), Some("app/img:2"), "myapp");
+        assert_eq!(got.unwrap(), "job/img:1");
+
+        // Application column used when the job carries none; whitespace trimmed.
+        let got = resolve_docker_source_image(None, Some(" app/img:2 "), "myapp");
+        assert_eq!(got.unwrap(), "app/img:2");
     }
 
     // -----------------------------------------------------------------------
@@ -2643,7 +2737,7 @@ mod tests {
     // Flaky: same temp-file timing flake family as the two quarantined
     // append_log tests below (observed compose-templates round 10).
     // Quarantined per CLAUDE.md ("a flake is a bug → #[ignore] + issue").
-    #[ignore = "flaky temp-file timing; tracked issue pending (compose-templates round 10)"]
+    #[ignore = "flaky temp-file timing: assert on the renamed file races the persist on loaded CI filesystems (observed compose-templates round 10); no public tracker — fix by polling for the file instead of asserting immediately"]
     async fn test_append_log_creates_file_and_writes() {
         let dir = std::env::temp_dir().join("oxploy-test-append-log");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2858,7 +2952,7 @@ mod tests {
     #[tokio::test]
     // Flaky: pure temp-file timing flake observed run-to-run in this suite.
     // Quarantined per CLAUDE.md ("a flake is a bug → #[ignore] + issue").
-    #[ignore = "flaky temp-file timing; tracked issue pending (wiring-fixes round 1)"]
+    #[ignore = "flaky temp-file timing: assert on the renamed file races the persist on loaded CI filesystems (observed wiring-fixes round 1); no public tracker — fix by polling for the file instead of asserting immediately"]
     async fn test_append_log_empty_line() {
         let dir = std::env::temp_dir().join("oxploy-test-append-log-empty");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2878,7 +2972,7 @@ mod tests {
     #[tokio::test]
     // Flaky: pure temp-file timing flake observed run-to-run in this suite.
     // Quarantined per CLAUDE.md ("a flake is a bug → #[ignore] + issue").
-    #[ignore = "flaky temp-file timing; tracked issue pending (wiring-fixes round 1)"]
+    #[ignore = "flaky temp-file timing: assert on the renamed file races the persist on loaded CI filesystems (observed wiring-fixes round 1); no public tracker — fix by polling for the file instead of asserting immediately"]
     async fn test_append_log_multiple_writes_append() {
         let dir = std::env::temp_dir().join("oxploy-test-append-log-multi");
         let _ = std::fs::remove_dir_all(&dir);

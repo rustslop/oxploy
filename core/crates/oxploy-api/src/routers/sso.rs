@@ -230,16 +230,18 @@ pub async fn delete_provider(
 /// Query parameters for the SSO login start.
 #[derive(Debug, Deserialize)]
 pub struct SsoLoginQuery {
-    /// When set, the flow links the provider account to this user instead of
-    /// signing in (the value is the authenticated user's id, protected by the
-    /// signed state).
-    pub link_user_id: Option<String>,
+    /// When set, the flow links the provider account to the *authenticated*
+    /// caller instead of signing in. The linking user id never comes from
+    /// the query string (defer #24) — it is resolved server-side from the
+    /// session cookie and carried inside the signed state.
+    pub link: Option<String>,
 }
 
 /// Start SSO login: return the IdP authorization URL + signed state.
 #[instrument(skip_all)]
 pub async fn sso_login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(provider_id): Path<String>,
     Query(query): Query<SsoLoginQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -247,10 +249,32 @@ pub async fn sso_login(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
 
+    // Link mode: only an authenticated session may start one; the user id is
+    // taken from the session, never from a query parameter, so an attacker
+    // cannot craft a signed state that links an IdP identity onto someone
+    // else's account (defer #24 — same shape as auth.rs oauth_authorize).
+    let mut link_user_id = None;
+    if query.link.as_deref() == Some("true") {
+        if let Some(cookie_header) =
+            headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok())
+            && let Some(token) = oxploy_auth::extract_session_token(cookie_header)
+            && let Some(session) = oxploy_infra::db::services::auth::find_session_by_token(
+                &state.db,
+                &oxploy_auth::hash_session_token(token),
+            )
+            .await?
+        {
+            link_user_id = Some(session.user_id);
+        }
+        if link_user_id.is_none() {
+            return Err(ApiError::Unauthorized);
+        }
+    }
+
     let oidc = parse_oidc(&provider)?;
     let state_token = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
         provider_id.clone(),
-        query.link_user_id.filter(|s| !s.is_empty()),
+        link_user_id,
     ));
     let redirect_uri = format!(
         "{}/api/v1/sso/{provider_id}/callback",
@@ -364,9 +388,9 @@ pub async fn sso_callback(
         created
     };
 
-    if user.banned == Some(true) {
-        return Err(ApiError::Forbidden("account is banned".into()));
-    }
+    // Expiry-aware ban check (defer #20) — shared with the password path so
+    // a lapsed ban signs in again the moment it expires.
+    crate::routers::auth::ensure_not_banned(&user)?;
 
     let (token, _exp) = create_full_session(
         &state.db,

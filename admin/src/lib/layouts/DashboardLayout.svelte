@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { router, push } from "svelte-spa-router";
-	import { LogOut, Moon, Sun, Monitor, User, ScrollText, X } from "lucide-svelte";
+	import { LogOut, Moon, Sun, Monitor, User, ScrollText, X, Eye } from "lucide-svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import SearchCommand from "$lib/components/SearchCommand.svelte";
 	import SidebarNav from "$lib/components/shared/SidebarNav.svelte";
@@ -314,6 +314,13 @@
 	</Sidebar>
 
 	<SidebarInset>
+		{#if currentUser?.is_impersonated}
+			<div class="flex items-center gap-2 border-b border-amber-300 bg-amber-100 px-4 py-1.5 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+				<Eye class="size-4 shrink-0" />
+				<span class="font-medium">Impersonation active</span>
+				<span class="text-muted-foreground">— you are viewing as {userEmail}; actions are performed under this account.</span>
+			</div>
+		{/if}
 		<header class="flex h-16 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12">
 			<div class="flex items-center justify-between w-full px-4">
 				<div class="flex items-center gap-2">

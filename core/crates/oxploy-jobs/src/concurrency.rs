@@ -61,9 +61,19 @@ async fn running_deployments(
     server_id: Option<&str>,
     current_deployment_id: &str,
 ) -> JobResult<u64> {
+    use sea_orm::Condition;
     let mut query = deployment::Entity::find()
         .filter(deployment::Column::Status.eq(DeploymentStatus::Running))
-        .filter(deployment::Column::DeploymentId.ne(current_deployment_id));
+        .filter(deployment::Column::DeploymentId.ne(current_deployment_id))
+        // Build-type deployments only (defer #16): rows with neither an
+        // application nor a compose reference are database/backup/restore/
+        // cleanup jobs — they never consume build slots, but with a NULL
+        // server_id they would inflate every global count.
+        .filter(
+            Condition::any()
+                .add(deployment::Column::ApplicationId.is_not_null())
+                .add(deployment::Column::ComposeId.is_not_null()),
+        );
     if let Some(sid) = server_id.filter(|sid| !sid.is_empty()) {
         query = query.filter(deployment::Column::ServerId.eq(sid));
     }

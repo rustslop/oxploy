@@ -671,6 +671,7 @@ pub async fn update_deployment_status(
         .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("deployment {deployment_id} not found")))?;
 
+    let started_at_unset = existing.started_at.is_none();
     let mut active: deployment::ActiveModel = existing.into();
     active.status = Set(Some(status));
 
@@ -680,6 +681,12 @@ pub async fn update_deployment_status(
         DeploymentStatus::Done | DeploymentStatus::Error | DeploymentStatus::Cancelled
     ) {
         active.finished_at = Set(Some(now_rfc3339()));
+    }
+
+    // Stamp started_at on the first Running transition (defer R-n5): the
+    // column existed but was never written, so duration was unmeasurable.
+    if status == DeploymentStatus::Running && started_at_unset {
+        active.started_at = Set(Some(now_rfc3339()));
     }
 
     active.update(db).await

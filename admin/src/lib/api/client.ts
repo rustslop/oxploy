@@ -150,6 +150,8 @@ export interface User {
 	avatar_url: string | null;
 	two_factor_enabled: boolean;
 	created_at: string;
+	/** Present (true) only on /users/me of an impersonation session (DIV-23). */
+	is_impersonated?: boolean;
 }
 
 export const usersApi = {
@@ -450,10 +452,9 @@ export interface Application {
 	git_source_id: string | null;
 	cpu_limit: number | null;
 	memory_limit: number | null;
-	restart_policy: string | null;
-	health_check_path: string | null;
-	privileged: boolean | null;
-	network_mode: string | null;
+	// restart_policy / health_check_path / privileged / network_mode have no
+	// backing columns (backend drops them on PATCH — defer R-client-partial);
+	// they are NOT part of the view model anymore.
 	created_at: string;
 	updated_at: string;
 }
@@ -1377,6 +1378,12 @@ export const gitProvidersApi = {
 			body: JSON.stringify(body),
 		}),
 
+	update: (id: string, body: { name?: string; provider_type?: string; shared_with_organization?: boolean }) =>
+		apiFetch<GitProvider>(`/git-providers/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
 	delete: (id: string) =>
 		apiFetchRaw(`/git-providers/${id}`, { method: "DELETE" }),
 };
@@ -2047,6 +2054,11 @@ export const serverSettingsApi = {
 
 	readTraefikFile: (path: string) =>
 		apiFetch<{ config: string }>(`/settings/traefik-file?path=${encodeURIComponent(path)}`),
+
+	deleteTraefikFile: (path: string) =>
+		apiFetch<{ status: string }>(`/settings/traefik-file?path=${encodeURIComponent(path)}`, {
+			method: "DELETE",
+		}),
 
 	writeTraefikFile: (path: string, content: string) =>
 		apiFetch<{ ok: boolean }>("/settings/traefik-file", {

@@ -84,7 +84,7 @@ pub fn clone_repo_with_options(
     let repo = builder.clone(url, target_path)?;
 
     if enable_submodules {
-        update_submodules(&repo)?;
+        update_submodules(&repo, auth)?;
     }
 
     let head = repo.head()?;
@@ -98,8 +98,15 @@ pub fn clone_repo_with_options(
 ///
 /// Mirrors `git submodule update --init --recursive`. Submodules without a
 /// recorded update URL are skipped (git2 requires a URL to resolve
-/// credentials against).
-pub fn update_submodules(repo: &Repository) -> Result<(), InfraError> {
+/// credentials against). The caller's [`GitAuth`] is threaded into the
+/// fetch callbacks (defer #8) — private submodule repositories need the
+/// same credentials as the superproject.
+pub fn update_submodules(repo: &Repository, auth: &GitAuth) -> Result<(), InfraError> {
+    let mut update_opts = git2::SubmoduleUpdateOptions::new();
+    let mut fetch_opts = git2::FetchOptions::new();
+    fetch_opts.remote_callbacks(make_callbacks(auth)?);
+    update_opts.fetch(fetch_opts);
+
     for mut submodule in repo.submodules().map_err(InfraError::Git)? {
         if submodule.url().is_none() {
             tracing::warn!(
@@ -108,7 +115,7 @@ pub fn update_submodules(repo: &Repository) -> Result<(), InfraError> {
             );
             continue;
         }
-        submodule.update(true, None).map_err(InfraError::Git)?;
+        submodule.update(true, Some(&mut update_opts)).map_err(InfraError::Git)?;
     }
     Ok(())
 }

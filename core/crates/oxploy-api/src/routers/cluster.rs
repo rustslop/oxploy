@@ -154,12 +154,16 @@ pub async fn remove_node(
 }
 
 /// Get the Swarm join tokens (worker + manager).
+///
+/// Admin-only (defer #19): the tokens are cluster-wide credentials — any
+/// holder can join an arbitrary node, so read access to servers is not a
+/// sufficient bar.
 #[instrument(skip_all)]
 pub async fn join_tokens(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Read, ResourceType::Server)?;
+    auth.require_admin()?;
     let (worker, manager) = state.docker.swarm_join_tokens().await?;
     Ok(Json(serde_json::json!({"worker": worker, "manager": manager})))
 }
@@ -262,9 +266,11 @@ pub async fn add_node(
 ///
 /// Binds a UDP socket and "connects" to the remote — no packets are sent;
 /// the kernel resolves the routing table and reports the local source IP
-/// for that destination. That address is by construction routable from the
-/// remote server's network position back to this host, which is exactly
-/// what a `docker swarm join` address needs.
+/// for that destination. That address is the one THIS host would use to
+/// reach the remote, which usually — but not always — is also routable in
+/// reverse (symmetric LAN/VPC: yes; NAT'd or asymmetric routing: no). When
+/// it is not reachable from the remote, set OXPLOY_SWARM_ADVERTISE_ADDR
+/// (see `add_node`) — the documented escape hatch for NAT'd topologies.
 async fn local_addr_reachable_from(remote_ip: &str) -> Result<String, ApiError> {
     let is_ipv6 = remote_ip.contains(':');
     let probe_addr = format!("{remote_ip}:9");

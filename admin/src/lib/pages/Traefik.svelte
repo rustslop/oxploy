@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { FileCode2, AlertCircle, RefreshCw, Save, FilePlus2, Loader2 } from "lucide-svelte";
+	import { FileCode2, AlertCircle, RefreshCw, Save, FilePlus2, Loader2, Trash2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
@@ -12,16 +12,13 @@
 	import { Label } from "$lib/components/ui/label";
 	import { serverSettingsApi } from "$lib/api/client";
 
-	// Plan task 8 — Traefik file manager. The /settings/traefik-file route
-	// ALWAYS resolves its path as dynamic/{name}.yml (writer.rs
-	// app_config_path — ".yml" appended, separators stripped), so:
-	// - the STATIC traefik.yml is edited via /settings/traefik/config instead
-	//   (real main config, not dynamic/traefik.yml.yml);
-	// - DYNAMIC configs are addressed by bare NAME (no path, no extension);
-	// - the directory listing is informational only (directories and the
-	//   static file are not selectable through the dynamic route).
-	// Divergences logged in docs/ui-divergence.md (no DELETE route, no
-	// per-server filter, backend cannot list dynamic/ contents).
+	// Traefik file manager. The /settings/traefik-file route is PATH-AWARE
+	// (DIV-16/17): bare names resolve to dynamic/{name}.yml, dotted names
+	// (e.g. traefik.yml, traefik.env) resolve exactly. The static tab still
+	// uses /settings/traefik-config (typed load path); dynamic files can be
+	// opened by name, listed from the directory view, and DELETED. Remaining
+	// divergences logged in docs/ui-divergence.md (no per-server filter,
+	// backend lists only the top-level traefik/ dir).
 	let mode = $state<"static" | "dynamic">("static");
 	let dynamicName = $state("");
 	let fileContent = $state<string>("");
@@ -30,6 +27,7 @@
 	let fileError = $state<string | null>(null);
 	let newFileOpen = $state(false);
 	let newFileName = $state("");
+	let deleteFileOpen = $state(false);
 
 	const directory = useQuery(() => serverSettingsApi.listTraefikFiles());
 	const staticConfig = useQuery(() => serverSettingsApi.getTraefikConfig());
@@ -88,6 +86,20 @@
 		if (mode === "static") saveStaticMut.mutate();
 		else saveDynamicMut.mutate();
 	}
+
+	const deleteMut = useMutation(
+		() => serverSettingsApi.deleteTraefikFile(dynamicName.trim()),
+		{
+			onSuccess: () => {
+				deleteFileOpen = false;
+				dynamicName = "";
+				fileContent = "";
+				fileError = null;
+				mode = "static";
+				directory.refetch();
+			},
+		},
+	);
 </script>
 
 <div class="w-full">
@@ -140,10 +152,16 @@
 								{/each}
 							</div>
 						{:else if directory.data}
-							<p class="text-xs text-muted-foreground pt-2">Traefik dir contents (info only):</p>
+							<p class="text-xs text-muted-foreground pt-2">Traefik dir contents:</p>
 							<ul class="flex flex-col gap-0.5">
 								{#each directory.data.files.filter((f) => !f.is_directory) as file (file.name)}
-									<li class="text-xs text-muted-foreground font-mono px-2.5 py-1 truncate">{file.name}</li>
+									<li>
+										<button
+											class="w-full text-left text-xs text-muted-foreground font-mono px-2.5 py-1 truncate rounded hover:bg-muted/50"
+											onclick={() => openDynamic(file.name)}
+											title="Open {file.name}"
+										>{file.name}</button>
+									</li>
 								{/each}
 								{#each directory.data.files.filter((f) => f.is_directory) as dir (dir.name)}
 									<li class="text-xs text-muted-foreground/60 font-mono px-2.5 py-1 truncate">{dir.name}/</li>
@@ -164,15 +182,29 @@
 									<span class="text-xs text-amber-600 shrink-0">unsaved</span>
 								{/if}
 							</div>
-							<Button
-								variant="outline"
-								size="sm"
-								onclick={handleSave}
-								disabled={mode === "dynamic" && !dynamicName.trim()}
-							>
-								<Save class="size-3.5" />
-								Save
-							</Button>
+							<div class="flex items-center gap-1.5">
+								<Button
+									variant="outline"
+									size="sm"
+									onclick={handleSave}
+									disabled={mode === "dynamic" && !dynamicName.trim()}
+								>
+									<Save class="size-3.5" />
+									Save
+								</Button>
+								{#if mode === "dynamic" && dynamicName.trim()}
+									<Button
+										variant="outline"
+										size="sm"
+										class="text-red-600 hover:text-red-600"
+										onclick={() => (deleteFileOpen = true)}
+										aria-label="Delete dynamic config"
+										title="Delete dynamic config"
+									>
+										<Trash2 class="size-3.5" />
+									</Button>
+								{/if}
+							</div>
 						</div>
 						{#if saveStaticMut.error}
 							<p class="text-xs text-red-600">{saveStaticMut.error}</p>
@@ -207,6 +239,25 @@
 		</div>
 	</Card>
 </div>
+
+<Dialog open={deleteFileOpen} onOpenChange={(v) => deleteFileOpen = v}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Delete Traefik config</DialogTitle>
+			<DialogDescription>
+				Permanently delete "{dynamicName}"? Routers served from this file stop applying immediately (Traefik reloads on file removal).
+			</DialogDescription>
+		</DialogHeader>
+		<DialogFooter>
+			<DialogClose>
+				<Button variant="outline">Cancel</Button>
+			</DialogClose>
+			<Button variant="destructive" onclick={() => deleteMut.mutate()} disabled={deleteMut.isPending}>
+				{deleteMut.isPending ? "Deleting..." : "Delete"}
+			</Button>
+		</DialogFooter>
+	</DialogContent>
+</Dialog>
 
 <Dialog open={newFileOpen} onOpenChange={(v) => newFileOpen = v}>
 	<DialogContent class="sm:max-w-md">

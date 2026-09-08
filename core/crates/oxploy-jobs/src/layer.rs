@@ -78,12 +78,15 @@ pub async fn try_acquire_deploy_lock(
 ) -> Result<Option<DeployLock>, sea_orm::DbErr> {
     // Use hashtext to convert the server_id string into an integer suitable for
     // advisory locks. pg_try_advisory_xact_lock returns true if the lock was
-    // acquired, false if it is already held by another session.
+    // acquired, false if it is already held by another session. The server id
+    // is bound as a parameter (defer #5) — never interpolated into the SQL
+    // text, so an odd-but-valid id cannot alter the statement.
     let tx = db.begin().await?;
 
-    let result = sea_orm::Statement::from_string(
+    let result = sea_orm::Statement::from_sql_and_values(
         sea_orm::DatabaseBackend::Postgres,
-        format!("SELECT pg_try_advisory_xact_lock(hashtext('{server_id}')) AS acquired"),
+        "SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired",
+        [server_id.into()],
     );
 
     let row = tx.query_one(result).await?;

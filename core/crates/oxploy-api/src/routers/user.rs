@@ -29,6 +29,10 @@ pub struct UserResponse {
     pub avatar_url: Option<String>,
     pub two_factor_enabled: bool,
     pub created_at: String,
+    /// True only on the `/user/me` payload of an impersonation session
+    /// (DIV-23) — drives the "viewing as" banner in the admin SPA.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_impersonated: bool,
 }
 
 impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
@@ -42,6 +46,7 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
             avatar_url: m.image,
             two_factor_enabled: m.two_factor_enabled.unwrap_or(false),
             created_at: m.created_at_text,
+            is_impersonated: false,
         }
     }
 }
@@ -50,13 +55,30 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
 #[instrument(skip_all)]
 pub async fn get_current_user(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: crate::extractors::AuthUser,
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::User)?;
     let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
         .await?
         .ok_or(ApiError::Unauthorized)?;
-    Ok(Json(UserResponse::from(user)))
+    let mut response = UserResponse::from(user);
+
+    // Impersonation flag (DIV-23): resolve the caller's session and surface
+    // `impersonated_by` so the FE can render the "viewing as" banner.
+    if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok())
+        && let Some(token) = oxploy_auth::extract_session_token(cookie_header)
+        && let Some(session) = oxploy_infra::db::services::auth::find_session_by_token(
+            &state.db,
+            &oxploy_auth::hash_session_token(token),
+        )
+        .await?
+        && session.impersonated_by.is_some()
+    {
+        response.is_impersonated = true;
+    }
+
+    Ok(Json(response))
 }
 
 /// List all users.
@@ -532,6 +554,7 @@ mod tests {
             avatar_url: Some("https://example.com/avatar.png".into()),
             two_factor_enabled: true,
             created_at: "2025-06-15T10:00:00Z".into(),
+            is_impersonated: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize UserResponse");
         assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
@@ -555,6 +578,7 @@ mod tests {
             avatar_url: None,
             two_factor_enabled: false,
             created_at: "2025-01-01T00:00:00Z".into(),
+            is_impersonated: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["is_admin"], false);
@@ -575,6 +599,7 @@ mod tests {
             avatar_url: Some(String::new()),
             two_factor_enabled: false,
             created_at: "2025-03-01T00:00:00Z".into(),
+            is_impersonated: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["first_name"], "");

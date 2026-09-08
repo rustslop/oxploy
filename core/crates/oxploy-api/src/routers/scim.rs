@@ -224,13 +224,49 @@ pub async fn scim_create_user(
 }
 
 /// Delete a user via SCIM provisioning.
+///
+/// Scoped to the provider (defer #23): platform admins are never deletable
+/// through SCIM, and when the provider is bound to an organization only
+/// members of that organization may be deleted — a compromised SCIM token
+/// cannot enumerate/delete users outside its tenant.
 #[instrument(skip_all)]
 pub async fn scim_delete_user(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    authenticate_scim(&state, &headers).await?;
+    let provider = authenticate_scim(&state, &headers).await?;
+
+    use oxploy_infra::db::entities::{member, user};
+    let target = user::Entity::find_by_id(id.clone())
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+
+    if target.role == "admin" {
+        return Err(ApiError::Forbidden("platform admins cannot be deleted via SCIM".into()));
+    }
+
+    if let Some(org_id) = &provider.organization_id {
+        let in_org = member::Entity::find()
+            .filter(member::Column::UserId.eq(&id))
+            .filter(member::Column::OrganizationId.eq(org_id))
+            .one(&state.db)
+            .await?
+            .is_some();
+        if !in_org {
+            return Err(ApiError::Forbidden(format!(
+                "user {id} is not a member of the provider organization"
+            )));
+        }
+    } else {
+        // No organization bound: fail closed — an unscoped SCIM token must
+        // not be a platform-wide delete primitive.
+        return Err(ApiError::Forbidden(
+            "SCIM provider has no organization bound; user deletion is disabled".into(),
+        ));
+    }
+
     let res = oxploy_infra::db::services::auth::delete_user(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("user {id} not found")));

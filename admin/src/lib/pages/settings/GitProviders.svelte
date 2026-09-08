@@ -10,7 +10,7 @@
 	import {
 		DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 	} from "$lib/components/ui/dropdown-menu";
-	import { Plus, MoreVertical, Trash2, GitBranch } from "lucide-svelte";
+	import { Plus, MoreVertical, Trash2, Pencil, GitBranch } from "lucide-svelte";
 	import { gitProvidersApi, type GitProvider } from "$lib/api/client";
 
 	let createOpen = $state(false);
@@ -18,6 +18,11 @@
 	let deletingProvider: GitProvider | null = $state(null);
 	let isCreating = $state(false);
 	let isDeleting = $state(false);
+	let editOpen = $state(false);
+	let editingProvider: GitProvider | null = $state(null);
+	let isEditing = $state(false);
+	let editName = $state("");
+	let editType = $state("github");
 	let formName = $state("");
 	let formType = $state("github");
 	let formUrl = $state("");
@@ -47,6 +52,31 @@
 			console.error("Failed to create git provider:", e);
 		} finally {
 			isCreating = false;
+		}
+	}
+
+	function openEdit(provider: GitProvider) {
+		editingProvider = provider;
+		editName = provider.name;
+		editType = provider.type;
+		editOpen = true;
+	}
+
+	async function handleEdit() {
+		if (!editingProvider || !editName.trim()) return;
+		isEditing = true;
+		try {
+			await gitProvidersApi.update(editingProvider.id, {
+				name: editName.trim(),
+				provider_type: editType,
+			});
+			editOpen = false;
+			editingProvider = null;
+			await providers.refetch();
+		} catch (e) {
+			console.error("Failed to update git provider:", e);
+		} finally {
+			isEditing = false;
 		}
 	}
 
@@ -183,6 +213,10 @@
 												</Button>
 											</DropdownMenuTrigger>
 											<DropdownMenuContent align="end">
+												<DropdownMenuItem onclick={() => openEdit(provider)}>
+													<Pencil class="size-4 mr-2" />
+													Edit
+												</DropdownMenuItem>
 												<DropdownMenuItem class="text-red-600 focus:text-red-600" onclick={() => { deletingProvider = provider; deleteOpen = true; }}>
 													<Trash2 class="size-4 mr-2" />
 													Delete
@@ -199,6 +233,42 @@
 		</div>
 	</Card>
 </div>
+
+<Dialog open={editOpen} onOpenChange={(v) => editOpen = v}>
+	<DialogContent>
+		<DialogHeader>
+			<DialogTitle>Edit Git Provider</DialogTitle>
+			<DialogDescription>Update the provider name or type.</DialogDescription>
+		</DialogHeader>
+		<div class="flex flex-col gap-4 py-2">
+			<div class="flex flex-col gap-2">
+				<Label for="edit-provider-name">Name</Label>
+				<Input id="edit-provider-name" bind:value={editName} />
+			</div>
+			<div class="flex flex-col gap-2">
+				<Label for="edit-provider-type">Type</Label>
+				<select
+					id="edit-provider-type"
+					class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+					bind:value={editType}
+				>
+					<option value="github">GitHub</option>
+					<option value="gitlab">GitLab</option>
+					<option value="bitbucket">Bitbucket</option>
+					<option value="gitea">Gitea</option>
+				</select>
+			</div>
+		</div>
+		<DialogFooter>
+			<DialogClose>
+				<Button variant="outline">Cancel</Button>
+			</DialogClose>
+			<Button onclick={handleEdit} disabled={isEditing || !editName.trim()}>
+				{isEditing ? "Saving..." : "Save changes"}
+			</Button>
+		</DialogFooter>
+	</DialogContent>
+</Dialog>
 
 <Dialog open={deleteOpen} onOpenChange={(v) => deleteOpen = v}>
 	<DialogContent>

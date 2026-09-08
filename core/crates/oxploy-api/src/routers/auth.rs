@@ -158,7 +158,10 @@ fn burn_password_work(password: &str) {
 }
 
 /// Reject banned users with a uniform error (no reason leakage).
-fn ensure_not_banned(user: &user::Model) -> Result<(), ApiError> {
+///
+/// Crate-visible: the SSO callback reuses the same expiry-aware check
+/// (defer #20 — a plain `banned == true` would also block lapsed bans).
+pub(crate) fn ensure_not_banned(user: &user::Model) -> Result<(), ApiError> {
     let banned = user.banned == Some(true)
         && user.ban_expires.is_none_or(|exp| exp > chrono::Utc::now().naive_utc());
     if banned {
@@ -972,6 +975,57 @@ struct SocialUserInfo {
     email: Option<String>,
 }
 
+/// One entry of GitHub's `GET /user/emails` payload.
+#[derive(Debug, Deserialize)]
+struct GitHubEmailEntry {
+    email: String,
+    primary: Option<bool>,
+    verified: Option<bool>,
+}
+
+/// Pick the primary AND verified address from GitHub's email list (defer #25).
+fn pick_primary_verified_github_email(entries: &[GitHubEmailEntry]) -> Option<&str> {
+    entries
+        .iter()
+        .find(|e| e.primary.unwrap_or(false) && e.verified.unwrap_or(false))
+        .map(|e| e.email.as_str())
+}
+
+/// Read the OIDC `email_verified` claim (bool, or the string spelling some
+/// IdPs emit) from a Google userinfo payload (defer #25).
+fn google_email_verified(userinfo: &serde_json::Value) -> bool {
+    match userinfo.get("email_verified") {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::String(s)) => s.eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+/// Fetch GitHub's email list and require a primary+verified entry (defer #25).
+async fn match_verified_github_email(
+    http: &reqwest::Client,
+    access_token: &str,
+) -> Result<String, ApiError> {
+    let emails: Vec<GitHubEmailEntry> = http
+        .get("https://api.github.com/user/emails")
+        .bearer_auth(access_token)
+        .header("User-Agent", "oxploy")
+        .send()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
+        .error_for_status()
+        .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
+        .json()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("github emails parse failed: {e}")))?;
+    pick_primary_verified_github_email(&emails).map(str::to_owned).ok_or_else(|| {
+        ApiError::Forbidden(
+            "GitHub reports no verified primary email — verify an email address on GitHub first"
+                .into(),
+        )
+    })
+}
+
 /// Handle the OAuth callback: exchange the code, find-or-create/link the
 /// account, and issue a session cookie.
 #[instrument(skip_all)]
@@ -1019,7 +1073,7 @@ pub async fn oauth_callback(
         .and_then(|v| v.as_str())
         .ok_or_else(|| ApiError::Upstream("no access_token in token response".into()))?;
 
-    let info: SocialUserInfo = http
+    let raw_userinfo: serde_json::Value = http
         .get(provider.userinfo_url)
         .bearer_auth(access_token)
         .header("User-Agent", "oxploy")
@@ -1031,12 +1085,28 @@ pub async fn oauth_callback(
         .json()
         .await
         .map_err(|e| ApiError::Upstream(format!("userinfo parse failed: {e}")))?;
+    let info = SocialUserInfo {
+        id: raw_userinfo.get("id").cloned().unwrap_or(serde_json::Value::Null),
+        email: raw_userinfo.get("email").and_then(|v| v.as_str()).map(str::to_owned),
+    };
 
-    let email = info
-        .email
-        .clone()
-        .filter(|e| !e.is_empty())
-        .ok_or_else(|| ApiError::Upstream("provider did not return an email address".into()))?;
+    // Email verification (defer #25): only a provider-VERIFIED address may
+    // drive find-or-create — an unverified email would let anyone claim an
+    // account by setting it on the IdP side.
+    let email = if provider_name.eq_ignore_ascii_case("github") {
+        match_verified_github_email(&http, access_token).await?
+    } else {
+        // Google (OIDC): honor the email_verified claim.
+        if !google_email_verified(&raw_userinfo) {
+            return Err(ApiError::Forbidden(
+                "identity provider did not verify this email address".into(),
+            ));
+        }
+        info.email
+            .clone()
+            .filter(|e| !e.is_empty())
+            .ok_or_else(|| ApiError::Upstream("provider did not return an email address".into()))?
+    };
 
     // Link mode: attach the provider identity to the authenticated user from
     // the signed state; otherwise find-or-create by email.
@@ -1860,5 +1930,47 @@ mod tests {
         })
         .unwrap();
         assert!(enroll.is_object());
+    }
+
+    #[test]
+    fn github_verified_primary_email_selection() {
+        let entries = vec![
+            GitHubEmailEntry {
+                email: "unverified@x.com".into(),
+                primary: Some(true),
+                verified: Some(false),
+            },
+            GitHubEmailEntry {
+                email: "verified-secondary@x.com".into(),
+                primary: Some(false),
+                verified: Some(true),
+            },
+            GitHubEmailEntry {
+                email: "ok@x.com".into(),
+                primary: Some(true),
+                verified: Some(true),
+            },
+        ];
+        assert_eq!(pick_primary_verified_github_email(&entries), Some("ok@x.com"));
+        // None primary+verified -> sign-in refused
+        let bad = vec![GitHubEmailEntry {
+            email: "unverified@x.com".into(),
+            primary: Some(true),
+            verified: Some(false),
+        }];
+        assert_eq!(pick_primary_verified_github_email(&bad), None);
+        // Absent flags count as unverified
+        let absent =
+            vec![GitHubEmailEntry { email: "u@x.com".into(), primary: None, verified: None }];
+        assert_eq!(pick_primary_verified_github_email(&absent), None);
+    }
+
+    #[test]
+    fn google_email_verified_claim_shapes() {
+        assert!(google_email_verified(&serde_json::json!({"email_verified": true})));
+        assert!(google_email_verified(&serde_json::json!({"email_verified": "true"})));
+        assert!(!google_email_verified(&serde_json::json!({"email_verified": false})));
+        assert!(!google_email_verified(&serde_json::json!({"email_verified": "false"})));
+        assert!(!google_email_verified(&serde_json::json!({})));
     }
 }

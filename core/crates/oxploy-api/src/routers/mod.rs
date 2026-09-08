@@ -581,7 +581,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/settings/traefik-file",
-            get(settings::read_traefik_file).post(settings::update_traefik_file),
+            get(settings::read_traefik_file)
+                .post(settings::update_traefik_file)
+                .delete(settings::delete_traefik_file),
         )
         .route("/settings/traefik-directories", get(settings::read_directories))
         .route(
@@ -661,7 +663,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/git-providers/{id}",
-            get(git_provider::get_git_provider).delete(git_provider::delete_git_provider),
+            get(git_provider::get_git_provider)
+                .patch(git_provider::update_git_provider)
+                .delete(git_provider::delete_git_provider),
         )
         // GitHub
         .route("/github/installations", get(github::list_github_installations))

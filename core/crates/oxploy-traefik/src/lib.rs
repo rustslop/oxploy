@@ -86,6 +86,29 @@ impl TraefikProxy {
             ],
         }
     }
+    /// Build the container spec with explicit HOST-side entry ports (DIV-22).
+    ///
+    /// The container-internal entryPoints stay `:80`/`:443` (the static
+    /// config is untouched); only the host bindings move, so custom host
+    /// ports keep working after container recreation.
+    #[allow(clippy::similar_names)] // http/https entry ports — the names ARE the semantics
+    pub fn container_spec_with_ports(
+        &self,
+        base_path: &Path,
+        network_name: &str,
+        extra_env: HashMap<String, String>,
+        http_port: u16,
+        https_port: u16,
+    ) -> ProxyContainerSpec {
+        let mut spec = self.container_spec_with_env(base_path, network_name, extra_env);
+        spec.port_bindings = vec![
+            (http_port, 80, "tcp".to_owned()),
+            (https_port, 443, "tcp".to_owned()),
+            (https_port, 443, "udp".to_owned()),
+            (8080, 8080, "tcp".to_owned()),
+        ];
+        spec
+    }
 }
 
 impl Default for TraefikProxy {

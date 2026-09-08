@@ -35,7 +35,10 @@ use serde::Deserialize;
 use tokio::sync::{RwLock, mpsc};
 use tracing::instrument;
 
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Keep-alive ping interval in seconds.
 const PING_INTERVAL_SECS: u64 = 45;
@@ -82,13 +85,17 @@ pub struct DeploymentLogsQuery {
 ///
 /// If `container_id` is provided, uses Docker exec instead of SSH.
 /// If `server_id` is "local", connects to the local machine's shell.
-#[instrument(skip(ws, state))]
+#[instrument(skip(ws, state, auth))]
 pub async fn terminal_ws(
+    auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Query(query): Query<TerminalQuery>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_terminal(socket, state, query))
+) -> Result<impl IntoResponse, ApiError> {
+    // Interactive shell on a remote server — mirror the REST server terminal
+    // routes (Execute/Server).
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    Ok(ws.on_upgrade(move |socket| handle_terminal(socket, state, query)))
 }
 
 /// Handle interactive SSH/Docker terminal session.
@@ -316,13 +323,15 @@ async fn handle_docker_exec_terminal(
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for container log streaming.
-#[instrument(skip(ws, state))]
+#[instrument(skip(ws, state, auth))]
 pub async fn container_logs_ws(
+    auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(container_id): Path<String>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| stream_container_logs(socket, state, container_id))
+) -> Result<impl IntoResponse, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    Ok(ws.on_upgrade(move |socket| stream_container_logs(socket, state, container_id)))
 }
 
 /// Stream Docker container logs to the connected client.
@@ -378,13 +387,17 @@ async fn stream_container_logs(mut socket: WebSocket, state: AppState, container
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for interactive container terminal.
-#[instrument(skip(ws, state))]
+#[instrument(skip(ws, state, auth))]
 pub async fn container_terminal_ws(
+    auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(container_id): Path<String>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_container_terminal(socket, state, container_id))
+) -> Result<impl IntoResponse, ApiError> {
+    // Exec shell in a container — mirror the REST docker exec routes
+    // (Execute/Docker).
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    Ok(ws.on_upgrade(move |socket| handle_container_terminal(socket, state, container_id)))
 }
 
 /// Bidirectional terminal: create a Docker exec, relay WebSocket input as
@@ -497,13 +510,15 @@ async fn handle_container_terminal(mut socket: WebSocket, state: AppState, conta
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for deployment log streaming.
-#[instrument(skip(ws, state))]
+#[instrument(skip(ws, state, auth))]
 pub async fn deployment_logs_ws(
+    auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(deployment_id): Path<String>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| stream_deployment_logs(socket, state, deployment_id))
+) -> Result<impl IntoResponse, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    Ok(ws.on_upgrade(move |socket| stream_deployment_logs(socket, state, deployment_id)))
 }
 
 /// Stream deployment log lines to the connected client.
@@ -590,13 +605,15 @@ async fn stream_deployment_logs(mut socket: WebSocket, state: AppState, deployme
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for container stats monitoring.
-#[instrument(skip(ws, state))]
+#[instrument(skip(ws, state, auth))]
 pub async fn container_stats_ws(
+    auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(container_id): Path<String>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| stream_container_stats(socket, state, container_id))
+) -> Result<impl IntoResponse, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    Ok(ws.on_upgrade(move |socket| stream_container_stats(socket, state, container_id)))
 }
 
 /// Stream Docker container stats (CPU, memory, network, block I/O).
@@ -644,13 +661,15 @@ async fn stream_container_stats(mut socket: WebSocket, state: AppState, containe
 ///
 /// Streams the contents of a log file under the data directory, tracking
 /// file offset so only new lines are sent.
-#[instrument(skip(ws, state))]
+#[instrument(skip(ws, state, auth))]
 pub async fn drawer_logs_ws(
+    auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Query(query): Query<DrawerLogsQuery>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| stream_drawer_logs(socket, state, query.path))
+) -> Result<impl IntoResponse, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    Ok(ws.on_upgrade(move |socket| stream_drawer_logs(socket, state, query.path)))
 }
 
 /// Stream a log file to the connected client, tailing for new content.

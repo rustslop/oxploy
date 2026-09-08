@@ -546,7 +546,10 @@ pub async fn deploy_by_token(
     }
 
     let app = oxploy_infra::db::entities::application::Entity::find()
-        .filter(oxploy_infra::db::entities::application::Column::RefreshToken.eq(&refresh_token))
+        .filter(
+            oxploy_infra::db::entities::application::Column::RefreshToken
+                .eq(oxploy_auth::hash_session_token(&refresh_token)),
+        )
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound("application not found".to_owned()))?;
@@ -1321,22 +1324,29 @@ pub async fn kill_build(
 // ---------------------------------------------------------------------------
 
 /// Refresh the application's webhook deploy token.
+///
+/// The raw token is returned exactly once in the response; only its SHA-256
+/// hash is stored (same at-rest treatment as session tokens).
 #[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<ApplicationResponse>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    let raw_token = ulid::Ulid::new().to_string();
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
-    active.refresh_token = Set(Some(ulid::Ulid::new().to_string()));
+    active.refresh_token = Set(Some(oxploy_auth::hash_session_token(&raw_token)));
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(serde_json::json!({
+        "id": updated.application_id,
+        "refreshToken": raw_token,
+    })))
 }
 
 /// Read the Traefik dynamic config for an application.

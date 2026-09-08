@@ -551,10 +551,12 @@ pub async fn change_password(
         .ok_or_else(|| ApiError::NotFound(format!("mariadb {id} not found")))?;
 
     let container = &existing.app_name;
-    let escaped = body.new_password.replace('\'', "''");
-    let alter_cmd = format!(
-        "mysql -u mariadb -e \"ALTER USER 'mariadb'@'%' IDENTIFIED BY '{escaped}'; FLUSH PRIVILEGES;\""
+    // SQL `''` doubling + single-quote shell escaping (no shell injection).
+    let sql = format!(
+        "ALTER USER 'mariadb'@'%' IDENTIFIED BY '{}'; FLUSH PRIVILEGES;",
+        super::sql_quote(&body.new_password)
     );
+    let alter_cmd = format!("mysql -u mariadb -e {}", super::sh_quote(&sql));
     let result = state.docker.exec_in_container(container, "sh", &alter_cmd).await;
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {

@@ -411,11 +411,25 @@ pub async fn challenge_2fa(
         return create_session_and_cookie(&state, &headers, user_model.id).await;
     }
 
-    // Try recovery code
+    // Try recovery code — single-use: a consumed code is removed from the
+    // stored hashes so it can never authenticate again.
     let hashed_codes: Vec<String> = serde_json::from_str(&tf.backup_codes).unwrap_or_default();
-    for hash in &hashed_codes {
+    for (index, hash) in hashed_codes.iter().enumerate() {
         if verify_password(&body.code, hash).unwrap_or(false) {
             ensure_not_banned(&user_model)?;
+            let mut remaining = hashed_codes.clone();
+            remaining.remove(index);
+            let remaining_json = serde_json::to_string(&remaining).unwrap_or_default();
+            if let Err(e) =
+                auth_service::update_two_factor_backup_codes(&state.db, &tf.id, remaining_json)
+                    .await
+            {
+                tracing::error!(
+                    two_factor_id = %tf.id,
+                    error = %e,
+                    "failed to consume used recovery code — code remains valid"
+                );
+            }
             return create_session_and_cookie(&state, &headers, user_model.id).await;
         }
     }
@@ -500,6 +514,33 @@ async fn create_session_and_cookie(
 fn generate_recovery_code() -> String {
     let bytes: [u8; 4] = rand::random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod recovery_code_tests {
+    use super::*;
+
+    /// A used recovery code must be consumed: the stored hash list shrinks
+    /// by exactly the used entry and survives the JSON round-trip performed
+    /// by `challenge_2fa` when persisting the remaining codes.
+    #[test]
+    fn used_recovery_code_is_consumed_from_stored_list() {
+        let hashed: Vec<String> =
+            (0..3).map(|i| hash_password(&format!("code{i}")).unwrap_or_default()).collect();
+
+        // challenge_2fa consumption path: remove the matched index.
+        let mut remaining = hashed.clone();
+        remaining.remove(1);
+
+        let json = serde_json::to_string(&remaining).expect("serialize remaining codes");
+        let parsed: Vec<String> = serde_json::from_str(&json).expect("deserialize remaining codes");
+
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], hashed[0]);
+        assert_eq!(parsed[1], hashed[2]);
+        // The consumed code's hash is gone.
+        assert!(!parsed.contains(&hashed[1]));
+    }
 }
 
 // ---------------------------------------------------------------------------

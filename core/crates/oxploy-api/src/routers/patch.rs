@@ -240,7 +240,14 @@ pub async fn apply_single_patch(
         ));
     };
 
-    let target = repo_path.join(&patch.file_path);
+    // Containment (DokployPath pattern): the patch file path is
+    // attacker-controlled (patch record content) and is used for arbitrary
+    // file writes/deletes — resolve it through OxployPath so anything
+    // escaping the repo root (`..`, absolute, null bytes) is rejected.
+    let contained = oxploy_domain::path::OxployPath::new(&repo_path)
+        .and_then(|root| root.resolve(&patch.file_path))
+        .map_err(|e| ApiError::BadRequest(format!("invalid patch file path: {e}")))?;
+    let target = contained;
 
     use oxploy_infra::db::entities::enums::PatchType;
     match patch.patch_type {

@@ -552,12 +552,13 @@ pub async fn change_password(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
 
-    // Execute ALTER USER against the running container
+    // Execute ALTER USER against the running container. SQL `''` doubling +
+    // single-quote shell escaping (a `"` in the password must not break the
+    // old double-quoted shell string).
     let container = &existing.app_name;
-    let alter_cmd = format!(
-        "psql -U postgres -c \"ALTER USER postgres WITH PASSWORD '{}';\"",
-        body.new_password.replace('\'', "''")
-    );
+    let sql =
+        format!("ALTER USER postgres WITH PASSWORD '{}';", super::sql_quote(&body.new_password));
+    let alter_cmd = format!("psql -U postgres -c {}", super::sh_quote(&sql));
     let result = state.docker.exec_in_container(container, "sh", &alter_cmd).await;
 
     match result {

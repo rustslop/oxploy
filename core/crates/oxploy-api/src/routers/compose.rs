@@ -651,7 +651,10 @@ pub async fn deploy_by_token(
     }
 
     let compose = oxploy_infra::db::entities::compose::Entity::find()
-        .filter(oxploy_infra::db::entities::compose::Column::RefreshToken.eq(&refresh_token))
+        .filter(
+            oxploy_infra::db::entities::compose::Column::RefreshToken
+                .eq(oxploy_auth::hash_session_token(&refresh_token)),
+        )
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound("compose not found".to_owned()))?;
@@ -981,23 +984,30 @@ pub async fn kill_build(
 // ---------------------------------------------------------------------------
 
 /// Refresh the compose service's deploy token (regenerates webhook deploy token).
+///
+/// The raw token is returned exactly once in the response; only its SHA-256
+/// hash is stored (same at-rest treatment as session tokens).
 #[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<ComposeResponse>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Compose)?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
+    let raw_token = ulid::Ulid::new().to_string();
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     active.compose_status = Set(ApplicationStatus::Idle);
-    active.refresh_token = Set(Some(ulid::Ulid::new().to_string()));
+    active.refresh_token = Set(Some(oxploy_auth::hash_session_token(&raw_token)));
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-    Ok(Json(ComposeResponse::from(updated)))
+    Ok(Json(serde_json::json!({
+        "id": updated.compose_id,
+        "refreshToken": raw_token,
+    })))
 }
 
 /// Disconnect git provider from a compose service.

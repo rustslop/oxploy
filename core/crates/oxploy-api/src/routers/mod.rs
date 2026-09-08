@@ -619,7 +619,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/monitoring/access-logs", get(monitoring::get_access_logs))
         .route("/monitoring/access-logs/summary", get(monitoring::get_access_logs_summary))
         // Admin
-        .route("/admin/setup", post(admin::admin_setup))
+        // (admin/setup lives in the rate-limited public routes below)
         // User administration (auth-org task 8)
         .route("/admin/users/{id}/ban", post(admin::ban_user))
         .route("/admin/users/{id}/unban", post(admin::unban_user))
@@ -666,26 +666,22 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // GitHub
         .route("/github/installations", get(github::list_github_installations))
         .route("/github/repositories", get(github::list_repositories))
-        .route("/github/webhook", post(github::github_webhook))
         .route("/github/refresh-token", post(github::refresh_github_token))
         // GitLab
         .route("/gitlab/repositories", get(gitlab::list_repositories))
         .route("/gitlab/{id}/branches", get(gitlab::list_branches))
         .route("/gitlab/access-token", post(gitlab::get_access_token))
         .route("/gitlab/refresh-token", post(gitlab::refresh_token))
-        .route("/gitlab/webhook", post(gitlab::gitlab_webhook))
         // Bitbucket
         .route("/bitbucket/repositories", get(bitbucket::list_repositories))
         .route("/bitbucket/{id}/branches", get(bitbucket::list_branches))
         .route("/bitbucket/access-token", post(bitbucket::get_access_token))
         .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
-        .route("/bitbucket/webhook", post(bitbucket::bitbucket_webhook))
         // Gitea
         .route("/gitea/repositories", get(gitea::list_repositories))
         .route("/gitea/{id}/branches", get(gitea::list_branches))
         .route("/gitea/access-token", post(gitea::get_access_token))
         .route("/gitea/refresh-token", post(gitea::refresh_token))
-        .route("/gitea/webhook", post(gitea::gitea_webhook))
         // Destinations
         .route(
             "/destinations",
@@ -909,6 +905,41 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Public incoming threshold-alert receiver (notifications-git task
         // 10 / B9): external monitors post here; rate-limited, body-limited.
         .merge(build_notification_receiver_routes(state, rate_limit))
+        // Public git-provider webhooks + initial admin setup: unauthenticated
+        // entry points, rate-limited with the auth-routes governor profile
+        // (CLAUDE.md hard rule 13) so they cannot be flooded (CPU-burning
+        // argon2 hashing on admin/setup, signature checks + log flood on
+        // webhooks).
+        .merge(build_public_webhook_routes(state, rate_limit))
+}
+
+/// Public, unauthenticated webhook + admin-setup routes.
+///
+/// Rate limited (same governor profile as the auth routes) because these
+/// endpoints are reachable without any credential.
+fn build_public_webhook_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/admin/setup", post(admin::admin_setup))
+        .route("/github/webhook", post(github::github_webhook))
+        .route("/gitlab/webhook", post(gitlab::gitlab_webhook))
+        .route("/bitbucket/webhook", post(bitbucket::bitbucket_webhook))
+        .route("/gitea/webhook", post(gitea::gitea_webhook))
+        .layer(DefaultBodyLimit::max(1024 * 1024));
+
+    if rate_limit {
+        #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+        let governor_conf = std::sync::Arc::new(
+            tower_governor::governor::GovernorConfigBuilder::default()
+                .per_second(2)
+                .burst_size(5)
+                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .finish()
+                .expect("public-webhook rate-limit config"),
+        );
+        routes.layer(tower_governor::GovernorLayer::new(governor_conf)).with_state(state.clone())
+    } else {
+        routes.with_state(state.clone())
+    }
 }
 
 /// Public notification receiver routes.
@@ -1010,4 +1041,75 @@ pub fn build_ws_router(state: AppState) -> Router<AppState> {
         .route("/ws/listen-docker-stats-monitoring/{id}", get(ws::container_stats_ws))
         .route("/ws/drawer-logs", get(ws::drawer_logs_ws))
         .with_state(state)
+}
+
+// ---------------------------------------------------------------------------
+// Shell quoting for in-container `sh -c` commands
+// ---------------------------------------------------------------------------
+
+/// Quote a word for a POSIX `sh -c` command string (single-quote style).
+///
+/// Wraps `s` in single quotes, escaping embedded single quotes with the
+/// standard `'\''` sequence. The result is always exactly one shell word —
+/// no metacharacter (`"`, `$`, backtick, `;`, whitespace, ...) inside `s`
+/// can break out.
+#[must_use]
+pub(crate) fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Double single quotes for embedding a value inside a single-quoted SQL
+/// string literal (the PostgreSQL/MySQL `''` doubling rule).
+#[must_use]
+pub(crate) fn sql_quote(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+/// Escape a value for embedding inside a double-quoted JavaScript string
+/// (mongosh `--eval` payloads).
+#[must_use]
+pub(crate) fn js_quote(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod shell_quote_tests {
+    use super::{js_quote, sh_quote, sql_quote};
+
+    #[test]
+    fn sh_quote_plain() {
+        assert_eq!(sh_quote("abc123"), "'abc123'");
+    }
+
+    #[test]
+    fn sh_quote_round_trips_adversarial_passwords() {
+        for pw in [
+            "\"; rm -rf /; #",
+            "$(rm -rf /)",
+            "`reboot`",
+            "a'b'c",
+            "a\\b",
+            "a b\tc\nd",
+            "';#",
+            ")); cat /etc/passwd #",
+        ] {
+            let quoted = sh_quote(pw);
+            // The escaped payload is one shell word: strip the outer quotes
+            // and undo the escape sequence — must reproduce the input.
+            let inner = quoted[1..quoted.len() - 1].to_owned();
+            assert_eq!(inner.replace("'\\''", "'"), pw, "round-trip failed for {pw:?}");
+        }
+    }
+
+    #[test]
+    fn sql_quote_doubles_single_quotes_only() {
+        assert_eq!(sql_quote("pa'ss"), "pa''ss");
+        assert_eq!(sql_quote("\"; rm -rf /"), "\"; rm -rf /");
+    }
+
+    #[test]
+    fn js_quote_escapes_backslash_and_double_quote() {
+        assert_eq!(js_quote("a\"b"), "a\\\"b");
+        assert_eq!(js_quote("a\\b"), "a\\\\b");
+    }
 }

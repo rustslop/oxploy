@@ -307,6 +307,16 @@ async fn try_session_cookie(
     // Resolve the user's role into an AuthContext.
     let user =
         auth_service::find_user_by_id(db, &session.user_id).await?.ok_or(ApiError::Unauthorized)?;
+
+    // Re-check the ban flag on every request (defer #20): the session may be
+    // hours old while an admin banned the user meanwhile. Expiry-aware — a
+    // lapsed ban does not block (same rule as auth.rs `ensure_not_banned`).
+    if user.banned == Some(true)
+        && user.ban_expires.is_none_or(|exp| exp > chrono::Utc::now().naive_utc())
+    {
+        return Ok(None);
+    }
+
     let ctx = resolve_auth_context(&session.user_id, &user.role);
 
     Ok(Some(AuthUser { ctx }))

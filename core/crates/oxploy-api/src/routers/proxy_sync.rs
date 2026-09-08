@@ -792,6 +792,28 @@ fn write_dns_challenge_env_file(
     Ok(())
 }
 
+/// Path of the persisted host-side entry-ports file (DIV-22).
+fn traefik_ports_file(data_dir: &str) -> std::path::PathBuf {
+    std::path::Path::new(data_dir).join("traefik").join("ports.env")
+}
+
+/// Read the persisted host-side entry ports (`OXPLOY_HTTP_PORT` /
+/// `OXPLOY_HTTPS_PORT`, one KEY=value per line).
+pub(crate) fn persisted_proxy_ports(data_dir: &str) -> Option<(u16, u16)> {
+    let raw = std::fs::read_to_string(traefik_ports_file(data_dir)).ok()?;
+    let (mut http, mut https) = (None, None);
+    for line in raw.lines() {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let Ok(port) = value.trim().parse::<u16>() else { continue };
+        match key.trim() {
+            "OXPLOY_HTTP_PORT" => http = Some(port),
+            "OXPLOY_HTTPS_PORT" => https = Some(port),
+            _ => {}
+        }
+    }
+    Some((http?, https?))
+}
+
 /// Recreate the `oxploy-traefik` container with the given process env.
 ///
 /// The config directory is bind-mounted, so recreation preserves all
@@ -803,11 +825,19 @@ pub(crate) async fn recreate_traefik_container(
     extra_env: HashMap<String, String>,
 ) -> Result<(), ApiError> {
     let proxy = oxploy_traefik::TraefikProxy::default();
-    let spec = proxy.container_spec_with_env(
-        &std::path::Path::new(&state.config.data_dir).join("traefik"),
-        "oxploy-network",
-        extra_env,
-    );
+    let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
+    // Host-side entry ports from the persisted ports file (DIV-22) — the
+    // container-internal entryPoints stay :80/:443, only bindings move.
+    let spec = match persisted_proxy_ports(&state.config.data_dir) {
+        Some((http_port, https_port)) => proxy.container_spec_with_ports(
+            &traefik_dir,
+            "oxploy-network",
+            extra_env,
+            http_port,
+            https_port,
+        ),
+        None => proxy.container_spec_with_env(&traefik_dir, "oxploy-network", extra_env),
+    };
     // Best-effort remove: container may not exist yet.
     let _ = state.docker.remove_container(&spec.name, true).await;
     state

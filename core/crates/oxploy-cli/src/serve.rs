@@ -74,6 +74,27 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     // Cancel any deployments stuck in "Running" from a previous crash.
     // This must happen before the scheduler or HTTP server starts, to
     // ensure advisory locks are not held by ghost deployments.
+    // Re-apply the persisted Traefik dashboard preference (defer
+    // R-dashboard-startup): `toggle-apply` is the only path that writes the
+    // `api.dashboard` flag into the static config, so a preference saved
+    // before a config regeneration would otherwise be lost on every boot.
+    // Best-effort — a missing settings row or static config is normal on a
+    // fresh host.
+    match oxploy_infra::db::services::core::find_web_server_settings(&db, "default").await {
+        Ok(Some(settings)) => {
+            let static_config =
+                oxploy_api::routers::proxy_sync::traefik_static_config(&args.data_dir);
+            if let Err(e) = oxploy_api::routers::settings::set_dashboard_flag(
+                &static_config,
+                settings.traefik_dashboard,
+            ) {
+                tracing::warn!(error = ?e, "could not re-apply persisted dashboard flag at boot");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %e, "could not load web server settings at boot"),
+    }
+
     match oxploy_infra::db::services::core::cancel_stale_running_deployments(&db).await {
         Ok(0) => tracing::info!("no stale deployments to cancel"),
         Ok(n) => tracing::info!(n, "cancelled stale running deployments from previous session"),

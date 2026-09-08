@@ -100,6 +100,65 @@ pub async fn create_git_provider(
     Ok(Json(GitProviderResponse::from(provider)))
 }
 
+/// Request body for updating a git provider (all fields optional;
+/// absent fields keep their stored values).
+#[derive(Debug, Deserialize, Validate)]
+pub struct UpdateGitProviderRequest {
+    #[garde(length(min = 1, max = 100))]
+    pub name: Option<String>,
+    #[garde(length(min = 1))]
+    pub provider_type: Option<String>,
+    #[garde(skip)]
+    pub shared_with_organization: Option<bool>,
+}
+
+/// Update a git provider (DIV-13: the FE edit dialog needs a PATCH surface
+/// — previously only create/delete existed, so an incorrect name or type
+/// required delete + recreate).
+#[instrument(skip_all)]
+pub async fn update_git_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateGitProviderRequest>,
+) -> Result<Json<GitProviderResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::GitProvider)?;
+    body.validate()?;
+    use oxploy_infra::db::entities::enums::GitProviderType;
+
+    let existing = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("git provider {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::git_provider::ActiveModel = existing.into();
+    if let Some(name) = body.name {
+        active.name = sea_orm::Set(name);
+    }
+    if let Some(ref provider_type) = body.provider_type {
+        active.provider_type = sea_orm::Set(match provider_type.as_str() {
+            "github" => GitProviderType::Github,
+            "gitlab" => GitProviderType::Gitlab,
+            "bitbucket" => GitProviderType::Bitbucket,
+            "gitea" => GitProviderType::Gitea,
+            other => {
+                return Err(ApiError::Validation {
+                    fields: [("provider_type".to_owned(), vec![format!(
+                        "unknown provider_type '{other}' (accepted: github, gitlab, bitbucket, gitea)"
+                    )])]
+                    .into(),
+                });
+            }
+        });
+    }
+    if let Some(shared) = body.shared_with_organization {
+        active.shared_with_organization = sea_orm::Set(shared);
+    }
+
+    use sea_orm::ActiveModelTrait;
+    let updated = active.update(&state.db).await?;
+    Ok(Json(GitProviderResponse::from(updated)))
+}
+
 /// Get a git provider by ID.
 #[instrument(skip_all)]
 pub async fn get_git_provider(

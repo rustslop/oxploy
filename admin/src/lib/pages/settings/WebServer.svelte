@@ -233,7 +233,7 @@
 						</div>
 						<div class="flex flex-col gap-2">
 							<Label for="ws-ports">Traefik Ports (comma-separated)</Label>
-							<p class="text-xs text-amber-600">Not yet persisted by the backend (handler is a no-op stub) — values apply only after a backend update.</p>
+							<p class="text-xs text-muted-foreground">First port is the HTTP entry, second the HTTPS entry; saved ports persist and re-apply when the Traefik container is recreated.</p>
 							<div class="flex items-center gap-2">
 								<Input id="ws-ports" placeholder="80, 443" bind:value={portsValue} />
 								<Button variant="outline" size="sm" onclick={() => savePortsMut.mutate(undefined)} disabled={savePortsMut.isPending}>

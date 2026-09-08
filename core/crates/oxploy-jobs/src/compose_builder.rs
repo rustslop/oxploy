@@ -99,7 +99,8 @@ pub struct DomainInjectionOptions {
 pub fn ensure_relative_path(path: &str) -> Result<(), JobError> {
     let invalid =
         || JobError::DeployFailed(format!("path rejected (traversal or invalid): {path}"));
-    if path.contains('\0')
+    if path.is_empty() // empty would join to the base dir itself (defer #12)
+        || path.contains('\0')
         || std::path::Path::new(path).is_absolute()
         || std::path::Path::new(path)
             .components()
@@ -710,6 +711,15 @@ mod tests {
     fn relative_path_rejects_absolute_and_nul() {
         assert!(ensure_relative_path("/etc/passwd").is_err());
         assert!(ensure_relative_path("a\0b").is_err());
+    }
+
+    #[test]
+    fn relative_path_rejects_empty() {
+        // Defer #12: an empty path has no components, so the old component
+        // scan passed it through — it joins to the base directory itself.
+        assert!(ensure_relative_path("").is_err());
+        assert!(ensure_relative_path("docker-compose.yml").is_ok());
+        assert!(ensure_relative_path("./sub/dir").is_ok());
     }
 
     // -------------------------------------------------------------------

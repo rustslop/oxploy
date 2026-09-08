@@ -230,7 +230,11 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        // Drop in reverse creation order.
+        // Drop in reverse creation order. NOTE: down() restores the raw
+        // columns but cannot restore the `schedule.userId` DATA destroyed by
+        // up() — that loss is intentional and mirrors upstream migration
+        // 0169 (userId is superseded by organizationId, backfilled from
+        // member owners above before the drop).
         manager
             .alter_table(
                 Table::alter()

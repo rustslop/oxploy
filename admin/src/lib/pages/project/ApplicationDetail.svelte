@@ -174,9 +174,6 @@
 		if (app && !resourcesInitialized) {
 			memoryLimit = app.memory_limit ?? 0;
 			cpuLimit = app.cpu_limit ?? 0;
-			restartPolicy = app.restart_policy ?? "none";
-			healthCheckPath = app.health_check_path ?? "";
-			privileged = app.privileged ?? false;
 			resourcesInitialized = true;
 		}
 	});
@@ -432,9 +429,9 @@
 			applicationsApi.update(serviceId, {
 				memory_limit: memoryLimit || null,
 				cpu_limit: cpuLimit || null,
-				restart_policy: restartPolicy === "none" ? null : restartPolicy,
-				health_check_path: healthCheckPath || null,
-				privileged: privileged || null,
+				// restart_policy / health_check_path / privileged are not sent:
+				// no backing columns exist (defer R-client-partial) — the
+				// controls below are disabled until columns land.
 			}),
 		{
 			onSuccess: () => {
@@ -1158,6 +1155,8 @@
 							<div class="space-y-2">
 								<Label class="text-sm font-medium">Restart Policy</Label>
 								<select
+									disabled
+									title="Not yet supported — no backing column"
 									class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
 									value={restartPolicy}
 									onchange={(e) => restartPolicy = (e.target as HTMLSelectElement).value}
@@ -1168,7 +1167,7 @@
 									<option value="always" selected={restartPolicy === "always"}>Always</option>
 									<option value="unless-stopped" selected={restartPolicy === "unless-stopped"}>Unless stopped</option>
 								</select>
-								<p class="text-xs text-muted-foreground">Controls when the container is restarted after exiting.</p>
+								<p class="text-xs text-muted-foreground">Controls when the container is restarted after exiting. (Not yet supported.)</p>
 							</div>
 
 							<div class="space-y-2">
@@ -1176,9 +1175,11 @@
 								<Input
 									id="health-check-path"
 									placeholder="/health"
+									disabled
+									title="Not yet supported — no backing column"
 									bind:value={healthCheckPath}
 								/>
-								<p class="text-xs text-muted-foreground">HTTP path for health checks (e.g., /health, /api/healthz).</p>
+								<p class="text-xs text-muted-foreground">HTTP path for health checks (e.g., /health, /api/healthz). (Not yet supported.)</p>
 							</div>
 						</div>
 
@@ -1191,6 +1192,8 @@
 								id="privileged-toggle"
 								type="button"
 								role="switch"
+								disabled
+								title="Not yet supported — no backing column"
 								aria-checked={privileged}
 								class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 {privileged ? 'bg-primary' : 'bg-input'}"
 								onclick={() => (privileged = !privileged)}

@@ -70,6 +70,50 @@ pub struct CreatePortRequest {
     pub application_id: String,
 }
 
+/// Parse the protocol wire value strictly (defer #9).
+///
+/// # Errors
+///
+/// [`ApiError::Validation`] (422 RFC 9457) on any value outside {tcp, udp}.
+fn parse_protocol(
+    value: &str,
+) -> Result<oxploy_infra::db::entities::enums::ProtocolType, ApiError> {
+    use oxploy_infra::db::entities::enums::ProtocolType;
+    match value {
+        "tcp" => Ok(ProtocolType::Tcp),
+        "udp" => Ok(ProtocolType::Udp),
+        other => Err(ApiError::Validation {
+            fields: [(
+                "protocol".to_owned(),
+                vec![format!("unknown protocol '{other}' (accepted: tcp, udp)")],
+            )]
+            .into(),
+        }),
+    }
+}
+
+/// Parse the publish-mode wire value strictly (defer #9).
+///
+/// # Errors
+///
+/// [`ApiError::Validation`] (422 RFC 9457) on any value outside {ingress, host}.
+fn parse_publish_mode(
+    value: &str,
+) -> Result<oxploy_infra::db::entities::enums::PublishModeType, ApiError> {
+    use oxploy_infra::db::entities::enums::PublishModeType;
+    match value {
+        "ingress" => Ok(PublishModeType::Ingress),
+        "host" => Ok(PublishModeType::Host),
+        other => Err(ApiError::Validation {
+            fields: [(
+                "publish_mode".to_owned(),
+                vec![format!("unknown publish mode '{other}' (accepted: ingress, host)")],
+            )]
+            .into(),
+        }),
+    }
+}
+
 /// Create a new port.
 #[instrument(skip_all)]
 pub async fn create_port(
@@ -79,16 +123,11 @@ pub async fn create_port(
 ) -> Result<Json<PortResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
-    use oxploy_infra::db::entities::enums::{ProtocolType, PublishModeType};
 
-    let protocol = match body.protocol.as_deref() {
-        Some("udp") => ProtocolType::Udp,
-        _ => ProtocolType::Tcp,
-    };
-    let publish_mode = match body.publish_mode.as_deref() {
-        Some("host") => PublishModeType::Host,
-        _ => PublishModeType::Ingress,
-    };
+    // Strict wire enums (defer #9): unknown values are rejected instead of
+    // silently coerced to tcp/ingress.
+    let protocol = parse_protocol(body.protocol.as_deref().unwrap_or("tcp"))?;
+    let publish_mode = parse_publish_mode(body.publish_mode.as_deref().unwrap_or("ingress"))?;
 
     let item = oxploy_infra::db::services::infra::create_port(
         &state.db,
@@ -154,18 +193,10 @@ pub async fn update_port(
         active.target_port = Set(v);
     }
     if let Some(ref protocol) = body.protocol {
-        use oxploy_infra::db::entities::enums::ProtocolType;
-        active.protocol = Set(match protocol.as_str() {
-            "udp" => ProtocolType::Udp,
-            _ => ProtocolType::Tcp,
-        });
+        active.protocol = Set(parse_protocol(protocol)?);
     }
     if let Some(ref mode) = body.publish_mode {
-        use oxploy_infra::db::entities::enums::PublishModeType;
-        active.publish_mode = Set(match mode.as_str() {
-            "host" => PublishModeType::Host,
-            _ => PublishModeType::Ingress,
-        });
+        active.publish_mode = Set(parse_publish_mode(mode)?);
     }
 
     use sea_orm::ActiveModelTrait;
@@ -424,5 +455,24 @@ mod tests {
             application_id: long_id,
         };
         assert!(req.validate().is_err());
+    }
+
+    // ---- strict wire enums (defer #9) ----
+
+    #[test]
+    fn parse_protocol_accepts_tcp_udp_only() {
+        assert!(parse_protocol("tcp").is_ok());
+        assert!(parse_protocol("udp").is_ok());
+        assert!(parse_protocol("sctp").is_err());
+        assert!(parse_protocol("").is_err());
+        assert!(parse_protocol("TCP").is_err());
+    }
+
+    #[test]
+    fn parse_publish_mode_accepts_ingress_host_only() {
+        assert!(parse_publish_mode("ingress").is_ok());
+        assert!(parse_publish_mode("host").is_ok());
+        assert!(parse_publish_mode("Host").is_err());
+        assert!(parse_publish_mode("none").is_err());
     }
 }

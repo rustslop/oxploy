@@ -877,6 +877,14 @@ interface AccessLogSummaryWire {
 	top_hosts: Array<{ host: string; count: number }>;
 }
 
+// FE sort key -> backend `sort_by` field (routers/monitoring.rs
+// AccessLogsQuery: timestamp | status_code | duration_ms).
+const SORT_FIELD_MAP: Record<string, string> = {
+	time: "timestamp",
+	status: "status_code",
+	latency: "duration_ms",
+};
+
 // FE status filter value -> backend status-range identifier(s).
 const STATUS_FILTER_MAP: Record<string, string[]> = {
 	"2xx": ["success"],
@@ -897,7 +905,14 @@ export const accessLogsApi = {
 		// Backend paging is 0-based.
 		if (params?.page) qs.set("pageIndex", String(params.page - 1));
 		if (params?.perPage) qs.set("pageSize", String(params.perPage));
-		if (params?.sort) qs.set("sortDesc", params.sort.startsWith("-") ? "true" : "false");
+		if (params?.sort) {
+			// FE sort keys -> backend sort_by fields (AccessLogsQuery).
+			const field = SORT_FIELD_MAP[params.sort.replace(/^-/, "")];
+			if (field) {
+				qs.set("sortBy", field);
+				qs.set("sortDesc", params.sort.startsWith("-") ? "true" : "false");
+			}
+		}
 		const query = qs.toString();
 		const wire = await apiFetch<AccessLogsResponseWire>(
 			`/monitoring/access-logs${query ? `?${query}` : ""}`,
@@ -1495,6 +1510,8 @@ interface NetworkWire {
 	internal: boolean;
 	attachable: boolean;
 	server_id: string | null;
+	organization_id: string;
+	created_at: string;
 }
 
 const mapNetwork = (n: NetworkWire): Network => ({
@@ -1503,9 +1520,9 @@ const mapNetwork = (n: NetworkWire): Network => ({
 	driver: n.driver,
 	internal: n.internal,
 	attachable: n.attachable,
-	organization_id: "",
+	organization_id: n.organization_id,
 	server_id: n.server_id,
-	created_at: "",
+	created_at: n.created_at,
 });
 
 export const networksApi = {

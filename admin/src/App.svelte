@@ -6,11 +6,22 @@
 	import { QueryClient, QueryClientProvider } from "@tanstack/svelte-query";
 
 	import DashboardLayout from "./lib/layouts/DashboardLayout.svelte";
+	import RouteLoading from "./lib/components/shared/RouteLoading.svelte";
+	import RouteError from "./lib/components/shared/RouteError.svelte";
 
 	// Pages are lazy-loaded via dynamic import() so each route gets its own chunk
 	// (route-level code splitting); `wrap` is svelte-spa-router's typed helper
-	// for async route components.
-	const lazy = (load: AsyncSvelteComponent) => wrap({ asyncComponent: load });
+	// for async route components. The Router does NOT catch asyncComponent
+	// rejections: a failed/stale chunk fetch (e.g. an old hashed chunk after
+	// `install.sh update` emptied dist/) would render a permanently blank pane
+	// plus an unhandled rejection — so the import is wrapped to fall back to a
+	// reload prompt (RouteError) and a loading placeholder is shown while the
+	// chunk streams.
+	const lazy = (load: AsyncSvelteComponent) =>
+		wrap({
+			asyncComponent: () => load().catch(() => RouteError),
+			loadingComponent: RouteLoading,
+		});
 
 	const queryClient = new QueryClient({
 		defaultOptions: {

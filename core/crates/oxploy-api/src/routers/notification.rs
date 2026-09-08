@@ -696,8 +696,13 @@ pub async fn receive_threshold_alert(
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // 1. Bearer gate FIRST — a malformed unauthenticated body must not
-    // short-circuit into axum's plain-text `Json` rejection.
-    let configured = std::env::var(THRESHOLD_RECEIVER_TOKEN_ENV).ok();
+    // short-circuit into axum's plain-text `Json` rejection. The configured
+    // token is trimmed ONCE at read: a value persisted with surrounding
+    // whitespace still authorizes (the supplied side is already trimmed by
+    // `bearer_credentials`), and a whitespace-only value falls through the
+    // empty-check below as DISABLED (503) instead of becoming an unmatchable
+    // permanent-401 token.
+    let configured = std::env::var(THRESHOLD_RECEIVER_TOKEN_ENV).ok().map(|t| t.trim().to_owned());
     require_receiver_token(
         configured.as_deref(),
         headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()),

@@ -238,17 +238,22 @@ port_occupied() {
     return 1
 }
 
-# 0 when the given host port is published by a running OXPLOY container —
-# the standalone container is named 'oxploy' and the compose service must be
-# named 'oxploy' (verify_compose_key_wired), so its container name always
-# contains it. Such a listener is the previous install being replaced by this
-# very run, not a foreign conflict (compose recreates the service; the
-# standalone path stops+removes the old container in recreate_oxploy_container).
-port_held_by_oxploy() {
+# Classify the oxploy-named container publishing the given host port:
+# 'standalone' — the exact-name `oxploy` container (created by
+#                recreate_oxploy_container; stoppable+replaceable by a
+#                STANDALONE-mode install only),
+# 'compose'    — a compose service container (`<project>-oxploy-<n>`;
+#                recreated by a COMPOSE-mode `dc up -d --build` only),
+# 'foreign'    — any other container whose name merely contains 'oxploy'
+#                (never managed by this installer).
+# Empty output + non-zero exit when no oxploy-named container holds the port.
+oxploy_port_holder_kind() {
     local port="$1" name
     while IFS= read -r name; do
         case "$name" in
-            *oxploy*) return 0 ;;
+            oxploy)                          printf 'standalone'; return 0 ;;
+            *-oxploy-[0-9]*|oxploy-oxploy-[0-9]*) printf 'compose'; return 0 ;;
+            *oxploy*)                         printf 'foreign';   return 0 ;;
         esac
     done < <(docker ps --filter "publish=$port" --format '{{.Names}}')
     return 1
@@ -256,8 +261,24 @@ port_held_by_oxploy() {
 
 check_ports() {
     if port_occupied "$OXPLOY_PORT"; then
-        if port_held_by_oxploy "$OXPLOY_PORT"; then
-            warn "Port $OXPLOY_PORT is held by the existing oxploy container — it will be stopped and replaced by this install."
+        local kind
+        if kind=$(oxploy_port_holder_kind "$OXPLOY_PORT"); then
+            case "$MODE/$kind" in
+                # Same-mode reinstall: THIS install replaces the container
+                # holding the port (standalone recreates the exact-name
+                # container; compose recreates the service), so the warn is
+                # truthful.
+                standalone/standalone|compose/compose)
+                    warn "Port $OXPLOY_PORT is held by the existing oxploy $kind install — it will be stopped and replaced by this install."
+                    ;;
+                # Cross-mode (or foreign-name) holder: this install does NOT
+                # manage that container, so it would keep holding the port
+                # and the new one would fail late with a bind error. Refuse
+                # early with the exact remediation instead.
+                *)
+                    error "Port $OXPLOY_PORT is held by an oxploy $kind container that this ${MODE}-mode install does not manage. Stop it first (standalone: 'docker stop oxploy && docker rm oxploy'; compose: 'docker compose down' in its project) or set OXPLOY_PORT."
+                    ;;
+            esac
         else
             error "Port $OXPLOY_PORT is already in use — free it or set OXPLOY_PORT."
         fi

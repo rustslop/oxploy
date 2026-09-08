@@ -376,11 +376,15 @@ rotate_engine!(rotate_libsql, libsql, database_password);
 ///
 /// # Stop the server first
 ///
-/// STOP the oxploy server before rotating. Rotation holds no DB row locks
-/// against a live reader: a running server still holds the OLD
-/// `OXPLOY_DATA_KEY` in memory and may read or write `enc:` rows while this
-/// transaction rewrites them, so both processes race the same rows (and the
-/// server would keep writing ciphertext under the old key afterwards).
+/// STOP the oxploy server before rotating. Rotation runs as ONE database
+/// transaction across all secret tables: each rewritten row takes an ordinary
+/// row-exclusive lock for the life of that transaction, so a concurrent
+/// writer touching the same row blocks until commit (readers stay unblocked
+/// by MVCC) — no long-lived locks are held outside the single transaction,
+/// but correctness does not depend on that. A running server still holds the
+/// OLD `OXPLOY_DATA_KEY` in memory and may read or write `enc:` rows while
+/// this transaction rewrites them, so both processes race the same rows (and
+/// the server would keep writing ciphertext under the old key afterwards).
 /// Stop the server → run this command → point the server at the new key →
 /// start it.
 ///

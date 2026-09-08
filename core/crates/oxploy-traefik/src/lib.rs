@@ -80,7 +80,10 @@ impl TraefikProxy {
             ],
             network: Some(network_name.to_owned()),
             restart_policy: Some("always".to_owned()),
-            cmd: vec!["--configFile".to_owned(), "/etc/oxploy/traefik/traefik.yml".to_owned()],
+            cmd: vec![
+                "--configFile".to_owned(),
+                format!("{TRAEFIK_CONTAINER_CONFIG_DIR}/traefik.yml"),
+            ],
         }
     }
 }
@@ -94,6 +97,16 @@ impl Default for TraefikProxy {
 /// Name of the managed Traefik container (single source for inspect /
 /// restart / recreate flows).
 pub const TRAEFIK_CONTAINER_NAME: &str = "oxploy-traefik";
+
+/// In-container mount target of the Traefik config directory.
+///
+/// The host-side `{data_dir}/traefik` directory is bind-mounted here by
+/// [`TraefikProxy::container_spec_with_env`], and the container reads its
+/// static config via `--configFile {TRAEFIK_CONTAINER_CONFIG_DIR}/traefik.yml`.
+/// Paths written INTO traefik.yml (file-provider directory, acme storage)
+/// must use these CONTAINER-side paths — they resolve inside the container,
+/// where the host data_dir path does not exist.
+pub const TRAEFIK_CONTAINER_CONFIG_DIR: &str = "/etc/oxploy/traefik";
 
 impl ReverseProxy for TraefikProxy {
     fn proxy_type(&self) -> ProxyType {

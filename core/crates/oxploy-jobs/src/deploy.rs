@@ -1110,15 +1110,16 @@ async fn ensure_isolated_network(docker: &DockerClient, name: &str, is_stack: bo
     }
 }
 
-/// Connect the dokploy-traefik container to the isolated network so the
-/// routed services stay reachable (best-effort, upstream parity). Uses
-/// `Command::arg` only — never a shell string.
+/// Connect the oxploy-traefik container (the managed proxy container —
+/// canonical name from [`oxploy_traefik::TRAEFIK_CONTAINER_NAME`]) to the
+/// isolated network so the routed services stay reachable (best-effort,
+/// upstream parity). Uses `Command::arg` only — never a shell string.
 async fn connect_traefik_to_network(network: &str) {
     if network.is_empty() {
         return;
     }
     let traefik = tokio::process::Command::new("docker")
-        .args(["ps", "--filter", "name=dokploy-traefik", "-q"])
+        .args(["ps", "--filter", &format!("name={}", oxploy_traefik::TRAEFIK_CONTAINER_NAME), "-q"])
         .output()
         .await;
     let container = traefik
@@ -1134,9 +1135,15 @@ async fn connect_traefik_to_network(network: &str) {
         .await;
     match connected {
         Ok(o) if o.status.success() => {
-            info!(network = %network, "connected dokploy-traefik to isolated network");
+            info!(network = %network, container = oxploy_traefik::TRAEFIK_CONTAINER_NAME, "connected oxploy-traefik to isolated network");
         }
-        _ => debug!(network = %network, "dokploy-traefik already connected or connect failed"),
+        _ => {
+            debug!(
+                network = %network,
+                container = oxploy_traefik::TRAEFIK_CONTAINER_NAME,
+                "oxploy-traefik already connected or connect failed",
+            );
+        }
     }
 }
 

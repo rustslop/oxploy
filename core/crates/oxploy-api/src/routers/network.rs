@@ -33,6 +33,18 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+/// Docker's built-in system networks. They are created by the daemon itself,
+/// cannot be meaningfully managed (deleted/recreated) by oxploy, and must not
+/// be auto-imported into the managed table — a delete on such a row would
+/// attempt `docker network rm bridge` against the daemon's own network.
+/// User-created networks (including unmanaged compose ones) are still listed.
+const SYSTEM_NETWORK_NAMES: &[&str] = &["bridge", "host", "none", "docker_gwbridge"];
+
+/// Whether a daemon network name is one of Docker's built-in system networks.
+fn is_system_network(name: &str) -> bool {
+    SYSTEM_NETWORK_NAMES.contains(&name)
+}
+
 /// Response shape for a managed network row.
 #[derive(Debug, Serialize)]
 pub struct NetworkResponse {
@@ -43,6 +55,8 @@ pub struct NetworkResponse {
     pub internal: bool,
     pub attachable: bool,
     pub server_id: Option<String>,
+    pub organization_id: String,
+    pub created_at: String,
 }
 
 impl From<oxploy_infra::db::entities::network::Model> for NetworkResponse {
@@ -58,6 +72,8 @@ impl From<oxploy_infra::db::entities::network::Model> for NetworkResponse {
             internal: m.internal,
             attachable: m.attachable,
             server_id: m.server_id,
+            organization_id: m.organization_id,
+            created_at: m.created_at,
         }
     }
 }
@@ -80,6 +96,10 @@ pub async fn list_networks(
     let mut responses = Vec::with_capacity(docker_networks.len());
     for net in docker_networks {
         let Some(name) = net.name.clone() else { continue };
+        // Never expose/import the daemon's built-in system networks.
+        if is_system_network(&name) {
+            continue;
+        }
         let row = upsert_network_row(
             &state,
             &name,
@@ -98,6 +118,8 @@ pub async fn list_networks(
             internal: net.internal.unwrap_or(row.internal),
             attachable: net.attachable.unwrap_or(row.attachable),
             server_id: row.server_id,
+            organization_id: row.organization_id,
+            created_at: row.created_at,
         });
     }
     Ok(Json(responses))
@@ -356,10 +378,14 @@ async fn sync_networks_inner(
     let mut recreated = 0usize;
     let mut pruned = 0usize;
 
-    // 1. Import daemon networks that are not managed yet.
+    // 1. Import daemon networks that are not managed yet (skipping the
+    // daemon's built-in system networks — they are not manageable).
     let mut managed_names = Vec::with_capacity(docker_networks.len());
     for net in &docker_networks {
         let Some(name) = net.name.clone() else { continue };
+        if is_system_network(&name) {
+            continue;
+        }
         managed_names.push(name.clone());
         let known = oxploy_infra::db::entities::network::Entity::find()
             .filter(oxploy_infra::db::entities::network::Column::Name.eq(&name))
@@ -450,6 +476,15 @@ pub async fn remove_network(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to load network: {e}")))?
         .ok_or_else(|| ApiError::NotFound(format!("network {id} not found")))?;
+
+    // Belt-and-braces: never remove a daemon built-in network, even if a
+    // legacy row for one exists (pre-filter installs).
+    if is_system_network(&row.name) {
+        return Err(ApiError::BadRequest(format!(
+            "refusing to remove Docker system network {}",
+            row.name
+        )));
+    }
 
     // Docker first; a missing daemon-side network is not an error.
     if state.docker.inspect_network(&row.name).await.is_ok() {

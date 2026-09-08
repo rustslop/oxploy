@@ -451,10 +451,11 @@ async fn remove_compose_artifacts(
     let is_stack =
         matches!(compose.compose_type, oxploy_infra::db::entities::enums::ComposeType::Stack);
 
-    // Disconnect the compose network from dokploy-traefik (isolated
+    // Disconnect the compose network from the managed proxy container
+    // (canonical name shared with every oxploy-traefik flow; isolated
     // deployments attach it on deploy).
     let _ = tokio::process::Command::new("docker")
-        .args(["network", "disconnect", app_name, "dokploy-traefik"])
+        .args(["network", "disconnect", app_name, oxploy_traefik::TRAEFIK_CONTAINER_NAME])
         .output()
         .await;
 

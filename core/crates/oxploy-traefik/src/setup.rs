@@ -218,11 +218,19 @@ pub struct MainHttpChallenge {
 
 /// Build the default production main Traefik config for Traefik v3.
 ///
-/// Returns a YAML string with correct v3 field names.
+/// Returns a YAML string with correct v3 field names. Every path EMBEDDED in
+/// this YAML is a CONTAINER-side path: the file is written to the host-side
+/// `base_path/traefik.yml` but read by the Traefik container, which bind-mounts
+/// `base_path` at [`crate::TRAEFIK_CONTAINER_CONFIG_DIR`]. Writing the host
+/// `base_path` here would point the file provider (and acme storage) at a
+/// directory that does not exist inside the container whenever `base_path` is
+/// not the default `/etc/oxploy/traefik`, silently disabling all dynamic
+/// config. Host-side paths are used only for the host-side file writes in
+/// [`setup_traefik`]/[`setup_traefik_sync`].
 #[must_use]
-pub fn default_main_config_yaml_for(base_path: &Path) -> String {
-    let dynamic_dir = base_path.join("dynamic").to_string_lossy().to_string();
-    let acme_storage = base_path.join("dynamic").join("acme.json").to_string_lossy().to_string();
+pub fn default_main_config_yaml() -> String {
+    let dynamic_dir = format!("{}/dynamic", crate::TRAEFIK_CONTAINER_CONFIG_DIR);
+    let acme_storage = format!("{dynamic_dir}/acme.json");
 
     format!(
         r#"providers:
@@ -336,7 +344,7 @@ pub async fn setup_traefik(base_path: &Path) -> Result<(), TraefikError> {
             warn!("removing directory at {} (expected file)", main_config_path.display());
             tokio::fs::remove_dir_all(&main_config_path).await?;
         }
-        let yaml = default_main_config_yaml_for(base_path);
+        let yaml = default_main_config_yaml();
         write_raw_config(&main_config_path, yaml.as_bytes())?;
         info!("wrote main config: {}", main_config_path.display());
     }
@@ -401,7 +409,7 @@ pub fn setup_traefik_sync(base_path: &Path) -> Result<(), TraefikError> {
             warn!("removing directory at {} (expected file)", main_config_path.display());
             std::fs::remove_dir_all(&main_config_path)?;
         }
-        let yaml = default_main_config_yaml_for(base_path);
+        let yaml = default_main_config_yaml();
         write_raw_config(&main_config_path, yaml.as_bytes())?;
         info!("wrote main config: {}", main_config_path.display());
     }
@@ -437,11 +445,21 @@ mod tests {
 
     #[test]
     fn default_main_config_serializes() {
-        let dir = tempfile::tempdir().unwrap();
-        let yaml = default_main_config_yaml_for(dir.path());
+        let yaml = default_main_config_yaml();
         assert!(yaml.contains("web"));
         assert!(yaml.contains("websecure"));
         assert!(yaml.contains("letsencrypt"));
+    }
+
+    #[test]
+    fn default_main_config_embeds_container_side_paths() {
+        // The file-provider directory and acme storage must resolve INSIDE
+        // the container (host {data_dir}/traefik is bind-mounted at the
+        // container config dir), never the host-side base path.
+        let yaml = default_main_config_yaml();
+        let dynamic_dir = format!("{}/dynamic", crate::TRAEFIK_CONTAINER_CONFIG_DIR);
+        assert!(yaml.contains(&format!("directory: {dynamic_dir}")));
+        assert!(yaml.contains(&format!("storage: {dynamic_dir}/acme.json")));
     }
 
     #[test]

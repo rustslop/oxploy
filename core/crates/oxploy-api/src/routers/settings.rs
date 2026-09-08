@@ -3,7 +3,7 @@
 #![allow(missing_docs, clippy::missing_errors_doc)]
 use std::collections::HashMap;
 
-use crate::error::ApiError;
+use crate::error::{ApiError, traefik_required_error};
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use axum::{
@@ -68,7 +68,7 @@ pub async fn get_settings(
             https: m.https,
             lets_encrypt_email: m.lets_encrypt_email,
             enable_docker_cleanup: m.enable_docker_cleanup,
-            traefik_dashboard: None,
+            traefik_dashboard: Some(m.traefik_dashboard),
         })),
         None => Ok(Json(SettingsResponse {
             server_ip: None,
@@ -114,6 +114,9 @@ pub async fn update_settings(
     if let Some(enable_docker_cleanup) = body.enable_docker_cleanup {
         active.enable_docker_cleanup = Set(enable_docker_cleanup);
     }
+    if let Some(traefik_dashboard) = body.traefik_dashboard {
+        active.traefik_dashboard = Set(traefik_dashboard);
+    }
 
     let updated =
         oxploy_infra::db::services::core::update_web_server_settings(&state.db, active).await?;
@@ -124,7 +127,7 @@ pub async fn update_settings(
         https: updated.https,
         lets_encrypt_email: updated.lets_encrypt_email,
         enable_docker_cleanup: updated.enable_docker_cleanup,
-        traefik_dashboard: None,
+        traefik_dashboard: Some(updated.traefik_dashboard),
     }))
 }
 
@@ -177,11 +180,7 @@ pub async fn reload_traefik(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    state
-        .docker
-        .restart_container("traefik", None)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to restart Traefik: {e}")))?;
+    state.docker.restart_container("traefik", None).await.map_err(traefik_required_error)?;
     Ok(Json(serde_json::json!({
         "status": "ok",
         "message": "Traefik reloaded"
@@ -195,6 +194,10 @@ pub struct ToggleDashboardRequest {
 }
 
 /// Enable or disable the Traefik dashboard.
+///
+/// Persists the preference on the `web_server_settings.traefik_dashboard`
+/// column (so it survives refetch/restart), then applies it by restarting the
+/// Traefik container (best-effort — absent Traefik must not lose the setting).
 #[instrument(skip_all)]
 pub async fn toggle_dashboard(
     auth: AuthUser,
@@ -202,9 +205,43 @@ pub async fn toggle_dashboard(
     Json(body): Json<ToggleDashboardRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    // Dashboard toggle requires updating the Traefik static config and restarting.
-    // For now, just restart Traefik — the config file should be edited directly.
-    let _ = state.docker.restart_container("traefik", None).await;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use oxploy_infra::db::services::core::find_web_server_settings;
+    use sea_orm::ActiveModelTrait;
+    let existing = find_web_server_settings(&state.db, "default")
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?;
+
+    match existing {
+        Some(row) => {
+            let mut active: web_server_settings::ActiveModel = row.into();
+            active.traefik_dashboard = Set(body.enabled);
+            active.update(&state.db).await.map_err(|e| {
+                ApiError::Internal(format!("failed to persist dashboard state: {e}"))
+            })?;
+        }
+        None => {
+            // Singleton row does not exist yet — create it with the
+            // conventional id "default" (the column has no server-side
+            // default, and every settings handler looks the row up by it).
+            let active = web_server_settings::ActiveModel {
+                id: Set("default".to_owned()),
+                traefik_dashboard: Set(body.enabled),
+                ..Default::default()
+            };
+            active.insert(&state.db).await.map_err(|e| {
+                ApiError::Internal(format!("failed to persist dashboard state: {e}"))
+            })?;
+        }
+    }
+
+    // Apply step: the dashboard flag lives in Traefik's static config, so the
+    // container must restart to pick it up. Best-effort — if Traefik is not
+    // installed the persisted preference still stands.
+    if let Err(e) = state.docker.restart_container("traefik", None).await {
+        tracing::warn!(error = %e, "dashboard saved but Traefik restart failed");
+    }
 
     Ok(Json(serde_json::json!({
         "status": "ok",
@@ -325,11 +362,8 @@ pub async fn read_traefik_env(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let inspect = state
-        .docker
-        .inspect_container("traefik")
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to inspect traefik container: {e}")))?;
+    let inspect =
+        state.docker.inspect_container("traefik").await.map_err(traefik_required_error)?;
     let env_vars = inspect.config.and_then(|c| c.env).unwrap_or_default();
     Ok(Json(serde_json::json!({ "env": env_vars })))
 }
@@ -340,21 +374,66 @@ pub struct WriteTraefikEnvRequest {
     pub env: HashMap<String, String>,
 }
 
-/// Write the Traefik container environment variables.
+/// Path of the persisted Traefik env file (one `KEY=value` per line), the
+/// same file consumed when the Traefik container is (re)created.
+fn traefik_env_file_path(data_dir: &str) -> std::path::PathBuf {
+    std::path::Path::new(data_dir).join("traefik").join("traefik.env")
+}
+
+/// Write the Traefik environment variables.
+///
+/// Persists the entries to `{data_dir}/traefik/traefik.env` (0600, atomic
+/// write — same contract as the dns-challenge.env file). Env changes only
+/// take effect when the Traefik container is (re)created, so the file is the
+/// durable record and `oxploy setup`/container recreation is the apply step.
 #[instrument(skip_all)]
 pub async fn write_traefik_env(
     auth: AuthUser,
-    State(_state): State<AppState>,
-    Json(_body): Json<WriteTraefikEnvRequest>,
+    State(state): State<AppState>,
+    Json(body): Json<WriteTraefikEnvRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    // Recreating the Traefik container with new env vars requires knowing the
-    // current container spec (image, mounts, network, etc). For safety, this
-    // is left as a planned operation — the admin can edit the Traefik static
-    // config file instead.
+
+    let mut keys: Vec<&String> = body.env.keys().collect();
+    keys.sort();
+    let mut file_body = String::new();
+    for key in keys {
+        let value = &body.env[key];
+        // Never quoted/interpolated — one KEY=VALUE per line; reject anything
+        // that could escape the line format instead of silently dropping it.
+        if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.is_empty() {
+            return Err(ApiError::BadRequest(format!(
+                "invalid env key '{key}': use ASCII letters, digits and underscores only"
+            )));
+        }
+        if value.contains('\n') || value.contains('\r') || value.contains('\0') {
+            return Err(ApiError::BadRequest(format!(
+                "invalid value for env key '{key}': newlines and NUL bytes are not allowed"
+            )));
+        }
+        file_body.push_str(key);
+        file_body.push('=');
+        file_body.push_str(value);
+        file_body.push('\n');
+    }
+
+    let path = traefik_env_file_path(&state.config.data_dir);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| ApiError::Internal(format!("create traefik dir: {e}")))?;
+    }
+    oxploy_traefik::writer::write_raw_config(&path, file_body.as_bytes())
+        .map_err(|e| ApiError::Internal(format!("write traefik.env: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| ApiError::Internal(format!("chmod traefik.env: {e}")))?;
+    }
+
     Ok(Json(serde_json::json!({
         "status": "ok",
-        "message": "Traefik environment update requires container recreation — use config file approach"
+        "message": "Traefik environment saved — applied when the Traefik container is (re)created"
     })))
 }
 
@@ -773,9 +852,9 @@ pub async fn update_builds_concurrency(
     body.validate()?;
 
     use oxploy_infra::db::entities::web_server_settings;
-    use sea_orm::{ActiveModelTrait, EntityTrait};
-    let existing = web_server_settings::Entity::find()
-        .one(&state.db)
+    use oxploy_infra::db::services::core::find_web_server_settings;
+    use sea_orm::ActiveModelTrait;
+    let existing = find_web_server_settings(&state.db, "default")
         .await
         .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?;
 
@@ -786,7 +865,11 @@ pub async fn update_builds_concurrency(
             active.update(&state.db).await
         }
         None => {
+            // Singleton row does not exist yet — create it with the
+            // conventional id "default" (the column has no server-side
+            // default, and every settings handler looks the row up by it).
             let active = web_server_settings::ActiveModel {
+                id: sea_orm::Set("default".to_owned()),
                 builds_concurrency: sea_orm::Set(body.builds_concurrency),
                 ..Default::default()
             };

@@ -25,6 +25,7 @@ mod m20250907_000002_add_provider_tables;
 mod m20250907_000003_add_drift_columns;
 mod m20250907_000004_add_cloud_gated_tables;
 mod m20250907_000005_create_custom_role;
+mod m20250907_000006_add_traefik_dashboard;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -51,6 +52,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20250907_000003_add_drift_columns::Migration),
             Box::new(m20250907_000004_add_cloud_gated_tables::Migration),
             Box::new(m20250907_000005_create_custom_role::Migration),
+            Box::new(m20250907_000006_add_traefik_dashboard::Migration),
         ]
     }
 }

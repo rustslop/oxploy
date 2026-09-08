@@ -1091,6 +1091,7 @@ pub async fn create_web_server_settings(
         remote_servers_only: Set(false),
         enforce_sso: Set(false),
         builds_concurrency: Set(1),
+        traefik_dashboard: Set(false),
     };
     model.insert(db).await
 }

@@ -169,6 +169,11 @@
 				<h2 class="text-sm font-semibold mb-3">Nodes</h2>
 				{#if nodes.isLoading}
 					<div class="animate-pulse h-20 bg-muted rounded-lg"></div>
+				{:else if nodes.error}
+					<div class="flex flex-col items-center justify-center gap-3 py-10 text-center border border-amber-300/60 bg-amber-50/40 dark:border-amber-800/60 dark:bg-amber-950/20 rounded-lg px-4">
+						<Boxes class="size-8 text-muted-foreground/40" />
+						<p class="text-sm text-muted-foreground max-w-md">{nodes.error}</p>
+					</div>
 				{:else if (nodes.data ?? []).length === 0}
 					<div class="flex flex-col items-center justify-center gap-3 py-10 text-center border rounded-lg">
 						<Boxes class="size-8 text-muted-foreground/40" />

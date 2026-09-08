@@ -206,7 +206,8 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
             "updated_at"  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             "remoteServersOnly" INTEGER NOT NULL DEFAULT 0,
             "enforceSSO"  INTEGER NOT NULL DEFAULT 0,
-            "buildsConcurrency" INTEGER NOT NULL DEFAULT 1
+            "buildsConcurrency" INTEGER NOT NULL DEFAULT 1,
+            "traefik_dashboard" INTEGER NOT NULL DEFAULT 0
         )
         "#
         .into(),

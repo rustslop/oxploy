@@ -182,3 +182,92 @@ impl From<oxploy_infra::error::InfraError> for ApiError {
         }
     }
 }
+
+/// Map a Docker error raised because the host's Swarm mode is inactive
+/// (daemon answers 503 "not a swarm manager") to a friendly 503 problem that
+/// tells the operator how to enable the feature, instead of a raw 502 with
+/// upstream error text. Any other error falls through unchanged.
+pub(crate) fn swarm_required_error(err: oxploy_infra::error::InfraError) -> ApiError {
+    if let oxploy_infra::error::InfraError::Docker(
+        bollard::errors::Error::DockerResponseServerError { status_code: 503, message },
+    ) = &err
+    {
+        if message.to_lowercase().contains("not a swarm manager") {
+            return ApiError::Unavailable(
+                "Docker Swarm mode is not active on this host — run `docker swarm init` (or join \
+                 an existing swarm) to enable cluster features."
+                    .into(),
+            );
+        }
+    }
+    err.into()
+}
+
+/// Map a Docker error raised because the Traefik container is absent
+/// (daemon answers 404 "No such container") to a friendly 503 problem that
+/// tells the operator how to install it, instead of a raw 502 with upstream
+/// error text. Any other error falls through unchanged.
+pub(crate) fn traefik_required_error(err: oxploy_infra::error::InfraError) -> ApiError {
+    if let oxploy_infra::error::InfraError::Docker(
+        bollard::errors::Error::DockerResponseServerError { status_code: 404, message },
+    ) = &err
+    {
+        if message.to_lowercase().contains("no such container") {
+            return ApiError::Unavailable(
+                "Traefik is not installed on this host — run `oxploy setup --proxy traefik` (or \
+                 install the Traefik container) to manage it here."
+                    .into(),
+            );
+        }
+    }
+    err.into()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn bollard_error(status_code: u16, message: &str) -> oxploy_infra::error::InfraError {
+        oxploy_infra::error::InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+            status_code,
+            message: message.to_owned(),
+        })
+    }
+
+    #[test]
+    fn swarm_required_error_maps_not_a_swarm_manager_to_unavailable() {
+        let mapped = swarm_required_error(bollard_error(503, "This node is not a swarm manager."));
+        match mapped {
+            ApiError::Unavailable(detail) => {
+                assert!(detail.contains("Docker Swarm mode is not active"));
+                assert!(detail.contains("docker swarm init"));
+            }
+            other => panic!("expected Unavailable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn swarm_required_error_passes_through_other_errors() {
+        let mapped = swarm_required_error(bollard_error(500, "boom"));
+        assert!(matches!(mapped, ApiError::Upstream(_)));
+    }
+
+    #[test]
+    fn traefik_required_error_maps_no_such_container_to_unavailable() {
+        let mapped = traefik_required_error(bollard_error(404, "No such container: traefik"));
+        match mapped {
+            ApiError::Unavailable(detail) => {
+                assert!(detail.contains("Traefik is not installed"));
+                assert!(detail.contains("oxploy setup --proxy traefik"));
+            }
+            other => panic!("expected Unavailable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn traefik_required_error_passes_through_other_errors() {
+        let mapped = traefik_required_error(bollard_error(503, "not a swarm manager"));
+        assert!(matches!(mapped, ApiError::Upstream(_)));
+    }
+}

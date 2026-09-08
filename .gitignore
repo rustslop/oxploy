@@ -31,3 +31,4 @@ test-results/
 
 # z-workflow state
 .z-workflow/
+.oxploy-data/

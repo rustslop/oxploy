@@ -146,7 +146,7 @@ impl MigrationTrait for Migration {
 enum DnsProvider {
     Table,
     Name,
-    #[sea_orm(iden = "providerType")]
+    #[sea_orm(iden = "provider_type")]
     ProviderType,
     Config,
     #[sea_orm(iden = "organizationId")]
@@ -159,7 +159,7 @@ enum DnsProvider {
 enum VaultProvider {
     Table,
     Name,
-    #[sea_orm(iden = "providerType")]
+    #[sea_orm(iden = "provider_type")]
     ProviderType,
     Config,
     Assignments,

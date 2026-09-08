@@ -162,7 +162,7 @@ enum ForwardAuthSettings {
     #[sea_orm(iden = "baseDomain")]
     BaseDomain,
     Https,
-    #[sea_orm(iden = "certificateType")]
+    #[sea_orm(iden = "certificate_type")]
     CertificateType,
     #[sea_orm(iden = "customCertResolver")]
     CustomCertResolver,

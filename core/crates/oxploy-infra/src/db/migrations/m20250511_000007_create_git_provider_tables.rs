@@ -60,7 +60,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Github::GithubInstallationId).text())
                     .col(ColumnDef::new(Github::GithubPrivateKey).text())
                     .col(ColumnDef::new(Github::GithubWebhookSecret).text())
-                    .col(ColumnDef::new(Alias::new("gitProviderId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("git_provider_id")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -86,7 +86,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Gitlab::RefreshToken).text())
                     .col(ColumnDef::new(Gitlab::GroupName).text())
                     .col(ColumnDef::new(Gitlab::ExpiresAt).integer())
-                    .col(ColumnDef::new(Alias::new("gitProviderId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("git_provider_id")).text().not_null())
                     .to_owned(),
             )
             .await?;
@@ -108,7 +108,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Gitea::RedirectUri).text())
                     .col(ColumnDef::new(Gitea::ClientId).text())
                     .col(ColumnDef::new(Gitea::ClientSecret).text())
-                    .col(ColumnDef::new(Alias::new("gitProviderId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("git_provider_id")).text().not_null())
                     .col(ColumnDef::new(Gitea::AccessToken).text())
                     .col(ColumnDef::new(Gitea::RefreshToken).text())
                     .col(ColumnDef::new(Gitea::ExpiresAt).integer())
@@ -134,7 +134,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Bitbucket::AppPassword).text())
                     .col(ColumnDef::new(Bitbucket::ApiToken).text())
                     .col(ColumnDef::new(Bitbucket::BitbucketWorkspaceName).text())
-                    .col(ColumnDef::new(Alias::new("gitProviderId")).text().not_null())
+                    .col(ColumnDef::new(Alias::new("git_provider_id")).text().not_null())
                     .to_owned(),
             )
             .await?;

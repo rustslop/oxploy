@@ -417,6 +417,7 @@ enum Schedule {
 #[derive(DeriveIden)]
 enum Patch {
     Table,
+    #[sea_orm(iden = "patch_type")]
     Type,
     FilePath,
     Enabled,

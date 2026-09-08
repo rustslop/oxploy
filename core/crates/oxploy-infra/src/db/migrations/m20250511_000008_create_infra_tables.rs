@@ -81,7 +81,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Destination::Bucket).text().not_null())
                     .col(ColumnDef::new(Destination::Region).text().not_null())
                     .col(ColumnDef::new(Destination::Endpoint).text().not_null())
-                    .col(ColumnDef::new(Destination::AdditionalFlags).array(ColumnType::Text))
+                    .col(ColumnDef::new(Destination::AdditionalFlags).json())
                     .col(ColumnDef::new(Destination::OrganizationId).text().not_null())
                     .col(
                         ColumnDef::new(Destination::CreatedAt)
@@ -298,6 +298,7 @@ enum VolumeBackup {
 #[derive(DeriveIden)]
 enum Mount {
     Table,
+    #[sea_orm(iden = "mount_type")]
     Type,
     HostPath,
     VolumeName,

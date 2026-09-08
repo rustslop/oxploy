@@ -122,26 +122,12 @@ impl MigrationTrait for Migration {
                     .col(boolean(Member::CanAccessToTraefikFiles).not_null().default(false))
                     .col(boolean(Member::CanDeleteEnvironments).not_null().default(false))
                     .col(boolean(Member::CanCreateEnvironments).not_null().default(false))
-                    .col(
-                        ColumnDef::new(Alias::new("accessedProjects"))
-                            .array(ColumnType::String(StringLen::None)),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("accessedEnvironments"))
-                            .array(ColumnType::String(StringLen::None)),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("accessedServices"))
-                            .array(ColumnType::String(StringLen::None)),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("accessedGitProviders"))
-                            .array(ColumnType::String(StringLen::None)),
-                    )
-                    .col(
-                        ColumnDef::new(Alias::new("accessedServers"))
-                            .array(ColumnType::String(StringLen::None)),
-                    )
+                    // Entities use snake_case names with `Json` (JSONB) types.
+                    .col(ColumnDef::new(Alias::new("accessed_projects")).json())
+                    .col(ColumnDef::new(Alias::new("accessed_environments")).json())
+                    .col(ColumnDef::new(Alias::new("accessed_services")).json())
+                    .col(ColumnDef::new(Alias::new("accessed_git_providers")).json())
+                    .col(ColumnDef::new(Alias::new("accessed_servers")).json())
                     .to_owned(),
             )
             .await?;

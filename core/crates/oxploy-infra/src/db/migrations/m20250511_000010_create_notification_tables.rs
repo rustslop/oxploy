@@ -66,7 +66,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Email::Username).text().not_null())
                     .col(ColumnDef::new(Email::Password).text().not_null())
                     .col(ColumnDef::new(Email::FromAddress).text().not_null())
-                    .col(ColumnDef::new(Email::ToAddresses).array(ColumnType::Text).not_null())
+                    .col(ColumnDef::new(Email::ToAddresses).json().not_null())
                     .to_owned(),
             )
             .await?;
@@ -80,7 +80,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Alias::new("resendId")).text().not_null().primary_key())
                     .col(ColumnDef::new(Resend::ApiKey).text().not_null())
                     .col(ColumnDef::new(Resend::FromAddress).text().not_null())
-                    .col(ColumnDef::new(Resend::ToAddresses).array(ColumnType::Text).not_null())
+                    .col(ColumnDef::new(Resend::ToAddresses).json().not_null())
                     .to_owned(),
             )
             .await?;

@@ -70,7 +70,7 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Redirect::Regex).text().not_null())
                     .col(ColumnDef::new(Redirect::Replacement).text().not_null())
                     .col(ColumnDef::new(Redirect::Permanent).boolean().not_null().default(false))
-                    .col(ColumnDef::new(Redirect::UniqueConfigKey).integer().auto_increment())
+                    .col(ColumnDef::new(Redirect::UniqueConfigKey).integer().null())
                     .col(
                         ColumnDef::new(Redirect::CreatedAt)
                             .text()

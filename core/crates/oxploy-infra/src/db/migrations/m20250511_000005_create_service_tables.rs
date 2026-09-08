@@ -260,6 +260,8 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
+                    // Entity uses Vec<String>, which sea-orm maps to a Postgres
+                    // text[] array — must stay an array, NOT json.
                     .col(ColumnDef::new(Compose::WatchPaths).array(ColumnType::Text))
                     .col(ColumnDef::new(Alias::new("githubId")).text())
                     .col(ColumnDef::new(Alias::new("gitlabId")).text())
@@ -327,7 +329,7 @@ impl MigrationTrait for Migration {
                             .custom(Alias::new("domain_type"))
                             .default("application"),
                     )
-                    .col(ColumnDef::new(Domain::UniqueConfigKey).integer().auto_increment())
+                    .col(ColumnDef::new(Domain::UniqueConfigKey).integer().null())
                     .col(
                         ColumnDef::new(Domain::CreatedAt)
                             .text()
@@ -346,11 +348,7 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(Domain::InternalPath).text().default("/"))
                     .col(ColumnDef::new(Domain::StripPath).boolean().not_null().default(false))
-                    .col(
-                        ColumnDef::new(Domain::Middlewares)
-                            .array(ColumnType::String(StringLen::None))
-                            .default("{}"),
-                    )
+                    .col(ColumnDef::new(Domain::Middlewares).json().default("{}"))
                     .to_owned(),
             )
             .await?;
@@ -368,11 +366,11 @@ impl MigrationTrait for Migration {
                             .primary_key(),
                     )
                     .col(ColumnDef::new(PreviewDeployment::Branch).text().not_null())
-                    .col(ColumnDef::new(PreviewDeployment::PullRequestId).text())
+                    .col(ColumnDef::new(PreviewDeployment::PullRequestId).text().not_null())
                     .col(ColumnDef::new(PreviewDeployment::PullRequestNumber).text().not_null())
                     .col(ColumnDef::new(PreviewDeployment::PullRequestURL).text().not_null())
                     .col(ColumnDef::new(PreviewDeployment::PullRequestTitle).text().not_null())
-                    .col(ColumnDef::new(PreviewDeployment::PullRequestCommentId).text())
+                    .col(ColumnDef::new(PreviewDeployment::PullRequestCommentId).text().not_null())
                     .col(
                         ColumnDef::new(PreviewDeployment::PreviewStatus)
                             .custom(Alias::new("application_status"))

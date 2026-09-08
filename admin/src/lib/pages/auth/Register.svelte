@@ -128,7 +128,14 @@
 	<!-- Heading -->
 	<div class="flex flex-col items-center gap-4 w-full">
 		<div class="flex items-center gap-2 text-2xl font-bold">
-			<a href="/" class="flex flex-row items-center gap-2">
+			<a
+				href="#/"
+				class="flex flex-row items-center gap-2"
+				onclick={(e) => {
+					e.preventDefault();
+					push("/");
+				}}
+			>
 				<Logo class="size-12" />
 			</a>
 			Setup the server
@@ -255,7 +262,14 @@
 				<div class="flex flex-row justify-between flex-wrap">
 					<div class="mt-4 flex flex-row justify-center gap-2 text-center text-sm">
 						<span class="text-muted-foreground">Already have an account?</span>
-						<a href="/" class="text-muted-foreground hover:underline">
+						<a
+							href="#/"
+							class="text-muted-foreground hover:underline"
+							onclick={(e) => {
+								e.preventDefault();
+								push("/");
+							}}
+						>
 							Sign in
 						</a>
 					</div>

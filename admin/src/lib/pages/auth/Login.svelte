@@ -308,16 +308,27 @@
 		<!-- Footer links -->
 		<div class="flex flex-row justify-between flex-wrap">
 			<div class="mt-4 flex flex-row justify-center gap-2 text-center text-sm">
-				<a href="/register" class="text-muted-foreground hover:underline">
+				<a
+					href="#/register"
+					class="text-muted-foreground hover:underline"
+					onclick={(e) => {
+						e.preventDefault();
+						push("/register");
+					}}
+				>
 					Create an account
 				</a>
 			</div>
 
 			<div class="mt-4 flex flex-row justify-center gap-2 text-sm">
 				<a
-					href="/forgot-password"
+					href="#/forgot-password"
 					class="text-muted-foreground hover:underline"
-					>
+					onclick={(e) => {
+						e.preventDefault();
+						push("/forgot-password");
+					}}
+				>
 					Lost your password?
 				</a>
 			</div>

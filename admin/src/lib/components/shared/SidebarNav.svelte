@@ -2,6 +2,7 @@
 	import { push } from "svelte-spa-router";
 	import {
 		House,
+		LayoutDashboard,
 		Folder,
 		Rocket,
 		Blocks,
@@ -12,6 +13,7 @@
 		Server,
 		Users,
 		KeyRound,
+		KeySquare,
 		GitBranch,
 		Package,
 		Bell,
@@ -25,6 +27,13 @@
 		FileText,
 		Globe,
 		FileCode2,
+		ClipboardList,
+		MonitorSmartphone,
+		Gauge,
+		Earth,
+		Vault,
+		Network,
+		ArrowLeftRight,
 	} from "lucide-svelte";
 	import {
 		SidebarGroup,
@@ -45,6 +54,7 @@
 
 	const homeItems: NavItem[] = [
 		{ title: "Home", url: "/dashboard", icon: House },
+		{ title: "Overview", url: "/dashboard/overview", icon: LayoutDashboard },
 		{ title: "Projects", url: "/dashboard/projects", icon: Folder },
 		{ title: "Deployments", url: "/dashboard/deployments", icon: Rocket },
 		{ title: "Docker", url: "/dashboard/docker", icon: Blocks },
@@ -71,6 +81,14 @@
 		{ title: "Cluster", url: "/dashboard/settings/cluster", icon: Boxes },
 		{ title: "Notifications", url: "/dashboard/settings/notifications", icon: Bell },
 		{ title: "Two-Factor Auth", url: "/dashboard/settings/2fa", icon: Shield },
+		{ title: "Audit Logs", url: "/dashboard/settings/audit-logs", icon: ClipboardList },
+		{ title: "Sessions", url: "/dashboard/settings/sessions", icon: MonitorSmartphone },
+		{ title: "API Keys", url: "/dashboard/settings/api-keys", icon: KeySquare },
+		{ title: "Deployments", url: "/dashboard/settings/deployments", icon: Gauge },
+		{ title: "DNS Providers", url: "/dashboard/settings/dns", icon: Earth },
+		{ title: "Secrets", url: "/dashboard/settings/secrets", icon: Vault },
+		{ title: "Networks", url: "/dashboard/settings/networks", icon: Network },
+		{ title: "Redirects", url: "/dashboard/settings/redirects", icon: ArrowLeftRight },
 	];
 
 	function isActive(itemUrl: string): boolean {

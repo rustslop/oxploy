@@ -85,7 +85,7 @@
 	let selectedIds = $state<Set<string>>(new Set());
 
 	// Dialog state
-	type DialogKind = "create-app" | "create-compose" | "create-db" | "delete" | "delete-bulk" | null;
+	type DialogKind = "create-app" | "create-compose" | "create-db" | "create-env" | "delete" | "delete-bulk" | null;
 	let activeDialog = $state<DialogKind>(null);
 	let deleteTarget = $state<{ id: string; type: ServiceType; name: string } | null>(null);
 	let deleteConfirmInput = $state("");
@@ -104,6 +104,7 @@
 	let newDbUser = $state("");
 	let newDbPassword = $state("");
 	let newDbRootPassword = $state("");
+	let newEnvName = $state("");
 
 	// ── Data queries ───────────────────────────────────────────────────
 	const projectQuery = useQuery(() => projectsApi.get(projectId));
@@ -400,6 +401,20 @@
 	);
 
 	// Bulk actions
+	const createEnvMut = useMutation(
+		(_v: void) => environmentsApi.create(projectId, { name: newEnvName.trim() }),
+		{
+			onSuccess: (created: EnvironmentType) => {
+				envQuery.refetch();
+				activeDialog = null;
+				newEnvName = "";
+				if (created?.id) {
+					push(`/dashboard/project/${projectId}/environment/${created.id}`);
+				}
+			},
+		},
+	);
+
 	const bulkActionMut = useMutation(
 		async (params: { action: "start" | "stop" | "deploy"; serviceType: ServiceType; serviceId: string }) => {
 			const { action, serviceType, serviceId } = params;
@@ -516,13 +531,18 @@
 						<DropdownMenuTrigger class="hover:text-foreground underline decoration-dashed underline-offset-4">
 							{env?.name || "Environment"}
 						</DropdownMenuTrigger>
-						<DropdownMenuContent>
-							{#each envs as e (e.id)}
-								<DropdownMenuItem onclick={() => push(`/dashboard/project/${projectId}/environment/${e.id}`)}>
-									{e.name}
+							<DropdownMenuContent>
+								{#each envs as e (e.id)}
+									<DropdownMenuItem onclick={() => push(`/dashboard/project/${projectId}/environment/${e.id}`)}>
+										{e.name}
+									</DropdownMenuItem>
+								{/each}
+								<DropdownMenuSeparator />
+								<DropdownMenuItem onclick={() => { newEnvName = ""; activeDialog = "create-env"; }}>
+									<Plus class="mr-2 size-4" />
+									Create Environment
 								</DropdownMenuItem>
-							{/each}
-						</DropdownMenuContent>
+							</DropdownMenuContent>
 					</DropdownMenu>
 				</div>
 			</div>
@@ -1014,15 +1034,50 @@
 				Are you sure you want to delete {selectedIds.size} service{selectedIds.size > 1 ? "s" : ""}? This action cannot be undone.
 			</DialogDescription>
 		</DialogHeader>
+			<DialogFooter>
+				<Button variant="outline" onclick={() => (activeDialog = null)}>Cancel</Button>
+				<Button
+					variant="destructive"
+					onclick={() => handleBulkDelete()}
+					disabled={deleteMut.isPending}
+				>
+					{deleteMut.isPending ? "Deleting..." : "Delete All"}
+				</Button>
+			</DialogFooter>
+		</DialogContent>
+	</Dialog>
+
+<!-- Create Environment Dialog -->
+<Dialog open={activeDialog === "create-env"} onOpenChange={(v: boolean) => { if (!v) activeDialog = null; }}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Create Environment</DialogTitle>
+			<DialogDescription>
+				Create a new environment for your project.
+			</DialogDescription>
+		</DialogHeader>
+		<div class="space-y-4">
+			<div class="space-y-2">
+				<Label for="env-name">Name</Label>
+				<Input
+					id="env-name"
+					placeholder="Environment name"
+					bind:value={newEnvName}
+					onkeydown={(e: KeyboardEvent) => {
+						if (e.key === "Enter" && newEnvName.trim() && !createEnvMut.isPending) createEnvMut.mutate();
+					}}
+				/>
+			</div>
+		</div>
 		<DialogFooter>
-			<Button variant="outline" onclick={() => (activeDialog = null)}>Cancel</Button>
+			<Button variant="outline" onclick={() => { activeDialog = null; newEnvName = ""; }}>Cancel</Button>
 			<Button
-				variant="destructive"
-				onclick={() => handleBulkDelete()}
-				disabled={deleteMut.isPending}
+				onclick={() => createEnvMut.mutate()}
+				disabled={!newEnvName.trim() || createEnvMut.isPending}
 			>
-				{deleteMut.isPending ? "Deleting..." : "Delete All"}
+				{createEnvMut.isPending ? "Creating..." : "Create"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>
 </Dialog>
+

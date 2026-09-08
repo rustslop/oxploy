@@ -526,12 +526,16 @@ pub async fn change_password(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
 
-    // MongoDB uses db.changeUserPassword()
+    // MongoDB uses db.changeUserPassword(). The user and password are
+    // JS-escaped and the whole --eval payload is single-quote shell-escaped.
     let container = &existing.app_name;
-    let escaped = body.new_password.replace('\'', "\\'");
     let db_user = &existing.database_user;
-    let alter_cmd =
-        format!("mongosh --eval 'db.changeUserPassword(\"{db_user}\", \"{escaped}\")' admin");
+    let js = format!(
+        "db.changeUserPassword({}, {})",
+        super::js_quote(db_user),
+        super::js_quote(&body.new_password)
+    );
+    let alter_cmd = format!("mongosh --eval {} admin", super::sh_quote(&js));
     let result = state.docker.exec_in_container(container, "sh", &alter_cmd).await;
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {

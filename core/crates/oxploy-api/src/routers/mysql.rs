@@ -542,12 +542,15 @@ pub async fn change_password(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mysql {id} not found")))?;
 
-    // Execute ALTER USER against the running container
+    // Execute ALTER USER against the running container. The SQL literal uses
+    // `''` doubling and the whole `-e` argument is single-quote shell-escaped
+    // so no password metacharacter can inject shell commands.
     let container = &existing.app_name;
-    let escaped = body.new_password.replace('\'', "''");
-    let alter_cmd = format!(
-        "mysql -u root -e \"ALTER USER 'root'@'%' IDENTIFIED BY '{escaped}'; FLUSH PRIVILEGES;\""
+    let sql = format!(
+        "ALTER USER 'root'@'%' IDENTIFIED BY '{}'; FLUSH PRIVILEGES;",
+        super::sql_quote(&body.new_password)
     );
+    let alter_cmd = format!("mysql -u root -e {}", super::sh_quote(&sql));
     let result = state.docker.exec_in_container(container, "sh", &alter_cmd).await;
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {

@@ -520,10 +520,10 @@ pub async fn change_password(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
 
-    // Redis: update requirepass via CONFIG SET, then persist
+    // Redis: update requirepass via CONFIG SET, then persist. The password
+    // is single-quote shell-escaped so no metacharacter can inject commands.
     let container = &existing.app_name;
-    let escaped = body.new_password.replace(' ', "\\ ");
-    let config_cmd = format!("CONFIG SET requirepass \"{escaped}\"");
+    let config_cmd = format!("CONFIG SET requirepass {}", super::sh_quote(&body.new_password));
     let result =
         state.docker.exec_in_container(container, "sh", &format!("redis-cli {config_cmd}")).await;
     match result {

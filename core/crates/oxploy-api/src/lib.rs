@@ -321,6 +321,16 @@ async fn serve_admin_spa(
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
 
+    // Reject path traversal: any `..` component would escape the admin dist
+    // root when joined below (e.g. `/../../etc/passwd` over raw HTTP).
+    if std::path::Path::new(path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+        || path.contains('\0')
+    {
+        return not_found();
+    }
+
     // If the admin directory doesn't exist, return a clear message instead of 500.
     if !admin_dir.is_dir() {
         return admin_not_installed(&admin_dir);

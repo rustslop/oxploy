@@ -28,7 +28,10 @@ use crate::{JobError, JobResult};
 /// Execute a database backup.
 ///
 /// Dumps the specified database, uploads to S3, and rotates old backups.
-#[instrument(skip(db, s3), fields(
+///
+/// `job` is skipped from the tracing span: `BackupJob` derives `Debug` and
+/// carries the decrypted database password — it must never reach the logs.
+#[instrument(skip(db, s3, job), fields(
     backup_id = %job.backup_id,
     app_name = %job.app_name,
     database_type = %job.database_type,

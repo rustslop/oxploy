@@ -95,11 +95,15 @@ pub async fn create_api_key(
 ) -> Result<Json<CreateApiKeyResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Settings)?;
 
-    let raw_key = oxploy_auth::api_key::generate_api_key("oxp")
+    // Key format `oxploy_{random}` — the auth extractor (extractors.rs)
+    // strips `oxploy_` and looks the key up by the first 8 chars of the
+    // random body, so the stored prefix must be exactly that slice.
+    let raw_key = oxploy_auth::api_key::generate_api_key("oxploy")
         .map_err(|e| ApiError::Internal(format!("failed to generate API key: {e}")))?;
     let key_hash = oxploy_auth::api_key::hash_api_key(&raw_key);
-    let prefix = raw_key.split('_').next().unwrap_or("oxp").to_string();
-    let start = raw_key.get(..8).unwrap_or(&raw_key).to_string();
+    let key_body = raw_key.strip_prefix("oxploy_").unwrap_or(&raw_key);
+    let prefix = key_body.get(..8).unwrap_or(key_body).to_string();
+    let start = raw_key.get(..16).unwrap_or(&raw_key).to_string();
 
     let user_id = auth.user_id().to_string();
     let now = chrono::Utc::now().naive_utc();

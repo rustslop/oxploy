@@ -208,19 +208,17 @@ async fn authenticate_api_key(
     db: &sea_orm::DatabaseConnection,
     raw_key: &str,
 ) -> Result<Option<AuthUser>, ApiError> {
-    // Extract prefix (first 8 chars after "oxploy_" prefix)
-    let prefix = raw_key
-        .strip_prefix("oxploy_")
-        .map(|s| if s.len() >= 8 { &s[..8] } else { s })
-        .unwrap_or(raw_key);
+    // Extract prefix (first 8 chars of the key body after "oxploy_") —
+    // saturating slice: short or non-ASCII keys must not panic here.
+    let key_body = raw_key.strip_prefix("oxploy_").unwrap_or(raw_key);
+    let prefix = key_body.get(..8).unwrap_or(key_body);
 
     let Some(api_key_model) = auth_service::find_api_key_by_prefix(db, prefix).await? else {
         return Ok(None);
     };
 
-    // Verify the key hash
-    let key_hash = oxploy_auth::hash_api_key(raw_key);
-    if key_hash != api_key_model.key {
+    // Verify the key hash in constant time (same guarantee as session tokens).
+    if !oxploy_auth::api_key::verify_api_key(raw_key, &api_key_model.key).unwrap_or(false) {
         return Ok(None);
     }
 
@@ -268,9 +266,20 @@ async fn try_session_cookie(
         return Ok(None);
     }
 
-    // Check expiration.
+    // Check expiration (3-day absolute max).
     let now = chrono::Utc::now().naive_utc();
     if session.expires_at <= now {
+        return Ok(None);
+    }
+
+    // Enforce the 24h rolling refresh window (CLAUDE.md: "3-day expiry,
+    // 24 h rolling refresh"): a session unused for more than 24 h is
+    // treated as expired even if the absolute max has not passed.
+    #[allow(clippy::cast_possible_wrap)] // constant: 24h in seconds, cannot wrap
+    const REFRESH_WINDOW_SECS: i64 = oxploy_domain::constants::SESSION_REFRESH_WINDOW_SECS as i64;
+    if let Some(last_active) = session.last_active_at
+        && (now - last_active).num_seconds() > REFRESH_WINDOW_SECS
+    {
         return Ok(None);
     }
 

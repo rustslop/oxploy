@@ -208,7 +208,7 @@ impl MigrationTrait for Migration {
                     .col(text(SsoProvider::Issuer).not_null())
                     .col(ColumnDef::new(SsoProvider::OidcConfig).text())
                     .col(ColumnDef::new(SsoProvider::SamlConfig).text())
-                    .col(text(SsoProvider::ProviderId).unique_key())
+                    .col(text(SsoProvider::ProviderId).not_null().unique_key())
                     .col(ColumnDef::new(SsoProvider::UserId).text())
                     .foreign_key(
                         ForeignKey::create()

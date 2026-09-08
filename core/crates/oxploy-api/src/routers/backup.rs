@@ -1495,7 +1495,10 @@ fn spawn_backup_job(
         let deployment = oxploy_infra::db::services::core::create_deployment(
             &db,
             format!("Backup: {app_name}"),
-            format!("/etc/oxploy/logs/backups/{backup_id}.log"),
+            format!(
+                "{}/logs/backups/{backup_id}.log",
+                data_dir.as_deref().unwrap_or("/var/lib/oxploy")
+            ),
             None,
             None,
         )

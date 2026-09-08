@@ -303,21 +303,23 @@ pub async fn delete_backup(db: &DatabaseConnection, id: &str) -> Result<DeleteRe
 #[instrument(skip(db), fields(cert_name = %name))]
 pub async fn create_certificate(
     db: &DatabaseConnection,
+    certificate_id: String,
     name: String,
     certificate_data: String,
     private_key: String,
     certificate_path: String,
     organization_id: String,
+    server_id: Option<String>,
 ) -> Result<certificate::Model, DbErr> {
     let model = certificate::ActiveModel {
-        certificate_id: Set(generate_id()),
+        certificate_id: Set(certificate_id),
         name: Set(name),
         certificate_data: Set(certificate_data),
         private_key: Set(private_key),
         certificate_path: Set(certificate_path),
         auto_renew: Set(None),
         organization_id: Set(organization_id),
-        server_id: Set(None),
+        server_id: Set(server_id),
     };
     model.insert(db).await
 }

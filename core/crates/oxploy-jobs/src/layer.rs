@@ -196,6 +196,7 @@ mod tests {
             ssh_key_path: None,
             git_token: None,
             gitea_url: None,
+            data_dir: "/var/lib/oxploy".to_string(),
         }
     }
 
@@ -213,6 +214,7 @@ mod tests {
             server_id,
             log_path: "/tmp/test.log".to_string(),
             fresh_volumes: false,
+            data_dir: "/var/lib/oxploy".to_string(),
         }
     }
 

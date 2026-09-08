@@ -366,6 +366,7 @@ impl JobScheduler {
         let server_id = schedule.server_id.clone();
         let db = self.db.clone();
         let docker = self.docker.clone();
+        let data_dir = self.data_dir.clone();
         let job_ids = self.job_ids.clone();
         let sid_for_log = schedule.schedule_id.clone();
         let sid_for_closure = schedule.schedule_id.clone();
@@ -383,6 +384,7 @@ impl JobScheduler {
                 application_id: application_id.clone(),
                 compose_id: compose_id.clone(),
                 server_id: server_id.clone(),
+                data_dir: data_dir.clone(),
             };
 
             Box::pin(async move {
@@ -460,6 +462,9 @@ struct ScheduleContext {
     application_id: Option<String>,
     compose_id: Option<String>,
     server_id: Option<String>,
+    /// Canonical data directory (shared with the API's `AppConfig::data_dir`)
+    /// — roots schedule log files and the SSH known_hosts file.
+    data_dir: String,
 }
 
 /// Dispatch a scheduled job based on schedule type.
@@ -486,8 +491,14 @@ async fn dispatch_scheduled_job(
             dispatch_compose_schedule(db, docker, ctx).await?;
         }
         ScheduleType::Server => {
-            dispatch_server_schedule(db, &ctx.schedule_id, &ctx.command, ctx.server_id.as_deref())
-                .await?;
+            dispatch_server_schedule(
+                db,
+                &ctx.schedule_id,
+                &ctx.command,
+                ctx.server_id.as_deref(),
+                &ctx.data_dir,
+            )
+            .await?;
         }
         ScheduleType::DokployServer => {
             dispatch_local_command(&ctx.schedule_id, &ctx.command).await?;
@@ -513,7 +524,7 @@ async fn dispatch_application_schedule(
     let shell = shell_to_str(ctx.shell_type);
 
     // Create a deployment record to track this execution
-    let log_path = format!("/etc/oxploy/logs/schedule-{}.log", ctx.schedule_id);
+    let log_path = format!("{}/logs/schedule-{}.log", ctx.data_dir, ctx.schedule_id);
     let deployment = create_deployment(
         db,
         format!("Scheduled command: {}", ctx.app_name),
@@ -590,7 +601,7 @@ async fn dispatch_compose_schedule(
     let service = ctx.service_name.as_deref().unwrap_or("");
 
     // Create a deployment record to track this execution
-    let log_path = format!("/etc/oxploy/logs/schedule-{}.log", ctx.schedule_id);
+    let log_path = format!("{}/logs/schedule-{}.log", ctx.data_dir, ctx.schedule_id);
     let deployment = create_deployment(
         db,
         format!("Scheduled command: {}", ctx.app_name),
@@ -702,6 +713,7 @@ async fn dispatch_server_schedule(
     schedule_id: &str,
     command: &str,
     server_id: Option<&str>,
+    data_dir: &str,
 ) -> JobResult<()> {
     if command.is_empty() {
         warn!(schedule_id, "server schedule has empty command, skipping");
@@ -733,8 +745,7 @@ async fn dispatch_server_schedule(
                     || JobError::NotFound { resource_type: "ssh_key".to_owned(), id: ssh_key_id },
                 )?;
 
-            let known_hosts_path =
-                oxploy_infra::ssh::SshClient::default_known_hosts_path("/etc/oxploy");
+            let known_hosts_path = oxploy_infra::ssh::SshClient::default_known_hosts_path(data_dir);
             let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
                 &server.ip_address,
                 u16::try_from(server.port).unwrap_or(22),
@@ -910,6 +921,7 @@ mod tests {
             application_id: Some("app_456".to_string()),
             compose_id: None,
             server_id: None,
+            data_dir: "/var/lib/oxploy".to_string(),
         };
         assert_eq!(ctx.schedule_id, "sched_123");
         assert_eq!(ctx.app_name, "my-app");

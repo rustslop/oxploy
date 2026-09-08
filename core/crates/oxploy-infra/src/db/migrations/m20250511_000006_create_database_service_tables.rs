@@ -310,7 +310,6 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Libsql::Env).text())
                     .col(ColumnDef::new(Libsql::DockerImage).text().not_null())
                     .col(ColumnDef::new(Libsql::Command).text())
-                    .col(ColumnDef::new(Libsql::Args).json())
                     .col(ColumnDef::new(Libsql::MemoryReservation).text())
                     .col(ColumnDef::new(Libsql::MemoryLimit).text())
                     .col(ColumnDef::new(Libsql::CpuReservation).text())
@@ -571,7 +570,6 @@ enum Libsql {
     Env,
     DockerImage,
     Command,
-    Args,
     MemoryReservation,
     MemoryLimit,
     CpuReservation,

@@ -344,7 +344,7 @@ async fn run_application_deploy_inner(
     // (apps-builds task 11): build-type jobs execute against the configured
     // build server's daemon over SSH; the service still lands on the target
     // server's daemon.
-    let build_client = resolve_build_docker_client(db, &app).await?;
+    let build_client = resolve_build_docker_client(db, &app, &job.data_dir).await?;
     let effective_build_client = build_client.as_ref().unwrap_or(docker);
 
     let build_output = match source_type {
@@ -448,7 +448,7 @@ async fn run_application_deploy_inner(
     // 5. Create or update Swarm service — with mounts and published ports
     // from the mount/port tables (apps-builds task 1).
     let service_name = swarm_service_name(&job.app_name);
-    let mounts = resolve_app_mounts(db, &app).await?;
+    let mounts = resolve_app_mounts(db, &app, &job.data_dir).await?;
     let published_ports = resolve_endpoint_ports(db, &job.application_id).await?;
     create_or_update_swarm_service(
         docker,
@@ -466,14 +466,22 @@ async fn run_application_deploy_inner(
 
     // 6. Generate Traefik config: previews get a dedicated subdomain router;
     // regular deploys route from the domains table.
+    let dynamic_dir = std::path::Path::new(&job.data_dir).join("traefik").join("dynamic");
+    let dynamic_dir = dynamic_dir.to_string_lossy().into_owned();
     if job.is_preview {
         let wildcard = app
             .preview_wildcard
             .clone()
             .filter(|w| !w.is_empty())
             .unwrap_or_else(|| "traefik.me".to_owned());
-        generate_preview_traefik_config(&job.app_name, &service_name, internal_port, &wildcard)
-            .await;
+        generate_preview_traefik_config(
+            &job.app_name,
+            &service_name,
+            internal_port,
+            &wildcard,
+            &dynamic_dir,
+        )
+        .await;
     } else {
         generate_traefik_config(
             db,
@@ -481,6 +489,7 @@ async fn run_application_deploy_inner(
             &job.app_name,
             &service_name,
             internal_port,
+            &dynamic_dir,
         )
         .await;
     }
@@ -626,7 +635,7 @@ async fn run_compose_deploy_inner(
     let is_stack =
         matches!(compose.compose_type, oxploy_infra::db::entities::enums::ComposeType::Stack);
     let compose_type_str = if is_stack { "stack" } else { "docker-compose" };
-    let compose_dir = compose_code_dir(&job.app_name);
+    let compose_dir = compose_code_dir(&job.data_dir, &job.app_name);
 
     // 3. Resolve the compose source (task 1).
     let (source_yaml, compose_file_rel) =
@@ -779,13 +788,10 @@ async fn run_compose_deploy_inner(
     })
 }
 
-/// Compose code directory: `/etc/oxploy/compose/{app_name}/code`
+/// Compose code directory: `{data_dir}/compose/{app_name}/code`
 /// (upstream `COMPOSE_PATH/{appName}/code`).
-fn compose_code_dir(app_name: &str) -> PathBuf {
-    PathBuf::from(oxploy_domain::constants::DEFAULT_BASE_PATH)
-        .join(oxploy_domain::constants::COMPOSE_PATH)
-        .join(app_name)
-        .join("code")
+fn compose_code_dir(data_dir: &str, app_name: &str) -> PathBuf {
+    PathBuf::from(data_dir).join(oxploy_domain::constants::COMPOSE_PATH).join(app_name).join("code")
 }
 
 /// Build the git URL for a git-sourced compose service from its entity fields.
@@ -1271,6 +1277,7 @@ async fn generate_preview_traefik_config(
     service_name: &str,
     internal_port: Option<i32>,
     wildcard: &str,
+    traefik_dynamic_dir: &str,
 ) {
     let port = internal_port.unwrap_or(80);
     let host = format!("{preview_app_name}.{wildcard}");
@@ -1292,8 +1299,8 @@ async fn generate_preview_traefik_config(
     let config =
         TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, HashMap::new()));
 
-    let config_path = std::path::PathBuf::from("/etc/oxploy/traefik/dynamic")
-        .join(format!("{preview_app_name}.yml"));
+    let config_path =
+        std::path::PathBuf::from(traefik_dynamic_dir).join(format!("{preview_app_name}.yml"));
     if let Some(parent) = config_path.parent()
         && let Err(e) = std::fs::create_dir_all(parent)
     {
@@ -1537,6 +1544,7 @@ fn mount_spec_from_model(
 /// escapes, and null bytes. Leading slashes on `file_path` are trimmed so a
 /// container-style absolute path lands under the app's `mounts/` directory.
 fn file_mount_host_path(
+    data_dir: &str,
     app_name: &str,
     file_path: &str,
 ) -> Result<std::path::PathBuf, oxploy_domain::DomainError> {
@@ -1554,7 +1562,7 @@ fn file_mount_host_path(
             path: std::path::PathBuf::from(format!("applications/{app_name}/mounts/{file_path}")),
         });
     }
-    let base = oxploy_domain::path::OxployPath::new("/etc/oxploy")?;
+    let base = oxploy_domain::path::OxployPath::new(data_dir)?;
     let rel = format!("applications/{app_name}/mounts/{}", file_path.trim_start_matches('/'));
     base.resolve(&rel)
 }
@@ -1572,6 +1580,7 @@ fn file_mount_host_path(
 async fn resolve_app_mounts(
     db: &DatabaseConnection,
     app: &oxploy_infra::db::entities::application::Model,
+    data_dir: &str,
 ) -> JobResult<Vec<Mount>> {
     use oxploy_domain::swarm::MountKind;
 
@@ -1598,7 +1607,7 @@ async fn resolve_app_mounts(
                 // both user-controlled; route the whole host path through
                 // OxployPath::resolve, which rejects anything escaping
                 // /etc/oxploy (judge apps-builds round 7, finding 1).
-                let host_path = match file_mount_host_path(&app.app_name, &rel) {
+                let host_path = match file_mount_host_path(data_dir, &app.app_name, &rel) {
                     Ok(path) => path,
                     Err(e) => {
                         warn!(
@@ -1676,6 +1685,7 @@ async fn resolve_endpoint_ports(
 async fn resolve_build_docker_client(
     db: &DatabaseConnection,
     app: &oxploy_infra::db::entities::application::Model,
+    data_dir: &str,
 ) -> JobResult<Option<DockerClient>> {
     use oxploy_infra::db::services::core::find_server_by_id;
 
@@ -1699,7 +1709,7 @@ async fn resolve_build_docker_client(
             || JobError::NotFound { resource_type: "ssh_key".to_owned(), id: ssh_key_id },
         )?;
 
-    let known_hosts_path = oxploy_infra::ssh::SshClient::default_known_hosts_path("/etc/oxploy");
+    let known_hosts_path = oxploy_infra::ssh::SshClient::default_known_hosts_path(data_dir);
     let ssh_client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
         &server.ip_address,
         u16::try_from(server.port).unwrap_or(22),
@@ -2035,6 +2045,7 @@ async fn generate_traefik_config(
     app_name: &str,
     service_name: &str,
     internal_port: Option<i32>,
+    traefik_dynamic_dir: &str,
 ) {
     let port = internal_port.unwrap_or(80);
 
@@ -2170,8 +2181,7 @@ async fn generate_traefik_config(
 
     let config = TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, middlewares));
 
-    let config_path =
-        std::path::PathBuf::from("/etc/oxploy/traefik/dynamic").join(format!("{app_name}.yml"));
+    let config_path = std::path::PathBuf::from(traefik_dynamic_dir).join(format!("{app_name}.yml"));
 
     // Ensure parent directory exists
     if let Some(parent) = config_path.parent()
@@ -2387,6 +2397,7 @@ mod tests {
             ssh_key_path: None,
             git_token: None,
             gitea_url: None,
+            data_dir: "/var/lib/oxploy".to_string(),
         }
     }
 
@@ -2750,24 +2761,26 @@ mod tests {
 
     #[test]
     fn test_file_mount_host_path_accepts_normal_paths() {
-        let path = file_mount_host_path("my-app", "etc/app.conf").unwrap();
-        assert!(path.starts_with("/etc/oxploy/applications/my-app/mounts"), "{path:?}");
+        let path = file_mount_host_path("/data/oxploy", "my-app", "etc/app.conf").unwrap();
+        assert!(path.starts_with("/data/oxploy/applications/my-app/mounts"), "{path:?}");
         assert!(path.ends_with("etc/app.conf"), "{path:?}");
         // Absolute container-style paths are rooted under the app's mounts dir.
-        let path = file_mount_host_path("my-app", "/etc/app.conf").unwrap();
+        let path = file_mount_host_path("/data/oxploy", "my-app", "/etc/app.conf").unwrap();
         assert!(path.ends_with("mounts/etc/app.conf"), "{path:?}");
     }
 
     #[test]
     fn test_file_mount_host_path_rejects_traversal() {
         // Judge apps-builds round 7, finding 1: file_path traversal.
-        assert!(file_mount_host_path("my-app", "../../etc/cron.d/x").is_err());
-        assert!(file_mount_host_path("my-app", "a/../../../../../etc/passwd").is_err());
+        assert!(file_mount_host_path("/data/oxploy", "my-app", "../../etc/cron.d/x").is_err());
+        assert!(
+            file_mount_host_path("/data/oxploy", "my-app", "a/../../../../../etc/passwd").is_err()
+        );
         // The app_name component is equally user-controlled.
-        assert!(file_mount_host_path("../../", "x").is_err());
-        assert!(file_mount_host_path("..", "x").is_err());
+        assert!(file_mount_host_path("/data/oxploy", "../../", "x").is_err());
+        assert!(file_mount_host_path("/data/oxploy", "..", "x").is_err());
         // Null bytes rejected.
-        assert!(file_mount_host_path("my-app", "a\0b").is_err());
+        assert!(file_mount_host_path("/data/oxploy", "my-app", "a\0b").is_err());
     }
 
     #[test]

@@ -242,7 +242,7 @@ pub async fn delete_domain(
     // Rewrite the live config (uniqueConfigKey middleware cleanup is inherent:
     // the whole app config is regenerated from the surviving rows).
     if let Some(app_id) = dom.application_id {
-        proxy_sync::sync_application_proxy(&state.db, &app_id).await;
+        proxy_sync::sync_application_proxy(&state.db, &app_id, &state.config.data_dir).await;
     }
     // Compose domains route via deploy-time labels — a redeploy is required.
     let requires_redeploy = dom.compose_id.is_some();
@@ -302,7 +302,7 @@ pub async fn create_domain(
     let domain = active.update(&state.db).await?;
 
     if let Some(app_id) = &domain.application_id {
-        proxy_sync::sync_application_proxy(&state.db, app_id).await;
+        proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
     }
 
     tracing::info!(host = %domain.host, "domain created");
@@ -392,7 +392,7 @@ pub async fn update_domain(
     let domain = active.update(&state.db).await?;
 
     if let Some(app_id) = &domain.application_id {
-        proxy_sync::sync_application_proxy(&state.db, app_id).await;
+        proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
     }
 
     Ok(Json(DomainResponse::from(domain)))

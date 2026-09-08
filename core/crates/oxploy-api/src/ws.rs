@@ -157,9 +157,6 @@ mod ws_reauth_tests {
     }
 }
 
-/// Data directory used for deployment and drawer log files.
-const DATA_DIR: &str = "/etc/oxploy";
-
 // ---------------------------------------------------------------------------
 // Query parameter types
 // ---------------------------------------------------------------------------
@@ -884,13 +881,14 @@ async fn stream_drawer_logs(
     path: String,
     reauth: Option<WsCredential>,
 ) {
-    // Build the full path, rejecting path traversal attempts
-    let full_path = std::path::Path::new(DATA_DIR).join(&path);
+    // Build the full path, rejecting path traversal attempts. The base is
+    // the configured data dir (never a hardcoded /etc root).
+    let full_path = std::path::Path::new(&state.config.data_dir).join(&path);
 
-    // Validate the resolved path stays within DATA_DIR
+    // Validate the resolved path stays within the data dir
     match full_path.canonicalize() {
         Ok(resolved) => {
-            let data_dir = std::path::Path::new(DATA_DIR);
+            let data_dir = std::path::Path::new(&state.config.data_dir);
             let Ok(data_resolved) = data_dir.canonicalize() else {
                 let _ = socket
                     .send(Message::Text("{\"error\": \"data directory not found\"}".into()))

@@ -92,6 +92,33 @@ pub struct CreateScheduleRequest {
 
 /// Create a new schedule.
 #[instrument(skip_all)]
+/// Map a request `schedule_type` string to the entity enum. Strict
+/// (fixarea-H): unknown values are rejected with a 422 instead of silently
+/// coercing to an Application schedule. The wire spelling of DokployServer
+/// ("dokployserver", emitted by the GET serializer) is accepted too so a
+/// fetched schedule can be re-posted losslessly.
+fn map_schedule_type(
+    value: &str,
+) -> Result<oxploy_infra::db::entities::enums::ScheduleType, ApiError> {
+    use oxploy_infra::db::entities::enums::ScheduleType;
+    match value {
+        "application" => Ok(ScheduleType::Application),
+        "compose" => Ok(ScheduleType::Compose),
+        "server" => Ok(ScheduleType::Server),
+        "dokploy-server" | "dokployserver" => Ok(ScheduleType::DokployServer),
+        other => Err(ApiError::Validation {
+            fields: [(
+                "schedule_type".to_owned(),
+                vec![format!(
+                    "unknown schedule type '{other}' (expected one of application, compose, server, dokploy-server)"
+                )],
+            )]
+            .into_iter()
+            .collect(),
+        }),
+    }
+}
+
 pub async fn create_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -105,12 +132,7 @@ pub async fn create_schedule(
         Some("sh") => ShellType::Sh,
         _ => ShellType::Bash,
     };
-    let schedule_type = match body.schedule_type.as_str() {
-        "compose" => ScheduleType::Compose,
-        "server" => ScheduleType::Server,
-        "dokploy-server" => ScheduleType::DokployServer,
-        _ => ScheduleType::Application,
-    };
+    let schedule_type = map_schedule_type(&body.schedule_type)?;
 
     // Validate the target exists when a service id is provided; the service
     // layer routes the id into the application/compose/server column.
@@ -658,5 +680,24 @@ mod tests {
             enabled: None,
         };
         assert!(req.validate().is_ok());
+    }
+
+    #[test]
+    fn schedule_type_wire_spellings_accepted_and_unknown_rejected() {
+        use oxploy_infra::db::entities::enums::ScheduleType;
+        // The GET serializer emits debug-lowercase ("dokployserver"); the
+        // create handler must accept both spellings and reject unknowns
+        // instead of silently coercing to Application.
+        for (input, expected) in [
+            ("application", ScheduleType::Application),
+            ("compose", ScheduleType::Compose),
+            ("server", ScheduleType::Server),
+            ("dokploy-server", ScheduleType::DokployServer),
+            ("dokployserver", ScheduleType::DokployServer),
+        ] {
+            let parsed = map_schedule_type(input).expect("known spelling must parse");
+            assert_eq!(parsed, expected, "input {input}");
+        }
+        assert!(map_schedule_type("dploy-server").is_err());
     }
 }

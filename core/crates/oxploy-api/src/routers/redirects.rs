@@ -90,7 +90,8 @@ pub async fn create_redirect(
         body.application_id.clone(),
     )
     .await?;
-    proxy_sync::sync_application_proxy(&state.db, &item.application_id).await;
+    proxy_sync::sync_application_proxy(&state.db, &item.application_id, &state.config.data_dir)
+        .await;
     Ok(Json(RedirectResponse::from(item)))
 }
 
@@ -132,7 +133,8 @@ pub async fn update_redirect(
     }
     let updated = active.update(&state.db).await?;
 
-    proxy_sync::sync_application_proxy(&state.db, &updated.application_id).await;
+    proxy_sync::sync_application_proxy(&state.db, &updated.application_id, &state.config.data_dir)
+        .await;
     Ok(Json(RedirectResponse::from(updated)))
 }
 
@@ -163,7 +165,7 @@ pub async fn delete_redirect(
         .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
     let application_id = existing.application_id;
     oxploy_infra::db::services::infra::delete_redirect(&state.db, &id).await?;
-    proxy_sync::sync_application_proxy(&state.db, &application_id).await;
+    proxy_sync::sync_application_proxy(&state.db, &application_id, &state.config.data_dir).await;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

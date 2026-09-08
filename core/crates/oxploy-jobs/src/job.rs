@@ -81,6 +81,9 @@ pub struct DeployJob {
     pub git_token: Option<String>,
     /// Gitea instance URL (only used when source_type is "gitea").
     pub gitea_url: Option<String>,
+    /// Canonical data directory (shared with the API's `AppConfig::data_dir`)
+    /// — roots the compose code dir, file mounts, and Traefik dynamic config.
+    pub data_dir: String,
 }
 
 /// Job payload for a Docker Compose deployment.
@@ -115,6 +118,9 @@ pub struct ComposeDeployJob {
     /// Tear down volumes before deploying (`down --volumes`, upstream
     /// `freshVolumes`; compose-templates task 8).
     pub fresh_volumes: bool,
+    /// Canonical data directory (shared with the API's `AppConfig::data_dir`)
+    /// — roots the compose code dir.
+    pub data_dir: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -406,6 +412,7 @@ mod tests {
             ssh_key_path: None,
             git_token: None,
             gitea_url: None,
+            data_dir: "/var/lib/oxploy".to_string(),
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: DeployJob = serde_json::from_str(&json).unwrap();
@@ -431,6 +438,7 @@ mod tests {
             server_id: None,
             log_path: "/tmp/compose.log".to_string(),
             fresh_volumes: false,
+            data_dir: "/var/lib/oxploy".to_string(),
         };
         let json = serde_json::to_string(&job).unwrap();
         assert!(json.contains("\"my-compose\""));
@@ -604,6 +612,7 @@ mod tests {
             ssh_key_path: Some("/tmp/key".to_string()),
             git_token: None,
             gitea_url: None,
+            data_dir: "/var/lib/oxploy".to_string(),
         };
         assert!(job.is_preview);
         assert_eq!(job.preview_deployment_id.as_deref(), Some("preview_42"));

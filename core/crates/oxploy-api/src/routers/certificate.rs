@@ -103,7 +103,7 @@ pub async fn delete_certificate(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Certificate)?;
     oxploy_infra::db::services::infra::delete_certificate(&state.db, &id).await?;
-    proxy_sync::remove_certificate_files(&id);
+    proxy_sync::remove_certificate_files(&id, &state.config.data_dir);
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -140,8 +140,12 @@ pub async fn upload_certificate(
     }
 
     let cert_id = ulid::Ulid::new().to_string();
-    let dir =
-        proxy_sync::write_certificate_files(&cert_id, &body.certificate_chain, &body.private_key)?;
+    let dir = proxy_sync::write_certificate_files(
+        &cert_id,
+        &body.certificate_chain,
+        &body.private_key,
+        &state.config.data_dir,
+    )?;
 
     let encrypted_key =
         crate::crypto::encrypt_value(state.encryption_key.as_deref(), &body.private_key)
@@ -150,24 +154,23 @@ pub async fn upload_certificate(
         crate::crypto::encrypt_value(state.encryption_key.as_deref(), &body.certificate_chain)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let mut created = oxploy_infra::db::services::infra::create_certificate(
+    // Insert directly with the pre-generated id so the DB row id matches
+    // the on-disk certificate directory. (The previous pattern inserted and
+    // then re-keyed the primary key via `update` — SeaORM's update matches
+    // on the ActiveModel's PK value, i.e. the NEW id, found 0 rows and
+    // failed with RecordNotFound; this path had never run before the
+    // /etc/oxploy mkdir blockage was fixed.)
+    let created = oxploy_infra::db::services::infra::create_certificate(
         &state.db,
+        cert_id,
         body.name.trim().to_owned(),
         encrypted_chain,
         encrypted_key,
         dir.display().to_string(),
         body.organization_id,
+        body.server_id,
     )
     .await?;
-
-    // Re-key the row with the pre-generated id so the file dir matches.
-    use sea_orm::{ActiveModelTrait as _, Set};
-    let mut active: oxploy_infra::db::entities::certificate::ActiveModel = created.clone().into();
-    active.certificate_id = Set(cert_id.clone());
-    if let Some(server_id) = body.server_id {
-        active.server_id = Set(Some(server_id));
-    }
-    created = active.update(&state.db).await?;
 
     Ok(Json(CertificateResponse::from(created)))
 }

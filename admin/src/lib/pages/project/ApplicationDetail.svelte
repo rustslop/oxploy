@@ -100,9 +100,18 @@
 	let showDeleteDomain = $state(false);
 	let domainToDelete = $state<Domain | null>(null);
 
-	// Build type selector
-	const buildTypes = ["Dockerfile", "Nixpacks", "Static", "Railpack", "Heroku", "Paketo"] as const;
-	type BuildType = (typeof buildTypes)[number];
+	// Build type selector — `value` matches the lowercase form the API
+	// returns (`format!("{:?}")` of the entity enum), `send` is the string
+	// the API's parse_build_type accepts (heroku/paketo differ in both
+	// directions, so neither can round-trip verbatim).
+	const buildTypeOptions = [
+		{ label: "Dockerfile", value: "dockerfile", send: "dockerfile" },
+		{ label: "Nixpacks", value: "nixpacks", send: "nixpacks" },
+		{ label: "Static", value: "static", send: "static" },
+		{ label: "Railpack", value: "railpack", send: "railpack" },
+		{ label: "Heroku", value: "herokubuildpacks", send: "heroku_buildpacks" },
+		{ label: "Paketo", value: "paketobuildpacks", send: "paketo_buildpacks" },
+	] as const;
 
 	// Domain form state
 	let newDomainHost = $state("");
@@ -685,14 +694,14 @@
 								<div class="flex items-center gap-2">
 									<select
 										class="h-8 text-xs rounded-md border border-input bg-background px-2"
-										value={app?.build_type || ""}
+										value={buildTypeOptions.find((o) => o.value === app?.build_type)?.send ?? "nixpacks"}
 										onchange={(e) => {
 											const val = (e.target as HTMLSelectElement).value;
 											updateBuildTypeMut.mutate(val);
 										}}
 									>
-										{#each buildTypes as bt}
-											<option value={bt} selected={app?.build_type === bt}>{bt}</option>
+										{#each buildTypeOptions as bt}
+											<option value={bt.send} selected={app?.build_type === bt.value}>{bt.label}</option>
 										{/each}
 									</select>
 									{#if updateBuildTypeMut.isPending}
@@ -706,7 +715,7 @@
 									{/if}
 								</div>
 							{:else}
-								<Badge variant="secondary">{app?.build_type || "-"}</Badge>
+								<Badge variant="secondary">{buildTypeOptions.find((o) => o.value === app?.build_type)?.label ?? app?.build_type ?? "-"}</Badge>
 							{/if}
 						</div>
 						<div class="flex justify-between text-sm">

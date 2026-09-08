@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { push } from "svelte-spa-router";
+	import { router, push } from "svelte-spa-router";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import {
@@ -43,13 +43,13 @@
 		type Backup,
 	} from "$lib/api/client";
 
-	let { params, location }: { params: { projectId: string; envId: string; serviceId: string }; location: { pathname: string } } = $props();
+	let { params }: { params: { projectId: string; envId: string; serviceId: string } } = $props();
 	const projectId = $derived(params.projectId);
 	const envId = $derived(params.envId);
 	const serviceId = $derived(params.serviceId);
 
 	const dbType = $derived.by(() => {
-		const path = location.pathname;
+		const path = router.location;
 		for (const type of ["postgres", "mysql", "mariadb", "mongo", "redis", "libsql"] as DatabaseServiceType[]) {
 			if (path.includes(`/${type}/`)) return type;
 		}

@@ -2,6 +2,7 @@
 	import { router, push } from "svelte-spa-router";
 	import { LogOut, Moon, Sun, Monitor, User, ScrollText, X } from "lucide-svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
+	import SearchCommand from "$lib/components/SearchCommand.svelte";
 	import SidebarNav from "$lib/components/shared/SidebarNav.svelte";
 	import {
 		SidebarProvider,
@@ -491,3 +492,5 @@
 		</div>
 	</div>
 {/if}
+
+<SearchCommand />

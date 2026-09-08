@@ -60,10 +60,16 @@
 	let error = $state<string | null>(null);
 	let latestHostStats = $state<HostStats | null>(null);
 
-	// ── WebSocket state ──────────────────────────────────────────────────
+	// ── Live stats status ────────────────────────────────────────────────
+	//
+	// Note: the backend's /ws/listen-docker-stats-monitoring/{id} WebSocket
+	// streams per-CONTAINER bollard stats (the {id} segment is a container
+	// id) — it has no host-stats producer, and the six-endpoint invariant
+	// forbids backend changes. The host charts therefore poll the existing
+	// /monitoring/host HTTP endpoint instead of opening that socket.
 
 	let wsStatus = $state<"connecting" | "connected" | "disconnected">("disconnected");
-	let statsWs: WebSocket | null = $state(null);
+	let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 	// ── Container stats ─────────────────────────────────────────────────
 
@@ -309,92 +315,72 @@
 		}
 	}
 
-	// ── WebSocket connection for live stats ──────────────────────────────
+	// ── HTTP polling for live stats ──────────────────────────────────────
 
-	function connectStatsWebSocket() {
-		if (statsWs && (statsWs.readyState === WebSocket.CONNECTING || statsWs.readyState === WebSocket.OPEN)) {
-			return;
-		}
+	function appendHostStatsPoint(data: HostStats) {
+		latestHostStats = data;
+		const point: DataPoint = {
+			timestamp: Date.now(),
+			cpu: data.cpu_percent,
+			memory: data.memory_percent,
+			disk: data.disk_percent,
+			uptime: data.uptime_seconds,
+			network_in_mb: (data as unknown as { network_in_mb: number }).network_in_mb ?? 0,
+			network_out_mb: (data as unknown as { network_out_mb: number }).network_out_mb ?? 0,
+		};
+		dataPoints = [...dataPoints.slice(-(MAX_DATA_POINTS - 1)), point];
+		error = null;
+	}
 
+	async function pollStatsOnce() {
 		wsStatus = "connecting";
-		const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-		const url = `${protocol}//${window.location.host}/ws/listen-docker-stats-monitoring`;
-		statsWs = new WebSocket(url);
-
-		statsWs.onopen = () => {
+		try {
+			const data = await monitoringApi.hostStats();
+			appendHostStatsPoint(data);
 			wsStatus = "connected";
-		};
-
-		statsWs.onmessage = (event) => {
-			try {
-				const frame = JSON.parse(typeof event.data === "string" ? event.data : String(event.data));
-				// Frame format: {"ts":"...","cpu_pct":12.4,"mem_pct":3.8,"mem_used":"412MiB","mem_total":"10.2GiB","net_in":"1.2MB","net_out":"450KB","block_in":"0B","block_out":"4.0MB"}
-				const point: DataPoint = {
-					timestamp: new Date(frame.ts).getTime(),
-					cpu: frame.cpu_pct ?? 0,
-					memory: frame.mem_pct ?? 0,
-					disk: latestHostStats?.disk_percent ?? 0,
-					uptime: latestHostStats?.uptime_seconds ?? 0,
-					network_in_mb: parseDataSize(frame.net_in ?? "0B"),
-					network_out_mb: parseDataSize(frame.net_out ?? "0B"),
-				};
-				dataPoints = [...dataPoints.slice(-(MAX_DATA_POINTS - 1)), point];
-				error = null;
-			} catch {
-				// Ignore malformed frames
-			}
-		};
-
-		statsWs.onclose = () => {
+		} catch (e) {
 			wsStatus = "disconnected";
-		};
-
-		statsWs.onerror = () => {
-			wsStatus = "disconnected";
-		};
-	}
-
-	function disconnectStatsWebSocket() {
-		statsWs?.close();
-		statsWs = null;
-		wsStatus = "disconnected";
-	}
-
-	function parseDataSize(s: string): number {
-		// Parse strings like "1.2MB", "450KB", "0B"
-		const match = s.match(/^([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
-		if (!match) return 0;
-		const val = parseFloat(match[1]);
-		const unit = match[2].toUpperCase();
-		switch (unit) {
-			case "TB": return val * 1024 * 1024;
-			case "GB": return val * 1024;
-			case "MB": return val;
-			case "KB": return val / 1024;
-			default: return val / (1024 * 1024);
+			error = e instanceof Error ? e.message : "Failed to fetch stats";
+		} finally {
+			loading = false;
 		}
+	}
+
+	function startPolling() {
+		if (pollTimer !== null) return;
+		wsStatus = "connecting";
+		pollTimer = setInterval(pollStatsOnce, 5_000);
+		pollStatsOnce();
+	}
+
+	function stopPolling() {
+		if (pollTimer !== null) {
+			clearInterval(pollTimer);
+			pollTimer = null;
+		}
+		wsStatus = "disconnected";
 	}
 
 	function togglePolling() {
 		isPolling = !isPolling;
 		if (isPolling) {
-			connectStatsWebSocket();
+			startPolling();
 		} else {
-			disconnectStatsWebSocket();
+			stopPolling();
 		}
 	}
 
-	// ── Lifecycle: initial HTTP fetch, then WebSocket ───────────────────
+	// ── Lifecycle: initial HTTP fetch, then periodic polling ───────────
 
 	$effect(() => {
 		fetchStatsOnce().then(() => {
 			if (isPolling) {
-				connectStatsWebSocket();
+				startPolling();
 			}
 		});
 
 		return () => {
-			disconnectStatsWebSocket();
+			stopPolling();
 		};
 	});
 

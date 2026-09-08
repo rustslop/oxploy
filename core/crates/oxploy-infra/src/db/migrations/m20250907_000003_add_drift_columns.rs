@@ -177,15 +177,11 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
-        // ── libsql (description parity with other DB entities) ───────
-        manager
-            .alter_table(
-                Table::alter()
-                    .table(Libsql::Table)
-                    .add_column(ColumnDef::new(Alias::new("description")).text())
-                    .to_owned(),
-            )
-            .await?;
+        // ── libsql.description ───────────────────────────────────────
+        // Upstream 0191 adds `description` to libsql, but oxploy's base
+        // create (m20250511_000006) already provides the identical column
+        // (nullable text) — re-adding it breaks fresh-DB runs, so the add
+        // is intentionally omitted here.
 
         // ── schedule org-scoping (upstream 0169) ─────────────────────
         manager
@@ -241,14 +237,6 @@ impl MigrationTrait for Migration {
                     .table(Schedule::Table)
                     .add_column(ColumnDef::new(Alias::new("userId")).text())
                     .drop_column(Alias::new("organizationId"))
-                    .to_owned(),
-            )
-            .await?;
-        manager
-            .alter_table(
-                Table::alter()
-                    .table(Libsql::Table)
-                    .drop_column(Alias::new("description"))
                     .to_owned(),
             )
             .await?;
@@ -379,11 +367,6 @@ enum Organization {
 
 #[derive(DeriveIden)]
 enum User {
-    Table,
-}
-
-#[derive(DeriveIden)]
-enum Libsql {
     Table,
 }
 

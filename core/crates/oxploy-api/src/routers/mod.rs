@@ -1072,9 +1072,23 @@ pub(crate) fn js_quote(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// Constant-time byte comparison for secret material (legacy plaintext
+/// deploy-token fallback during the lazy hash migration).
+#[must_use]
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut result: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        result |= x ^ y;
+    }
+    result == 0
+}
+
 #[cfg(test)]
 mod shell_quote_tests {
-    use super::{js_quote, sh_quote, sql_quote};
+    use super::{constant_time_eq, js_quote, sh_quote, sql_quote};
 
     #[test]
     fn sh_quote_plain() {
@@ -1111,5 +1125,19 @@ mod shell_quote_tests {
     fn js_quote_escapes_backslash_and_double_quote() {
         assert_eq!(js_quote("a\"b"), "a\\\"b");
         assert_eq!(js_quote("a\\b"), "a\\\\b");
+    }
+
+    /// Lazy deploy-token migration decision: a legacy plaintext row matches
+    /// the presented raw token; an already-hashed row must NOT (hashes are
+    /// never equal to the raw token), so hashed rows don't false-positive.
+    #[test]
+    fn legacy_token_fallback_matches_plaintext_only() {
+        let raw = "01JABCDEFGH";
+        let stored_plaintext = raw.to_owned();
+        let stored_hash = oxploy_auth::hash_session_token(raw);
+
+        assert!(constant_time_eq(stored_plaintext.as_bytes(), raw.as_bytes()));
+        assert!(!constant_time_eq(stored_hash.as_bytes(), raw.as_bytes()));
+        assert!(!constant_time_eq(b"other", raw.as_bytes()));
     }
 }

@@ -545,14 +545,22 @@ pub async fn deploy_by_token(
         return Err(ApiError::NotFound("application not found".to_owned()));
     }
 
-    let app = oxploy_infra::db::entities::application::Entity::find()
+    let app = match oxploy_infra::db::entities::application::Entity::find()
         .filter(
             oxploy_infra::db::entities::application::Column::RefreshToken
                 .eq(oxploy_auth::hash_session_token(&refresh_token)),
         )
         .one(&state.db)
         .await?
-        .ok_or_else(|| ApiError::NotFound("application not found".to_owned()))?;
+    {
+        Some(app) => app,
+        // Lazy migration: rows written before tokens were hashed at rest
+        // still hold the plaintext token — constant-time compare, then
+        // re-hash + persist on match so the row converges to hashed form.
+        None => legacy_token_match(&state.db, &refresh_token)
+            .await?
+            .ok_or_else(|| ApiError::NotFound("application not found".to_owned()))?,
+    };
 
     // Watch-path filtering (apps-builds task 3): a push that touches no
     // watched path does not deploy. Without changed files, deploy.
@@ -1322,6 +1330,36 @@ pub async fn kill_build(
 // ---------------------------------------------------------------------------
 // Group C: Config & Monitoring
 // ---------------------------------------------------------------------------
+
+/// Legacy-plaintext deploy-token fallback (lazy hash migration).
+///
+/// Scans rows with a non-null `refresh_token`, constant-time compares each
+/// stored value against the presented token, and on match re-hashes and
+/// persists the token before returning the application. Hashed rows never
+/// compare equal against the raw token, so only legacy rows migrate.
+async fn legacy_token_match(
+    db: &sea_orm::DatabaseConnection,
+    raw_token: &str,
+) -> Result<Option<oxploy_infra::db::entities::application::Model>, sea_orm::DbErr> {
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+
+    let candidates = oxploy_infra::db::entities::application::Entity::find()
+        .filter(oxploy_infra::db::entities::application::Column::RefreshToken.is_not_null())
+        .all(db)
+        .await?;
+
+    for candidate in candidates {
+        let Some(stored) = candidate.refresh_token.as_ref() else { continue };
+        if super::constant_time_eq(stored.as_bytes(), raw_token.as_bytes()) {
+            let mut active: oxploy_infra::db::entities::application::ActiveModel =
+                candidate.clone().into();
+            active.refresh_token = Set(Some(oxploy_auth::hash_session_token(raw_token)));
+            let _ = active.update(db).await?;
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
 
 /// Refresh the application's webhook deploy token.
 ///

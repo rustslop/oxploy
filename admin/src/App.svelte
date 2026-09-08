@@ -7,8 +7,6 @@
 
 	import DashboardLayout from "./lib/layouts/DashboardLayout.svelte";
 
-	import SearchCommand from "./lib/components/SearchCommand.svelte";
-
 	// Pages are lazy-loaded via dynamic import() so each route gets its own chunk
 	// (route-level code splitting); `wrap` is svelte-spa-router's typed helper
 	// for async route components.
@@ -115,5 +113,4 @@
 			<Router {routes} />
 		{/if}
 	</div>
-	<SearchCommand />
 </QueryClientProvider>

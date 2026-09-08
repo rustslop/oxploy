@@ -837,21 +837,100 @@ export interface AccessLogResponse {
 	total_pages: number;
 }
 
+// Backend wire format for GET /monitoring/access-logs (routers/monitoring.rs
+// AccessLogsResponse + oxploy-monitoring AccessLogEntry). Mapped into the
+// UI-facing AccessLog/AccessLogResponse shapes below.
+interface AccessLogEntryWire {
+	timestamp: string;
+	service_name: string | null;
+	router_name: string | null;
+	request_method: string;
+	request_path: string;
+	status_code: number;
+	duration_ms: number;
+	client_ip: string;
+}
+
+interface AccessLogsResponseWire {
+	data: AccessLogEntryWire[];
+	total_count: number;
+}
+
+// Backend wire format for GET /monitoring/access-logs/summary.
+interface AccessLogSummaryWire {
+	total_requests: number;
+	avg_duration_ms: number;
+	status_counts: { info: number; success: number; redirect: number; client: number; server: number };
+	top_hosts: Array<{ host: string; count: number }>;
+}
+
+// FE status filter value -> backend status-range identifier(s).
+const STATUS_FILTER_MAP: Record<string, string[]> = {
+	"2xx": ["success"],
+	"3xx": ["redirect"],
+	"4xx": ["client"],
+	"5xx": ["server"],
+};
+
 export const accessLogsApi = {
-	list: (params?: AccessLogParams) => {
+	list: async (params?: AccessLogParams): Promise<AccessLogResponse> => {
 		const qs = new URLSearchParams();
-		if (params?.status) qs.set("status", params.status);
+		if (params?.status && STATUS_FILTER_MAP[params.status]) {
+			for (const s of STATUS_FILTER_MAP[params.status]) qs.append("status", s);
+		}
 		if (params?.search) qs.set("search", params.search);
-		if (params?.startDate) qs.set("startDate", params.startDate);
-		if (params?.endDate) qs.set("endDate", params.endDate);
-		if (params?.page) qs.set("page", String(params.page));
-		if (params?.perPage) qs.set("perPage", String(params.perPage));
-		if (params?.sort) qs.set("sort", params.sort);
+		if (params?.startDate) qs.set("start", params.startDate);
+		if (params?.endDate) qs.set("end", params.endDate);
+		// Backend paging is 0-based.
+		if (params?.page) qs.set("pageIndex", String(params.page - 1));
+		if (params?.perPage) qs.set("pageSize", String(params.perPage));
+		if (params?.sort) qs.set("sortDesc", params.sort.startsWith("-") ? "true" : "false");
 		const query = qs.toString();
-		return apiFetch<AccessLogResponse>(`/monitoring/access-logs${query ? `?${query}` : ""}`);
+		const wire = await apiFetch<AccessLogsResponseWire>(
+			`/monitoring/access-logs${query ? `?${query}` : ""}`,
+		);
+		const perPage = params?.perPage ?? 50;
+		const total = wire.total_count ?? 0;
+		return {
+			data: (wire.data ?? []).map((e) => ({
+				id: `${e.timestamp}-${e.status_code}-${e.request_path}`,
+				time: e.timestamp,
+				service: e.service_name ?? e.router_name ?? "-",
+				method: e.request_method,
+				path: e.request_path,
+				status: e.status_code,
+				latency: e.duration_ms,
+				ip: e.client_ip,
+			})),
+			page: params?.page ?? 1,
+			per_page: perPage,
+			total,
+			total_pages: Math.max(1, Math.ceil(total / perPage)),
+		};
 	},
 
-	summary: () => apiFetch<AccessLogSummary>("/monitoring/access-logs/summary"),
+	summary: async (): Promise<AccessLogSummary> => {
+		const wire = await apiFetch<{ summary: AccessLogSummaryWire }>(
+			"/monitoring/access-logs/summary",
+		);
+		const s = wire.summary;
+		const total = s?.total_requests ?? 0;
+		const errors = (s?.status_counts.client ?? 0) + (s?.status_counts.server ?? 0);
+		return {
+			total_requests: total,
+			success_rate: total > 0 ? ((total - errors) / total) * 100 : 0,
+			error_count: errors,
+			avg_latency_ms: s?.avg_duration_ms ?? 0,
+			top_services: (s?.top_hosts ?? []).map((h) => ({ service: h.host, count: h.count })),
+			status_distribution: {
+				"1xx": s?.status_counts.info ?? 0,
+				"2xx": s?.status_counts.success ?? 0,
+				"3xx": s?.status_counts.redirect ?? 0,
+				"4xx": s?.status_counts.client ?? 0,
+				"5xx": s?.status_counts.server ?? 0,
+			},
+		};
+	},
 };
 
 // ── Schedules ─────────────────────────────────────────────────────────
@@ -1386,28 +1465,66 @@ export interface Network {
 	created_at: string;
 }
 
-export const networksApi = {
-	list: () => apiFetchList<Network>("/networks"),
+// Backend wire format for network responses (routers/network.rs
+// NetworkResponse) — `network_id` instead of the UI-facing `id`.
+interface NetworkWire {
+	network_id: string;
+	name: string;
+	docker_id: string | null;
+	driver: string;
+	internal: boolean;
+	attachable: boolean;
+	server_id: string | null;
+}
 
-	create: (body: {
+const mapNetwork = (n: NetworkWire): Network => ({
+	id: n.network_id,
+	name: n.name,
+	driver: n.driver,
+	internal: n.internal,
+	attachable: n.attachable,
+	organization_id: "",
+	server_id: n.server_id,
+	created_at: "",
+});
+
+export const networksApi = {
+	list: async (): Promise<Network[]> => {
+		const wire = await apiFetchList<NetworkWire>("/networks");
+		return wire.map(mapNetwork);
+	},
+
+	create: async (body: {
 		name: string;
 		driver: string;
 		internal?: boolean;
 		attachable?: boolean;
 		organization_id: string;
 		server_id?: string;
-	}) =>
-		apiFetch<Network>("/networks", {
+	}): Promise<Network> =>
+		mapNetwork(
+			await apiFetch<NetworkWire>("/networks", {
+				method: "POST",
+				body: JSON.stringify(body),
+			}),
+		),
+
+	sync: () =>
+		apiFetch<{ synced: number; recreated: number; pruned: number }>("/networks/sync", {
 			method: "POST",
-			body: JSON.stringify(body),
 		}),
 
-	sync: () => apiFetch<{ ok: boolean }>("/networks/sync", { method: "POST" }),
+	resync: () =>
+		apiFetch<{ synced: number; recreated: number; pruned: number }>("/networks/resync", {
+			method: "POST",
+		}),
 
-	resync: () => apiFetch<{ ok: boolean }>("/networks/resync", { method: "POST" }),
-
-	import: (name: string) =>
-		apiFetch<Network>(`/networks/import/${encodeURIComponent(name)}`, { method: "POST" }),
+	import: async (name: string): Promise<Network> =>
+		mapNetwork(
+			await apiFetch<NetworkWire>(`/networks/import/${encodeURIComponent(name)}`, {
+				method: "POST",
+			}),
+		),
 
 	inspect: (id: string) => apiFetch<Record<string, unknown>>(`/networks/${id}`),
 

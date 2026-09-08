@@ -32,8 +32,8 @@ impl From<oxploy_infra::db::entities::port::Model> for PortResponse {
             id: m.port_id,
             published_port: m.published_port,
             target_port: m.target_port,
-            protocol: serde_json::to_string(&m.protocol).unwrap_or_default(),
-            publish_mode: serde_json::to_string(&m.publish_mode).unwrap_or_default(),
+            protocol: format!("{:?}", m.protocol).to_lowercase(),
+            publish_mode: format!("{:?}", m.publish_mode).to_lowercase(),
             application_id: m.application_id,
         }
     }

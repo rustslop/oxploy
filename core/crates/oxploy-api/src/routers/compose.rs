@@ -51,8 +51,8 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
             description: m.description,
             environment_id: m.environment_id,
             server_id: m.server_id,
-            compose_source_type: serde_json::to_string(&m.source_type).unwrap_or_default(),
-            compose_status: serde_json::to_string(&m.compose_status).unwrap_or_default(),
+            compose_source_type: format!("{:?}", m.source_type).to_lowercase(),
+            compose_status: format!("{:?}", m.compose_status).to_lowercase(),
             repo_url,
             branch: m.branch,
             created_at: m.created_at.clone(),
@@ -86,6 +86,11 @@ pub struct CreateComposeRequest {
     pub description: Option<String>,
     #[garde(length(min = 1))]
     pub project_id: String,
+    /// Explicit environment to parent the compose to. When absent the
+    /// project's default (or first) environment is used — the project id is
+    /// never stored as the environment id (run-2 finding 8).
+    #[garde(skip)]
+    pub environment_id: Option<String>,
     #[garde(skip)]
     pub server_id: Option<String>,
     #[garde(skip)]
@@ -127,11 +132,41 @@ pub async fn create_compose(
 ) -> Result<Json<ComposeResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
     body.validate()?;
+
+    // Resolve the environment the compose is parented to: an explicit
+    // `environment_id` wins (validated to exist); otherwise the project's
+    // default environment. Never the project id itself (run-2 finding 8).
+    let environment_id = match body.environment_id.as_deref() {
+        Some(eid) => {
+            oxploy_infra::db::services::core::find_environment_by_id(&state.db, eid)
+                .await?
+                .ok_or_else(|| ApiError::BadRequest(format!("environment {eid} not found")))?;
+            eid.to_owned()
+        }
+        None => {
+            let envs = oxploy_infra::db::services::core::find_environments_by_project(
+                &state.db,
+                &body.project_id,
+            )
+            .await?;
+            envs.iter()
+                .find(|e| e.is_default)
+                .or_else(|| envs.first())
+                .map(|e| e.environment_id.clone())
+                .ok_or_else(|| {
+                    ApiError::BadRequest(format!(
+                        "no environment found for project {}",
+                        body.project_id
+                    ))
+                })?
+        }
+    };
+
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
-        body.name, // app_name
-        body.project_id,
+        body.name.clone(), // app_name
+        environment_id,
         body.compose_content.unwrap_or_default(),
     )
     .await?;

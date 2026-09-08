@@ -27,6 +27,10 @@ pub struct OverviewResponse {
     pub backups: u64,
     pub domains: u64,
     pub servers: u64,
+    /// Total managed database services across all six engines. The Overview
+    /// SERVICES stat is applications + composes + databases — the same set
+    /// the page's services table lists (run-2 finding 23).
+    pub databases: u64,
 }
 
 /// Aggregate counts for the Overview page.
@@ -62,6 +66,25 @@ pub async fn overview(
         .count(db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to count servers: {e}")))?;
+
+    // All six database-engine families — the same set the services table
+    // lists (postgres/mysql/mariadb/mongo/redis/libsql).
+    let databases = {
+        use oxploy_infra::db::entities::{libsql, mariadb, mongo, mysql, postgres, redis};
+        let mut total = 0_u64;
+        for count in [
+            postgres::Entity::find().count(db).await,
+            mysql::Entity::find().count(db).await,
+            mariadb::Entity::find().count(db).await,
+            mongo::Entity::find().count(db).await,
+            redis::Entity::find().count(db).await,
+            libsql::Entity::find().count(db).await,
+        ] {
+            total +=
+                count.map_err(|e| ApiError::Internal(format!("failed to count databases: {e}")))?;
+        }
+        total
+    };
 
     let deployments_running = deployment::Entity::find()
         .filter(deployment::Column::Status.eq(DeploymentStatus::Running))
@@ -104,6 +127,7 @@ pub async fn overview(
         backups,
         domains,
         servers,
+        databases,
     }))
 }
 
@@ -123,9 +147,11 @@ mod tests {
             backups: 5,
             domains: 7,
             servers: 2,
+            databases: 3,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["applications"], 3);
+        assert_eq!(json["databases"], 3);
         assert_eq!(json["deployments_running"], 1);
         assert_eq!(json["deployments_queued"], 4);
         assert_eq!(json["deployments_total"], 10);

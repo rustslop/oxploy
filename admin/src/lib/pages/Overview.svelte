@@ -112,7 +112,7 @@
 				<div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
 					<div class="rounded-xl border bg-background p-4 flex flex-col gap-1">
 						<span class="text-xs uppercase tracking-wider text-muted-foreground">Services</span>
-						<span class="text-2xl font-semibold tabular-nums">{(stats.data.applications ?? 0) + (stats.data.composes ?? 0)}</span>
+						<span class="text-2xl font-semibold tabular-nums">{(stats.data.applications ?? 0) + (stats.data.composes ?? 0) + (stats.data.databases ?? 0)}</span>
 					</div>
 					<div class="rounded-xl border bg-background p-4 flex flex-col gap-1">
 						<span class="text-xs uppercase tracking-wider text-muted-foreground">Running</span>

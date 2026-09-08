@@ -48,7 +48,7 @@ impl From<oxploy_infra::db::entities::libsql::Model> for LibsqlResponse {
             app_name: m.app_name,
             database_user: m.database_user,
             docker_image: m.docker_image,
-            application_status: serde_json::to_string(&m.application_status).unwrap_or_default(),
+            application_status: format!("{:?}", m.application_status).to_lowercase(),
             environment_id: m.environment_id,
             server_id: m.server_id,
             created_at: m.created_at,

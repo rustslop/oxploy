@@ -31,7 +31,7 @@ impl From<oxploy_infra::db::entities::git_provider::Model> for GitProviderRespon
         Self {
             id: m.git_provider_id,
             name: m.name,
-            provider_type: serde_json::to_string(&m.provider_type).unwrap_or_default(),
+            provider_type: format!("{:?}", m.provider_type).to_lowercase(),
             organization_id: m.organization_id,
             user_id: m.user_id,
             shared_with_organization: m.shared_with_organization,

@@ -40,7 +40,7 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
             pull_request_title: m.pull_request_title,
             app_name: m.app_name,
             application_id: m.application_id,
-            status: serde_json::to_string(&m.preview_status).unwrap_or_default(),
+            status: format!("{:?}", m.preview_status).to_lowercase(),
             created_at: m.created_at,
         }
     }

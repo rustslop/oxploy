@@ -512,7 +512,7 @@ pub async fn deploy_with_logs(
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("libsql-deploy-{}", db_entry.app_name),
-        format!("/var/lib/oxploy/deployments/libsql-{id}/log"),
+        format!("{}/deployments/libsql-{id}/log", state.config.data_dir.trim_end_matches('/')),
         None,
         None,
     )

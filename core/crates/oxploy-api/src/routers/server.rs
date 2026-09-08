@@ -463,7 +463,7 @@ pub async fn setup_with_logs(
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("server-setup-{id}"),
-        format!("/var/lib/oxploy/deployments/server-{id}/log"),
+        format!("{}/deployments/server-{id}/log", state.config.data_dir.trim_end_matches('/')),
         None,
         None,
     )

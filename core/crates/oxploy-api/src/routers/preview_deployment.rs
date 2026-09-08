@@ -231,7 +231,7 @@ pub async fn preview_deploy(
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
         format!("preview-deploy-{subdomain}"),
-        format!("/var/lib/oxploy/deployments/{preview_id}/log"),
+        format!("{}/deployments/{preview_id}/log", state.config.data_dir.trim_end_matches('/')),
         Some(application_id.clone()),
         None,
     )

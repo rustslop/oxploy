@@ -78,6 +78,29 @@ pub struct CreatePatchRequest {
     pub compose_id: Option<String>,
 }
 
+/// Validate a patch `file_path` at the handler boundary (J-29/J-30, run 6).
+///
+/// NUL bytes previously failed inside Postgres with a 500 (create) and
+/// dot-only paths resolved to the repo root itself, which the apply step then
+/// tried to write as a directory (500). Both are client errors.
+fn validate_patch_file_path(file_path: &str) -> Result<(), ApiError> {
+    if file_path.contains('\0') {
+        return Err(ApiError::BadRequest("patch file_path must not contain NUL bytes".to_owned()));
+    }
+    // `Path` normalizes `.` components away except a leading one, so a
+    // dot-only path ("." / "./" / "./.") has no Normal component and names
+    // the repo root directory instead of a file.
+    let names_a_file = std::path::Path::new(file_path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::Normal(_)));
+    if !names_a_file {
+        return Err(ApiError::BadRequest(format!(
+            "patch file_path '{file_path}' does not name a file"
+        )));
+    }
+    Ok(())
+}
+
 /// Create a new patch.
 #[instrument(skip_all)]
 pub async fn create_patch(
@@ -87,6 +110,7 @@ pub async fn create_patch(
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    validate_patch_file_path(&body.file_path)?;
     use oxploy_infra::db::entities::enums::PatchType;
 
     let patch_type = match body.patch_type.as_str() {
@@ -247,6 +271,10 @@ pub async fn apply_single_patch(
     // attacker-controlled (patch record content) and is used for arbitrary
     // file writes/deletes — resolve it through OxployPath so anything
     // escaping the repo root (`..`, absolute, null bytes) is rejected.
+    // validate_patch_file_path first so NUL/dot-only paths stored before the
+    // create-time validation (J-29/J-30) fail with 400 instead of a 500 from
+    // Postgres/tokio.
+    validate_patch_file_path(&patch.file_path)?;
     let contained = oxploy_domain::path::OxployPath::new(&repo_path)
         .and_then(|root| root.resolve(&patch.file_path))
         .map_err(|e| ApiError::BadRequest(format!("invalid patch file path: {e}")))?;
@@ -302,6 +330,47 @@ pub async fn apply_single_patch(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    // ---- J-29/J-30: file_path validation at the handler boundary ----
+
+    #[test]
+    fn file_path_validation_rejects_dot_only_paths() {
+        // J-29: a dot-only path resolves to the repo root itself; writing it
+        // used to hit the tokio dir-write 500.
+        for dot_only in [".", "./", "./.", "././."] {
+            assert!(validate_patch_file_path(dot_only).is_err(), "'{dot_only}' must be rejected");
+        }
+    }
+
+    #[test]
+    fn file_path_validation_rejects_nul_bytes() {
+        // J-30: a NUL byte used to reach Postgres and fail the insert with a
+        // 500.
+        assert!(validate_patch_file_path("a\0b").is_err());
+        assert!(validate_patch_file_path("\0").is_err());
+    }
+
+    #[test]
+    fn file_path_validation_accepts_regular_relative_paths() {
+        for good in ["app.yml", "config/nginx.conf", "./nested/dir/file.txt", "a b/c.txt"] {
+            assert!(validate_patch_file_path(good).is_ok(), "'{good}' must be accepted");
+        }
+    }
+
+    #[test]
+    fn create_patch_request_with_dot_only_path_fails_validation() {
+        let req = CreatePatchRequest {
+            patch_type: "update".into(),
+            file_path: ".".into(),
+            content: "data".into(),
+            enabled: None,
+            application_id: None,
+            compose_id: None,
+        };
+        // garde accepts it (length 1) — the handler-boundary check rejects it.
+        assert!(req.validate().is_ok());
+        assert!(validate_patch_file_path(&req.file_path).is_err());
+    }
 
     // ---- PatchResponse (Serialize) ----
 

@@ -666,6 +666,21 @@ pub async fn update_deployment_status(
     deployment_id: &str,
     status: DeploymentStatus,
 ) -> Result<deployment::Model, DbErr> {
+    update_deployment_status_with_error(db, deployment_id, status, None).await
+}
+
+/// Update the status of an existing deployment, optionally persisting a
+/// failure reason (J-34, run 6): failed backups/deployments used to keep
+/// `error_message = NULL`, so the deployments UI could not show why a job
+/// failed (the reason existed only in the server log). `Some(reason)` is
+/// persisted into `deployment.error_message`.
+#[instrument(skip(db, error_message), fields(deployment_id = %deployment_id))]
+pub async fn update_deployment_status_with_error(
+    db: &DatabaseConnection,
+    deployment_id: &str,
+    status: DeploymentStatus,
+    error_message: Option<String>,
+) -> Result<deployment::Model, DbErr> {
     let existing = deployment::Entity::find_by_id(deployment_id.to_owned())
         .one(db)
         .await?
@@ -674,6 +689,9 @@ pub async fn update_deployment_status(
     let started_at_unset = existing.started_at.is_none();
     let mut active: deployment::ActiveModel = existing.into();
     active.status = Set(Some(status));
+    if let Some(message) = error_message {
+        active.error_message = Set(Some(message));
+    }
 
     // Auto-set finished_at when the deployment reaches a terminal state.
     if matches!(

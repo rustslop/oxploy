@@ -13,7 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_traefik::middleware::{SecurityConfig, config_to_yaml, generate_app_middlewares};
-use sea_orm::{ActiveModelTrait, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -37,21 +37,52 @@ impl From<oxploy_infra::db::entities::security::Model> for SecurityResponse {
     }
 }
 
-/// List all security entries.
+/// Scoping query for the security list (J-17, run 6): `application_id`
+/// scopes the list to one application; without it the behavior is unchanged.
+#[derive(Debug, Deserialize)]
+pub struct ListSecurityQuery {
+    /// Scope to one application.
+    pub application_id: Option<String>,
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+impl ListSecurityQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
+
+/// List security entries, optionally scoped by application.
 #[instrument(skip_all)]
 pub async fn list_security(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListSecurityQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SecurityResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::security::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<SecurityResponse> =
-        result.data.into_iter().map(SecurityResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let params = query.pagination();
+    let rows =
+        if let Some(app_id) = query.application_id {
+            oxploy_infra::db::entities::security::Entity::find()
+                .filter(oxploy_infra::db::entities::security::Column::ApplicationId.eq(app_id))
+                .all(&state.db)
+                .await?
+        } else {
+            oxploy_infra::db::services::infra::paginate::<
+                oxploy_infra::db::entities::security::Entity,
+            >(&state.db, params.page as u64, params.limit())
+            .await?
+            .data
+        };
+    let total = rows.len();
+    let items: Vec<SecurityResponse> = rows.into_iter().map(SecurityResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a security entry.

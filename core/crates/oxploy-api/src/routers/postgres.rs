@@ -139,6 +139,10 @@ pub async fn get_postgres(
 }
 
 /// Delete a Postgres service by ID.
+///
+/// J-4 fix (run 6): the deployed engine container is named `{app_name}` and
+/// kept running on `dokploy-network` after the row was gone. Tear it down
+/// (best-effort) before deleting the row.
 #[instrument(skip_all)]
 pub async fn delete_postgres(
     auth: AuthUser,
@@ -146,6 +150,11 @@ pub async fn delete_postgres(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Database)?;
+    if let Some(item) =
+        oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id).await?
+    {
+        crate::routers::remove_engine_container(&state.docker, &item.app_name).await;
+    }
     oxploy_infra::db::services::infra::delete_postgres(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -540,6 +549,18 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+/// Build the `ALTER USER` statement that changes a database superuser's
+/// password (J-19, run 6).
+///
+/// Targets the container's actual configured user (never a hardcoded
+/// `postgres`) and SQL-escapes both values: the role is a `"`-quoted
+/// identifier with `""` doubling, the password a `'`-quoted literal with `''`
+/// doubling. Pure so the escaping stays unit-testable without a container.
+fn build_alter_password_sql(database_user: &str, new_password: &str) -> String {
+    let quoted_role = format!("\"{}\"", database_user.replace('"', "\"\""));
+    format!("ALTER USER {quoted_role} WITH PASSWORD '{}';", super::sql_quote(new_password))
+}
+
 #[instrument(skip_all)]
 pub async fn change_password(
     auth: AuthUser,
@@ -552,37 +573,61 @@ pub async fn change_password(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
 
-    // Execute ALTER USER against the running container. SQL `''` doubling +
-    // single-quote shell escaping (a `"` in the password must not break the
-    // old double-quoted shell string).
+    // Execute ALTER USER against the running container, targeting the
+    // container's actual configured superuser (J-19 — was hardcoded
+    // `postgres`). The SQL is single-quote shell escaped (a `"` in the
+    // password must not break the quoted shell string) and `-U` is quoted
+    // because the user name is client-controlled. `-d postgres` pins the
+    // always-present maintenance database — without it psql would try to
+    // connect to a database named after the user (live-verified failure).
     let container = &existing.app_name;
-    let sql =
-        format!("ALTER USER postgres WITH PASSWORD '{}';", super::sql_quote(&body.new_password));
-    let alter_cmd = format!("psql -U postgres -c {}", super::sh_quote(&sql));
+    let sql = build_alter_password_sql(&existing.database_user, &body.new_password);
+    let alter_cmd = format!(
+        "psql -U {} -d postgres -c {}",
+        super::sh_quote(&existing.database_user),
+        super::sh_quote(&sql)
+    );
     let result = state.docker.exec_in_container(container, "sh", &alter_cmd).await;
 
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {
-            tracing::info!(container, "postgres password changed in running container");
+            tracing::info!(
+                container,
+                database_user = %existing.database_user,
+                "postgres password changed in running container"
+            );
         }
+        // J-19: a failed ALTER is surfaced as an honest failure — the stored
+        // (encrypted) password is NOT updated, so the row keeps describing
+        // the credentials the container actually has.
         Ok(exec_result) => {
             tracing::warn!(
                 container,
+                database_user = %existing.database_user,
                 exit_code = exec_result.exit_code,
                 stderr = %exec_result.stderr,
-                "ALTER USER failed, password will apply on next rebuild"
+                "ALTER USER failed"
             );
+            return Err(ApiError::Upstream(format!(
+                "ALTER USER failed in container '{container}' (exit code {}): {}",
+                exec_result.exit_code,
+                exec_result.stderr.trim()
+            )));
         }
         Err(e) => {
             tracing::warn!(
                 container,
+                database_user = %existing.database_user,
                 error = %e,
-                "could not exec into container, password will apply on next rebuild"
+                "could not exec into container to change password"
             );
+            return Err(ApiError::Upstream(format!(
+                "could not exec into container '{container}' to change the password: {e}"
+            )));
         }
     }
 
-    // Always update the stored password so rebuild uses it
+    // Update the stored password so rebuild uses it
     let enc_pw = crypto::encrypt_value(state.encryption_key.as_deref(), &body.new_password)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let mut active: oxploy_infra::db::entities::postgres::ActiveModel = existing.into();
@@ -879,6 +924,29 @@ mod tests {
         let val = serde_json::to_value(&resp).unwrap();
         assert!(val["description"].is_null());
         assert!(val["server_id"].is_null());
+    }
+
+    // ---------- J-19: change_password ALTER SQL (user resolution + escaping) ----------
+
+    #[test]
+    fn alter_password_sql_targets_the_configured_database_user() {
+        let sql = build_alter_password_sql("a2user", "F2c2NewPass123!");
+        assert!(
+            sql.starts_with(r#"ALTER USER "a2user" WITH PASSWORD '"#),
+            "must ALTER the container's real configured user, got: {sql}"
+        );
+        assert!(!sql.contains(r#""postgres""#));
+        assert!(sql.ends_with("';"));
+    }
+
+    #[test]
+    fn alter_password_sql_escapes_adversarial_password_and_role() {
+        // Password metachars must stay inside the SQL string literal.
+        let sql = build_alter_password_sql("a2user", "p'w\"; touch /tmp/x; #");
+        assert!(sql.contains(r#"WITH PASSWORD 'p''w"; touch /tmp/x; #';"#), "got: {sql}");
+        // Embedded double quotes in the role must be `""`-doubled.
+        let sql2 = build_alter_password_sql("us\"er", "pw");
+        assert!(sql2.contains(r#"ALTER USER "us""er" WITH PASSWORD 'pw';"#), "got: {sql2}");
     }
 
     // ---------- CreatePostgresRequest ----------

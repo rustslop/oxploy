@@ -222,7 +222,7 @@ pub async fn create_test_db_auth() -> sea_orm::DatabaseConnection {
 ///
 /// Tables created: `user`, `session`, `apikey`, `two_factor`, `account`,
 /// `organization`, `project`, `environment`, `application`, `deployment`,
-/// `server`, `compose`, `schedule`.
+/// `server`, `compose`, `schedule`, `rollback`.
 pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
     let db = create_test_db_auth().await;
 
@@ -549,6 +549,29 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
     ))
     .await
     .expect("failed to create schedule table");
+
+    // ── rollback ──────────────────────────────────────────────────────
+    // J-18 regression surface (run 6): mirrors the Postgres schema AFTER
+    // migration m20250912_000002 — `"version"` is a plain NULLABLE integer.
+    // The production migration m20250511_000011 created it via
+    // `.integer().auto_increment()` (NOT NULL + nextval), which made
+    // POST /rollbacks without a version fail with a NOT NULL violation.
+    db.execute(Statement::from_string::<&str>(
+        DatabaseBackend::Sqlite,
+        r#"
+        CREATE TABLE IF NOT EXISTS "rollback" (
+            "rollbackId"   TEXT PRIMARY KEY,
+            "deploymentId" TEXT NOT NULL,
+            "version"      INTEGER,
+            "image"        TEXT,
+            "created_at"   TEXT NOT NULL,
+            "full_context" TEXT
+        )
+        "#
+        .into(),
+    ))
+    .await
+    .expect("failed to create rollback table");
 
     db
 }

@@ -71,21 +71,24 @@ pub async fn create_environment(
     Ok(Json(EnvironmentResponse::from(env)))
 }
 
+/// J-17 (run 6): the nested per-project route previously ignored the path
+/// project and paginated the WHOLE environment table, so every project's
+/// environments leaked into the Projects-page navigation (audit live proof:
+/// a foreign `project_id` row returned inside the list). Honor the scoping.
 #[instrument(skip_all)]
 pub async fn list_environments(
     auth: AuthUser,
     State(state): State<AppState>,
-    _project_id: Path<String>,
+    Path(project_id): Path<String>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<EnvironmentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Environment)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::environment::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<EnvironmentResponse> =
-        result.data.into_iter().map(EnvironmentResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let envs =
+        oxploy_infra::db::services::core::find_environments_by_project(&state.db, &project_id)
+            .await?;
+    let total = envs.len();
+    let items: Vec<EnvironmentResponse> = envs.into_iter().map(EnvironmentResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for duplicating an environment.

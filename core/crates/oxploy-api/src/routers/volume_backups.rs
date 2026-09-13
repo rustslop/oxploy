@@ -11,6 +11,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -50,21 +51,65 @@ impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResp
     }
 }
 
-/// List all volume backups.
+/// Scoping query for the volume-backups list (J-17, run 6).
+///
+/// `application_id` and `compose_id` scope the list to one parent service,
+/// mirroring the domains list pattern; without filters the behavior is
+/// unchanged.
+#[derive(Debug, Deserialize)]
+pub struct ListVolumeBackupsQuery {
+    /// Scope to one application.
+    pub application_id: Option<String>,
+    /// Scope to one compose service.
+    pub compose_id: Option<String>,
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+impl ListVolumeBackupsQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
+
+/// List volume backups, optionally scoped by application/compose.
 #[instrument(skip_all)]
 pub async fn list_volume_backups(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListVolumeBackupsQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<VolumeBackupResponse>>, ApiError> {
+    use oxploy_infra::db::entities::volume_backup;
     auth.require_permission(Action::Read, ResourceType::VolumeBackup)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::volume_backup::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
+    let params = query.pagination();
+    let rows = if let Some(app_id) = query.application_id {
+        volume_backup::Entity::find()
+            .filter(volume_backup::Column::ApplicationId.eq(app_id))
+            .all(&state.db)
+            .await?
+    } else if let Some(compose_id) = query.compose_id {
+        volume_backup::Entity::find()
+            .filter(volume_backup::Column::ComposeId.eq(compose_id))
+            .all(&state.db)
+            .await?
+    } else {
+        oxploy_infra::db::services::infra::paginate::<volume_backup::Entity>(
+            &state.db,
+            params.page as u64,
+            params.limit(),
+        )
+        .await?
+        .data
+    };
+    let total = rows.len();
     let items: Vec<VolumeBackupResponse> =
-        result.data.into_iter().map(VolumeBackupResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+        rows.into_iter().map(VolumeBackupResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a volume backup.

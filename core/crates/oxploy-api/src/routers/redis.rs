@@ -128,6 +128,10 @@ pub async fn get_redis(
 }
 
 /// Delete a Redis service by ID.
+///
+/// J-4 fix (run 6): tear down the deployed engine container (named
+/// `{app_name}`) before deleting the row — a plain row delete leaked the
+/// running container on `dokploy-network`.
 #[instrument(skip_all)]
 pub async fn delete_redis(
     auth: AuthUser,
@@ -135,6 +139,9 @@ pub async fn delete_redis(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Redis)?;
+    if let Some(item) = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id).await? {
+        crate::routers::remove_engine_container(&state.docker, &item.app_name).await;
+    }
     oxploy_infra::db::services::infra::delete_redis(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }

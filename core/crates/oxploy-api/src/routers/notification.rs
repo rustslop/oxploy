@@ -17,6 +17,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::NotificationType;
 use sea_orm::{EntityTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -154,6 +155,32 @@ pub struct CreateNotificationRequest {
     pub server_threshold: bool,
 }
 
+/// Parse a wire `notification_type` into its enum (J-21, run 6).
+///
+/// Unknown values are rejected with 400 instead of being silently coerced to
+/// Slack (the old `_ => Slack` arm left permanently broken channels whose
+/// test-send reported "Slack not linked").
+fn parse_notification_type(raw: &str) -> Result<NotificationType, ApiError> {
+    match raw {
+        "slack" => Ok(NotificationType::Slack),
+        "telegram" => Ok(NotificationType::Telegram),
+        "discord" => Ok(NotificationType::Discord),
+        "email" => Ok(NotificationType::Email),
+        "resend" => Ok(NotificationType::Resend),
+        "gotify" => Ok(NotificationType::Gotify),
+        "ntfy" => Ok(NotificationType::Ntfy),
+        "mattermost" => Ok(NotificationType::Mattermost),
+        "pushover" => Ok(NotificationType::Pushover),
+        "custom" => Ok(NotificationType::Custom),
+        "lark" => Ok(NotificationType::Lark),
+        "teams" => Ok(NotificationType::Teams),
+        other => Err(ApiError::BadRequest(format!(
+            "unknown notification_type '{other}' (expected slack, telegram, discord, email, \
+             resend, gotify, ntfy, mattermost, pushover, custom, lark or teams)"
+        ))),
+    }
+}
+
 /// Create a new notification.
 #[instrument(skip_all)]
 pub async fn create_notification(
@@ -163,22 +190,7 @@ pub async fn create_notification(
 ) -> Result<Json<NotificationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
-    use oxploy_infra::db::entities::enums::NotificationType;
-
-    let notification_type = match body.notification_type.as_str() {
-        "telegram" => NotificationType::Telegram,
-        "discord" => NotificationType::Discord,
-        "email" => NotificationType::Email,
-        "resend" => NotificationType::Resend,
-        "gotify" => NotificationType::Gotify,
-        "ntfy" => NotificationType::Ntfy,
-        "mattermost" => NotificationType::Mattermost,
-        "pushover" => NotificationType::Pushover,
-        "custom" => NotificationType::Custom,
-        "lark" => NotificationType::Lark,
-        "teams" => NotificationType::Teams,
-        _ => NotificationType::Slack,
-    };
+    let notification_type = parse_notification_type(&body.notification_type)?;
 
     let org_id = auth.resolve_organization_id(&state.db).await;
     // Judge databases-backups round 14 (MEDIUM): previously create followed
@@ -272,22 +284,7 @@ pub async fn update_notification(
         active.name = Set(name);
     }
     if let Some(ref notification_type) = body.notification_type {
-        use oxploy_infra::db::entities::enums::NotificationType;
-        let parsed = match notification_type.as_str() {
-            "telegram" => NotificationType::Telegram,
-            "discord" => NotificationType::Discord,
-            "email" => NotificationType::Email,
-            "resend" => NotificationType::Resend,
-            "gotify" => NotificationType::Gotify,
-            "ntfy" => NotificationType::Ntfy,
-            "mattermost" => NotificationType::Mattermost,
-            "pushover" => NotificationType::Pushover,
-            "custom" => NotificationType::Custom,
-            "lark" => NotificationType::Lark,
-            "teams" => NotificationType::Teams,
-            _ => NotificationType::Slack,
-        };
-        active.notification_type = Set(parsed);
+        active.notification_type = Set(parse_notification_type(notification_type)?);
     }
     if let Some(app_deploy) = body.app_deploy {
         active.app_deploy = Set(app_deploy);
@@ -2278,6 +2275,39 @@ pub async fn test_pushover(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    // ---- J-21: notification_type parsing (no silent Slack coercion) ----
+
+    #[test]
+    fn unknown_notification_type_is_rejected_with_400() {
+        let err = parse_notification_type("f2c2-not-a-type").unwrap_err();
+        assert!(matches!(err, ApiError::BadRequest(_)), "must be BadRequest, got {err:?}");
+        let ApiError::BadRequest(detail) = err else {
+            unreachable!("matches! above guarantees BadRequest");
+        };
+        assert!(detail.contains("unknown notification_type"));
+        assert!(detail.contains("f2c2-not-a-type"));
+    }
+
+    #[test]
+    fn every_documented_notification_type_parses() {
+        for raw in [
+            "slack",
+            "telegram",
+            "discord",
+            "email",
+            "resend",
+            "gotify",
+            "ntfy",
+            "mattermost",
+            "pushover",
+            "custom",
+            "lark",
+            "teams",
+        ] {
+            assert!(parse_notification_type(raw).is_ok(), "'{raw}' must be accepted");
+        }
+    }
 
     // ---- NotificationResponse (Serialize) ----
 

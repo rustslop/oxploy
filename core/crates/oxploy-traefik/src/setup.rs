@@ -231,13 +231,20 @@ pub struct MainHttpChallenge {
 pub fn default_main_config_yaml() -> String {
     let dynamic_dir = format!("{}/dynamic", crate::TRAEFIK_CONTAINER_CONFIG_DIR);
     let acme_storage = format!("{dynamic_dir}/acme.json");
+    // OQ1 fix (run 6): `providers.docker.network` tells Traefik which network
+    // to resolve docker-provider backends on. Application containers attach
+    // to the `dokploy-network` overlay (see
+    // `oxploy_domain::compose::DOKPLOY_NETWORK`); pointing this at the
+    // infra-created `oxploy-network` made Traefik unable to reach any
+    // docker-discovered backend.
+    let network = oxploy_domain::compose::DOKPLOY_NETWORK;
 
     format!(
         r#"providers:
   docker:
     exposedByDefault: false
     watch: true
-    network: oxploy-network
+    network: {network}
   file:
     directory: {dynamic_dir}
     watch: true
@@ -460,6 +467,18 @@ mod tests {
         let dynamic_dir = format!("{}/dynamic", crate::TRAEFIK_CONTAINER_CONFIG_DIR);
         assert!(yaml.contains(&format!("directory: {dynamic_dir}")));
         assert!(yaml.contains(&format!("storage: {dynamic_dir}/acme.json")));
+    }
+
+    #[test]
+    fn default_main_config_provider_network_is_dokploy_network() {
+        // OQ1 (run 6): docker-provider backends resolve on the overlay the
+        // application containers actually attach to. The generated
+        // `providers.docker.network` must never regress to the nonexistent
+        // `oxploy-network`.
+        let yaml = default_main_config_yaml();
+        let network_line = format!("network: {}", oxploy_domain::compose::DOKPLOY_NETWORK);
+        assert!(yaml.contains(&network_line), "providers.docker.network must be '{network_line}'");
+        assert!(!yaml.contains("network: oxploy-network"));
     }
 
     #[test]

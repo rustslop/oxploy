@@ -24,7 +24,7 @@ use oxploy_infra::db::services::infra::{
     find_backup_by_id, find_destination_by_id, find_libsql_by_id, find_mariadb_by_id,
     find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
 };
-use sea_orm::TransactionTrait;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -60,20 +60,133 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
     }
 }
 
-/// List all backups.
+/// Scoping query for the backups list (J-17, run 6).
+///
+/// `app_name` and `destination_id` scope the list to one
+/// service/destination instead of always returning every backup row;
+/// without filters the behavior is unchanged.
+#[derive(Debug, Deserialize)]
+pub struct ListBackupsQuery {
+    /// Scope to one service by its app name.
+    pub app_name: Option<String>,
+    /// Scope to one S3 destination.
+    pub destination_id: Option<String>,
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+impl ListBackupsQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
+
+/// List backups, optionally scoped by app/destination.
 #[instrument(skip_all)]
 pub async fn list_backups(
     auth: AuthUser,
     State(state): State<AppState>,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListBackupsQuery>,
 ) -> Result<Json<PaginatedResponse<BackupResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Backup)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::backup::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<BackupResponse> = result.data.into_iter().map(BackupResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let params = query.pagination();
+    let rows = if let Some(app_name) = query.app_name {
+        oxploy_infra::db::entities::backup::Entity::find()
+            .filter(oxploy_infra::db::entities::backup::Column::AppName.eq(app_name))
+            .all(&state.db)
+            .await?
+    } else if let Some(destination_id) = query.destination_id {
+        oxploy_infra::db::entities::backup::Entity::find()
+            .filter(oxploy_infra::db::entities::backup::Column::DestinationId.eq(destination_id))
+            .all(&state.db)
+            .await?
+    } else {
+        oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::backup::Entity>(
+            &state.db,
+            params.page as u64,
+            params.limit(),
+        )
+        .await?
+        .data
+    };
+    let total = rows.len();
+    let items: Vec<BackupResponse> = rows.into_iter().map(BackupResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+}
+
+/// J-34 (run 6): append a line to the backup's deployment log file,
+/// creating parent directories as needed. The log file is created eagerly
+/// when the backup task starts so `deployment.log_path` always points at a
+/// real file (previously the path was recorded but the file never written).
+/// Best-effort: I/O failures are WARN-logged, never abort the backup flow.
+async fn append_backup_log(log_path: &str, line: &str) {
+    if ensure_backup_log_parent_dir(log_path).await {
+        write_backup_log_line(log_path, line).await;
+    }
+}
+
+/// Create the parent directories of the backup log file; `false` on failure
+/// (already WARN-logged).
+async fn ensure_backup_log_parent_dir(log_path: &str) -> bool {
+    let Some(parent) = std::path::Path::new(log_path).parent() else {
+        return true;
+    };
+    match tokio::fs::create_dir_all(parent).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(log_path = %log_path, error = %e, "could not create backup log directory");
+            false
+        }
+    }
+}
+
+/// Open (creating if needed) the backup log in append mode and write one
+/// line; failures are WARN-logged and dropped.
+async fn write_backup_log_line(log_path: &str, line: &str) {
+    use tokio::io::AsyncWriteExt;
+    let mut file =
+        match tokio::fs::OpenOptions::new().create(true).append(true).open(log_path).await {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(log_path = %log_path, error = %e, "could not open backup log file");
+                return;
+            }
+        };
+    if let Err(e) = file.write_all(format!("{line}\n").as_bytes()).await {
+        tracing::warn!(log_path = %log_path, error = %e, "could not write backup log line");
+    }
+}
+
+/// J-34 (run 6): reconcile a failed manual backup — append the reason to the
+/// deployment log AND persist it into `deployment.error_message` with status
+/// `error`. Previously the row kept `error_message = NULL` (reason existed
+/// only in the server log) and the early-return failure paths even skipped
+/// the status update, leaving the deployment `running` forever.
+async fn fail_backup_deployment(
+    db: &sea_orm::DatabaseConnection,
+    deployment_id: Option<&str>,
+    log_path: &str,
+    reason: &str,
+) {
+    tracing::error!(log_path = %log_path, reason = %reason, "manual backup failed");
+    append_backup_log(log_path, &format!("Backup failed: {reason}")).await;
+    if let Some(id) = deployment_id {
+        if let Err(e) = oxploy_infra::db::services::core::update_deployment_status_with_error(
+            db,
+            id,
+            oxploy_infra::db::entities::enums::DeploymentStatus::Error,
+            Some(reason.to_owned()),
+        )
+        .await
+        {
+            tracing::warn!(deployment_id = %id, error = %e, "could not persist backup failure to deployment");
+        }
+    }
 }
 
 /// Request body for creating a backup.
@@ -1488,22 +1601,31 @@ fn spawn_backup_job(
     let service_name = service_name.to_owned();
     let database = database.to_owned();
     let data_dir = Some(state.config.data_dir.clone());
+    // J-34 (run 6): computed once and used for BOTH the deployment row and
+    // the actual log file the task writes, so they can never diverge.
+    let log_path = format!(
+        "{}/logs/backups/{backup_id}.log",
+        data_dir.as_deref().unwrap_or("/var/lib/oxploy")
+    );
 
     tokio::spawn(async move {
+        // J-34 (run 6): create the log file eagerly so the recorded
+        // `deployment.log_path` points at a real file from the start.
+        append_backup_log(&log_path, &format!("Backup started: {app_name} ({database_type})"))
+            .await;
+
         // Deployment audit record so manual backups surface in the
         // deployments UI (databases-backups task 10).
         let deployment = oxploy_infra::db::services::core::create_deployment(
             &db,
             format!("Backup: {app_name}"),
-            format!(
-                "{}/logs/backups/{backup_id}.log",
-                data_dir.as_deref().unwrap_or("/var/lib/oxploy")
-            ),
+            log_path.clone(),
             None,
             None,
         )
         .await
         .ok();
+        let deployment_id = deployment.as_ref().map(|d| d.deployment_id.clone());
 
         // Resolve the engine credentials for the dump command
         // (wiring-fixes task 10: pg_dump -U postgres / mysqldump without a
@@ -1529,11 +1651,23 @@ fn spawn_backup_job(
         let destination = match find_destination_by_id(&db, &destination_id).await {
             Ok(Some(d)) => d,
             Ok(None) => {
-                tracing::error!(backup_id = %backup_id, destination_id = %destination_id, "destination not found for backup");
+                fail_backup_deployment(
+                    &db,
+                    deployment_id.as_deref(),
+                    &log_path,
+                    "destination not found",
+                )
+                .await;
                 return;
             }
             Err(e) => {
-                tracing::error!(backup_id = %backup_id, error = %e, "failed to load destination for backup");
+                fail_backup_deployment(
+                    &db,
+                    deployment_id.as_deref(),
+                    &log_path,
+                    &format!("failed to load destination: {e}"),
+                )
+                .await;
                 return;
             }
         };
@@ -1542,20 +1676,30 @@ fn spawn_backup_job(
         let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
             Ok(k) => k,
             Err(e) => {
-                tracing::error!(backup_id = %backup_id, error = %e, "failed to decrypt destination access key");
+                fail_backup_deployment(
+                    &db,
+                    deployment_id.as_deref(),
+                    &log_path,
+                    &format!("failed to decrypt destination access key: {e}"),
+                )
+                .await;
                 return;
             }
         };
-        let secret_key = match crypto::decrypt_value(
-            enc_key.as_deref(),
-            &destination.secret_access_key,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id, error = %e, "failed to decrypt destination secret key");
-                return;
-            }
-        };
+        let secret_key =
+            match crypto::decrypt_value(enc_key.as_deref(), &destination.secret_access_key) {
+                Ok(k) => k,
+                Err(e) => {
+                    fail_backup_deployment(
+                        &db,
+                        deployment_id.as_deref(),
+                        &log_path,
+                        &format!("failed to decrypt destination secret key: {e}"),
+                    )
+                    .await;
+                    return;
+                }
+            };
 
         let endpoint = if destination.endpoint.is_empty() {
             None
@@ -1574,7 +1718,13 @@ fn spawn_backup_job(
         {
             Ok(s3) => s3,
             Err(e) => {
-                tracing::error!(backup_id = %backup_id, error = %e, "failed to create S3 client for backup");
+                fail_backup_deployment(
+                    &db,
+                    deployment_id.as_deref(),
+                    &log_path,
+                    &format!("failed to create S3 client: {e}"),
+                )
+                .await;
                 return;
             }
         };
@@ -1596,20 +1746,24 @@ fn spawn_backup_job(
         };
 
         let outcome = oxploy_jobs::backup::run_backup(&db, &s3, job).await;
-        if let Some(ref dep) = deployment {
-            let status = match &outcome {
-                Ok(_) => oxploy_infra::db::entities::enums::DeploymentStatus::Done,
-                Err(_) => oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-            };
-            let _ = oxploy_infra::db::services::core::update_deployment_status(
-                &db,
-                &dep.deployment_id,
-                status,
-            )
-            .await;
-        }
         match outcome {
             Ok(result) => {
+                append_backup_log(
+                    &log_path,
+                    &format!(
+                        "Backup completed: key={}, {} bytes",
+                        result.s3_key, result.size_bytes
+                    ),
+                )
+                .await;
+                if let Some(ref id) = deployment_id {
+                    let _ = oxploy_infra::db::services::core::update_deployment_status(
+                        &db,
+                        id,
+                        oxploy_infra::db::entities::enums::DeploymentStatus::Done,
+                    )
+                    .await;
+                }
                 tracing::info!(
                     backup_id = %backup_id,
                     s3_key = %result.s3_key,
@@ -1618,7 +1772,8 @@ fn spawn_backup_job(
                 );
             }
             Err(e) => {
-                tracing::error!(backup_id = %backup_id, error = %e, "manual backup job failed");
+                fail_backup_deployment(&db, deployment_id.as_deref(), &log_path, &format!("{e}"))
+                    .await;
             }
         }
     });
@@ -2655,5 +2810,26 @@ mod tests {
         let raw = r#"{}"#;
         let req: WebServerRestoreRequest = serde_json::from_str(raw).unwrap();
         assert!(req.s3_key.is_none());
+    }
+
+    // =========================================================================
+    // J-34 (run 6): backup log file is real
+    // =========================================================================
+
+    /// The deployment `log_path` must point at a file that actually exists.
+    /// `append_backup_log` creates parent dirs + the file itself and appends.
+    #[tokio::test]
+    async fn append_backup_log_creates_real_log_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("logs").join("backups").join("bk_j34.log");
+        let log_str = log_path.to_str().unwrap();
+        assert!(!log_path.exists(), "precondition: file absent");
+
+        append_backup_log(log_str, "Backup started: j34-app (postgres)").await;
+        append_backup_log(log_str, "Backup failed: destination not found").await;
+
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        assert!(content.contains("Backup started: j34-app (postgres)"), "content: {content}");
+        assert!(content.contains("Backup failed: destination not found"), "content: {content}");
     }
 }

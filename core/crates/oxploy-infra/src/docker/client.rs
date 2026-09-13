@@ -422,11 +422,30 @@ impl DockerClient {
         container_id: &str,
         cmd: &[&str],
     ) -> Result<String, InfraError> {
+        self.create_exec_with_tty(container_id, cmd, true).await
+    }
+
+    /// Create an exec instance with an explicit TTY setting.
+    ///
+    /// J-23 fix (run 6): programmatic execs (file explorer `ls`/`cat`, engine
+    /// password changes, scheduled commands) MUST run with `tty: false` — a
+    /// TTY makes the daemon attach a pseudo-terminal, so tools like busybox
+    /// `ls` colorize their output and every filename arrives wrapped in ANSI
+    /// escapes (`\x1b[0;0mname\x1b[m`), corrupting parsed paths. Without a
+    /// TTY stdout/stderr are demuxed cleanly. Only the interactive terminal
+    /// (ws.rs) wants `tty: true` for raw keyboard/ANSI passthrough.
+    #[instrument(skip(self))]
+    pub async fn create_exec_with_tty(
+        &self,
+        container_id: &str,
+        cmd: &[&str],
+        tty: bool,
+    ) -> Result<String, InfraError> {
         let config = CreateExecOptions {
             attach_stdin: Some(true),
             attach_stdout: Some(true),
             attach_stderr: Some(true),
-            tty: Some(true),
+            tty: Some(tty),
             cmd: Some(cmd.iter().map(|s| (*s).to_string()).collect()),
             ..Default::default()
         };
@@ -537,6 +556,9 @@ impl DockerClient {
     /// Execute a command inside a running container and capture the output.
     ///
     /// Creates an exec instance, starts it, and collects stdout/stderr.
+    /// Runs WITHOUT a TTY (J-23, run 6): TTY execs make tools like busybox
+    /// `ls` emit ANSI-colorized output and merge stderr into the stdout
+    /// stream, corrupting parsed filenames and exit-code handling.
     #[instrument(skip(self))]
     pub async fn exec_in_container(
         &self,
@@ -544,8 +566,15 @@ impl DockerClient {
         shell: &str,
         command: &str,
     ) -> Result<ExecResult, InfraError> {
-        let exec_id = self.create_exec(container_id, &[shell, "-c", command]).await?;
-        let result = self.docker.start_exec(&exec_id, None).await.map_err(InfraError::Docker)?;
+        let exec_id =
+            self.create_exec_with_tty(container_id, &[shell, "-c", command], false).await?;
+        let start_config =
+            bollard::exec::StartExecOptions { tty: false, detach: false, output_capacity: None };
+        let result = self
+            .docker
+            .start_exec(&exec_id, Some(start_config))
+            .await
+            .map_err(InfraError::Docker)?;
         match result {
             bollard::exec::StartExecResults::Attached { output, .. } => {
                 use futures_util::StreamExt;

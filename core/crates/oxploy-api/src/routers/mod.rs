@@ -1153,6 +1153,68 @@ pub(crate) fn sql_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+/// Tear down a database-engine container by `app_name` during DELETE
+/// (J-4 fix, run 6): engine deletes previously removed only the DB rows and
+/// leaked the running container on `dokploy-network`. Best-effort — a 404
+/// means the engine was never deployed; other failures warn but do not
+/// block the row delete (mirrors the application delete teardown).
+pub(crate) async fn remove_engine_container(
+    docker: &oxploy_infra::docker::DockerClient,
+    app_name: &str,
+) {
+    if let Err(e) = docker.remove_container(app_name, true).await {
+        match e {
+            oxploy_infra::error::InfraError::Docker(
+                bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+            ) => {
+                tracing::info!(container = %app_name, "container absent, nothing to remove");
+            }
+            other => {
+                tracing::warn!(
+                    container = %app_name,
+                    error = %other,
+                    "failed to remove engine container during delete (continuing)"
+                );
+            }
+        }
+    }
+}
+
+/// J-22 fix (run 6): validate an app/compose name via
+/// `oxploy_domain::validate_app_name` BEFORE it becomes a docker CLI argv
+/// token (`docker compose -p <name>`, `docker stack rm <name>`,
+/// `-p --evil` style flag injection). Violations are a 400.
+pub(crate) fn validate_name_arg(name: &str) -> Result<(), crate::error::ApiError> {
+    oxploy_domain::validate_app_name(name).map_err(|e| {
+        crate::error::ApiError::BadRequest(format!(
+            "{e} (allowed: lowercase letters, digits, '-', '.', starting with a letter or digit)"
+        ))
+    })
+}
+
+#[cfg(test)]
+mod name_validation_tests {
+    use super::validate_name_arg;
+
+    /// J-22: names that would smuggle docker CLI flags / shell metachars are
+    /// rejected with a 400 before reaching any argv.
+    #[test]
+    fn flag_injection_and_metachar_names_are_rejected() {
+        for bad in ["--evil", "-flag", "app;rm -rf /", "a b", "App", "app_v2", "", "a/b", "$x"] {
+            let err = validate_name_arg(bad).expect_err("name should be rejected");
+            assert!(matches!(err, crate::error::ApiError::BadRequest(_)), "got {err:?}");
+        }
+    }
+
+    /// J-22: docker-safe slugs pass unchanged.
+    #[test]
+    fn docker_safe_slugs_are_accepted() {
+        for good in ["my-app", "app.v2", "web", "a1-b2.c3", "f2b-app"] {
+            assert!(validate_name_arg(good).is_ok(), "{good:?} should pass");
+        }
+    }
+}
+
 /// Escape a value for embedding inside a double-quoted JavaScript string
 /// (mongosh `--eval` payloads).
 #[must_use]

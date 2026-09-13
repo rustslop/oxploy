@@ -68,6 +68,22 @@ async fn patch(state: AppState, uri: &str, json: &str) -> (StatusCode, String) {
     (status, body)
 }
 
+/// Helper: send a PUT request with auth cookie and JSON body.
+async fn put(state: AppState, uri: &str, json: &str) -> (StatusCode, String) {
+    let app = into_service(state);
+    let req = Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("cookie", &format!("__Host-oxploy_session={AUTH_TOKEN}"))
+        .body(Body::from(json.to_string()))
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let body = body_text(resp.into_body()).await;
+    (status, body)
+}
+
 /// Helper: send a DELETE request with auth cookie.
 async fn delete(state: AppState, uri: &str) -> (StatusCode, String) {
     let app = into_service(state);
@@ -419,18 +435,19 @@ async fn test_create_and_get_application() {
     let (status, body) = post(
         state.clone(),
         "/applications",
-        &format!(r#"{{"name":"My App","project_id":"{project_id}"}}"#),
+        // J-22: create names must be docker-safe slugs (BE validates).
+        &format!(r#"{{"name":"my-app","project_id":"{project_id}"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     let app: serde_json::Value = serde_json::from_str(&body).unwrap();
     let app_id = app["id"].as_str().unwrap();
-    assert_eq!(app["name"], "My App");
+    assert_eq!(app["name"], "my-app");
 
     let (status, body) = get(state.clone(), &format!("/applications/{app_id}")).await;
     assert_eq!(status, StatusCode::OK);
     let fetched: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(fetched["name"], "My App");
+    assert_eq!(fetched["name"], "my-app");
 }
 
 #[tokio::test]
@@ -451,7 +468,7 @@ async fn test_delete_application() {
     let (_, body) = post(
         state.clone(),
         "/applications",
-        &format!(r#"{{"name":"Bye App","project_id":"{project_id}"}}"#),
+        &format!(r#"{{"name":"bye-app","project_id":"{project_id}"}}"#),
     )
     .await;
     let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
@@ -466,6 +483,84 @@ async fn test_delete_application() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// J-22: application names that would smuggle docker CLI flags or
+/// metacharacters are rejected with 400 and nothing is created.
+#[tokio::test]
+async fn test_application_create_rejects_invalid_name() {
+    let state = make_state().await;
+    let project_id = create_project_via_api(state.clone(), "Name Guard Project").await;
+
+    for bad in ["--evil", "-flag", "Bad Name", "app;rm", "Upper"] {
+        let (status, body) = post(
+            state.clone(),
+            "/applications",
+            &format!(r#"{{"name":"{bad}","project_id":"{project_id}"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "name {bad:?}: {body}");
+    }
+
+    // Nothing leaked into the database.
+    let (_, body) = get(state.clone(), "/applications").await;
+    let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(resp["data"].as_array().unwrap().is_empty());
+}
+
+/// J-22: compose names go through the same docker-argv validation.
+#[tokio::test]
+async fn test_compose_create_rejects_invalid_name() {
+    let state = make_state().await;
+    let (status, body) = post(
+        state.clone(),
+        "/compose",
+        r#"{"name":"-flag","project_id":"01J000000000000000000000000"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+}
+
+/// J-4: DELETE /applications/{id} removes the live Traefik dynamic config
+/// file (the swarm-service half needs a swarm manager; on this daemon
+/// remove_service reports 503/404 and is skipped — the yml must still go).
+#[tokio::test]
+async fn test_application_delete_removes_traefik_dynamic_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut state = make_state().await;
+    state.config = std::sync::Arc::new(oxploy_api::state::AppConfig {
+        data_dir: tmp.path().display().to_string(),
+        ..oxploy_api::state::AppConfig::default()
+    });
+
+    let project_id = create_project_via_api(state.clone(), "Teardown Project").await;
+    let (_, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"yml-app","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Materialize the dynamic config (PUT writes `{data_dir}/traefik/
+    // dynamic/{app_name}.yml` via write_app_config_raw — the GET endpoint
+    // only reads).
+    let (status, _) = put(
+        state.clone(),
+        &format!("/applications/{app_id}/traefik-config"),
+        r#"{"traefik_config":"routers: {}\n"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let yml = tmp.path().join("traefik").join("dynamic").join("yml-app.yml");
+    assert!(yml.exists(), "dynamic config should exist before delete");
+
+    let (status, body) = delete(state.clone(), &format!("/applications/{app_id}")).await;
+    assert_eq!(status, StatusCode::OK, "delete body: {body}");
+    assert!(!yml.exists(), "dynamic config must be removed by DELETE");
+}
+
 #[tokio::test]
 async fn test_application_deploy() {
     let state = make_state().await;
@@ -474,7 +569,7 @@ async fn test_application_deploy() {
     let (_, body) = post(
         state.clone(),
         "/applications",
-        &format!(r#"{{"name":"Deployable","project_id":"{project_id}"}}"#),
+        &format!(r#"{{"name":"deployable","project_id":"{project_id}"}}"#),
     )
     .await;
     let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
@@ -497,7 +592,7 @@ async fn test_application_stop_and_start() {
     let (_, body) = post(
         state.clone(),
         "/applications",
-        &format!(r#"{{"name":"Toggle","project_id":"{project_id}"}}"#),
+        &format!(r#"{{"name":"toggle","project_id":"{project_id}"}}"#),
     )
     .await;
     let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
@@ -676,4 +771,257 @@ async fn test_list_domains_empty() {
         .unwrap()
         .clone();
     assert!(domains.is_empty());
+}
+
+// ── J-17 Scoping Tests (run 6) ─────────────────────────────────────────
+//
+// List handlers used to ignore their scoping params and paginate the whole
+// table, mixing rows across projects. These tests prove project A's lists
+// never leak project B's children.
+
+/// Helper: create two projects (each with its own user + org + default env)
+/// and return (project_a, project_b). Uses unique user emails per project —
+/// the shared `create_org_via_api` helper hardcodes one email, which would
+/// collide on the second user in the same in-memory DB.
+async fn create_two_projects(state: &AppState) -> (String, String) {
+    let mut projects = Vec::new();
+    for name in ["proj-a", "proj-b"] {
+        let user_id = create_user_via_api(state.clone(), &format!("{name}@example.com")).await;
+        let (status, body) = post(
+            state.clone(),
+            "/organizations",
+            &format!(r#"{{"name":"Org {name}","owner_id":"{user_id}"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "create org: {body}");
+        let org_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (status, body) = post(
+            state.clone(),
+            "/projects",
+            &format!(r#"{{"name":"{name}","organization_id":"{org_id}"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "create project: {body}");
+        projects.push(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    let b = projects.pop().unwrap();
+    let a = projects.pop().unwrap();
+    (a, b)
+}
+
+/// GET /projects/{projectId}/environments must only return that project's
+/// environments (the audit's live-reproduced leak).
+#[tokio::test]
+async fn test_environments_list_scopes_to_project() {
+    let state = make_state().await;
+    let (a, b) = create_two_projects(&state).await;
+    let env_a = create_env_via_api(state.clone(), &a, "env-a").await;
+
+    let (status, body) = get(state.clone(), &format!("/projects/{a}/environments")).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let envs: Vec<serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert!(
+        envs.iter().all(|e| e["project_id"] == a.as_str()),
+        "project A list must only contain project A's environments: {envs:?}"
+    );
+    assert!(envs.iter().any(|e| e["id"] == env_a.as_str()));
+
+    let (status, body) = get(state, &format!("/projects/{b}/environments")).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let envs: Vec<serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert!(
+        envs.iter().all(|e| e["project_id"] == b.as_str()),
+        "project B list must never leak project A's environments: {envs:?}"
+    );
+    assert!(envs.iter().all(|e| e["id"] != env_a.as_str()));
+}
+
+/// GET /applications?project_id=A must not return project B's applications.
+#[tokio::test]
+async fn test_applications_list_scopes_to_project() {
+    let state = make_state().await;
+    let (a, b) = create_two_projects(&state).await;
+
+    let (_, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"app-in-a","project_id":"{a}"}}"#),
+    )
+    .await;
+    assert!(body.contains("app-in-a"), "create app in A: {body}");
+
+    let (status, body) = get(state.clone(), &format!("/applications?project_id={a}")).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let apps: Vec<serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert_eq!(apps.len(), 1, "project A should see exactly its app: {apps:?}");
+    assert_eq!(apps[0]["name"], "app-in-a");
+
+    let (status, body) = get(state.clone(), &format!("/applications?project_id={b}")).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let apps: Vec<serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert!(apps.is_empty(), "project B must not see project A's app: {apps:?}");
+
+    // Unfiltered list keeps the whole-table behavior.
+    let (status, body) = get(state, "/applications").await;
+    assert_eq!(status, StatusCode::OK);
+    let apps: Vec<serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert_eq!(apps.len(), 1, "unfiltered list still returns everything");
+}
+
+/// GET /projects?organization_id=org must not leak other orgs' projects.
+#[tokio::test]
+async fn test_projects_list_scopes_to_organization() {
+    let state = make_state().await;
+    let (a, _b) = create_two_projects(&state).await;
+
+    // Each project got its own org; look up A's org from the project row.
+    let (_, body) = get(state.clone(), &format!("/projects/{a}")).await;
+    let org_a: String =
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["organization_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    let (status, body) = get(state, &format!("/projects?organization_id={org_a}")).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let projects: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&body)
+        .unwrap()["data"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(projects.len(), 1, "org A should see exactly its project: {projects:?}");
+    assert_eq!(projects[0]["id"], a.as_str());
+}
+
+// J-17/J-24 compose scoping + compose_content: covered by the unit test
+// `compose_response_carries_compose_content_for_fe_editor` (compose.rs) and
+// live verification. NOT testable against this SQLite harness: the entity's
+// `watch_paths: Option<Vec<String>>` column is a sea-query Array type, which
+// panics on bind and fails row decode ("String unsupported by sqlx-sqlite")
+// on SQLite even when NULL — so compose rows can neither be inserted through
+// the API nor read back here at all.
+
+// ── J-18 Regression Test (run 6) ───────────────────────────────────────
+
+/// POST /rollbacks WITHOUT a version must succeed (version stays null).
+/// Pre-fix, the NOT NULL constraint on rollback.version made this a 500.
+#[tokio::test]
+async fn test_create_rollback_without_version_succeeds() {
+    let state = make_state().await;
+
+    let (status, body) = post(state.clone(), "/rollbacks", r#"{"deployment_id":"dep-1"}"#).await;
+    assert_eq!(status, StatusCode::OK, "rollback without version must not fail (J-18): {body}");
+    let rollback: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(rollback["deployment_id"], "dep-1");
+    assert!(rollback["version"].is_null(), "version must serialize as null");
+
+    // Control: an explicit version round-trips.
+    let (status, body) =
+        post(state, "/rollbacks", r#"{"deployment_id":"dep-2","version":7}"#).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let rollback: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(rollback["version"], 7);
+}
+
+// ── J-31 Regression Test (run 6) ───────────────────────────────────────
+
+/// POST /applications with an unknown build_type must be rejected BEFORE
+/// the row is inserted (pre-fix: 422-yet-inserted + duplicate-key 500 on
+/// retry with the same name).
+#[tokio::test]
+async fn test_application_create_invalid_build_type_persists_nothing() {
+    let state = make_state().await;
+    let project_id = create_project_via_api(state.clone(), "J31 Project").await;
+
+    let (status, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(
+            r#"{{"name":"j31-app","project_id":"{project_id}","build_type":"bogus-build-type"}}"#
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "unknown build_type must 422: {body}");
+
+    // The rejected row must NOT exist.
+    let (_, body) = get(state, "/applications").await;
+    let apps: Vec<serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert!(apps.is_empty(), "no row may survive the failed create: {apps:?}");
+}
+
+// ── J-34 Tests (run 6) ─────────────────────────────────────────────────
+
+/// `update_deployment_status_with_error` persists the failure reason (J-34):
+/// failed backups/deployments used to keep error_message NULL so the
+/// deployments UI could not show why a job failed.
+#[tokio::test]
+async fn test_deployment_error_status_persists_error_message() {
+    use oxploy_infra::db::entities::enums::DeploymentStatus;
+
+    let state = make_state().await;
+
+    let dep = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        "Backup: j34-app".into(),
+        "/tmp/j34/backup.log".into(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(dep.error_message.is_none());
+
+    let updated = oxploy_infra::db::services::core::update_deployment_status_with_error(
+        &state.db,
+        &dep.deployment_id,
+        DeploymentStatus::Error,
+        Some("s3 upload failed: access denied".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.status, Some(DeploymentStatus::Error));
+    assert_eq!(updated.error_message.as_deref(), Some("s3 upload failed: access denied"));
+    assert!(updated.finished_at.is_some(), "terminal state stamps finished_at");
+
+    // Plain status updates must not clobber a persisted failure reason.
+    let updated = oxploy_infra::db::services::core::update_deployment_status(
+        &state.db,
+        &updated.deployment_id,
+        DeploymentStatus::Done,
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.error_message.as_deref(), Some("s3 upload failed: access denied"));
 }

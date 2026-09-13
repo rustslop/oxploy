@@ -19,7 +19,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{ApplicationStatus, BuildType, SourceType};
-use sea_orm::Set;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -69,21 +69,78 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
     }
 }
 
-/// List applications, optionally filtered by environment, with pagination.
+/// Scoping query for the applications list (J-17, run 6).
+///
+/// The handler previously read only `{page, per_page}` and always returned
+/// the whole table, mixing every project's applications. When `project_id`
+/// is given, the list is scoped to that project's environments;
+/// `environment_id` scopes to a single environment. Without filters the
+/// behavior is unchanged (whole-table pagination, domain.rs list pattern).
+#[derive(Debug, Deserialize)]
+pub struct ListApplicationsQuery {
+    /// Scope to a project (resolved through its environments).
+    pub project_id: Option<String>,
+    /// Scope to a single environment.
+    pub environment_id: Option<String>,
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+impl ListApplicationsQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
+
+/// List applications, optionally scoped by project/environment, with pagination.
 #[instrument(skip_all)]
 pub async fn list_applications(
     auth: AuthUser,
     State(state): State<AppState>,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListApplicationsQuery>,
 ) -> Result<Json<PaginatedResponse<ApplicationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::application::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<ApplicationResponse> =
-        result.data.into_iter().map(ApplicationResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let params = query.pagination();
+    let apps = if let Some(env_id) = query.environment_id {
+        oxploy_infra::db::entities::application::Entity::find()
+            .filter(oxploy_infra::db::entities::application::Column::EnvironmentId.eq(env_id))
+            .all(&state.db)
+            .await?
+    } else if let Some(project_id) = query.project_id {
+        // Applications carry environment_id, not project_id — scope through
+        // the project's environments; a project without environments has no
+        // applications.
+        let env_ids: Vec<String> =
+            oxploy_infra::db::services::core::find_environments_by_project(&state.db, &project_id)
+                .await?
+                .into_iter()
+                .map(|e| e.environment_id)
+                .collect();
+        if env_ids.is_empty() {
+            Vec::new()
+        } else {
+            oxploy_infra::db::entities::application::Entity::find()
+                .filter(
+                    oxploy_infra::db::entities::application::Column::EnvironmentId.is_in(env_ids),
+                )
+                .all(&state.db)
+                .await?
+        }
+    } else {
+        oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::application::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?
+        .data
+    };
+    let total = apps.len();
+    let items: Vec<ApplicationResponse> = apps.into_iter().map(ApplicationResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating an application.
@@ -130,6 +187,20 @@ pub async fn create_application(
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    // J-22 (run 6): the name doubles as `app_name` and later becomes a
+    // docker CLI argv token (swarm service / `docker stack rm`) — reject
+    // invalid charsets (flag/path injection) with a 400 before any insert.
+    super::validate_name_arg(&body.name)?;
+    // J-31 (run 6): build_type/source_type used to be parsed only AFTER the
+    // row was inserted (in the post-create update), so an unknown value left
+    // a 422-yet-inserted row behind and a duplicate-key 500 on retry.
+    // Validate eagerly so a bad enum rejects with 4xx and nothing persists.
+    if let Some(ref build_type) = body.build_type {
+        parse_build_type(build_type)?;
+    }
+    if let Some(ref source_type) = body.source_type {
+        parse_source_type(source_type)?;
+    }
     // Find the default environment for the project.
     let envs =
         oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
@@ -383,6 +454,13 @@ pub async fn update_application(
 }
 
 /// Delete an application by ID.
+///
+/// J-4 fix (run 6): DELETE previously removed only the DB rows — the running
+/// swarm service (`oxploy-{app_name}`) and the live Traefik dynamic config
+/// (`{data_dir}/traefik/dynamic/{app_name}.yml`) survived, so traffic kept
+/// routing to a deleted application. Teardown now mirrors deploy: remove the
+/// swarm service (404/503 = nothing deployed / not a swarm manager — not an
+/// error), remove the dynamic config, THEN delete the DB rows.
 #[instrument(skip_all)]
 pub async fn delete_application(
     auth: AuthUser,
@@ -390,6 +468,41 @@ pub async fn delete_application(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    // Tear down the swarm service (best-effort: 404/503 mean there is
+    // nothing to remove; other failures warn but do not block the delete —
+    // a stale DB row is worse than a retry-able service removal).
+    let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
+    if let Err(e) = state.docker.remove_service(&service_name).await {
+        match e {
+            oxploy_infra::error::InfraError::Docker(
+                bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404 | 503, ..
+                },
+            ) => {
+                tracing::info!(service = %service_name, "service absent, nothing to remove");
+            }
+            other => {
+                tracing::warn!(
+                    service = %service_name,
+                    error = %other,
+                    "failed to remove swarm service during delete (continuing)"
+                );
+            }
+        }
+    }
+
+    // Remove the live Traefik dynamic config so stale routing dies with the
+    // application.
+    if let Err(e) =
+        crate::routers::proxy_sync::remove_proxy_config(&app.app_name, &state.config.data_dir)
+    {
+        tracing::warn!(app_name = %app.app_name, error = ?e, "failed to remove proxy config");
+    }
+
     oxploy_infra::db::services::core::delete_application(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -1409,9 +1522,12 @@ pub async fn read_traefik_config(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let config_dir =
-        std::path::PathBuf::from(&state.config.data_dir).join("traefik").join("dynamic");
-    let writer = oxploy_traefik::writer::ConfigWriter::new(config_dir);
+    // ConfigWriter appends `dynamic/{app}.yml` itself — pass the TRAEFIK dir
+    // (as settings.rs does); passing `…/traefik/dynamic` used to land files
+    // in `…/traefik/dynamic/dynamic/`, where the proxy sync and the J-4
+    // delete teardown never look.
+    let traefik_dir = std::path::PathBuf::from(&state.config.data_dir).join("traefik");
+    let writer = oxploy_traefik::writer::ConfigWriter::new(traefik_dir);
 
     let config = writer
         .load_or_create_config(&app.app_name)
@@ -1439,9 +1555,11 @@ pub async fn update_traefik_config(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let config_dir =
-        std::path::PathBuf::from(&state.config.data_dir).join("traefik").join("dynamic");
-    let writer = oxploy_traefik::writer::ConfigWriter::new(config_dir);
+    // Same path-contract fix as read_traefik_config: ConfigWriter appends
+    // `dynamic/{app}.yml` itself, so hand it the TRAEFIK dir. The raw write
+    // must land on the file proxy_sync reads and DELETE removes.
+    let traefik_dir = std::path::PathBuf::from(&state.config.data_dir).join("traefik");
+    let writer = oxploy_traefik::writer::ConfigWriter::new(traefik_dir);
 
     writer
         .write_app_config_raw(&app.app_name, &body.traefik_config)

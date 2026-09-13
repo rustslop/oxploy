@@ -12,6 +12,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -39,20 +40,56 @@ impl From<oxploy_infra::db::entities::project::Model> for ProjectResponse {
     }
 }
 
+/// Scoping query for the projects list (J-17, run 6).
+///
+/// The handler previously read only `{page, per_page}`;
+/// `organization_id` now scopes the list to one organization (the FE
+/// Projects view) instead of always returning all rows. Without the filter
+/// the behavior is unchanged.
+#[derive(Debug, Deserialize)]
+pub struct ListProjectsQuery {
+    /// Scope to one organization.
+    pub organization_id: Option<String>,
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+impl ListProjectsQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
+
 /// List projects, optionally filtered by organization, with pagination.
 #[instrument(skip_all)]
 pub async fn list_projects(
     auth: AuthUser,
     State(state): State<AppState>,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListProjectsQuery>,
 ) -> Result<Json<PaginatedResponse<ProjectResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::project::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<ProjectResponse> = result.data.into_iter().map(ProjectResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let params = query.pagination();
+    let projects =
+        if let Some(org_id) = query.organization_id {
+            oxploy_infra::db::entities::project::Entity::find()
+                .filter(oxploy_infra::db::entities::project::Column::OrganizationId.eq(org_id))
+                .all(&state.db)
+                .await?
+        } else {
+            oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::project::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?
+        .data
+        };
+    let total = projects.len();
+    let items: Vec<ProjectResponse> = projects.into_iter().map(ProjectResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a project.

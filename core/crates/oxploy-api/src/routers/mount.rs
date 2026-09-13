@@ -11,7 +11,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::Set;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -47,20 +47,60 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
     }
 }
 
-/// List all mounts.
+/// Scoping query for the mounts list (J-17, run 6): `application_id` and
+/// `compose_id` scope the list to one parent service, mirroring the domains
+/// list pattern; without filters the behavior is unchanged.
+#[derive(Debug, Deserialize)]
+pub struct ListMountsQuery {
+    /// Scope to one application.
+    pub application_id: Option<String>,
+    /// Scope to one compose service.
+    pub compose_id: Option<String>,
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+impl ListMountsQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
+
+/// List mounts, optionally scoped by application/compose.
 #[instrument(skip_all)]
 pub async fn list_mounts(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListMountsQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<MountResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::mount::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<MountResponse> = result.data.into_iter().map(MountResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let params = query.pagination();
+    let rows =
+        if let Some(app_id) = query.application_id {
+            oxploy_infra::db::entities::mount::Entity::find()
+                .filter(oxploy_infra::db::entities::mount::Column::ApplicationId.eq(app_id))
+                .all(&state.db)
+                .await?
+        } else if let Some(compose_id) = query.compose_id {
+            oxploy_infra::db::entities::mount::Entity::find()
+                .filter(oxploy_infra::db::entities::mount::Column::ComposeId.eq(compose_id))
+                .all(&state.db)
+                .await?
+        } else {
+            oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::mount::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?
+        .data
+        };
+    let total = rows.len();
+    let items: Vec<MountResponse> = rows.into_iter().map(MountResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a mount.

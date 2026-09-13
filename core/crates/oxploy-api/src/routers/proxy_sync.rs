@@ -105,6 +105,55 @@ pub fn validate_entrypoint(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Define one `redirectRegex` middleware per redirect and return the
+/// definition names (J-3, run 6).
+///
+/// Names are stable per `unique_config_key` so re-syncs reuse the same
+/// middleware instead of piling up duplicates; the returned names must be
+/// attached to the application's routers — an attached name without a
+/// definition (or the reverse) makes Traefik drop the router / the redirect.
+fn redirect_middleware_names(
+    app_name: &str,
+    redirects: &[RedirectModel],
+    middlewares: &mut HashMap<String, TraefikMiddleware>,
+) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for r in redirects {
+        let name = r.unique_config_key.map_or_else(
+            || format!("oxploy-{app_name}-redirect"),
+            |k| format!("oxploy-{app_name}-redirect-{k}"),
+        );
+        let mut mapping = serde_yaml::Mapping::new();
+        mapping.insert(
+            serde_yaml::Value::String("regex".to_owned()),
+            serde_yaml::Value::String(r.regex.clone()),
+        );
+        mapping.insert(
+            serde_yaml::Value::String("replacement".to_owned()),
+            serde_yaml::Value::String(r.replacement.clone()),
+        );
+        if r.permanent {
+            mapping.insert(
+                serde_yaml::Value::String("permanent".to_owned()),
+                serde_yaml::Value::Bool(true),
+            );
+        }
+        let mut wrapper = serde_yaml::Mapping::new();
+        wrapper.insert(
+            serde_yaml::Value::String("redirectRegex".to_owned()),
+            serde_yaml::Value::Mapping(mapping),
+        );
+        middlewares.insert(
+            name.clone(),
+            TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
+        );
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// Build the Traefik router rule for a host, honoring wildcard labels.
 ///
 /// Traefik's `Host()` rule does not support wildcards; a `*.example.com`
@@ -155,37 +204,11 @@ pub fn build_app_config(
         name
     });
 
-    // Per-redirect regex middlewares.
-    for r in redirects {
-        let name = r.unique_config_key.map_or_else(
-            || format!("oxploy-{app_name}-redirect"),
-            |k| format!("oxploy-{app_name}-redirect-{k}"),
-        );
-        let mut mapping = serde_yaml::Mapping::new();
-        mapping.insert(
-            serde_yaml::Value::String("regex".to_owned()),
-            serde_yaml::Value::String(r.regex.clone()),
-        );
-        mapping.insert(
-            serde_yaml::Value::String("replacement".to_owned()),
-            serde_yaml::Value::String(r.replacement.clone()),
-        );
-        if r.permanent {
-            mapping.insert(
-                serde_yaml::Value::String("permanent".to_owned()),
-                serde_yaml::Value::Bool(true),
-            );
-        }
-        let mut wrapper = serde_yaml::Mapping::new();
-        wrapper.insert(
-            serde_yaml::Value::String("redirectRegex".to_owned()),
-            serde_yaml::Value::Mapping(mapping),
-        );
-        middlewares.insert(
-            name,
-            TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
-        );
-    }
+    // Per-redirect regex middlewares (J-3 fix, run 6): the definitions are
+    // collected here and attached to EVERY router of the application below —
+    // previously they were written into the config but never referenced by
+    // any router, so redirects silently no-oped.
+    let redirect_mw = redirect_middleware_names(app_name, redirects, &mut middlewares);
 
     let enabled: Vec<&DomainModel> = domains.iter().filter(|d| d.enabled).collect();
 
@@ -194,6 +217,11 @@ pub fn build_app_config(
         let mut router = TraefikRouter::new(host_rule_for(app_name), traefik_service_name);
         if let Some(auth) = &auth_mw {
             router.middlewares.push(auth.clone());
+        }
+        for name in &redirect_mw {
+            if !router.middlewares.contains(name) {
+                router.middlewares.push(name.clone());
+            }
         }
         routers.insert(router_name, router);
     } else {
@@ -325,6 +353,11 @@ pub fn build_app_config(
                     // Definition is provided by the cloud forward-auth
                     // settings file (sso.rs) when configured; referenced here.
                     router.middlewares.push(name);
+                }
+            }
+            for name in &redirect_mw {
+                if !router.middlewares.contains(name) {
+                    router.middlewares.push(name.clone());
                 }
             }
 
@@ -566,13 +599,23 @@ pub fn write_certificate_files(
     if certificate_chain.trim().is_empty() || private_key.trim().is_empty() {
         return Err(ApiError::BadRequest("certificateChain and privateKey are required".into()));
     }
-    if !certificate_chain.contains("BEGIN CERTIFICATE") {
+    // J-33 fix (run 6): real PEM validation — every block must have a
+    // matching END line and a base64 body that actually decodes. A substring
+    // `contains("BEGIN CERTIFICATE")` accepted truncated chains (cut
+    // mid-base64, no END line) and wrote a corrupt chain Traefik could not
+    // load.
+    if !validate_pem_blocks(certificate_chain, &["CERTIFICATE"]) {
         return Err(ApiError::BadRequest(
-            "certificateChain does not look like a PEM certificate chain".into(),
+            "certificateChain does not look like a PEM certificate chain (expected complete, base64-decodable CERTIFICATE blocks)".into(),
         ));
     }
-    if !private_key.contains("PRIVATE KEY") {
-        return Err(ApiError::BadRequest("privateKey does not look like a PEM private key".into()));
+    if !validate_pem_blocks(
+        private_key,
+        &["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY"],
+    ) {
+        return Err(ApiError::BadRequest(
+            "privateKey does not look like a PEM private key (expected a complete, base64-decodable KEY block)".into(),
+        ));
     }
 
     let dir = traefik_certificates_dir(data_dir).join(cert_id);
@@ -609,6 +652,34 @@ pub fn write_certificate_files(
         .map_err(|e| ApiError::Internal(format!("failed to write certificate config: {e}")))?;
 
     Ok(dir)
+}
+
+/// Validate a PEM document against a set of acceptable block labels
+/// (J-33): true iff at least one complete block exists AND every block of
+/// an accepted label has a matching END line plus a non-empty base64 body
+/// that decodes cleanly. Trailing garbage between blocks is tolerated
+/// (comments), but an unterminated or corrupt block fails the check.
+fn validate_pem_blocks(pem: &str, labels: &[&str]) -> bool {
+    use base64::Engine as _;
+    let mut found_any = false;
+    for label in labels {
+        let begin = format!("-----BEGIN {label}-----");
+        let end = format!("-----END {label}-----");
+        let mut rest = pem;
+        while let Some(i) = rest.find(&begin) {
+            let after = &rest[i + begin.len()..];
+            let Some(j) = after.find(&end) else { return false };
+            let body: String = after[..j].chars().filter(|c| !c.is_whitespace()).collect();
+            if body.is_empty()
+                || base64::engine::general_purpose::STANDARD.decode(body.as_bytes()).is_err()
+            {
+                return false;
+            }
+            found_any = true;
+            rest = &after[j + end.len()..];
+        }
+    }
+    found_any
 }
 
 /// Remove certificate files + dynamic config entry.
@@ -828,15 +899,23 @@ pub(crate) async fn recreate_traefik_container(
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     // Host-side entry ports from the persisted ports file (DIV-22) — the
     // container-internal entryPoints stay :80/:443, only bindings move.
+    // OQ1 fix (run 6): the Traefik container must sit on the same overlay as
+    // the application containers it routes to (`dokploy-network`) — the
+    // previous `oxploy-network` literal either does not exist or cannot reach
+    // any app backend.
     let spec = match persisted_proxy_ports(&state.config.data_dir) {
         Some((http_port, https_port)) => proxy.container_spec_with_ports(
             &traefik_dir,
-            "oxploy-network",
+            oxploy_domain::compose::DOKPLOY_NETWORK,
             extra_env,
             http_port,
             https_port,
         ),
-        None => proxy.container_spec_with_env(&traefik_dir, "oxploy-network", extra_env),
+        None => proxy.container_spec_with_env(
+            &traefik_dir,
+            oxploy_domain::compose::DOKPLOY_NETWORK,
+            extra_env,
+        ),
     };
     // Best-effort remove: container may not exist yet.
     let _ = state.docker.remove_container(&spec.name, true).await;
@@ -1080,6 +1159,61 @@ mod tests {
         assert!(yaml.contains("redirectRegex"));
         assert!(yaml.contains("/new/$1"));
         assert!(yaml.contains("permanent: true"));
+        // J-3: the middleware must be REFERENCED by the router, not just
+        // defined — previously no router carried a `middlewares:` entry.
+        let router = cfg.http.routers.values().next().unwrap();
+        assert!(
+            router.middlewares.iter().any(|m| m.starts_with("oxploy-myapp-redirect")),
+            "redirect middleware must be attached to the router"
+        );
+    }
+
+    #[test]
+    fn build_config_redirect_attached_to_fallback_router_too() {
+        let r = RedirectModel {
+            redirect_id: "r2".to_owned(),
+            regex: "^/old(.*)".to_owned(),
+            replacement: "$1".to_owned(),
+            permanent: true,
+            unique_config_key: None,
+            created_at: String::new(),
+            application_id: "app-1".to_owned(),
+        };
+        // No domains → fallback router path.
+        let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[], &[], &[r]);
+        let router = cfg.http.routers.values().next().unwrap();
+        assert!(router.middlewares.iter().any(|m| m == "oxploy-myapp-redirect"));
+    }
+
+    #[test]
+    fn build_config_redirect_attached_to_http_and_https_routers() {
+        // J-3: every router of the application must reference the redirect
+        // middleware — including both the plain-HTTP (entrypoint `web`) and
+        // the HTTPS (entrypoint `websecure`) domain routers.
+        let r = RedirectModel {
+            redirect_id: "r3".to_owned(),
+            regex: "^/old(.*)".to_owned(),
+            replacement: "$1".to_owned(),
+            permanent: true,
+            unique_config_key: Some(7),
+            created_at: String::new(),
+            application_id: "app-1".to_owned(),
+        };
+        let mut plain = domain("http.com");
+        plain.https = false;
+        let secure = domain("https.com");
+        let cfg = build_app_config("myapp", "oxploy-myapp", 80, &[plain, secure], &[], &[r]);
+        assert_eq!(cfg.http.routers.len(), 2);
+        for (name, router) in &cfg.http.routers {
+            assert!(
+                router.middlewares.iter().any(|m| m == "oxploy-myapp-redirect-7"),
+                "router {name} must reference the redirect middleware"
+            );
+        }
+        let entrypoints: std::collections::HashSet<_> =
+            cfg.http.routers.values().flat_map(|r| r.entrypoints.iter().cloned()).collect();
+        assert!(entrypoints.contains("web"), "plain-HTTP router must exist");
+        assert!(entrypoints.contains("websecure"), "HTTPS router must exist");
     }
 
     #[test]
@@ -1179,6 +1313,66 @@ mod tests {
         assert!(
             write_certificate_files("x", "not a cert", "not a key", "/tmp/oxploy-test").is_err()
         );
+    }
+
+    #[test]
+    fn write_certificate_files_rejects_truncated_pem_with_400() {
+        // J-33: the live repro — a 200-byte chain cut mid-base64 with no END
+        // line used to be accepted (substring check) and wrote a corrupt
+        // chain. It must be a 400 (BadRequest), and nothing may be written.
+        let truncated = "-----BEGIN CERTIFICATE-----\nMIIBkTCB+wIJAKX";
+        let dir = tempfile::tempdir().unwrap();
+        let err = write_certificate_files(
+            "j33",
+            truncated,
+            "-----BEGIN PRIVATE KEY-----\nAAAB\n-----END PRIVATE KEY-----\n",
+            dir.path().to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ApiError::BadRequest(_)),
+            "truncated PEM must yield BadRequest, got {err:?}"
+        );
+        // Garbage (no PEM at all) is likewise a 400, not a 500.
+        let err = write_certificate_files(
+            "j33",
+            "total garbage",
+            "total garbage",
+            dir.path().to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ApiError::BadRequest(_)));
+        assert!(!traefik_certificates_dir(dir.path().to_str().unwrap()).join("j33").exists());
+    }
+
+    #[test]
+    fn pem_validation_rejects_truncated_chain() {
+        // J-33 live repro shape: cut mid-base64, no END line.
+        let truncated = "-----BEGIN CERTIFICATE-----\nMIIBkTCB+wIJAKX";
+        assert!(!validate_pem_blocks(truncated, &["CERTIFICATE"]));
+    }
+
+    #[test]
+    fn pem_validation_accepts_complete_block() {
+        let ok = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        assert!(validate_pem_blocks(ok, &["CERTIFICATE"]));
+        // Multi-block chain: every block must be complete.
+        let chain = format!("{ok}{ok}");
+        assert!(validate_pem_blocks(&chain, &["CERTIFICATE"]));
+        // Corrupt base64 in the second block fails the whole chain.
+        let bad = format!(
+            "{ok}-----BEGIN CERTIFICATE-----\n!!!not-base64!!!\n-----END CERTIFICATE-----\n"
+        );
+        assert!(!validate_pem_blocks(&bad, &["CERTIFICATE"]));
+    }
+
+    #[test]
+    fn pem_validation_key_labels() {
+        let key = "-----BEGIN RSA PRIVATE KEY-----\nAAAB\n-----END RSA PRIVATE KEY-----\n";
+        assert!(validate_pem_blocks(key, &["PRIVATE KEY", "RSA PRIVATE KEY"]));
+        // END mismatch (generic label ending a specific block) fails.
+        let mismatched = "-----BEGIN RSA PRIVATE KEY-----\nAAAB\n-----END PRIVATE KEY-----\n";
+        assert!(!validate_pem_blocks(mismatched, &["PRIVATE KEY", "RSA PRIVATE KEY"]));
     }
 
     #[test]

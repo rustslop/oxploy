@@ -34,6 +34,12 @@ pub struct ComposeResponse {
     pub compose_status: String,
     pub repo_url: Option<String>,
     pub branch: Option<String>,
+    /// Stored raw compose YAML (J-24, run 6): the FE editor
+    /// (`ComposeDetail.svelte`) initializes from `compose.compose_content`,
+    /// which the response never carried, so the editor always opened empty.
+    /// This is the user-authored `compose_file` column verbatim — the same
+    /// content the FE round-trips on save; no resolved env/secret material.
+    pub compose_content: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -55,26 +61,81 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
             compose_status: format!("{:?}", m.compose_status).to_lowercase(),
             repo_url,
             branch: m.branch,
+            compose_content: Some(m.compose_file),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
     }
 }
 
-/// List compose services, optionally filtered by environment.
+/// Scoping query for the compose list (J-17, run 6).
+///
+/// The handler previously read only `{page, per_page}` (despite its
+/// "filtered by environment" doc) and always returned the whole table.
+/// `project_id` scopes through the project's environments;
+/// `environment_id` scopes to one environment.
+#[derive(Debug, Deserialize)]
+pub struct ListComposesQuery {
+    /// Scope to a project (resolved through its environments).
+    pub project_id: Option<String>,
+    /// Scope to a single environment.
+    pub environment_id: Option<String>,
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+impl ListComposesQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
+
+/// List compose services, optionally scoped by project/environment.
 #[instrument(skip_all)]
 pub async fn list_composes(
     auth: AuthUser,
     State(state): State<AppState>,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListComposesQuery>,
 ) -> Result<Json<PaginatedResponse<ComposeResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::compose::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<ComposeResponse> = result.data.into_iter().map(ComposeResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let params = query.pagination();
+    let composes = if let Some(env_id) = query.environment_id {
+        oxploy_infra::db::entities::compose::Entity::find()
+            .filter(oxploy_infra::db::entities::compose::Column::EnvironmentId.eq(env_id))
+            .all(&state.db)
+            .await?
+    } else if let Some(project_id) = query.project_id {
+        let env_ids: Vec<String> =
+            oxploy_infra::db::services::core::find_environments_by_project(&state.db, &project_id)
+                .await?
+                .into_iter()
+                .map(|e| e.environment_id)
+                .collect();
+        if env_ids.is_empty() {
+            Vec::new()
+        } else {
+            oxploy_infra::db::entities::compose::Entity::find()
+                .filter(oxploy_infra::db::entities::compose::Column::EnvironmentId.is_in(env_ids))
+                .all(&state.db)
+                .await?
+        }
+    } else {
+        oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::compose::Entity>(
+            &state.db,
+            params.page as u64,
+            params.limit(),
+        )
+        .await?
+        .data
+    };
+    let total = composes.len();
+    let items: Vec<ComposeResponse> = composes.into_iter().map(ComposeResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating a compose service.
@@ -132,6 +193,11 @@ pub async fn create_compose(
 ) -> Result<Json<ComposeResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
     body.validate()?;
+    // J-22 (run 6): the name doubles as `app_name` and later becomes a
+    // docker CLI argv token (`docker compose -p <name>`, `docker stack rm`)
+    // — reject invalid charsets (flag/path injection) with a 400 before any
+    // insert.
+    super::validate_name_arg(&body.name)?;
 
     // Resolve the environment the compose is parented to: an explicit
     // `environment_id` wins (validated to exist); otherwise the project's
@@ -2060,6 +2126,18 @@ mod tests {
         model.repository = None;
         let resp = ComposeResponse::from(model);
         assert!(resp.repo_url.is_none());
+    }
+
+    /// J-24 (run 6): the FE editor (`ComposeDetail.svelte`) initializes from
+    /// `compose.compose_content`, which the response never carried. The raw
+    /// stored `compose_file` (user-authored YAML — no resolved env/secret
+    /// material) must now serialize under `compose_content`.
+    #[test]
+    fn compose_response_carries_compose_content_for_fe_editor() {
+        let resp = ComposeResponse::from(make_compose_model());
+        assert_eq!(resp.compose_content.as_deref(), Some("services:\n  web:\n    image: nginx"));
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["compose_content"], "services:\n  web:\n    image: nginx");
     }
 
     #[test]

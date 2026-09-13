@@ -16,7 +16,8 @@
 	const tags = useQuery(() => tagsApi.list());
 
 	const createMut = useMutation(
-		() => tagsApi.create({ name: newName }),
+		// J-5: BE CreateTagRequest requires organization_id.
+		() => tagsApi.create({ name: newName, organization_id: "default" }),
 		{
 			onSuccess: () => {
 				tags.refetch();

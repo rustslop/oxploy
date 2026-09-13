@@ -72,6 +72,7 @@
 	import {
 		applicationsApi,
 		deploymentsApi,
+		destinationsApi,
 		domainsApi,
 		mountsApi,
 		portsApi,
@@ -125,19 +126,10 @@
 	let envVarValue = $state("");
 	let envVars = $state<Record<string, string>>({});
 
-	// Fetch existing environment variables when app data loads
-	$effect(() => {
-		if (app?.build_secrets) {
-			try {
-				const parsed = JSON.parse(app.build_secrets);
-				if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-					envVars = parsed as Record<string, string>;
-				}
-			} catch {
-				// build_secrets is not JSON env vars; leave envVars empty
-			}
-		}
-	});
+	// Note: env vars are NOT re-fetched on load — GET /applications/{id}
+	// (ApplicationResponse) serializes neither env_vars nor build_secrets,
+	// so there is nothing to hydrate from (J-45 removed the dead
+	// build_secrets parse that could never fire against the response).
 
 	// Build secrets editor state
 	let secretKey = $state("");
@@ -150,20 +142,20 @@
 	let newMountPath = $state("");
 	let newMountType = $state("bind");
 
-	// Ports state
+	// Ports state (J-10: the wire carries published/target ports)
 	let showAddPort = $state(false);
-	let newPortInternal = $state(3000);
-	let newPortExternal = $state(3000);
+	let newPortPublished = $state(3000);
+	let newPortTarget = $state(80);
 	let newPortProtocol = $state("tcp");
 
-	// Security state
+	// Security state (J-11: basic-auth username/password entries)
 	let showAddSecurity = $state(false);
-	let newSecurityType = $state("read_only");
-	let newSecurityValue = $state("");
+	let newSecurityUsername = $state("");
+	let newSecurityPassword = $state("");
 
-	// Resources state
-	let memoryLimit = $state(0);
-	let cpuLimit = $state(0);
+	// Resources state (J-16: limits travel the wire as strings)
+	let memoryLimit = $state("");
+	let cpuLimit = $state("");
 	let restartPolicy = $state("none");
 	let healthCheckPath = $state("");
 	let privileged = $state(false);
@@ -172,8 +164,8 @@
 	// Initialize resources from app data
 	$effect(() => {
 		if (app && !resourcesInitialized) {
-			memoryLimit = app.memory_limit ?? 0;
-			cpuLimit = app.cpu_limit ?? 0;
+			memoryLimit = app.memory_limit ?? "";
+			cpuLimit = app.cpu_limit ?? "";
 			resourcesInitialized = true;
 		}
 	});
@@ -361,6 +353,8 @@
 				host_path: newMountHostPath,
 				mount_path: newMountPath,
 				mount_type: newMountType,
+				// J-12: CreateMountRequest requires service_type
+				service_type: "application",
 			}),
 		{
 			onSuccess: () => {
@@ -382,16 +376,16 @@
 		(_v: void) =>
 			portsApi.create({
 				application_id: serviceId,
-				internal_port: newPortInternal,
-				external_port: newPortExternal,
+				published_port: newPortPublished,
+				target_port: newPortTarget,
 				protocol: newPortProtocol,
 			}),
 		{
 			onSuccess: () => {
 				portsQuery.refetch();
 				showAddPort = false;
-				newPortInternal = 3000;
-				newPortExternal = 3000;
+				newPortPublished = 3000;
+				newPortTarget = 80;
 				newPortProtocol = "tcp";
 			},
 		},
@@ -406,15 +400,15 @@
 		(_v: void) =>
 			securityApi.create({
 				application_id: serviceId,
-				rule_type: newSecurityType,
-				value: newSecurityValue,
+				username: newSecurityUsername,
+				password: newSecurityPassword,
 			}),
 		{
 			onSuccess: () => {
 				securityQuery.refetch();
 				showAddSecurity = false;
-				newSecurityType = "read_only";
-				newSecurityValue = "";
+				newSecurityUsername = "";
+				newSecurityPassword = "";
 			},
 		},
 	);
@@ -427,8 +421,11 @@
 	const saveResourcesMut = useMutation(
 		(_v: void) =>
 			applicationsApi.update(serviceId, {
-				memory_limit: memoryLimit || null,
-				cpu_limit: cpuLimit || null,
+				// J-16: UpdateApplicationRequest carries limits as Option<String>
+				// — strings on the wire, never numbers. Empty = unlimited (null
+				// leaves any stored value untouched BE-side).
+				memory_limit: memoryLimit.trim() || null,
+				cpu_limit: cpuLimit.trim() || null,
 				// restart_policy / health_check_path / privileged are not sent:
 				// no backing columns exist (defer R-client-partial) — the
 				// controls below are disabled until columns land.
@@ -539,14 +536,24 @@
 	let showCreateVolumeBackup = $state(false);
 	let vbName = $state("");
 	let vbVolumeName = $state("");
+	let vbPrefix = $state("");
 	let vbCron = $state("");
+	let vbDestinationId = $state("");
+	// J-15: the create body requires a destination_id — pick from the
+	// configured S3/destinations.
+	const destinationsQuery = useQuery(() => destinationsApi.list());
+	const destinations = $derived(destinationsQuery.data ?? []);
 
 	const createVolumeBackupMut = useMutation(
 		(_v: void) => volumeBackupApi.create({
 			name: vbName,
 			volume_name: vbVolumeName,
+			// J-15: prefix/app_name/destination_id are required wire fields
+			prefix: vbPrefix,
 			service_type: "application",
+			app_name: app?.app_name ?? "",
 			cron_expression: vbCron,
+			destination_id: vbDestinationId,
 			application_id: serviceId,
 		}),
 		{
@@ -555,7 +562,9 @@
 				showCreateVolumeBackup = false;
 				vbName = "";
 				vbVolumeName = "";
+				vbPrefix = "";
 				vbCron = "";
+				vbDestinationId = "";
 			},
 		},
 	);
@@ -1023,12 +1032,15 @@
 										<Radio class="size-4 text-muted-foreground" />
 										<div>
 											<div class="flex items-center gap-2">
-												<span class="text-sm font-medium font-mono">{port.external_port}</span>
+												<span class="text-sm font-medium font-mono">{port.published_port}</span>
 												<ChevronRight class="size-3 text-muted-foreground" />
-												<span class="text-sm font-mono text-muted-foreground">{port.internal_port}</span>
+												<span class="text-sm font-mono text-muted-foreground">{port.target_port}</span>
 											</div>
 											<div class="flex items-center gap-2 mt-1">
 												<Badge variant="outline">{port.protocol.toUpperCase()}</Badge>
+												{#if port.publish_mode}
+													<Badge variant="secondary">{port.publish_mode}</Badge>
+												{/if}
 											</div>
 										</div>
 									</div>
@@ -1054,23 +1066,23 @@
 				<CardHeader class="flex flex-row items-center justify-between">
 					<div>
 						<CardTitle class="text-base">Security</CardTitle>
-						<CardDescription class="text-sm text-muted-foreground">Manage security and capability rules for this application.</CardDescription>
+						<CardDescription class="text-sm text-muted-foreground">Basic-auth users protecting this application.</CardDescription>
 					</div>
 					<Button
 						size="sm"
 						onclick={() => (showAddSecurity = true)}
 					>
 						<Plus class="mr-1 size-3" />
-						Add Rule
+						Add User
 					</Button>
 				</CardHeader>
 				<CardContent>
 					{#if securityRules.length === 0}
 						<div class="flex flex-col items-center justify-center py-12 text-center">
 							<Lock class="size-10 text-muted-foreground mb-3" />
-							<p class="text-sm font-medium text-muted-foreground">No security rules configured</p>
+							<p class="text-sm font-medium text-muted-foreground">No security users configured</p>
 							<p class="text-xs text-muted-foreground mt-1">
-								Add security rules to control container capabilities and permissions.
+								Add basic-auth users to protect this application with a username and password.
 							</p>
 						</div>
 					{:else}
@@ -1081,13 +1093,13 @@
 										<Lock class="size-4 text-muted-foreground" />
 										<div>
 											<div class="flex items-center gap-2">
-												<span class="text-sm font-medium">{rule.rule_type}</span>
+												<span class="text-sm font-medium">{rule.username}</span>
 											</div>
-											{#if rule.value}
-												<div class="flex items-center gap-2 mt-1">
-													<span class="text-xs text-muted-foreground font-mono">{rule.value}</span>
-												</div>
-											{/if}
+											<div class="flex items-center gap-2 mt-1">
+												<span class="text-xs text-muted-foreground">
+													Basic auth user{rule.created_at ? ` · added ${formatDate(rule.created_at)}` : ""}
+												</span>
+											</div>
 										</div>
 									</div>
 									<Button
@@ -1127,13 +1139,12 @@
 								</div>
 								<Input
 									id="memory-limit"
-									type="number"
-									min={0}
-									step={256}
+									type="text"
+									inputmode="decimal"
 									placeholder="512"
 									bind:value={memoryLimit}
 								/>
-								<p class="text-xs text-muted-foreground">Memory limit in megabytes. Leave at 0 for unlimited.</p>
+								<p class="text-xs text-muted-foreground">Memory limit in megabytes. Leave empty for unlimited.</p>
 							</div>
 
 							<div class="space-y-2">
@@ -1143,13 +1154,12 @@
 								</div>
 								<Input
 									id="cpu-limit"
-									type="number"
-									min={0}
-									step={0.25}
+									type="text"
+									inputmode="decimal"
 									placeholder="1.0"
 									bind:value={cpuLimit}
 								/>
-								<p class="text-xs text-muted-foreground">CPU limit in cores. 0.5 = half a core. Leave at 0 for unlimited.</p>
+								<p class="text-xs text-muted-foreground">CPU limit in cores (e.g. "0.5"). Leave empty for unlimited.</p>
 							</div>
 
 							<div class="space-y-2">
@@ -1784,21 +1794,21 @@
 		<div class="space-y-4 py-2">
 			<div class="grid grid-cols-2 gap-4">
 				<div class="space-y-2">
-					<Label for="port-internal">Internal Port</Label>
+					<Label for="port-published">Published Port (host)</Label>
 					<Input
-						id="port-internal"
+						id="port-published"
 						type="number"
 						placeholder="3000"
-						bind:value={newPortInternal}
+						bind:value={newPortPublished}
 					/>
 				</div>
 				<div class="space-y-2">
-					<Label for="port-external">External Port</Label>
+					<Label for="port-target">Target Port (container)</Label>
 					<Input
-						id="port-external"
+						id="port-target"
 						type="number"
-						placeholder="3000"
-						bind:value={newPortExternal}
+						placeholder="80"
+						bind:value={newPortTarget}
 					/>
 				</div>
 			</div>
@@ -1829,32 +1839,27 @@
 <Dialog open={showAddSecurity} onOpenChange={(v) => showAddSecurity = v}>
 	<DialogContent class="sm:max-w-md">
 		<DialogHeader>
-			<DialogTitle>Add Security Rule</DialogTitle>
+			<DialogTitle>Add Security User</DialogTitle>
 			<DialogDescription>
-				Add a security or capability rule for this application.
+				Add a basic-auth username/password pair for this application.
 			</DialogDescription>
 		</DialogHeader>
 		<div class="space-y-4 py-2">
 			<div class="space-y-2">
-				<Label>Rule Type</Label>
-				<select
-					class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-					bind:value={newSecurityType}
-				>
-					<option value="read_only">Read Only</option>
-					<option value="security_opt">Security Opt</option>
-					<option value="cap_add">Cap Add</option>
-					<option value="cap_drop">Cap Drop</option>
-					<option value="device">Device</option>
-					<option value="tmpfs">Tmpfs</option>
-				</select>
+				<Label for="security-username">Username</Label>
+				<Input
+					id="security-username"
+					placeholder="e.g. admin"
+					bind:value={newSecurityUsername}
+				/>
 			</div>
 			<div class="space-y-2">
-				<Label for="security-value">Value</Label>
+				<Label for="security-password">Password</Label>
 				<Input
-					id="security-value"
-					placeholder="e.g. /path, NET_ADMIN, /dev/sda"
-					bind:value={newSecurityValue}
+					id="security-password"
+					type="password"
+					placeholder="Basic auth password"
+					bind:value={newSecurityPassword}
 				/>
 			</div>
 		</div>
@@ -1862,9 +1867,9 @@
 			<Button variant="outline" onclick={() => (showAddSecurity = false)}>Cancel</Button>
 			<Button
 				onclick={() => addSecurityMut.mutate()}
-				disabled={addSecurityMut.isPending || !newSecurityValue.trim()}
+				disabled={addSecurityMut.isPending || !newSecurityUsername.trim() || !newSecurityPassword.trim()}
 			>
-				{addSecurityMut.isPending ? "Adding..." : "Add Rule"}
+				{addSecurityMut.isPending ? "Adding..." : "Add User"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>
@@ -1887,13 +1892,29 @@
 				<Input placeholder="my-volume" bind:value={vbVolumeName} />
 			</div>
 			<div>
+				<Label>Prefix</Label>
+				<Input placeholder="backups/my-volume" bind:value={vbPrefix} />
+			</div>
+			<div>
+				<Label>Destination</Label>
+				<select
+					class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+					bind:value={vbDestinationId}
+				>
+					<option value="" disabled>Select a backup destination</option>
+					{#each destinations as destination (destination.id)}
+						<option value={destination.id}>{destination.name}</option>
+					{/each}
+				</select>
+			</div>
+			<div>
 				<Label>Schedule (cron)</Label>
 				<Input placeholder="0 3 * * *" bind:value={vbCron} />
 			</div>
 		</div>
 		<DialogFooter>
 			<Button variant="outline" onclick={() => (showCreateVolumeBackup = false)}>Cancel</Button>
-			<Button onclick={() => createVolumeBackupMut.mutate()} disabled={createVolumeBackupMut.isPending || !vbName.trim() || !vbVolumeName.trim() || !vbCron.trim()}>
+			<Button onclick={() => createVolumeBackupMut.mutate()} disabled={createVolumeBackupMut.isPending || !vbName.trim() || !vbVolumeName.trim() || !vbPrefix.trim() || !vbDestinationId || !vbCron.trim()}>
 				{createVolumeBackupMut.isPending ? "Creating..." : "Create"}
 			</Button>
 		</DialogFooter>

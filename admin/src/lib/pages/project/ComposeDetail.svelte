@@ -22,9 +22,6 @@
 		ScrollText,
 		Settings,
 		Lock,
-		Cpu,
-		HardDrive,
-		ShieldCheck,
 		Terminal,
 	} from "lucide-svelte";
 	import {
@@ -56,6 +53,7 @@
 	import {
 		composeApi,
 		deploymentsApi,
+		destinationsApi,
 		dockerApi,
 		domainsApi,
 		backupApi,
@@ -105,11 +103,8 @@
 	let logAutoScroll = $state(true);
 	let logsEl: HTMLDivElement | undefined = $state();
 
-	// Advanced tab state
-	let advancedBuildType = $state("docker-compose");
-	let advancedCpuLimit = $state("");
-	let advancedMemoryLimit = $state("");
-	let advancedRegistryUrl = $state("");
+	// Advanced tab state — removed with J-26 (see note above the compose
+	// mutations): the BE compose contract has no build_type/limit fields.
 
 	const templates = [
 		{
@@ -389,14 +384,24 @@ volumes:
 	let showCreateVolumeBackup = $state(false);
 	let vbName = $state("");
 	let vbVolumeName = $state("");
+	let vbPrefix = $state("");
 	let vbCron = $state("");
+	let vbDestinationId = $state("");
+	// J-15: the create body requires a destination_id — pick from the
+	// configured S3/destinations.
+	const destinationsQuery = useQuery(() => destinationsApi.list());
+	const destinations = $derived(destinationsQuery.data ?? []);
 
 	const createVolumeBackupMut = useMutation(
 		(_v: void) => volumeBackupApi.create({
 			name: vbName,
 			volume_name: vbVolumeName,
+			// J-15: prefix/app_name/destination_id are required wire fields
+			prefix: vbPrefix,
 			service_type: "compose",
+			app_name: compose?.name ?? "",
 			cron_expression: vbCron,
+			destination_id: vbDestinationId,
 			application_id: serviceId,
 		}),
 		{
@@ -405,7 +410,9 @@ volumes:
 				showCreateVolumeBackup = false;
 				vbName = "";
 				vbVolumeName = "";
+				vbPrefix = "";
 				vbCron = "";
+				vbDestinationId = "";
 			},
 		},
 	);
@@ -445,7 +452,11 @@ volumes:
 					obj[pair.key] = pair.value;
 				}
 			}
-			return composeApi.update(serviceId, { env_vars: JSON.stringify(obj) } as Record<string, unknown>);
+			// J-26 companion: BE UpdateComposeRequest has NO env_vars — compose
+			// env saves go through POST /compose/{id}/save-environment
+			// (routers/compose.rs save_environment), otherwise serde silently
+			// drops the field and the save is a no-op.
+			return composeApi.saveEnvironment(serviceId, obj);
 		},
 		{
 			onSuccess: () => composeQuery.refetch(),
@@ -478,29 +489,13 @@ volumes:
 		}
 	});
 
-	// Advanced
-	const saveAdvancedMut = useMutation(
-		(_v: void) =>
-			composeApi.update(serviceId, {
-				build_type: advancedBuildType,
-				cpu_limit: advancedCpuLimit || undefined,
-				memory_limit: advancedMemoryLimit || undefined,
-				registry_url: advancedRegistryUrl || undefined,
-			} as Record<string, unknown>),
-		{
-			onSuccess: () => composeQuery.refetch(),
-		},
-	);
-
-	$effect(() => {
-		if (compose) {
-			const c = compose as unknown as Record<string, unknown>;
-			advancedBuildType = (c.build_type as string) || "docker-compose";
-			advancedCpuLimit = (c.cpu_limit as string) || "";
-			advancedMemoryLimit = (c.memory_limit as string) || "";
-			advancedRegistryUrl = (c.registry_url as string) || "";
-		}
-	});
+	// Advanced — J-26: BE UpdateComposeRequest (routers/compose.rs:327)
+	// carries NO build_type/cpu_limit/memory_limit/registry_url and the
+	// compose entity has no such columns (verified: entities/compose.rs) —
+	// the previous Advanced save was a silent no-op. Compose services have
+	// no application_id, so retargeting those controls to the application
+	// PATCH (J-16 string limits) is not possible on this page; the controls
+	// are dropped and the tab explains where these settings live.
 
 	const isDirty = $derived(editContent !== savedContent);
 
@@ -1197,68 +1192,16 @@ volumes:
 					</CardTitle>
 				</CardHeader>
 				<CardContent class="space-y-6">
-					<!-- Build Type -->
-					<div class="space-y-2">
-						<Label class="text-sm font-medium">Build Type</Label>
-						<select
-							class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-							value={advancedBuildType}
-							onchange={(e) => (advancedBuildType = e.currentTarget.value)}
-						>
-							<option value="docker-compose">Docker Compose</option>
-							<option value="standalone">Standalone</option>
-							<option value="dockerfile">Dockerfile</option>
-						</select>
-						<p class="text-xs text-muted-foreground">Select how this compose service is built and deployed.</p>
-					</div>
-
-					<!-- Docker Registry -->
-					<div class="space-y-2">
-						<Label class="text-sm font-medium flex items-center gap-2">
-							<ShieldCheck class="size-4" />
-							Docker Registry URL
-						</Label>
-						<Input
-							placeholder="e.g. ghcr.io/myorg, registry.example.com"
-							value={advancedRegistryUrl}
-							oninput={(e) => (advancedRegistryUrl = e.currentTarget.value)}
-						/>
-						<p class="text-xs text-muted-foreground">Optional. Registry URL for pushing/pulling images.</p>
-					</div>
-
-					<!-- Resource Limits -->
-					<div class="grid grid-cols-1 gap-6 sm:grid-cols-2">
-						<div class="space-y-2">
-							<Label class="text-sm font-medium flex items-center gap-2">
-								<Cpu class="size-4" />
-								CPU Limit
-							</Label>
-							<Input
-								placeholder="e.g. 0.5, 1, 2"
-								value={advancedCpuLimit}
-								oninput={(e) => (advancedCpuLimit = e.currentTarget.value)}
-							/>
-							<p class="text-xs text-muted-foreground">Number of CPU cores (e.g. 0.5 for half a core).</p>
-						</div>
-						<div class="space-y-2">
-							<Label class="text-sm font-medium flex items-center gap-2">
-								<HardDrive class="size-4" />
-								Memory Limit
-							</Label>
-							<Input
-								placeholder="e.g. 512m, 1g, 2g"
-								value={advancedMemoryLimit}
-								oninput={(e) => (advancedMemoryLimit = e.currentTarget.value)}
-							/>
-							<p class="text-xs text-muted-foreground">Memory limit (e.g. 512m for 512 MB, 1g for 1 GB).</p>
-						</div>
-					</div>
-
-					<div class="flex justify-end border-t pt-4">
-						<Button onclick={() => saveAdvancedMut.mutate()} disabled={saveAdvancedMut.isPending}>
-							<Save class="mr-1 size-3" />
-							{saveAdvancedMut.isPending ? "Saving..." : "Save Advanced Settings"}
-						</Button>
+					<!-- J-26: the compose API has no build_type/registry_url/resource
+					     limit fields — those are application-level settings. The
+					     previous controls silently saved nothing. -->
+					<div class="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
+						<p class="font-medium text-foreground mb-1">Nothing to configure here yet</p>
+						<p>
+							Build type, registry URL and CPU/memory limits are per-application
+							settings — open an application's Advanced tab to change them.
+							Compose services are deployed from the YAML on the General tab.
+						</p>
 					</div>
 				</CardContent>
 			</Card>
@@ -1470,13 +1413,29 @@ volumes:
 				<Input placeholder="my-volume" bind:value={vbVolumeName} />
 			</div>
 			<div>
+				<Label>Prefix</Label>
+				<Input placeholder="backups/my-volume" bind:value={vbPrefix} />
+			</div>
+			<div>
+				<Label>Destination</Label>
+				<select
+					class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+					bind:value={vbDestinationId}
+				>
+					<option value="" disabled>Select a backup destination</option>
+					{#each destinations as destination (destination.id)}
+						<option value={destination.id}>{destination.name}</option>
+					{/each}
+				</select>
+			</div>
+			<div>
 				<Label>Schedule (cron)</Label>
 				<Input placeholder="0 3 * * *" bind:value={vbCron} />
 			</div>
 		</div>
 		<DialogFooter>
 			<Button variant="outline" onclick={() => (showCreateVolumeBackup = false)}>Cancel</Button>
-			<Button onclick={() => createVolumeBackupMut.mutate()} disabled={createVolumeBackupMut.isPending || !vbName.trim() || !vbVolumeName.trim() || !vbCron.trim()}>
+			<Button onclick={() => createVolumeBackupMut.mutate()} disabled={createVolumeBackupMut.isPending || !vbName.trim() || !vbVolumeName.trim() || !vbPrefix.trim() || !vbDestinationId || !vbCron.trim()}>
 				{createVolumeBackupMut.isPending ? "Creating..." : "Create"}
 			</Button>
 		</DialogFooter>

@@ -6,7 +6,7 @@
 use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, DeleteResult, EntityTrait,
-    QueryFilter, Set,
+    QueryFilter, QueryOrder, Set,
 };
 use tracing::instrument;
 use ulid::Ulid;
@@ -377,7 +377,35 @@ pub async fn find_two_factor_by_user(
     db: &DatabaseConnection,
     user_id: &str,
 ) -> Result<Option<two_factor::Model>, DbErr> {
-    two_factor::Entity::find().filter(two_factor::Column::UserId.eq(user_id)).one(db).await
+    two_factor::Entity::find()
+        .filter(two_factor::Column::UserId.eq(user_id))
+        // Deterministic newest-first selection (J-1): ULIDs are time-ordered,
+        // so the latest generation wins even if a legacy row survived the
+        // unique-constraint migration window.
+        .order_by_desc(two_factor::Column::Id)
+        .one(db)
+        .await
+}
+
+/// Delete the two-factor record for a user (J-1).
+///
+/// Called on 2FA disable and before re-enrollment so the previous
+/// generation's TOTP secret and recovery codes die with the rotation
+/// instead of remaining redeemable.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
+pub async fn delete_two_factor_by_user(
+    db: &DatabaseConnection,
+    user_id: &str,
+) -> Result<u64, DbErr> {
+    let result = two_factor::Entity::delete_many()
+        .filter(two_factor::Column::UserId.eq(user_id))
+        .exec(db)
+        .await?;
+    Ok(result.rows_affected)
 }
 
 // ---------------------------------------------------------------------------
@@ -681,6 +709,14 @@ mod tests {
                 "locked_until" TIMESTAMP
             )
             "#,
+        )
+        .await;
+        // J-1: one 2FA generation per user (mirrors migration
+        // m20250912_000001 on the live Postgres schema).
+        exec_sql(
+            db,
+            r#"CREATE UNIQUE INDEX IF NOT EXISTS "two_factor_user_id_unique"
+               ON "two_factor"("user_id")"#,
         )
         .await;
         exec_sql(
@@ -1140,6 +1176,67 @@ mod tests {
         let found =
             find_two_factor_by_user(&db, "nonexistent-user").await.expect("failed to query");
         assert!(found.is_none());
+    }
+
+    /// J-1 regression: a second generation for the same user cannot be
+    /// inserted while the first still exists — the unique(user_id) index
+    /// rejects it instead of silently keeping both redeemable.
+    #[tokio::test]
+    async fn second_two_factor_generation_is_rejected_until_first_deleted() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "2fa-dup@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+        create_two_factor(&db, user.id.clone(), "GEN1".into(), "[\"a\"]".into())
+            .await
+            .expect("first generation insert failed");
+
+        let dup = create_two_factor(&db, user.id.clone(), "GEN2".into(), "[\"b\"]".into()).await;
+        assert!(dup.is_err(), "duplicate generation must violate unique(user_id)");
+
+        // Rotation flow: delete-then-insert keeps exactly one live generation.
+        let deleted =
+            delete_two_factor_by_user(&db, &user.id).await.expect("failed to delete generation");
+        assert_eq!(deleted, 1);
+
+        create_two_factor(&db, user.id.clone(), "GEN2".into(), "[\"b\"]".into())
+            .await
+            .expect("insert after delete failed");
+
+        let live = find_two_factor_by_user(&db, &user.id)
+            .await
+            .expect("failed to find 2fa")
+            .expect("2fa not found");
+        assert_eq!(live.secret, "GEN2");
+    }
+
+    /// J-1 regression: after disable (delete) the user has no redeemable
+    /// 2FA credentials at all.
+    #[tokio::test]
+    async fn delete_two_factor_by_user_removes_credentials() {
+        let db = setup_db().await;
+        create_auth_tables(&db).await;
+
+        let user = create_user(&db, "2fa-del@example.com".into(), false)
+            .await
+            .expect("failed to create user");
+        create_two_factor(&db, user.id.clone(), "SECRET".into(), "[\"c\"]".into())
+            .await
+            .expect("failed to create 2fa record");
+
+        let deleted =
+            delete_two_factor_by_user(&db, &user.id).await.expect("failed to delete 2fa record");
+        assert_eq!(deleted, 1);
+
+        let found =
+            find_two_factor_by_user(&db, &user.id).await.expect("failed to query after delete");
+        assert!(found.is_none(), "no generation may survive disable");
+
+        // Idempotent for a user with no record.
+        let again = delete_two_factor_by_user(&db, &user.id).await.expect("repeat delete failed");
+        assert_eq!(again, 0);
     }
 
     // ── account tests ─────────────────────────────────────────────────

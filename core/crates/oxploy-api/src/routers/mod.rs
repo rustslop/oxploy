@@ -84,6 +84,29 @@ pub fn build_api_v1_no_rate_limit(state: &AppState) -> Router<AppState> {
     build_api_v1_inner(state, false)
 }
 
+/// Health/liveness probes with a lenient per-IP rate limit (J-37).
+///
+/// 30 req/s with a 60-request burst per IP: far above any legitimate probe
+/// cadence (k8s/container orchestrators poll ~1/10 s) while still capping
+/// unauthenticated flood CPU. GET-only, zero privileged surface; the burst
+/// headroom keeps probe storms during rolling restarts green.
+fn build_health_routes(rate_limit: bool) -> Router<AppState> {
+    let routes = health::router();
+    if !rate_limit {
+        return routes;
+    }
+    #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+    let governor_conf = std::sync::Arc::new(
+        tower_governor::governor::GovernorConfigBuilder::default()
+            .per_second(30)
+            .burst_size(60)
+            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .finish()
+            .expect("health rate-limit config"),
+    );
+    routes.layer(tower_governor::GovernorLayer::new(governor_conf))
+}
+
 fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
     let auth_routes = Router::new()
         .route("/auth/register", post(auth::register))
@@ -126,8 +149,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
     };
 
     Router::new()
-        // Health (public, no auth)
-        .merge(health::router())
+        // Health (public, no auth; leniently rate-limited — J-37)
+        .merge(build_health_routes(rate_limit))
         // Auth (rate-limited)
         .merge(auth_routes)
         // Users
@@ -593,6 +616,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/settings/version", get(settings::get_dokploy_version))
         .route("/settings/update-data", post(settings::get_update_data))
         .route("/settings/update-server", post(settings::update_server))
+        // J-37 probe exemption (reasoned): GET-only, performs a single DB
+        // ping and returns no state or secrets — same probe convention as
+        // /health. Left without its own governor because it shares the
+        // authenticated settings router (and its 10 MiB body limit); the
+        // lenient /health limit above covers the public probe surface.
         .route("/settings/health", get(settings::health_check))
         .route("/settings/infrastructure-health", get(settings::check_infrastructure_health))
         .route("/settings/gpu/setup", post(settings::setup_gpu))
@@ -892,8 +920,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/templates/{name}/deploy", post(templates::deploy_template))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
-        // Enterprise (cloud) feature routes
+        // Enterprise (cloud) feature routes. These carry their own body
+        // limit (J-41: previously merged AFTER the 10 MiB layer above, so
+        // cloud routes had NO body limit at all).
         .merge(build_cloud_routes(state))
+        // Billing webhook: unauthenticated Stripe entry point — gets the
+        // public-webhook treatment (rate limit + tight body limit, J-41).
+        .merge(build_billing_webhook_routes(state, rate_limit))
         // File upload routes get a larger body limit (100 MB).
         .merge(
             Router::new()
@@ -1002,6 +1035,12 @@ fn build_deploy_token_routes(state: &AppState, rate_limit: bool) -> Router<AppSt
 ///
 /// When the `cloud` Cargo feature is disabled, this returns an empty router
 /// so that the enterprise endpoints simply do not exist.
+///
+/// J-41: the router is merged AFTER the main router's 10 MiB
+/// `DefaultBodyLimit` (which therefore does not apply to it), so it applies
+/// its own body limit — the every-route-limited rule holds when `cloud` is
+/// enabled. The unauthenticated Stripe webhook is split out into
+/// [`build_billing_webhook_routes`] with its own rate limit.
 #[cfg(feature = "cloud")]
 fn build_cloud_routes(state: &AppState) -> Router<AppState> {
     Router::new()
@@ -1020,18 +1059,49 @@ fn build_cloud_routes(state: &AppState) -> Router<AppState> {
         // Whitelabel
         .route("/whitelabel", get(whitelabel::get_whitelabel).put(whitelabel::update_whitelabel))
         .route("/whitelabel/logo", post(whitelabel::upload_logo))
-        // Billing (no auth on webhook endpoint)
+        // Billing (the webhook lives in build_billing_webhook_routes)
         .route("/billing/subscription", get(billing::get_subscription))
         .route("/billing/plans", get(billing::list_plans))
         .route("/billing/checkout", post(billing::create_checkout))
         .route("/billing/portal", post(billing::create_portal))
         .route("/billing/invoices", get(billing::list_invoices))
-        .route("/billing/webhook", post(billing::handle_webhook))
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
 }
 
 #[cfg(not(feature = "cloud"))]
 fn build_cloud_routes(_state: &AppState) -> Router<AppState> {
+    Router::new()
+}
+
+/// Unauthenticated Stripe webhook entry point (J-41/J-42): rate-limited and
+/// body-limited like the other public webhook routes (`Stripe-Signature`
+/// verification + JSON parsing burn CPU; signature failures must not be
+/// floodable).
+#[cfg(feature = "cloud")]
+fn build_billing_webhook_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/billing/webhook", post(billing::handle_webhook))
+        .layer(DefaultBodyLimit::max(1024 * 1024));
+
+    if rate_limit {
+        #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+        let governor_conf = std::sync::Arc::new(
+            tower_governor::governor::GovernorConfigBuilder::default()
+                .per_second(2)
+                .burst_size(5)
+                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .finish()
+                .expect("billing-webhook rate-limit config"),
+        );
+        routes.layer(tower_governor::GovernorLayer::new(governor_conf)).with_state(state.clone())
+    } else {
+        routes.with_state(state.clone())
+    }
+}
+
+#[cfg(not(feature = "cloud"))]
+fn build_billing_webhook_routes(_state: &AppState, _rate_limit: bool) -> Router<AppState> {
     Router::new()
 }
 
@@ -1157,5 +1227,160 @@ mod shell_quote_tests {
         assert!(constant_time_eq(stored_plaintext.as_bytes(), raw.as_bytes()));
         assert!(!constant_time_eq(stored_hash.as_bytes(), raw.as_bytes()));
         assert!(!constant_time_eq(b"other", raw.as_bytes()));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stripe webhook signature verification (J-42)
+// ---------------------------------------------------------------------------
+
+/// Pure Stripe `Stripe-Signature` verification, kept feature-independent so
+/// the default test gates cover it even though `billing.rs` is
+/// `cfg(feature = "cloud")`.
+///
+/// Stripe signs `"{timestamp}.{raw_body}"` with HMAC-SHA256 using the
+/// webhook endpoint secret and sends
+/// `Stripe-Signature: t=<ts>,v1=<hex>[,v1=<hex>...]`. Fails CLOSED: any
+/// missing header element, unparsable value, timestamp drift, or signature
+/// mismatch rejects the request.
+#[cfg_attr(not(feature = "cloud"), allow(dead_code))]
+pub(crate) mod stripe_signature {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    type HmacSha256 = Hmac<Sha256>;
+
+    /// Maximum allowed clock drift between the header timestamp and now.
+    pub const MAX_TOLERANCE_SECS: i64 = 300;
+
+    /// Errors for webhook signature verification — all fail closed.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum SignatureError {
+        /// The header is absent or has no `v1=` element.
+        MissingSignature,
+        /// The header has no `t=` element or it is not a valid integer.
+        MissingTimestamp,
+        /// `t=` is further from now than [`MAX_TOLERANCE_SECS`].
+        StaleTimestamp,
+        /// The HMAC does not match (constant-time comparison failed).
+        Mismatch,
+    }
+
+    /// Verify a `Stripe-Signature` header value against the raw request body.
+    pub fn verify(
+        header: &str,
+        raw_body: &[u8],
+        secret: &[u8],
+        now_unix: i64,
+    ) -> Result<(), SignatureError> {
+        let mut timestamp: Option<i64> = None;
+        let mut signatures: Vec<Vec<u8>> = Vec::new();
+
+        for pair in header.split(',') {
+            let Some((key, value)) = pair.split_once('=') else { continue };
+            let key = key.trim();
+            let value = value.trim();
+            if key == "t" {
+                timestamp = value.parse().ok();
+            } else if key == "v1" {
+                if let Ok(bytes) = hex::decode(value) {
+                    signatures.push(bytes);
+                }
+            }
+        }
+
+        let timestamp = timestamp.ok_or(SignatureError::MissingTimestamp)?;
+        if (now_unix - timestamp).abs() > MAX_TOLERANCE_SECS {
+            return Err(SignatureError::StaleTimestamp);
+        }
+        if signatures.is_empty() {
+            return Err(SignatureError::MissingSignature);
+        }
+
+        let payload = format!("{timestamp}.");
+        let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| SignatureError::Mismatch)?;
+        mac.update(payload.as_bytes());
+        mac.update(raw_body);
+        // `verify_slice` is constant-time; try every provided v1 (Stripe
+        // may send multiple during secret rotation).
+        for signature in &signatures {
+            if mac.clone().verify_slice(signature).is_ok() {
+                return Ok(());
+            }
+        }
+        Err(SignatureError::Mismatch)
+    }
+}
+
+#[cfg(test)]
+mod stripe_signature_tests {
+    use super::stripe_signature::{self, SignatureError};
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    fn sign(secret: &[u8], timestamp: i64, body: &[u8]) -> String {
+        let mut mac = HmacSha256::new_from_slice(secret).expect("hmac key");
+        mac.update(format!("{timestamp}.").as_bytes());
+        mac.update(body);
+        format!("t={timestamp},v1={}", hex::encode(mac.finalize().into_bytes()))
+    }
+
+    type HmacSha256 = Hmac<Sha256>;
+
+    const SECRET: &[u8] = b"whsec_test_secret";
+    const BODY: &[u8] = br#"{"id":"evt_1","type":"invoice.paid"}"#;
+    const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn valid_signature_is_accepted() {
+        let header = sign(SECRET, NOW, BODY);
+        assert_eq!(stripe_signature::verify(&header, BODY, SECRET, NOW), Ok(()));
+    }
+
+    #[test]
+    fn tampered_body_is_rejected() {
+        let header = sign(SECRET, NOW, BODY);
+        assert_eq!(
+            stripe_signature::verify(&header, b"{}", SECRET, NOW),
+            Err(SignatureError::Mismatch)
+        );
+    }
+
+    #[test]
+    fn wrong_secret_is_rejected() {
+        let header = sign(b"whsec_other", NOW, BODY);
+        assert_eq!(
+            stripe_signature::verify(&header, BODY, SECRET, NOW),
+            Err(SignatureError::Mismatch)
+        );
+    }
+
+    #[test]
+    fn stale_timestamp_is_rejected() {
+        let header = sign(SECRET, NOW - 3600, BODY);
+        assert_eq!(
+            stripe_signature::verify(&header, BODY, SECRET, NOW),
+            Err(SignatureError::StaleTimestamp)
+        );
+    }
+
+    #[test]
+    fn missing_v1_is_rejected() {
+        assert_eq!(
+            stripe_signature::verify(&format!("t={NOW}"), BODY, SECRET, NOW),
+            Err(SignatureError::MissingSignature)
+        );
+        assert_eq!(
+            stripe_signature::verify("", BODY, SECRET, NOW),
+            Err(SignatureError::MissingTimestamp)
+        );
+    }
+
+    #[test]
+    fn multiple_v1_signatures_allow_rotation() {
+        let rotated = sign(b"whsec_new", NOW, BODY);
+        let current = sign(SECRET, NOW, BODY);
+        let header = format!("{current},{rotated}");
+        assert_eq!(stripe_signature::verify(&header, BODY, b"whsec_new", NOW), Ok(()));
     }
 }

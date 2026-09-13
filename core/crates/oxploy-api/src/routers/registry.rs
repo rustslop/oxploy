@@ -2,6 +2,7 @@
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
+use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -124,11 +125,16 @@ pub async fn create_registry(
         "cloud" => RegistryType::Cloud,
         _ => RegistryType::SelfHosted,
     };
+    // J-20: AES-256-GCM at rest (same pattern as destinations/db passwords).
+    // Legacy plaintext rows read back through `decrypt_value` pass through
+    // unchanged — fix-forward migration without touching live data.
+    let enc_password = crypto::encrypt_value(state.encryption_key.as_deref(), &body.password)
+        .map_err(|e| ApiError::Internal(format!("password encryption failed: {e}")))?;
     let reg = oxploy_infra::db::services::infra::create_registry(
         &state.db,
         body.registry_name,
         body.username,
-        body.password,
+        enc_password,
         body.registry_url,
         rt,
         body.organization_id,
@@ -189,7 +195,10 @@ pub async fn update_registry(
         active.username = Set(username);
     }
     if let Some(password) = body.password {
-        active.password = Set(password);
+        // J-20: encrypt on update exactly like create.
+        let enc_password = crypto::encrypt_value(state.encryption_key.as_deref(), &password)
+            .map_err(|e| ApiError::Internal(format!("password encryption failed: {e}")))?;
+        active.password = Set(enc_password);
     }
     if let Some(url) = body.registry_url {
         active.registry_url = Set(url);
@@ -243,7 +252,11 @@ pub async fn test_registry_connection(
         cmd.spawn().map_err(|e| ApiError::Internal(format!("docker login spawn failed: {e}")))?;
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt as _;
-        let _ = stdin.write_all(reg.password.as_bytes()).await;
+        // J-20: decrypt the stored password (legacy plaintext passes
+        // through unchanged) — never write ciphertext to `docker login`.
+        let password = crypto::decrypt_value(state.encryption_key.as_deref(), &reg.password)
+            .map_err(|e| ApiError::Internal(format!("password decryption failed: {e}")))?;
+        let _ = stdin.write_all(password.as_bytes()).await;
         // stdin dropped here closes the pipe.
     }
     let output = child
@@ -465,5 +478,29 @@ mod tests {
         }"#;
         let req: CreateRegistryRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.registry_type, "CLOUD");
+    }
+
+    // ---- J-20: password encrypted at rest ----
+
+    /// What create/update store must never be the plaintext password, and
+    /// `test_registry_connection`'s decrypt path must recover it exactly.
+    /// Legacy plaintext (no `enc:` prefix) passes through for fix-forward
+    /// migration of pre-encryption rows.
+    #[test]
+    fn stored_password_is_ciphertext_and_decrypts_back() {
+        let key_hex = oxploy_auth::generate_key();
+        let key = oxploy_auth::parse_key(&key_hex).unwrap();
+        let plaintext = "PLAINTEXT-PROOF-zx9";
+
+        let stored = crypto::encrypt_value(Some(&key), plaintext).unwrap();
+        assert_ne!(stored, plaintext, "stored value must not be plaintext");
+        assert!(stored.starts_with("enc:"), "encrypted values carry the enc: prefix");
+
+        let recovered = crypto::decrypt_value(Some(&key), &stored).unwrap();
+        assert_eq!(recovered, plaintext);
+
+        // Legacy plaintext row (pre-J-20) still reads back usable.
+        let legacy = crypto::decrypt_value(Some(&key), plaintext).unwrap();
+        assert_eq!(legacy, plaintext);
     }
 }

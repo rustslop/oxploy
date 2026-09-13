@@ -33,6 +33,53 @@ pub struct ServeArgs {
     /// Skip infrastructure verification (for docker-compose dev).
     #[arg(long)]
     pub no_setup: bool,
+    /// Explicit opt-in to boot with the default session secret (J-2).
+    ///
+    /// Only takes effect when `OXPLOY_SECRET` is unset AND the bind address
+    /// is non-loopback (the refusal case). Loopback dev boots merely warn.
+    #[arg(long, env = "OXPLOY_ALLOW_DEFAULT_SECRET")]
+    pub allow_default_secret: bool,
+}
+
+/// The known clap default for `OXPLOY_SECRET` (J-2).
+const DEFAULT_SECRET: &str = "change-me-in-production";
+
+/// Guard against booting with the publicly-known default session secret
+/// (J-2): session cookies signed with this constant are forgeable by anyone.
+///
+/// Policy:
+/// - non-loopback bind (production-like) without an explicit opt-in → refuse;
+/// - loopback bind or `--allow-default-secret` → loud warning, continue.
+///
+/// Returns the warning text when booting may continue with the default.
+pub fn default_secret_violation(args: &ServeArgs) -> Result<Option<&'static str>, String> {
+    if args.secret != DEFAULT_SECRET {
+        return Ok(None);
+    }
+    if args.allow_default_secret {
+        return Ok(Some(
+            "OXPLOY_SECRET is the known default but boot was explicitly allowed \
+             (--allow-default-secret) — session cookies are forgeable; set a real secret",
+        ));
+    }
+    if is_loopback_bind(&args.bind) {
+        return Ok(Some(
+            "OXPLOY_SECRET is the known default (dev loopback bind) — session cookies \
+             are forgeable; set OXPLOY_SECRET before exposing this server",
+        ));
+    }
+    Err(format!(
+        "refusing to boot: OXPLOY_SECRET is the known default \"{DEFAULT_SECRET}\" and the \
+         bind address {} is non-loopback; set OXPLOY_SECRET, or pass \
+         --allow-default-secret to accept forgeable sessions",
+        args.bind
+    ))
+}
+
+/// Whether a bind address listens on loopback only.
+fn is_loopback_bind(bind: &str) -> bool {
+    let host = bind.rsplit_once(':').map_or(bind, |(host, _)| host);
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
 }
 
 /// Start the HTTP server with graceful shutdown.
@@ -40,6 +87,14 @@ pub struct ServeArgs {
 #[allow(clippy::cognitive_complexity)]
 pub async fn run(args: ServeArgs) -> Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Oxploy starting");
+
+    // J-2: refuse (or loudly warn about) the known default session secret
+    // before anything binds or connects.
+    match default_secret_violation(&args) {
+        Ok(Some(warning)) => tracing::warn!("{warning}"),
+        Ok(None) => {}
+        Err(reason) => return Err(anyhow::anyhow!(reason)),
+    }
 
     // Boot self-heal (plan task 3): create the data directory layout and the
     // default Traefik static/dynamic config when missing, so a bare
@@ -404,5 +459,59 @@ mod tests {
     fn serve_args_unknown_flag_fails_via_cli() {
         let result = parse_serve(&["--bogus"]);
         assert!(result.is_err());
+    }
+
+    // ---- J-2: default-secret guard ----------------------------------------
+
+    fn secret_args(secret: &str, bind: &str, allow: bool) -> ServeArgs {
+        ServeArgs {
+            bind: bind.to_owned(),
+            database_url: "postgres://x".to_owned(),
+            secret: secret.to_owned(),
+            data_dir: "/tmp".to_owned(),
+            admin_dir: None,
+            admin_url: "http://localhost:3000".to_owned(),
+            no_setup: false,
+            allow_default_secret: allow,
+        }
+    }
+
+    #[test]
+    fn default_secret_custom_value_is_silent() {
+        let args = secret_args("real-secret", "0.0.0.0:3000", false);
+        assert!(default_secret_violation(&args).unwrap().is_none());
+    }
+
+    #[test]
+    fn default_secret_non_loopback_is_refused() {
+        let args = secret_args("change-me-in-production", "0.0.0.0:3000", false);
+        let err = default_secret_violation(&args).expect_err("must refuse");
+        assert!(err.contains("refusing to boot"), "unexpected message: {err}");
+    }
+
+    #[test]
+    fn default_secret_non_loopback_with_opt_in_warns() {
+        let args = secret_args("change-me-in-production", "0.0.0.0:3000", true);
+        assert!(default_secret_violation(&args).unwrap().is_some());
+    }
+
+    #[test]
+    fn default_secret_loopback_warns() {
+        for bind in ["127.0.0.1:3000", "localhost:3000", "[::1]:3000"] {
+            let args = secret_args("change-me-in-production", bind, false);
+            assert!(
+                default_secret_violation(&args).unwrap().is_some(),
+                "loopback bind {bind} must warn, not refuse"
+            );
+        }
+    }
+
+    #[test]
+    fn is_loopback_bind_rejects_wildcard() {
+        assert!(!is_loopback_bind("0.0.0.0:3000"));
+        assert!(!is_loopback_bind("192.168.1.4:3000"));
+        assert!(is_loopback_bind("127.0.0.1:3000"));
+        assert!(is_loopback_bind("localhost:3000"));
+        assert!(is_loopback_bind("[::1]:3000"));
     }
 }

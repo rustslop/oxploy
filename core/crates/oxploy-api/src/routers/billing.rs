@@ -275,15 +275,47 @@ pub async fn list_invoices(
 ///
 /// `POST /api/v1/billing/webhook`
 ///
-/// Stripe sends a `Stripe-Signature` header for verification. The handler
-/// should verify the signature, parse the event, and dispatch to the
-/// appropriate handler (invoice.paid, subscription.updated, etc.).
+/// J-42: fails CLOSED. The raw body is read as bytes (a `Json` extractor
+/// would buffer the decoded value, losing the exact bytes the signature was
+/// computed over), the `Stripe-Signature` header is verified as
+/// HMAC-SHA256(`t`, `t.{body}`) with the endpoint secret from
+/// `STRIPE_WEBHOOK_SECRET`, and only then is the payload parsed. Missing
+/// header, unparsable/absent secret config, timestamp drift, signature
+/// mismatch, or invalid JSON all reject — the endpoint never acknowledges
+/// an unauthenticated event.
 #[instrument(skip_all)]
 pub async fn handle_webhook(
     State(_state): State<AppState>,
-    Json(event): Json<WebhookEvent>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
 ) -> Result<Json<WebhookAck>, ApiError> {
-    // TODO: Verify Stripe-Signature header before processing.
+    use crate::routers::stripe_signature::{self, SignatureError};
+
+    let signature = headers
+        .get("stripe-signature")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiError::Unauthorized)?;
+
+    let secret = std::env::var("STRIPE_WEBHOOK_SECRET")
+        .map_err(|_| ApiError::Internal("STRIPE_WEBHOOK_SECRET is not configured".into()))?;
+
+    let now = chrono::Utc::now().timestamp();
+    match stripe_signature::verify(signature, &body, secret.as_bytes(), now) {
+        Ok(()) => {}
+        Err(
+            SignatureError::MissingSignature
+            | SignatureError::MissingTimestamp
+            | SignatureError::StaleTimestamp
+            | SignatureError::Mismatch,
+        ) => {
+            tracing::warn!("Stripe webhook rejected: signature verification failed");
+            return Err(ApiError::Unauthorized);
+        }
+    }
+
+    let event: WebhookEvent = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::BadRequest(format!("invalid event: {e}")))?;
+
     // TODO: Dispatch to event-specific handlers:
     //   - checkout.session.completed → activate subscription
     //   - customer.subscription.updated → sync subscription status

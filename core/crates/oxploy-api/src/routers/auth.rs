@@ -335,6 +335,11 @@ pub async fn enroll_2fa(
         recovery_codes.iter().map(|c| hash_password(c).unwrap_or_default()).collect();
     let backup_codes_json = serde_json::to_string(&hashed_codes).unwrap_or_default();
 
+    // J-1: kill any previous generation BEFORE inserting the new one, so
+    // old TOTP secrets and recovery codes are not redeemable after
+    // re-enrollment. The unique(user_id) index (m20250912_000001) makes a
+    // missed delete fail loudly instead of silently keeping both.
+    auth_service::delete_two_factor_by_user(&state.db, &user_model.id).await?;
     auth_service::create_two_factor(&state.db, user_model.id, secret.clone(), backup_codes_json)
         .await?;
 
@@ -493,6 +498,11 @@ pub async fn disable_2fa(
         ..Default::default()
     };
     auth_service::update_user(&state.db, &auth.user_id(), update).await?;
+
+    // J-1: disabling must destroy the stored generation, not just flip the
+    // user flag — otherwise a later re-enroll could leave both generations
+    // redeemable.
+    auth_service::delete_two_factor_by_user(&state.db, &auth.user_id()).await?;
 
     Ok(Json(serde_json::json!({"disabled": true})))
 }

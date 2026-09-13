@@ -49,7 +49,9 @@
 	);
 
 	const leaveNodeMut = useMutation(
-		(nodeId: string) => clusterApi.leaveNode(nodeId),
+		// J-28: BE route is DELETE /cluster/nodes/{node_id} (remove_node);
+		// the old /cluster/nodes/{id}/leave route never existed.
+		(nodeId: string) => clusterApi.removeNode(nodeId),
 		{
 			onSuccess: () => {
 				showToast(true, "Node left the cluster successfully.");

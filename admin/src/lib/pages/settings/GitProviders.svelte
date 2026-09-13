@@ -11,7 +11,7 @@
 		DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 	} from "$lib/components/ui/dropdown-menu";
 	import { Plus, MoreVertical, Trash2, Pencil, GitBranch } from "lucide-svelte";
-	import { gitProvidersApi, type GitProvider } from "$lib/api/client";
+	import { gitProvidersApi, usersApi, type GitProvider } from "$lib/api/client";
 
 	let createOpen = $state(false);
 	let deleteOpen = $state(false);
@@ -25,31 +25,36 @@
 	let editType = $state("github");
 	let formName = $state("");
 	let formType = $state("github");
-	let formUrl = $state("");
+	let createError = $state<string | null>(null);
 
 	const providers = useQuery(() => gitProvidersApi.list());
 
 	function resetCreateForm() {
 		formName = "";
 		formType = "github";
-		formUrl = "";
+		createError = null;
 	}
 
 	async function handleCreate() {
 		if (!formName.trim()) return;
 		isCreating = true;
+		createError = null;
 		try {
+			// J-6: BE CreateGitProviderRequest requires provider_type + user_id
+			// (the old `type`/`url` fields silently never persisted, so a failed
+			// create left the dialog open with no feedback).
+			const me = await usersApi.me();
 			await gitProvidersApi.create({
 				name: formName.trim(),
-				type: formType,
-				url: formUrl.trim() || undefined,
+				provider_type: formType,
 				organization_id: "default",
+				user_id: me.id,
 			});
 			createOpen = false;
 			resetCreateForm();
 			await providers.refetch();
 		} catch (e) {
-			console.error("Failed to create git provider:", e);
+			createError = e instanceof Error ? e.message : "Failed to create git provider";
 		} finally {
 			isCreating = false;
 		}
@@ -58,7 +63,7 @@
 	function openEdit(provider: GitProvider) {
 		editingProvider = provider;
 		editName = provider.name;
-		editType = provider.type;
+		editType = provider.provider_type;
 		editOpen = true;
 	}
 
@@ -128,29 +133,28 @@
 							<DialogTitle>Add Git Provider</DialogTitle>
 							<DialogDescription>Connect a Git hosting provider for deployments.</DialogDescription>
 						</DialogHeader>
-						<div class="flex flex-col gap-4 py-4">
-							<div class="flex flex-col gap-2">
-								<Label for="gp-name">Name</Label>
-								<Input id="gp-name" placeholder="my-github" bind:value={formName} />
+							<div class="flex flex-col gap-4 py-4">
+								<div class="flex flex-col gap-2">
+									<Label for="gp-name">Name</Label>
+									<Input id="gp-name" placeholder="my-github" bind:value={formName} />
+								</div>
+								<div class="flex flex-col gap-2">
+									<Label for="gp-type">Type</Label>
+									<select
+										id="gp-type"
+										class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 h-8 rounded-lg border bg-transparent px-2.5 py-1 text-base transition-colors md:text-sm w-full min-w-0 outline-none"
+										bind:value={formType}
+									>
+										<option value="github">GitHub</option>
+										<option value="gitlab">GitLab</option>
+										<option value="bitbucket">Bitbucket</option>
+										<option value="gitea">Gitea</option>
+									</select>
+								</div>
+								{#if createError}
+									<p class="text-sm text-red-600" role="alert">{createError}</p>
+								{/if}
 							</div>
-							<div class="flex flex-col gap-2">
-								<Label for="gp-type">Type</Label>
-								<select
-									id="gp-type"
-									class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 h-8 rounded-lg border bg-transparent px-2.5 py-1 text-base transition-colors md:text-sm w-full min-w-0 outline-none"
-									bind:value={formType}
-								>
-									<option value="github">GitHub</option>
-									<option value="gitlab">GitLab</option>
-									<option value="bitbucket">Bitbucket</option>
-									<option value="gitea">Gitea</option>
-								</select>
-							</div>
-							<div class="flex flex-col gap-2">
-								<Label for="gp-url">URL <span class="text-muted-foreground">(optional, for self-hosted)</span></Label>
-								<Input id="gp-url" placeholder="https://git.example.com" bind:value={formUrl} />
-							</div>
-						</div>
 						<DialogFooter>
 							<DialogClose>
 								<Button variant="outline">Cancel</Button>
@@ -184,7 +188,6 @@
 							<tr class="border-b bg-muted/50">
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Name</th>
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Type</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">URL</th>
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Created</th>
 								<th class="text-right px-5 py-3 font-medium text-muted-foreground"></th>
 							</tr>
@@ -199,11 +202,10 @@
 										</div>
 									</td>
 									<td class="px-5 py-3">
-										<span class="text-xs px-2 py-0.5 rounded-full {typeBadge[provider.type] ?? 'bg-muted text-muted-foreground'}">
-											{provider.type}
+										<span class="text-xs px-2 py-0.5 rounded-full {typeBadge[provider.provider_type] ?? 'bg-muted text-muted-foreground'}">
+											{provider.provider_type}
 										</span>
 									</td>
-									<td class="px-5 py-3 text-muted-foreground font-mono text-xs">{provider.url || "—"}</td>
 									<td class="px-5 py-3 text-muted-foreground">{formatDate(provider.created_at)}</td>
 									<td class="px-5 py-3 text-right">
 										<DropdownMenu>

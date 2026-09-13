@@ -30,13 +30,14 @@
 	let formPort = $state("22");
 	let formUsername = $state("root");
 	let formSshKeyId = $state("");
-	let formDockerPath = $state("/var/run/docker.sock");
 
 	const servers = useQuery(() => serversApi.list());
 	const sshKeys = useQuery(() => sshKeysApi.list());
 
 	const createMut = useMutation(
-		(body: { name: string; ip_address: string; port: number; username: string; app_name: string; organization_id: string; ssh_key_id?: string | null; docker_path?: string | null }) =>
+		// J-44: BE CreateServerRequest (routers/server.rs:81) has no
+		// app_name/docker_path — BE derives app_name from `name`.
+		(body: { name: string; ip_address: string; port: number; username: string; organization_id: string; ssh_key_id?: string | null }) =>
 			serversApi.create(body),
 		{
 			onSuccess: () => {
@@ -47,7 +48,6 @@
 				formPort = "22";
 				formUsername = "root";
 				formSshKeyId = "";
-				formDockerPath = "/var/run/docker.sock";
 			},
 		},
 	);
@@ -120,12 +120,13 @@
 		formPort = srv.port?.toString() || "22";
 		formUsername = srv.username || "root";
 		formSshKeyId = srv.ssh_key_id || "";
-		formDockerPath = srv.docker_path || "/var/run/docker.sock";
 		editOpen = true;
 	}
 
 	function handleEdit() {
 		if (!editingServer) return;
+		// J-44: BE UpdateServerRequest (routers/server.rs:145) has no
+		// docker_path — dropped from the wire here too.
 		editMut.mutate({
 			id: editingServer.id,
 			name: formName.trim() || undefined,
@@ -133,7 +134,6 @@
 			port: parseInt(formPort) || undefined,
 			username: formUsername.trim() || undefined,
 			ssh_key_id: formSshKeyId || null,
-			docker_path: formDockerPath || null,
 		});
 	}
 
@@ -144,10 +144,8 @@
 			ip_address: formIp.trim(),
 			port: parseInt(formPort) || 22,
 			username: formUsername.trim() || "root",
-			app_name: formName.trim().toLowerCase().replace(/\s+/g, "-"),
 			organization_id: "default",
 			ssh_key_id: formSshKeyId || null,
-			docker_path: formDockerPath || null,
 		});
 	}
 
@@ -212,10 +210,6 @@
 									{/if}
 								</select>
 								<p class="text-xs text-muted-foreground">Configure keys in <a href="/dashboard/settings/ssh-keys" class="text-primary hover:underline">SSH Keys settings</a></p>
-							</div>
-							<div class="flex flex-col gap-2">
-								<Label for="srv-docker">Docker Socket Path</Label>
-								<Input id="srv-docker" placeholder="/var/run/docker.sock" bind:value={formDockerPath} />
 							</div>
 						</div>
 						<DialogFooter>
@@ -366,10 +360,6 @@
 						{/each}
 					{/if}
 				</select>
-			</div>
-			<div class="flex flex-col gap-2">
-				<Label for="edit-docker">Docker Socket Path</Label>
-				<Input id="edit-docker" bind:value={formDockerPath} />
 			</div>
 		</div>
 		<DialogFooter>

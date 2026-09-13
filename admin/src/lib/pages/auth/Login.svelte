@@ -132,7 +132,10 @@
 		error = null;
 		isBackupCodeLoading = true;
 		try {
-			await authApi.challenge2FABackup({ code: backupCode.trim(), email: loginEmail });
+			// J-7: the BE accepts recovery codes at POST /auth/2fa/challenge
+			// (challenge_2fa tries TOTP first, then argon2-verifies recovery
+			// codes) — there is no separate /challenge/backup route.
+			await authApi.challenge2FA({ code: backupCode.trim(), email: loginEmail });
 			push("/dashboard");
 		} catch (err) {
 			error = err instanceof Error ? err.message : "An error occurred while verifying backup code";

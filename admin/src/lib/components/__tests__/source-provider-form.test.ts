@@ -85,6 +85,42 @@ function buildSaveData(
 	return data;
 }
 
+// --- Extracted: J-9 saveGitProvider body mapping (mirrors saveSource) ---
+// Both the plain "git" tab and the four provider tabs now save through
+// POST /applications/{id}/save-git-provider with the BE SaveGitProviderRequest
+// fields (custom_git_url / custom_git_branch / custom_git_build_path /
+// enable_submodules). The old PUT /applications/{id}/source/{type} routes
+// never existed server-side.
+function buildSaveGitProviderBody(
+	activeTab: string,
+	fields: {
+		gitUrl?: string;
+		gitBranch?: string;
+		selectedRepoUrl?: string;
+		selectedRepoFullName?: string;
+		selectedBranch?: string;
+		buildPath?: string;
+		enableSubmodules?: boolean;
+	},
+): Record<string, unknown> | null {
+	if (activeTab === "git") {
+		return {
+			custom_git_url: fields.gitUrl,
+			custom_git_branch: fields.gitBranch || null,
+			custom_git_build_path: fields.buildPath || "/",
+		};
+	}
+	if (gitProviderTabs.includes(activeTab)) {
+		return {
+			custom_git_url: fields.selectedRepoUrl || fields.selectedRepoFullName,
+			custom_git_branch: fields.selectedBranch || null,
+			custom_git_build_path: fields.buildPath || "/",
+			enable_submodules: fields.enableSubmodules ?? false,
+		};
+	}
+	return null;
+}
+
 // ===========================================================================
 // Tab definitions
 // ===========================================================================
@@ -264,5 +300,51 @@ describe("buildSaveData", () => {
 	it("upload tab only sets source_type", () => {
 		const data = buildSaveData("upload", {});
 		expect(Object.keys(data)).toEqual(["source_type"]);
+	});
+});
+
+// ===========================================================================
+// buildSaveGitProviderBody (J-9: saves go through save-git-provider)
+// ===========================================================================
+describe("buildSaveGitProviderBody", () => {
+	it("git tab maps url/branch to custom_git_* fields", () => {
+		const body = buildSaveGitProviderBody("git", {
+			gitUrl: "https://github.com/owner/repo.git",
+			gitBranch: "main",
+		});
+		expect(body).not.toBeNull();
+		expect(body!.custom_git_url).toBe("https://github.com/owner/repo.git");
+		expect(body!.custom_git_branch).toBe("main");
+		expect(body!.custom_git_build_path).toBe("/");
+		expect(body!.repo_url).toBeUndefined();
+	});
+
+	it("provider tabs map the selected repo url + branch to custom_git_* fields", () => {
+		const body = buildSaveGitProviderBody("github", {
+			selectedRepoUrl: "https://github.com/owner/repo.git",
+			selectedRepoFullName: "owner/repo",
+			selectedBranch: "develop",
+			buildPath: "/app",
+			enableSubmodules: true,
+		});
+		expect(body).toEqual({
+			custom_git_url: "https://github.com/owner/repo.git",
+			custom_git_branch: "develop",
+			custom_git_build_path: "/app",
+			enable_submodules: true,
+		});
+	});
+
+	it("provider tabs fall back to the full repo name when no clone url exists", () => {
+		const body = buildSaveGitProviderBody("gitlab", {
+			selectedRepoFullName: "group/project",
+			selectedBranch: "main",
+		});
+		expect(body!.custom_git_url).toBe("group/project");
+	});
+
+	it("docker and upload tabs do not use save-git-provider", () => {
+		expect(buildSaveGitProviderBody("docker", {})).toBeNull();
+		expect(buildSaveGitProviderBody("upload", {})).toBeNull();
 	});
 });

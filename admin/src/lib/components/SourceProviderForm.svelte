@@ -37,6 +37,7 @@
 	let activeTab = $state(application?.source_type || "github");
 	let saved = $state(false);
 	let saving = $state(false);
+	let saveError = $state<string | null>(null);
 
 	// GitHub/GitLab/Bitbucket/Gitea form state
 	let providers = $state<GitProvider[]>([]);
@@ -48,6 +49,8 @@
 	let showRepoDropdown = $state(false);
 	let selectedRepo = $state("");
 	let selectedRepoFullName = $state("");
+	let selectedRepoUrl = $state("");
+	let selectedRepoDefaultBranch = $state<string | null>(null);
 	let branches = $state<GitBranch[]>([]);
 	let branchesLoading = $state(false);
 	let branchSearch = $state("");
@@ -142,12 +145,14 @@
 		}
 	}
 
-	async function loadRepositories(providerId: string) {
-		if (!providerId || !providerType) return;
+	async function loadRepositories() {
+		if (!providerType) return;
 		repositoriesLoading = true;
 		repositories = [];
 		try {
-			repositories = await gitSourceApi.getRepositories(providerId, providerType);
+			// J-8: GET /{github,gitlab,gitea,bitbucket}/repositories — the old
+			// /git-providers/{id}/{type}/repositories route never existed.
+			repositories = await gitSourceApi.getRepositories(providerType);
 		} catch (e) {
 			console.error("Failed to load repositories", e);
 			repositories = [];
@@ -156,12 +161,19 @@
 		}
 	}
 
-	async function loadBranches(providerId: string, owner: string, repo: string) {
-		if (!providerId || !providerType || !owner || !repo) return;
+	async function loadBranches(providerId: string, repoFullName: string) {
+		if (!providerType || !providerId || !repoFullName) return;
+		// J-8: GitHub has no branches route — its repository payload carries
+		// default_branch, which we offer as the (only) choice. The other
+		// three providers use GET /{type}/{providerId}/branches?repo=…
+		if (providerType === "github") {
+			branches = selectedRepoDefaultBranch ? [{ name: selectedRepoDefaultBranch }] : [];
+			return;
+		}
 		branchesLoading = true;
 		branches = [];
 		try {
-			branches = await gitSourceApi.getBranches(providerId, providerType, owner, repo);
+			branches = await gitSourceApi.getBranches(providerId, providerType, repoFullName);
 		} catch (e) {
 			console.error("Failed to load branches", e);
 			branches = [];
@@ -174,6 +186,8 @@
 		selectedProviderId = providerId;
 		selectedRepo = "";
 		selectedRepoFullName = "";
+		selectedRepoUrl = "";
+		selectedRepoDefaultBranch = null;
 		selectedBranch = "";
 		repositories = [];
 		branches = [];
@@ -181,22 +195,20 @@
 		branchSearch = "";
 		showRepoDropdown = false;
 		showBranchDropdown = false;
-		loadRepositories(providerId);
+		loadRepositories();
 	}
 
 	function handleRepoSelect(repo: GitRepository) {
 		selectedRepo = repo.name;
 		selectedRepoFullName = repo.full_name;
+		selectedRepoUrl = repo.url;
+		selectedRepoDefaultBranch = repo.default_branch;
 		repoSearch = "";
 		showRepoDropdown = false;
 		selectedBranch = "";
 		branches = [];
 		branchSearch = "";
-		// Parse owner/repo from full_name
-		const parts = repo.full_name.split("/");
-		if (parts.length >= 2) {
-			loadBranches(selectedProviderId, parts[0], parts[1]);
-		}
+		loadBranches(selectedProviderId, repo.full_name);
 	}
 
 	function handleBranchSelect(branchName: string) {
@@ -207,12 +219,16 @@
 
 	async function saveSource() {
 		saving = true;
+		saveError = null;
 		try {
 			if (activeTab === "git") {
-				await gitSourceApi.saveGit(application.id, {
-					repo_url: gitUrl,
-					branch: gitBranch,
-					build_path: "/",
+				// J-9: the only BE save route for git sources is
+				// POST /applications/{id}/save-git-provider (the old
+				// PUT /applications/{id}/source/git never existed).
+				await gitSourceApi.saveGitProvider(application.id, {
+					custom_git_url: gitUrl,
+					custom_git_branch: gitBranch || null,
+					custom_git_build_path: buildPath || "/",
 				});
 			} else if (activeTab === "docker") {
 				await gitSourceApi.saveDocker(application.id, {
@@ -222,18 +238,15 @@
 					password: registryPass || null,
 				});
 			} else if (providerType && selectedProviderId) {
-				const saveFn = gitSourceApi[`save${activeTab.charAt(0).toUpperCase() + activeTab.slice(1)}` as keyof typeof gitSourceApi] as
-					| ((appId: string, body: Record<string, unknown>) => Promise<{ ok: boolean }>)
-					| undefined;
-				if (saveFn) {
-					await saveFn(application.id, {
-						git_source_id: selectedProviderId,
-						repository: selectedRepoFullName,
-						branch: selectedBranch,
-						build_path: buildPath,
-						enable_submodules: enableSubmodules,
-					});
-				}
+				// J-9: save via save-git-provider with the custom_git_* fields
+				// from BE SaveGitProviderRequest (the per-provider
+				// PUT /applications/{id}/source/{type} routes never existed).
+				await gitSourceApi.saveGitProvider(application.id, {
+					custom_git_url: selectedRepoUrl || selectedRepoFullName,
+					custom_git_branch: selectedBranch || null,
+					custom_git_build_path: buildPath || "/",
+					enable_submodules: enableSubmodules,
+				});
 			} else {
 				// Fallback: use the generic update endpoint
 				const updateData: Record<string, any> = {
@@ -255,6 +268,8 @@
 			setTimeout(() => (saved = false), 2000);
 			onUpdate();
 		} catch (e) {
+			// J-9/J-6: never swallow save failures — surface them inline.
+			saveError = e instanceof Error ? e.message : "Failed to save source";
 			console.error("Failed to save source", e);
 		} finally {
 			saving = false;
@@ -274,6 +289,8 @@
 					activeTab = tab.id;
 					selectedRepo = "";
 					selectedRepoFullName = "";
+					selectedRepoUrl = "";
+					selectedRepoDefaultBranch = null;
 					selectedBranch = "";
 					repositories = [];
 					branches = [];
@@ -281,6 +298,7 @@
 					branchSearch = "";
 					showRepoDropdown = false;
 					showBranchDropdown = false;
+					saveError = null;
 				}}
 			>
 				{#if tab.icon === "git"}
@@ -548,42 +566,18 @@
 			</Button>
 		</div>
 
-	<!-- Upload -->
+	<!-- Upload: J-9 — the BE has NO source-upload route (see
+	     docs/ui-divergence.md); the old call hit the SPA html-fallback and
+	     faked success. Render an explicit unavailable notice instead. -->
 	{:else}
 		<div class="pt-2">
-			<div
-				class="border-2 border-dashed rounded-lg p-12 text-center hover:border-primary/50 transition-colors cursor-pointer"
-				onclick={() => {
-					const input = document.createElement("input");
-					input.type = "file";
-					input.accept = ".zip,.tar.gz,.tgz";
-					input.onchange = async () => {
-						const file = input.files?.[0];
-						if (!file) return;
-						saving = true;
-						try {
-							const formData = new FormData();
-							formData.append("file", file);
-							await gitSourceApi.uploadZip(application.id, formData);
-							saved = true;
-							setTimeout(() => (saved = false), 2000);
-							onUpdate();
-						} catch (e) {
-							console.error("Failed to upload", e);
-						} finally {
-							saving = false;
-						}
-					};
-					input.click();
-				}}
-			>
-				{#if saving}
-					<Loader2 class="size-10 mx-auto text-muted-foreground mb-3 animate-spin" />
-				{:else}
-					<UploadCloud class="size-10 mx-auto text-muted-foreground mb-3" />
-				{/if}
-				<p class="text-sm font-medium">Drag and drop or click to upload</p>
-				<p class="text-xs text-muted-foreground mt-1">Supports .zip, .tar.gz, .tgz</p>
+			<div class="border-2 border-dashed rounded-lg p-12 text-center opacity-60">
+				<UploadCloud class="size-10 mx-auto text-muted-foreground mb-3" />
+				<p class="text-sm font-medium">Source upload is not available</p>
+				<p class="text-xs text-muted-foreground mt-1 max-w-md mx-auto">
+					Zip / tar.gz source upload is not supported by the backend yet.
+					Connect a Git provider or use a public Git URL instead.
+				</p>
 			</div>
 		</div>
 	{/if}
@@ -593,6 +587,12 @@
 			<Check class="size-4" />
 			Source configuration saved
 		</div>
+	{/if}
+
+	{#if saveError}
+		<p class="flex items-center gap-2 text-sm text-red-600" role="alert">
+			{saveError}
+		</p>
 	{/if}
 </div>
 

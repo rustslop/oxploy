@@ -11,14 +11,29 @@
 	let name = $state("");
 	let endpoint = $state("");
 	let bucket = $state("");
+	let region = $state("");
+	let accessKey = $state("");
+	let secretAccessKey = $state("");
 	const destinations = useQuery(() => destinationsApi.list());
 
 	const createMut = useMutation(
-		() => destinationsApi.create({ name, type: "s3", endpoint, bucket }),
+		// J-14: BE CreateDestinationRequest requires access_key/
+		// secret_access_key/bucket/region/endpoint + organization_id.
+		() =>
+			destinationsApi.create({
+				name,
+				access_key: accessKey,
+				secret_access_key: secretAccessKey,
+				bucket,
+				region,
+				endpoint,
+				organization_id: "default",
+			}),
 		{
 			onSuccess: () => {
 				destinations.refetch();
-				name = ""; endpoint = ""; bucket = ""; showCreate = false;
+				name = ""; endpoint = ""; bucket = ""; region = ""; accessKey = ""; secretAccessKey = "";
+				showCreate = false;
 			},
 		},
 	);
@@ -44,8 +59,16 @@
 				<div class="flex flex-col gap-3 max-w-md border rounded-lg p-4">
 					<Input placeholder="Name" bind:value={name} />
 					<Input placeholder="Endpoint URL" bind:value={endpoint} />
-					<Input placeholder="Bucket name" bind:value={bucket} />
-					<Button onclick={() => createMut.mutate()} disabled={!name || !endpoint}>
+					<div class="grid grid-cols-2 gap-3">
+						<Input placeholder="Bucket name" bind:value={bucket} />
+						<Input placeholder="Region (e.g. us-east-1)" bind:value={region} />
+					</div>
+					<Input placeholder="Access Key" bind:value={accessKey} />
+					<Input placeholder="Secret Access Key" type="password" bind:value={secretAccessKey} />
+					<Button
+						onclick={() => createMut.mutate()}
+						disabled={!name || !endpoint || !bucket || !region || !accessKey || !secretAccessKey}
+					>
 						Create
 					</Button>
 				</div>
@@ -66,19 +89,21 @@
 				<div class="rounded-xl border">
 					<table class="w-full text-sm">
 						<thead>
-							<tr class="border-b bg-muted/50">
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Name</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Type</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Endpoint</th>
-								<th class="text-right px-5 py-3 font-medium text-muted-foreground">Actions</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y">
-							{#each destinations.data ?? [] as dest (dest.id)}
-								<tr class="hover:bg-muted/40 transition-colors">
-									<td class="px-5 py-3 font-medium">{dest.name}</td>
-									<td class="px-5 py-3">{dest.type}</td>
-									<td class="px-5 py-3 text-muted-foreground">{dest.endpoint}</td>
+								<tr class="border-b bg-muted/50">
+									<th class="text-left px-5 py-3 font-medium text-muted-foreground">Name</th>
+									<th class="text-left px-5 py-3 font-medium text-muted-foreground">Bucket</th>
+									<th class="text-left px-5 py-3 font-medium text-muted-foreground">Region</th>
+									<th class="text-left px-5 py-3 font-medium text-muted-foreground">Endpoint</th>
+									<th class="text-right px-5 py-3 font-medium text-muted-foreground">Actions</th>
+								</tr>
+							</thead>
+							<tbody class="divide-y">
+								{#each destinations.data ?? [] as dest (dest.id)}
+									<tr class="hover:bg-muted/40 transition-colors">
+										<td class="px-5 py-3 font-medium">{dest.name}</td>
+										<td class="px-5 py-3">{dest.bucket}</td>
+										<td class="px-5 py-3">{dest.region}</td>
+										<td class="px-5 py-3 text-muted-foreground">{dest.endpoint}</td>
 									<td class="px-5 py-3 text-right">
 										<Button variant="ghost" size="sm" onclick={() => deleteMut.mutate(dest.id)}>
 											<Trash2 class="size-4 text-destructive" />

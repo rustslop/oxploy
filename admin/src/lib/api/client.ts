@@ -32,8 +32,9 @@ export async function apiFetch<T>(
 
 /** Canonical app_name derivation (mirrors dokploy cleanAppName in
  * packages/server/src/db/schema/utils.ts): trim, spaces -> hyphens,
- * lowercase. */
-export function cleanAppName(name: string): string {
+ * lowercase. Module-internal only (J-48: the export was dead — no external
+ * call sites; the BE now enforces name sanitization itself, J-22). */
+function cleanAppName(name: string): string {
 	return name.trim().replace(/ /g, "-").toLowerCase();
 }
 
@@ -83,14 +84,12 @@ export const authApi = {
 			body: JSON.stringify(body),
 		}),
 
+	// J-7: the backend has a single challenge route (POST /auth/2fa/challenge,
+	// routers/auth.rs challenge_2fa) that accepts EITHER a TOTP code or a
+	// recovery/backup code in `code`. There is no /auth/2fa/challenge/backup
+	// route — recovery codes must go through this same endpoint.
 	challenge2FA: (body: Challenge2FARequest & { email: string }) =>
 		apiFetch<void>("/auth/2fa/challenge", {
-			method: "POST",
-			body: JSON.stringify(body),
-		}),
-
-	challenge2FABackup: (body: { code: string; email: string }) =>
-		apiFetch<void>("/auth/2fa/challenge/backup", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
@@ -446,12 +445,17 @@ export interface Application {
 	application_status: string;
 	repo_url: string | null;
 	branch: string | null;
-	build_secrets: string | null;
+	// J-45: aligned to BE ApplicationResponse (routers/application.rs:28) —
+	// the response does NOT serialize build_secrets; the field only exists
+	// on UpdateApplicationRequest, so it stays optional here (PATCH-only).
+	build_secrets?: string | null;
 	docker_image: string | null;
 	registry_url: string | null;
-	git_source_id: string | null;
-	cpu_limit: number | null;
-	memory_limit: number | null;
+	// J-45/J-16: the BE stores resource limits as plain string columns and
+	// UpdateApplicationRequest carries them as Option<String> — they travel
+	// the wire as STRINGS, never numbers.
+	cpu_limit: string | null;
+	memory_limit: string | null;
 	// restart_policy / health_check_path / privileged / network_mode have no
 	// backing columns (backend drops them on PATCH — defer R-client-partial);
 	// they are NOT part of the view model anymore.
@@ -554,6 +558,15 @@ export const composeApi = {
 			body: JSON.stringify(body),
 		}),
 
+	// J-26 companion: BE UpdateComposeRequest (routers/compose.rs:327) has NO
+	// env_vars — compose env vars are saved via POST /compose/{id}/
+	// save-environment (mod.rs:342, SaveEnvironmentRequest) instead.
+	saveEnvironment: (id: string, envVars: Record<string, string>) =>
+		apiFetch<{ ok: boolean }>(`/compose/${id}/save-environment`, {
+			method: "POST",
+			body: JSON.stringify({ env_vars: envVars }),
+		}),
+
 	delete: (id: string) =>
 		apiFetchRaw(`/compose/${id}`, { method: "DELETE" }),
 
@@ -620,32 +633,21 @@ export interface Server {
 	created_at: string;
 }
 
-export interface ServerStats {
-	cpu_percent: number;
-	memory_percent: number;
-	memory_used_mb: number;
-	memory_total_mb: number;
-	disk_percent: number;
-	disk_used_gb: number;
-	disk_total_gb: number;
-}
-
 export const serversApi = {
 	list: () => apiFetchList<Server>("/servers"),
 
 	get: (id: string) => apiFetch<Server>(`/servers/${id}`),
 
-	stats: (id: string) => apiFetch<ServerStats>(`/servers/${id}/stats`),
-
+	// J-44: BE CreateServerRequest (routers/server.rs:81) has no
+	// app_name/docker_path — the BE derives app_name from `name`
+	// (server.rs:113) and serde silently drops the extras. Stop sending them.
 	create: (body: {
 		name: string;
 		ip_address: string;
 		port: number;
 		username: string;
-		app_name: string;
 		organization_id: string;
 		ssh_key_id?: string | null;
-		docker_path?: string | null;
 	}) =>
 		apiFetch<Server>("/servers", {
 			method: "POST",
@@ -658,7 +660,6 @@ export const serversApi = {
 		port?: number;
 		username?: string;
 		ssh_key_id?: string | null;
-		docker_path?: string | null;
 	}) =>
 		apiFetch<Server>(`/servers/${id}`, {
 			method: "PATCH",
@@ -759,10 +760,21 @@ export const dockerApi = {
 
 	// NOTE: explore_container_read returns the file body under `content`
 	// (docker.rs json!({"content": result.stdout})) — NOT stdout.
-	fileRead: (id: string, path: string) =>
-		apiFetch<{ containerId: string; path: string; exitCode: number; content: string }>(
-			`/docker/containers/${id}/file?path=${encodeURIComponent(path)}`,
-		),
+	// J-23: a non-zero exitCode means the read failed (e.g. `cat` on a
+	// directory); surface an error instead of rendering the exec result
+	// (pre-fix, stderr from the tty exec) as the file body.
+	fileRead: async (id: string, path: string) => {
+		const result = await apiFetch<{
+			containerId: string;
+			path: string;
+			exitCode: number;
+			content: string;
+		}>(`/docker/containers/${id}/file?path=${encodeURIComponent(path)}`);
+		if (result.exitCode !== 0) {
+			throw new Error(`failed to read ${path} (exit code ${result.exitCode})`);
+		}
+		return result;
+	},
 
 	fileWrite: (id: string, path: string, content: string) =>
 		apiFetch<{ ok: boolean }>(`/docker/containers/${id}/file?path=${encodeURIComponent(path)}`, {
@@ -793,22 +805,14 @@ export interface HostStats {
 	used_disk_gb: number;
 }
 
-export interface ContainerStats {
-	id: string;
-	name: string;
-	cpu_percent: number;
-	memory_percent: number;
-	memory_used_mb: number;
-	memory_total_mb: number;
-	network_in_mb: number;
-	network_out_mb: number;
-	block_read_mb: number;
-	block_write_mb: number;
-}
-
 export const monitoringApi = {
 	hostStats: () => apiFetch<HostStats>("/monitoring/host"),
-	containerStats: () => apiFetch<ContainerStats[]>("/monitoring/containers"),
+	// R-n6: GET /monitoring/containers has NO backend route
+	// (routers/mod.rs:645-650 registers only /monitoring/host,
+	// alert-thresholds, test-alert, access-logs) and the per-container
+	// producer is a deferred USER-DECISION. The phantom containerStats()
+	// call was removed — Monitoring.svelte renders an explanatory
+	// empty-state instead.
 };
 
 // ── Access Logs ─────────────────────────────────────────────────────────
@@ -1070,21 +1074,24 @@ export interface VolumeBackup {
 	app_name: string;
 	cron_expression: string;
 	turn_off: boolean;
-	enabled: boolean;
+	enabled: boolean | null;
 	application_id: string | null;
-	destination_id: string | null;
+	destination_id: string;
 	created_at: string;
 }
 
+// J-15: aligned to BE CreateVolumeBackupRequest (routers/volume_backups.rs:123)
+// — prefix/app_name/destination_id are REQUIRED (garde min 1) on the wire;
+// omitting them is a 422.
 export interface CreateVolumeBackupBody {
 	name: string;
 	volume_name: string;
-	prefix?: string;
+	prefix: string;
 	service_type: string;
-	app_name?: string;
+	app_name: string;
 	cron_expression: string;
 	turn_off?: boolean;
-	destination_id?: string;
+	destination_id: string;
 	application_id?: string;
 }
 
@@ -1360,19 +1367,25 @@ export const sshKeysApi = {
 export interface GitProvider {
 	id: string;
 	name: string;
-	type: string;
-	url: string;
+	provider_type: string;
 	organization_id: string;
+	user_id: string;
+	shared_with_organization: boolean;
 	created_at: string;
 }
 
 export const gitProvidersApi = {
 	list: () => apiFetchList<GitProvider>("/git-providers"),
 
-	listByType: (type: string) =>
-		apiFetchList<GitProvider>(`/git-providers?type=${type}`),
+	// J-6 note: the BE GET /git-providers route accepts only pagination params
+	// (no `type` filter), so filtering by provider type happens client-side.
+	listByType: async (type: string): Promise<GitProvider[]> =>
+		(await gitProvidersApi.list()).filter((p) => p.provider_type === type),
 
-	create: (body: { name: string; type: string; url?: string; organization_id: string }) =>
+	// J-6: matches BE CreateGitProviderRequest (routers/git_provider.rs):
+	// name + provider_type + organization_id + user_id. There is no `url` or
+	// `type` field — those silently never persisted.
+	create: (body: { name: string; provider_type: string; organization_id: string; user_id: string }) =>
 		apiFetch<GitProvider>("/git-providers", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -1390,52 +1403,104 @@ export const gitProvidersApi = {
 
 // ── Git Source (Repositories, Branches, Provider Forms) ────────────
 
+// J-8: normalized repository shape. The BE repo-listing routes return
+// provider-specific field names (github/gitea: full_name+default_branch,
+// gitlab: path_with_namespace, bitbucket: full_name+main_branch) — they are
+// normalized here so the pickers can treat all four providers uniformly.
 export interface GitRepository {
 	name: string;
 	full_name: string;
-	owner: string;
 	url: string;
 	private: boolean | null;
+	default_branch: string | null;
 }
 
 export interface GitBranch {
 	name: string;
+	commit_sha?: string;
+}
+
+interface RawProviderReposResponse {
+	repositories: Record<string, unknown>[];
+	total: number;
+}
+
+function str(v: unknown): string {
+	return typeof v === "string" ? v : "";
+}
+
+/** Normalize one raw BE repository item per provider (J-8). */
+function normalizeRepository(type: string, raw: Record<string, unknown>): GitRepository {
+	let fullName = "";
+	let url = "";
+	let isPrivate: boolean | null = null;
+	let defaultBranch: string | null = null;
+
+	if (type === "gitlab") {
+		fullName = str(raw.path_with_namespace);
+		url = str(raw.http_url_to_repo) || str(raw.ssh_url_to_repo);
+		isPrivate = raw.visibility === "private";
+		defaultBranch = str(raw.default_branch) || null;
+	} else if (type === "bitbucket") {
+		fullName = str(raw.full_name);
+		// clone_links is an array of {name, href}; prefer the https link.
+		const links = Array.isArray(raw.clone_links) ? raw.clone_links : [];
+		const https = links.find((l) => str((l as Record<string, unknown>).name).includes("https"));
+		url = str((https as Record<string, unknown> | undefined)?.href) || str(raw.clone_url);
+		isPrivate = typeof raw.private === "boolean" ? raw.private : null;
+		defaultBranch = str(raw.main_branch) || str(raw.default_branch) || null;
+	} else {
+		// github + gitea share the same item shape.
+		fullName = str(raw.full_name);
+		url = str(raw.clone_url) || str(raw.ssh_url);
+		isPrivate = typeof raw.private === "boolean" ? raw.private : null;
+		defaultBranch = str(raw.default_branch) || null;
+	}
+
+	const name = fullName.includes("/") ? fullName.split("/").slice(1).join("/") : fullName;
+	return { name, full_name: fullName, url, private: isPrivate, default_branch: defaultBranch };
 }
 
 export const gitSourceApi = {
-	getRepositories: (providerId: string, type: string) =>
-		apiFetchList<GitRepository>(`/git-providers/${providerId}/${type}/repositories`),
+	// J-8: BE routes are GET /{github,gitlab,gitea,bitbucket}/repositories
+	// (routers/mod.rs:700-714). The old GET
+	// /git-providers/{id}/{type}/repositories route never existed. The BE
+	// lists repos across all configured providers of that type (no
+	// provider-scoped route), so the providerId is not part of the wire.
+	getRepositories: async (type: string): Promise<GitRepository[]> => {
+		const res = await apiFetch<RawProviderReposResponse>(`/${type}/repositories?per_page=100`);
+		return (res.repositories ?? []).map((r) => normalizeRepository(type, r));
+	},
 
-	getBranches: (providerId: string, type: string, owner: string, repo: string) =>
-		apiFetchList<GitBranch>(`/git-providers/${providerId}/${type}/branches?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`),
+	// J-8: BE route is GET /{gitlab,gitea,bitbucket}/{providerId}/branches
+	// with ?repo={full name or path}. GitHub has NO branches route — callers
+	// use the repository's default_branch instead (handled in the form).
+	getBranches: async (providerId: string, type: string, repo: string): Promise<GitBranch[]> => {
+		const res = await apiFetch<{ branches: GitBranch[] }>(
+			`/${type}/${providerId}/branches?repo=${encodeURIComponent(repo)}`,
+		);
+		return res.branches ?? [];
+	},
 
-	saveGithub: (applicationId: string, body: Record<string, unknown>) =>
-		apiFetch<{ ok: boolean }>(`/applications/${applicationId}/source/github`, {
-			method: "PUT",
-			body: JSON.stringify(body),
-		}),
-
-	saveGitlab: (applicationId: string, body: Record<string, unknown>) =>
-		apiFetch<{ ok: boolean }>(`/applications/${applicationId}/source/gitlab`, {
-			method: "PUT",
-			body: JSON.stringify(body),
-		}),
-
-	saveBitbucket: (applicationId: string, body: Record<string, unknown>) =>
-		apiFetch<{ ok: boolean }>(`/applications/${applicationId}/source/bitbucket`, {
-			method: "PUT",
-			body: JSON.stringify(body),
-		}),
-
-	saveGitea: (applicationId: string, body: Record<string, unknown>) =>
-		apiFetch<{ ok: boolean }>(`/applications/${applicationId}/source/gitea`, {
-			method: "PUT",
-			body: JSON.stringify(body),
-		}),
-
-	saveGit: (applicationId: string, body: Record<string, unknown>) =>
-		apiFetch<{ ok: boolean }>(`/applications/${applicationId}/source/git`, {
-			method: "PUT",
+	// J-9: the only BE save route for git source is
+	// POST /applications/{id}/save-git-provider (routers/application.rs
+	// SaveGitProviderRequest). The PUT /applications/{id}/source/{github,
+	// gitlab,bitbucket,gitea,git} routes never existed (SPA html-fallback
+	// masked them); there is also NO /source/upload route — zip upload is
+	// unavailable (see docs/ui-divergence.md).
+	saveGitProvider: (
+		applicationId: string,
+		body: {
+			custom_git_url?: string | null;
+			custom_git_branch?: string | null;
+			custom_git_build_path?: string | null;
+			custom_git_ssh_key_id?: string | null;
+			watch_paths?: unknown;
+			enable_submodules?: boolean;
+		},
+	) =>
+		apiFetch<Application>(`/applications/${applicationId}/save-git-provider`, {
+			method: "POST",
 			body: JSON.stringify(body),
 		}),
 
@@ -1450,13 +1515,6 @@ export const gitSourceApi = {
 				docker_image: body.docker_image,
 				...(body.registry_url ? { registry_url: body.registry_url } : {}),
 			}),
-		}),
-
-	uploadZip: (applicationId: string, formData: FormData) =>
-		apiFetch<{ ok: boolean }>(`/applications/${applicationId}/source/upload`, {
-			method: "POST",
-			body: formData,
-			headers: {},
 		}),
 };
 
@@ -1609,7 +1667,10 @@ export interface Tag {
 export const tagsApi = {
 	list: () => apiFetchList<Tag>("/tags"),
 
-	create: (body: { name: string; color?: string }) =>
+	// J-5: BE CreateTagRequest (routers/tag.rs:58) requires organization_id —
+	// without it the POST 422s. Same "default" org pattern as the other
+	// settings creates.
+	create: (body: { name: string; color?: string; organization_id: string }) =>
 		apiFetch<Tag>("/tags", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -1627,18 +1688,33 @@ export const tagsApi = {
 
 // ── Destinations ──────────────────────────────────────────────────────
 
+// J-14: aligned to BE DestinationResponse (routers/destination.rs:20) —
+// the wire carries provider/bucket/region/endpoint; there is no `type`
+// field.
 export interface Destination {
 	id: string;
 	name: string;
-	type: string;
+	provider: string | null;
+	bucket: string;
+	region: string;
 	endpoint: string;
-	bucket: string | null;
 }
 
 export const destinationsApi = {
 	list: () => apiFetchList<Destination>("/destinations"),
 
-	create: (body: { name: string; type: string; endpoint: string; bucket?: string; access_key?: string; secret_key?: string }) =>
+	// J-14: BE CreateDestinationRequest (routers/destination.rs:65) requires
+	// access_key/secret_access_key/bucket/region/endpoint/organization_id —
+	// it has no `type` field and no `secret_key` alias.
+	create: (body: {
+		name: string;
+		access_key: string;
+		secret_access_key: string;
+		bucket: string;
+		region: string;
+		endpoint: string;
+		organization_id: string;
+	}) =>
 		apiFetch<Destination>("/destinations", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -1818,27 +1894,39 @@ export const clusterApi = {
 
 	leave: () => apiFetch<void>("/cluster/leave", { method: "POST" }),
 
-	leaveNode: (nodeId: string) =>
-		apiFetch<void>(`/cluster/nodes/${nodeId}/leave`, { method: "DELETE" }),
-
+	// J-28: BE route is DELETE /cluster/nodes/{node_id}
+	// (routers/mod.rs:670 → cluster::remove_node). The old
+	// DELETE /cluster/nodes/{id}/leave route never existed.
 	removeNode: (nodeId: string) =>
 		apiFetch<void>(`/cluster/nodes/${nodeId}`, { method: "DELETE" }),
 };
 
 // ── AI ────────────────────────────────────────────────────────────────
 
+// J-13: aligned to BE AiResponse (routers/ai.rs:18) — the wire carries
+// api_url/model/is_enabled; there is no provider_type or api_key in
+// responses.
 export interface AiProvider {
 	id: string;
 	name: string;
-	provider_type: string;
-	api_key: string | null;
-	model: string | null;
+	api_url: string;
+	model: string;
+	is_enabled: boolean;
 }
 
 export const aiApi = {
 	list: () => apiFetchList<AiProvider>("/ai"),
 
-	create: (body: { name: string; provider_type: string; api_key?: string; model?: string }) =>
+	// J-13: BE CreateAiRequest (routers/ai.rs:62) requires api_url (min 1),
+	// api_key, model and organization_id; it has no provider_type field.
+	create: (body: {
+		name: string;
+		api_url: string;
+		api_key: string;
+		model: string;
+		is_enabled?: boolean;
+		organization_id: string;
+	}) =>
 		apiFetch<AiProvider>("/ai", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -1864,19 +1952,37 @@ export const aiApi = {
 
 // ── Mounts ──────────────────────────────────────────────────────────
 
+// J-12: aligned to BE MountResponse (routers/mount.rs:20).
 export interface Mount {
 	id: string;
-	application_id: string;
-	host_path: string;
-	mount_path: string;
 	mount_type: string;
+	host_path: string | null;
+	volume_name: string | null;
+	file_path: string | null;
+	content: string | null;
+	service_type: string;
+	mount_path: string;
+	application_id: string | null;
+	compose_id: string | null;
 }
 
 export const mountsApi = {
 	list: (applicationId: string) =>
 		apiFetchList<Mount>(`/mounts?application_id=${applicationId}`),
 
-	create: (body: { application_id: string; host_path: string; mount_path: string; mount_type: string }) =>
+	// J-12: BE CreateMountRequest (routers/mount.rs:110) requires
+	// service_type; unknown values silently default to "application".
+	create: (body: {
+		application_id: string;
+		mount_type: string;
+		service_type: string;
+		mount_path: string;
+		host_path?: string;
+		volume_name?: string;
+		file_path?: string;
+		content?: string;
+		compose_id?: string;
+	}) =>
 		apiFetch<Mount>("/mounts", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -1888,19 +1994,31 @@ export const mountsApi = {
 
 // ── Ports ───────────────────────────────────────────────────────────
 
+// J-10/J-25: aligned to BE PortResponse (routers/port.rs:15) — the wire
+// carries published_port/target_port (plus publish_mode), NOT
+// internal_port/external_port.
 export interface Port {
 	id: string;
 	application_id: string;
-	internal_port: number;
-	external_port: number;
+	published_port: number;
+	target_port: number;
 	protocol: string;
+	publish_mode: string;
 }
 
 export const portsApi = {
 	list: (applicationId: string) =>
 		apiFetchList<Port>(`/ports?application_id=${applicationId}`),
 
-	create: (body: { application_id: string; internal_port: number; external_port: number; protocol: string }) =>
+	// J-10: BE CreatePortRequest (routers/port.rs:101) requires
+	// published_port/target_port (1..65535).
+	create: (body: {
+		application_id: string;
+		published_port: number;
+		target_port: number;
+		protocol?: string;
+		publish_mode?: string;
+	}) =>
 		apiFetch<Port>("/ports", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -1912,18 +2030,23 @@ export const portsApi = {
 
 // ── Security ────────────────────────────────────────────────────────
 
+// J-11: aligned to BE SecurityResponse (routers/security.rs:20) — basic
+// auth entries carry username (never the password) + created_at; there is
+// no rule_type/value on the wire.
 export interface SecurityRule {
 	id: string;
 	application_id: string;
-	rule_type: string;
-	value: string;
+	username: string;
+	created_at: string;
 }
 
 export const securityApi = {
 	list: (applicationId: string) =>
 		apiFetchList<SecurityRule>(`/security?application_id=${applicationId}`),
 
-	create: (body: { application_id: string; rule_type: string; value: string }) =>
+	// J-11: BE CreateSecurityRequest (routers/security.rs:101) requires
+	// username + password + application_id.
+	create: (body: { application_id: string; username: string; password: string }) =>
 		apiFetch<SecurityRule>("/security", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -2095,12 +2218,15 @@ export const previewDeploymentApi = {
 	listByApp: (appId: string) =>
 		apiFetchList<PreviewDeployment>(`/preview-deployments?application_id=${appId}`),
 
+	// J-43: BE CreatePreviewDeploymentRequest (routers/preview_deployment.rs:68)
+	// requires pull_request_comment_id (min 1) — serde would 422 without it.
 	create: (body: {
 		branch: string;
 		pull_request_id: string;
 		pull_request_number: string;
 		pull_request_url: string;
 		pull_request_title: string;
+		pull_request_comment_id: string;
 		application_id: string;
 		app_name: string;
 	}) =>

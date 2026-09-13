@@ -192,3 +192,24 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
     note — the backend has no columns for them and the FE no longer sends
     them on PATCH (previously they rendered as editable and silently
     dropped). Upstream parity returns when the columns land.
+
+## run-6 fixarea-F3 (2026-09-12) — source upload + git-provider fields
+
+29. **Zip / tar.gz source upload is NOT available** (fix-run 6, J-9): the
+    backend has no source-upload route at all — the SPA html-fallback used
+    to answer `POST /applications/{id}/source/upload` with 200 + text/html,
+    which the FE then rendered as success. Per FE-adapts-to-BE the phantom
+    call was removed and the Application Source "Upload" tab now renders an
+    explicit "Source upload is not available" notice directing users to a
+    Git provider / Git URL. Upstream parity returns when a BE upload route
+    lands.
+30. **Git Providers page — create dialog drops the URL field; URL column
+    removed** (fix-run 6, J-6; supersedes entry 27's "URL column still
+    renders —"): `CreateGitProviderRequest` carries only
+    name/provider_type/organization_id/user_id — there is no provider-URL
+    field (self-hosted URLs live in the per-type token stores configured
+    via `/gitlab/access-token`, `/gitea/access-token`, …). The FE create
+    dialog no longer renders a URL input (it silently never persisted) and
+    the table's always-empty URL column is gone. The create dialog now
+    surfaces a real error message on failure instead of failing silently
+    with the dialog stuck open.

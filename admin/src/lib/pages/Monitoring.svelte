@@ -9,8 +9,7 @@
 	} from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card, CardContent, CardHeader, CardTitle } from "$lib/components/ui/card";
-	import { Skeleton } from "$lib/components/ui/skeleton";
-	import { monitoringApi, type HostStats, type ContainerStats } from "$lib/api/client";
+	import { monitoringApi, type HostStats } from "$lib/api/client";
 	import { useQuery } from "$lib/api/use-query.svelte";
 
 	import { Line } from "svelte-chartjs";
@@ -72,21 +71,12 @@
 	let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 	// ── Container stats ─────────────────────────────────────────────────
-
-	let containerStats = $state<ContainerStats[]>([]);
-	let containerStatsLoading = $state(true);
-
-	const containerStatsQuery = useQuery(() => monitoringApi.containerStats(), 5_000);
-
-	$effect(() => {
-		if (containerStatsQuery.data) {
-			containerStats = containerStatsQuery.data;
-			containerStatsLoading = false;
-		}
-		if (containerStatsQuery.isLoading) {
-			containerStatsLoading = true;
-		}
-	});
+	//
+	// R-n6: the backend has NO GET /monitoring/containers route
+	// (routers/mod.rs registers only /monitoring/host, alert-thresholds,
+	// test-alert, access-logs) and the per-container stats producer is a
+	// deferred USER-DECISION. The phantom polling call was removed — the
+	// section renders an explanatory empty-state until that decision lands.
 
 	// ── Derived chart data ────────────────────────────────────────────────
 
@@ -585,85 +575,20 @@
 				</div>
 			{/if}
 
-			<!-- Container stats -->
-			{#if loading && dataPoints.length === 0}
-				<div class="rounded-xl border">
-					<div class="flex items-center gap-2 px-5 py-4 border-b">
-						<Box class="size-4 text-muted-foreground" />
-						<span class="text-sm font-semibold">Container Stats</span>
-					</div>
-					{#each Array(4) as _}
-						<div class="flex items-center gap-4 px-5 py-3 border-b last:border-b-0">
-							<Skeleton class="h-4 w-32 rounded" />
-							<Skeleton class="h-4 w-12 rounded" />
-							<Skeleton class="h-4 w-16 rounded" />
-						</div>
-					{/each}
+			<!-- Container stats — R-n6: no per-container producer exists yet
+			     (deferred USER-DECISION); explanatory empty-state, not an error. -->
+			<div class="rounded-xl border">
+				<div class="flex items-center gap-2 px-5 py-4 border-b">
+					<Box class="size-4 text-muted-foreground" />
+					<span class="text-sm font-semibold">Container Stats</span>
 				</div>
-			{:else if dataPoints.length > 0}
-				<div class="rounded-xl border">
-					<div class="flex items-center gap-2 px-5 py-4 border-b">
-						<Box class="size-4 text-muted-foreground" />
-						<span class="text-sm font-semibold">Container Stats</span>
-						<span class="text-xs text-muted-foreground ml-auto">{containerStats.length} containers</span>
-					</div>
-					{#if containerStatsLoading}
-						{#each Array(4) as _}
-							<div class="flex items-center gap-4 px-5 py-3 border-b last:border-b-0">
-								<Skeleton class="h-4 w-32 rounded" />
-								<Skeleton class="h-4 w-12 rounded" />
-								<Skeleton class="h-4 w-16 rounded" />
-							</div>
-						{/each}
-					{:else if containerStats.length === 0}
-						<div class="flex items-center justify-center py-12 text-sm text-muted-foreground">
-							No running containers found.
-						</div>
-					{:else}
-						<table class="w-full text-sm">
-							<thead>
-								<tr class="border-b bg-muted/30">
-									<th class="text-left font-medium px-5 py-2.5 text-muted-foreground">Container</th>
-									<th class="text-left font-medium px-5 py-2.5 text-muted-foreground">CPU</th>
-									<th class="text-left font-medium px-5 py-2.5 text-muted-foreground">Memory</th>
-									<th class="text-left font-medium px-5 py-2.5 text-muted-foreground hidden md:table-cell">Net I/O</th>
-									<th class="text-left font-medium px-5 py-2.5 text-muted-foreground hidden lg:table-cell">Block I/O</th>
-								</tr>
-							</thead>
-							<tbody class="divide-y">
-								{#each containerStats as cs (cs.id)}
-									<tr class="hover:bg-muted/40 transition-colors">
-										<td class="px-5 py-3 font-medium font-mono text-xs">{cs.name}</td>
-										<td class="px-5 py-3">
-											<div class="flex items-center gap-2">
-												<div class="w-16 bg-muted rounded-full h-1.5">
-													<div class="bg-blue-500 rounded-full h-1.5 transition-all" style="width: {Math.min(cs.cpu_percent, 100)}%"></div>
-												</div>
-												<span class="text-xs tabular-nums">{cs.cpu_percent.toFixed(1)}%</span>
-											</div>
-										</td>
-										<td class="px-5 py-3">
-											<div class="flex items-center gap-2">
-												<div class="w-16 bg-muted rounded-full h-1.5">
-													<div class="bg-green-500 rounded-full h-1.5 transition-all" style="width: {Math.min(cs.memory_percent, 100)}%"></div>
-												</div>
-												<span class="text-xs tabular-nums">{cs.memory_percent.toFixed(1)}%</span>
-											</div>
-											<span class="text-xs text-muted-foreground">{formatMemory(cs.memory_used_mb)} / {formatMemory(cs.memory_total_mb)}</span>
-										</td>
-										<td class="px-5 py-3 text-xs text-muted-foreground font-mono hidden md:table-cell">
-											{cs.network_in_mb.toFixed(1)} / {cs.network_out_mb.toFixed(1)} MB
-										</td>
-										<td class="px-5 py-3 text-xs text-muted-foreground font-mono hidden lg:table-cell">
-											{cs.block_read_mb.toFixed(1)} / {cs.block_write_mb.toFixed(1)} MB
-										</td>
-									</tr>
-								{/each}
-							</tbody>
-						</table>
-					{/if}
+				<div class="flex flex-col items-center justify-center gap-1 py-12 text-center">
+					<p class="text-sm text-muted-foreground">Per-container stats are not available yet.</p>
+					<p class="text-xs text-muted-foreground/80">
+						Host CPU, memory, disk and network charts above are live.
+					</p>
 				</div>
-			{/if}
+			</div>
 
 		</div>
 	</Card>

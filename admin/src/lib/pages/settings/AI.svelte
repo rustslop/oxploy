@@ -12,17 +12,26 @@
 
 	let showCreate = $state(false);
 	let name = $state("");
-	let providerType = $state("openai");
+	let apiUrl = $state("");
 	let apiKey = $state("");
 	let model = $state("");
 	const providers = useQuery(() => aiApi.list());
 
 	const createMut = useMutation(
-		() => aiApi.create({ name, provider_type: providerType, api_key: apiKey, model }),
+		// J-13: BE CreateAiRequest requires api_url/api_key/model +
+		// organization_id (no provider_type field).
+		() =>
+			aiApi.create({
+				name,
+				api_url: apiUrl,
+				api_key: apiKey,
+				model,
+				organization_id: "default",
+			}),
 		{
 			onSuccess: () => {
 				providers.refetch();
-				name = ""; apiKey = ""; model = ""; showCreate = false;
+				name = ""; apiUrl = ""; apiKey = ""; model = ""; showCreate = false;
 			},
 		},
 	);
@@ -82,10 +91,10 @@
 			{#if showCreate}
 				<div class="flex flex-col gap-3 max-w-md border rounded-lg p-4">
 					<Input placeholder="Name" bind:value={name} />
-					<Input placeholder="Provider (openai, anthropic, etc.)" bind:value={providerType} />
+					<Input placeholder="API URL (e.g. https://api.openai.com/v1)" bind:value={apiUrl} />
 					<Input placeholder="API Key" type="password" bind:value={apiKey} />
-					<Input placeholder="Model (optional)" bind:value={model} />
-					<Button onclick={() => createMut.mutate()} disabled={!name || !apiKey}>
+					<Input placeholder="Model (e.g. gpt-4o)" bind:value={model} />
+					<Button onclick={() => createMut.mutate()} disabled={!name || !apiUrl || !apiKey || !model}>
 						Create
 					</Button>
 				</div>
@@ -108,7 +117,7 @@
 						<thead>
 							<tr class="border-b bg-muted/50">
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Name</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Provider</th>
+								<th class="text-left px-5 py-3 font-medium text-muted-foreground">API URL</th>
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Model</th>
 								<th class="text-right px-5 py-3 font-medium text-muted-foreground">Actions</th>
 							</tr>
@@ -117,8 +126,8 @@
 							{#each providers.data ?? [] as p (p.id)}
 								<tr class="hover:bg-muted/40 transition-colors">
 									<td class="px-5 py-3 font-medium">{p.name}</td>
-									<td class="px-5 py-3">{p.provider_type}</td>
-									<td class="px-5 py-3 text-muted-foreground">{p.model ?? "—"}</td>
+									<td class="px-5 py-3 text-muted-foreground font-mono text-xs">{p.api_url}</td>
+									<td class="px-5 py-3 text-muted-foreground">{p.model}</td>
 									<td class="px-5 py-3 text-right">
 										<div class="flex items-center justify-end gap-1">
 											{#if testResults[p.id]}

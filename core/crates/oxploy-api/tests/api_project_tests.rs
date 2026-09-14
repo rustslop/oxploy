@@ -22,6 +22,24 @@ fn into_service(state: AppState) -> axum::Router {
     routers::build_api_v1(&state).with_state(state)
 }
 
+/// Login without the governor layer: oneshot requests carry no peer IP, so
+/// SmartIpKeyExtractor cannot build a rate-limit key ("Unable To Extract
+/// Key!" 500). The live login path IS rate-limited; this helper only strips
+/// that layer for the assertion.
+async fn post_login(state: AppState, json: &str) -> (StatusCode, String) {
+    let app = routers::build_api_v1_no_rate_limit(&state).with_state(state);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/login")
+        .header("content-type", "application/json")
+        .body(Body::from(json.to_string()))
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let body = body_text(resp.into_body()).await;
+    (status, body)
+}
+
 /// Helper: send a GET request with auth cookie and return (status, body text).
 async fn get(state: AppState, uri: &str) -> (StatusCode, String) {
     let app = into_service(state);
@@ -1067,4 +1085,111 @@ async fn test_deployment_error_status_persists_error_message() {
     .await
     .unwrap();
     assert_eq!(updated.error_message.as_deref(), Some("s3 upload failed: access denied"));
+}
+
+// ── Round-6 fresh-eyes fixes ────────────────────────────────────────────
+
+/// Fresh-eyes round 6 (major): the invite password sent to POST /users used
+/// to be validated then silently discarded — the invited user could never
+/// log in. It must now be hashed + stored, and PATCH /users/{id} password
+/// must update the stored hash.
+#[tokio::test]
+async fn test_admin_created_user_password_allows_login_and_patch() {
+    let state = make_state().await;
+
+    let (status, body) = post(
+        state.clone(),
+        "/users",
+        r#"{"email":"round6-invite@example.com","password":"invitepw123","first_name":"R6"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create user: {body}");
+    let user_id: String = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The invited user can log in with the password the admin typed.
+    let (status, body) = post_login(
+        state.clone(),
+        r#"{"email":"round6-invite@example.com","password":"invitepw123"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login with invite password: {body}");
+
+    // Duplicate-email create is a 409, not a 500.
+    let (status, _) = post(
+        state.clone(),
+        "/users",
+        r#"{"email":"round6-invite@example.com","password":"whatever123"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "duplicate email must 409: {body}");
+
+    // Admin password reset via PATCH takes effect: new password logs in,
+    // old one is rejected.
+    let (status, body) =
+        patch(state.clone(), &format!("/users/{user_id}"), r#"{"password":"resetpw456"}"#).await;
+    assert_eq!(status, StatusCode::OK, "patch password: {body}");
+
+    let (status, body) = post_login(
+        state.clone(),
+        r#"{"email":"round6-invite@example.com","password":"resetpw456"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login with reset password: {body}");
+
+    let (status, _) = post_login(
+        state.clone(),
+        r#"{"email":"round6-invite@example.com","password":"invitepw123"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "old password must be rejected");
+
+    let (status, _) = delete(state.clone(), &format!("/users/{user_id}")).await;
+    assert_eq!(status, StatusCode::OK, "cleanup delete");
+}
+
+/// Fresh-eyes round 6 (major): create/update must reject invalid cron
+/// expressions with 400 instead of persisting a schedule that silently
+/// never fires. J-49 spellings (5/6/7-field) are accepted.
+#[tokio::test]
+async fn test_schedule_cron_validation_rejects_bad_expressions() {
+    let state = make_state().await;
+
+    for bad in ["not a cron", "* * *", "   "] {
+        let (status, body) = post(
+            state.clone(),
+            "/schedules",
+            &format!(
+                r#"{{"name":"fx6-bad-{bad}","cron_expression":"{bad}","schedule_type":"server","service_id":""}}"#
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "cron {bad:?} must 400: {body}");
+    }
+
+    // PATCH-side validation: create a valid schedule, then try to break it.
+    let (status, body) = post(
+        state.clone(),
+        "/schedules",
+        r#"{"name":"fx6-valid","cron_expression":"0 2 * * *","schedule_type":"server","service_id":""}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "5-field crontab must be accepted: {body}");
+    let schedule_id: String = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, body) = patch(
+        state.clone(),
+        &format!("/schedules/{schedule_id}"),
+        r#"{"cron_expression":"still not a cron"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "PATCH bad cron must 400: {body}");
+
+    let (status, _) = delete(state.clone(), &format!("/schedules/{schedule_id}")).await;
+    assert_eq!(status, StatusCode::OK, "cleanup delete");
 }

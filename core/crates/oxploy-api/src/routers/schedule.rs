@@ -90,6 +90,19 @@ pub struct CreateScheduleRequest {
     pub enabled: Option<bool>,
 }
 
+/// Validate a request cron expression before it reaches the DB (fresh-eyes
+/// round 6, major): create/update used to accept any string, leaving rows
+/// whose scheduler registration fails WARN-only — the schedule silently
+/// never fires. Reuses the J-49 normalized validator (5/6/7-field accepted);
+/// a blank expression is rejected outright because command schedules have no
+/// manual-only semantics (unlike backups).
+fn validate_schedule_cron(expression: &str) -> Result<(), ApiError> {
+    if expression.trim().is_empty() {
+        return Err(ApiError::BadRequest("cron_expression must not be blank".into()));
+    }
+    oxploy_jobs::scheduler::validate_cron_expression(expression).map_err(ApiError::BadRequest)
+}
+
 /// Map a request `schedule_type` string to the entity enum. Strict
 /// (fixarea-H): unknown values are rejected with a 422 instead of silently
 /// coercing to an Application schedule. The wire spelling of DokployServer
@@ -135,6 +148,7 @@ pub async fn create_schedule(
         _ => ShellType::Bash,
     };
     let schedule_type = map_schedule_type(&body.schedule_type)?;
+    validate_schedule_cron(&body.cron_expression)?;
 
     // Validate the target exists when a service id is provided; the service
     // layer routes the id into the application/compose/server column.
@@ -230,8 +244,9 @@ pub async fn update_schedule(
     if let Some(name) = body.name {
         active.name = Set(name);
     }
-    if let Some(cron_expression) = body.cron_expression {
-        active.cron_expression = Set(cron_expression);
+    if let Some(cron_expression) = &body.cron_expression {
+        validate_schedule_cron(cron_expression)?;
+        active.cron_expression = Set(cron_expression.clone());
     }
     if let Some(command) = body.command {
         active.command = Set(command);
@@ -704,5 +719,22 @@ mod tests {
             assert_eq!(parsed, expected, "input {input}");
         }
         assert!(map_schedule_type("dploy-server").is_err());
+    }
+
+    // --- fresh-eyes round 6 (major): cron validation in create/update ---
+
+    #[test]
+    fn validate_schedule_cron_accepts_5_6_7_field_expressions() {
+        for expr in ["0 2 * * *", "50 23 * * *", "0 */5 * * * *", "0 0 2 * * * 2030"] {
+            assert!(validate_schedule_cron(expr).is_ok(), "expr {expr}");
+        }
+    }
+
+    #[test]
+    fn validate_schedule_cron_rejects_garbage_and_blank() {
+        assert!(validate_schedule_cron("not a cron").is_err());
+        assert!(validate_schedule_cron("* * *").is_err());
+        assert!(validate_schedule_cron("").is_err());
+        assert!(validate_schedule_cron("   ").is_err());
     }
 }

@@ -1258,8 +1258,8 @@ volumes:
 									<span class="text-sm font-medium">{schedule.name}</span>
 									<code class="text-xs bg-muted px-1.5 py-0.5 rounded w-fit">{schedule.cron_expression}</code>
 									<span class="flex justify-end gap-1">
-										<button class="text-muted-foreground hover:text-foreground" onclick={() => runSchedule(schedule.id)} disabled={runningScheduleId === schedule.id} aria-label="Run schedule now" title="Run now">Run</button>
-										<button class="text-muted-foreground hover:text-destructive" onclick={() => deleteScheduleMut.mutate(schedule.id)} aria-label="Delete schedule" title="Delete">Delete</button>
+										<Button variant="ghost" size="xs" class="text-muted-foreground hover:text-foreground" onclick={() => runSchedule(schedule.id)} disabled={runningScheduleId === schedule.id} aria-label="Run schedule now" title="Run now">Run</Button>
+										<Button variant="ghost" size="xs" class="text-muted-foreground hover:text-destructive" onclick={() => deleteScheduleMut.mutate(schedule.id)} aria-label="Delete schedule" title="Delete">Delete</Button>
 									</span>
 								</div>
 							{/each}

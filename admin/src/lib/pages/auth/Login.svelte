@@ -253,13 +253,13 @@
 					<CardDescription>
 						Enter the 6-digit code from your authenticator app
 					</CardDescription>
-					<button
-						type="button"
+					<Button
+						variant="link"
 						onclick={openBackupCodeModal}
-						class="mt-2 self-start text-sm text-muted-foreground hover:underline"
-				>
+						class="mt-2 self-start text-sm text-muted-foreground hover:text-foreground"
+					>
 						Lost access to your authenticator app?
-					</button>
+					</Button>
 				</div>
 
 				<div class="flex gap-4">

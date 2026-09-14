@@ -12,7 +12,10 @@
 	import { monitoringApi, type HostStats } from "$lib/api/client";
 	import { useQuery } from "$lib/api/use-query.svelte";
 
-	import { Line } from "svelte-chartjs";
+	// J-36: local Line wrapper — keeps Chart.js option callbacks out of
+	// Svelte 5 reactive-prop snapshotting (see LineChart.svelte header).
+	import LineChart from "$lib/components/shared/LineChart.svelte";
+
 	import {
 		Chart as ChartJS,
 		Title,
@@ -522,7 +525,7 @@
 						</CardHeader>
 						<CardContent>
 							<div class="h-64">
-								<Line data={cpuChartData} options={percentChartOptions} />
+								<LineChart data={cpuChartData} options={percentChartOptions} />
 							</div>
 						</CardContent>
 					</div>
@@ -534,7 +537,7 @@
 						</CardHeader>
 						<CardContent>
 							<div class="h-64">
-								<Line data={memoryChartData} options={percentChartOptions} />
+								<LineChart data={memoryChartData} options={percentChartOptions} />
 							</div>
 						</CardContent>
 					</div>
@@ -546,7 +549,7 @@
 						</CardHeader>
 						<CardContent>
 							<div class="h-64">
-								<Line data={networkChartData} options={networkChartOptions} />
+								<LineChart data={networkChartData} options={networkChartOptions} />
 							</div>
 						</CardContent>
 					</div>
@@ -558,7 +561,7 @@
 						</CardHeader>
 						<CardContent>
 							<div class="h-64">
-								<Line data={diskChartData} options={percentChartOptions} />
+								<LineChart data={diskChartData} options={percentChartOptions} />
 							</div>
 						</CardContent>
 					</div>

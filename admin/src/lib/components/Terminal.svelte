@@ -4,6 +4,7 @@
 	import { FitAddon } from "@xterm/addon-fit";
 	import { WebLinksAddon } from "@xterm/addon-web-links";
 	import "@xterm/xterm/css/xterm.css";
+	import { Button } from "$lib/components/ui/button";
 
 	let {
 		wsUrl,
@@ -126,12 +127,13 @@
 		</div>
 		<div class="flex items-center gap-2">
 			{#if status === "disconnected"}
-				<button
+				<Button
+					variant="ghost"
+					class="h-auto px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-transparent hover:text-zinc-200 dark:hover:bg-transparent"
 					onclick={connect}
-					class="text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
 				>
 					Reconnect
-				</button>
+				</Button>
 			{/if}
 		</div>
 	</div>

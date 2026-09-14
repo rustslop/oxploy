@@ -176,7 +176,7 @@
 											<span class="text-sm">{inv.email}</span>
 											<span class="text-xs text-muted-foreground">{inv.role} · {inv.status}</span>
 										</div>
-										<button class="text-xs text-muted-foreground hover:text-destructive" onclick={() => revokeInviteMut.mutate(inv.id)} aria-label="Revoke invitation for {inv.email}">Revoke</button>
+										<Button variant="ghost" size="xs" class="text-muted-foreground hover:text-destructive" onclick={() => revokeInviteMut.mutate(inv.id)} aria-label="Revoke invitation for {inv.email}">Revoke</Button>
 									</div>
 								{/each}
 							</div>

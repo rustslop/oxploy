@@ -108,7 +108,9 @@
 		"/dashboard/settings/networks": lazy(() => import("./lib/pages/settings/Networks.svelte")),
 		"/dashboard/settings/redirects": lazy(() => import("./lib/pages/settings/Redirects.svelte")),
 		"/accept-invitation": lazy(() => import("./lib/pages/AcceptInvitation.svelte")),
-		"*": lazy(() => import("./lib/pages/auth/Login.svelte")),
+		// J-53: unknown routes render a real 404 page (not Login inside the
+		// dashboard chrome when signed in).
+		"*": lazy(() => import("./lib/pages/NotFound.svelte")),
 	};
 
 	const isDashboard = $derived(router.location.startsWith("/dashboard"));

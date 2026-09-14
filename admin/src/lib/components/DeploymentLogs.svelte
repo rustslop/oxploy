@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from "svelte";
+	import { Button } from "$lib/components/ui/button";
 
 	let { deploymentId }: { deploymentId: string } = $props();
 
@@ -74,19 +75,21 @@
 			<span class="capitalize">{status}</span>
 		</div>
 		<div class="flex items-center gap-2">
-			<button
+			<Button
+				variant="ghost"
+				class="h-auto px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-transparent hover:text-zinc-200 dark:hover:bg-transparent"
 				onclick={clearLogs}
-				class="text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
 			>
 				Clear
-			</button>
+			</Button>
 			{#if status === "disconnected"}
-				<button
+				<Button
+					variant="ghost"
+					class="h-auto px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-transparent hover:text-zinc-200 dark:hover:bg-transparent"
 					onclick={connect}
-					class="text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
 				>
 					Reconnect
-				</button>
+				</Button>
 			{/if}
 		</div>
 	</div>
@@ -106,17 +109,18 @@
 				<div class="whitespace-pre-wrap break-all leading-relaxed">{line}</div>
 			{/each}
 			{#if !autoScroll}
-				<button
+				<Button
+					variant="secondary"
 					onclick={() => {
 						autoScroll = true;
 						requestAnimationFrame(() => {
 							if (logContainer) logContainer.scrollTop = logContainer.scrollHeight;
 						});
 					}}
-					class="fixed bottom-4 right-4 rounded-full bg-zinc-800 border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-700 transition-colors shadow-lg"
+					class="fixed bottom-4 right-4 h-auto rounded-full bg-zinc-800 border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-700 dark:hover:bg-zinc-700 shadow-lg"
 				>
 					Scroll to bottom
-				</button>
+				</Button>
 			{/if}
 		{/if}
 	</div>

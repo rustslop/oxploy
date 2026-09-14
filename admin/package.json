@@ -21,7 +21,6 @@
 		"chart.js": "^4.5.1",
 		"cmdk": "^1.1.1",
 		"lucide-svelte": "^1.0.1",
-		"svelte-chartjs": "^4.0.1",
 		"svelte-spa-router": "^5",
 		"tailwind-merge": "^3.6.0"
 	},

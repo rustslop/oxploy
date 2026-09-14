@@ -125,6 +125,24 @@
 		push("/");
 	}
 
+	// J-54: keep the browser tab title in sync with the current dashboard
+	// page (previously stuck on the login title for the whole session).
+	// Unknown routes (the `*` fallback) surface as "Page Not Found" —
+	// matching the J-53 404 page they render.
+	function isKnownRoute(path: string): boolean {
+		if (path.includes("/project/") && path.includes("/environment/")) return true;
+		return allNavItems.some(
+			(item) => path === item.url || path.startsWith(item.url + "/"),
+		);
+	}
+
+	$effect(() => {
+		const path = router.location;
+		document.title = isKnownRoute(path)
+			? `${findActiveLabel(path)} — Oxploy`
+			: "Page Not Found — Oxploy";
+	});
+
 	// ── Drawer Logs (WebSocket) ──────────────────────────────────────────
 	// Multiplexed log drawer that subscribes to log streams from
 	// applications, deployments, and containers.
@@ -438,30 +456,39 @@
 				{#each Array.from(drawerSubscriptions) as sub}
 					<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-secondary text-secondary-foreground max-w-[120px] truncate">
 						{sub}
-						<button class="hover:text-destructive ml-0.5" onclick={() => unsubscribeDrawer(sub)}>&times;</button>
+						<Button variant="ghost" size="icon-xs" class="ml-0.5 text-secondary-foreground hover:text-destructive" aria-label="Unsubscribe from {sub}" onclick={() => unsubscribeDrawer(sub)}>
+							&times;
+						</Button>
 					</span>
 				{/each}
 				<div class="w-px h-4 bg-border mx-1"></div>
-				<button
-					class="text-xs text-muted-foreground hover:text-foreground transition-colors px-1.5 py-0.5 rounded hover:bg-muted"
+				<Button
+					variant="ghost"
+					size="xs"
+					class="text-muted-foreground"
 					onclick={clearDrawerLogs}
 				>
 					Clear
-				</button>
+				</Button>
 				{#if drawerWsStatus === "disconnected"}
-					<button
-						class="text-xs text-muted-foreground hover:text-foreground transition-colors px-1.5 py-0.5 rounded hover:bg-muted"
+					<Button
+						variant="ghost"
+						size="xs"
+						class="text-muted-foreground"
 						onclick={reconnectDrawerWs}
 					>
 						Reconnect
-					</button>
+					</Button>
 				{/if}
-				<button
-					class="text-xs text-muted-foreground hover:text-foreground transition-colors size-6 flex items-center justify-center rounded hover:bg-muted"
+				<Button
+					variant="ghost"
+					size="icon-xs"
+					class="text-muted-foreground"
+					aria-label="Close log drawer"
 					onclick={closeDrawer}
 				>
 					<X class="size-3.5" />
-				</button>
+				</Button>
 			</div>
 		</div>
 
@@ -483,17 +510,18 @@
 					</div>
 				{/each}
 				{#if !drawerAutoScroll}
-					<button
+					<Button
+						variant="secondary"
 						onclick={() => {
 							drawerAutoScroll = true;
 							requestAnimationFrame(() => {
 								if (drawerLogContainer) drawerLogContainer.scrollTop = drawerLogContainer.scrollHeight;
 							});
 						}}
-						class="fixed bottom-4 right-[516px] rounded-full bg-zinc-800 border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-700 transition-colors shadow-lg"
+						class="fixed bottom-4 right-[516px] h-auto rounded-full bg-zinc-800 border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-700 dark:hover:bg-zinc-700 shadow-lg"
 					>
 						Scroll to bottom
-					</button>
+					</Button>
 				{/if}
 			{/if}
 		</div>

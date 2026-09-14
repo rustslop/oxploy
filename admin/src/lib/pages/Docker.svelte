@@ -692,15 +692,15 @@
 					<span class="text-xs text-muted-foreground capitalize">{logsStatus}</span>
 				</div>
 				<div class="flex items-center gap-2">
-					<button class="inline-flex items-center gap-1 justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={analyzeLogs} disabled={aiLoading}>
+					<Button variant="ghost" size="xs" onclick={analyzeLogs} disabled={aiLoading}>
 						<Bot class="size-3" />
 						{aiLoading ? "Analyzing..." : "AI Analysis"}
-					</button>
-					<button class="inline-flex items-center justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={clearLogs}>Clear</button>
+					</Button>
+					<Button variant="ghost" size="xs" onclick={clearLogs}>Clear</Button>
 					{#if logsStatus === "disconnected"}
-						<button class="inline-flex items-center justify-center rounded-md text-xs px-2 py-1 hover:bg-muted" onclick={reconnectLogStream}>Reconnect</button>
+						<Button variant="ghost" size="xs" onclick={reconnectLogStream}>Reconnect</Button>
 					{/if}
-					<button class="inline-flex items-center justify-center rounded-md size-6 hover:bg-muted" onclick={closeLogStream}>x</button>
+					<Button variant="ghost" size="icon-xs" aria-label="Close log stream" onclick={closeLogStream}>x</Button>
 				</div>
 			</div>
 			<div
@@ -715,17 +715,18 @@
 				{:else}
 					<pre class="text-xs font-mono whitespace-pre-wrap break-words text-muted-foreground leading-relaxed">{containerLogs.join("\n")}</pre>
 					{#if !autoScroll}
-						<button
+						<Button
+							variant="secondary"
 							onclick={() => {
 								autoScroll = true;
 								requestAnimationFrame(() => {
 									if (logContainer) logContainer.scrollTop = logContainer.scrollHeight;
 								});
 							}}
-							class="fixed bottom-4 right-4 rounded-full bg-zinc-800 border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-700 transition-colors shadow-lg"
+							class="fixed bottom-4 right-4 h-auto rounded-full bg-zinc-800 border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-700 dark:hover:bg-zinc-700 shadow-lg"
 						>
 							Scroll to bottom
-						</button>
+						</Button>
 					{/if}
 				{/if}
 			</div>
@@ -850,8 +851,8 @@
 				{#each filesListing.split("\n").filter((l) => l.trim().length > 0) as entry, i (i)}
 					{@const name = entry.split(" ").slice(-1)[0] ?? ""}
 					<div class="flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-muted/40">
-						<button class="text-xs font-mono truncate text-left" onclick={() => openFile(entry)}>{entry}</button>
-						<button class="text-muted-foreground hover:text-destructive text-xs" onclick={() => deleteFile(entry)} aria-label="Delete {name}">Delete</button>
+						<Button variant="ghost" size="xs" class="font-mono truncate text-left h-auto px-1 py-0.5" title="Open {entry}" onclick={() => openFile(entry)}>{entry}</Button>
+						<Button variant="ghost" size="xs" class="text-muted-foreground hover:text-destructive" onclick={() => deleteFile(entry)} aria-label="Delete {name}">Delete</Button>
 					</div>
 				{/each}
 			</div>

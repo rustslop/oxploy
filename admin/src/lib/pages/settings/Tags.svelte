@@ -98,12 +98,12 @@
 					{#each filtered as tag (tag.id)}
 						<span class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-sm">
 							{tag.name}
-							<button onclick={() => openAssign(tag)} class="text-muted-foreground hover:text-foreground" aria-label="Assign {tag.name} to projects" title="Assign to projects">
-							<Layers class="size-3" />
-						</button>
-						<button onclick={() => deleteMut.mutate(tag.id)} class="text-muted-foreground hover:text-destructive" aria-label="Delete {tag.name}" title="Delete">
-							<Trash2 class="size-3" />
-						</button>
+							<Button variant="ghost" size="icon-xs" onclick={() => openAssign(tag)} class="text-muted-foreground hover:text-foreground" aria-label="Assign {tag.name} to projects" title="Assign to projects">
+								<Layers class="size-3" />
+							</Button>
+							<Button variant="ghost" size="icon-xs" onclick={() => deleteMut.mutate(tag.id)} class="text-muted-foreground hover:text-destructive" aria-label="Delete {tag.name}" title="Delete">
+								<Trash2 class="size-3" />
+							</Button>
 						</span>
 					{/each}
 				</div>

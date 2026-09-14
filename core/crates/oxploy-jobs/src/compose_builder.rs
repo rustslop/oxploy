@@ -500,8 +500,11 @@ pub fn add_domains_to_compose(
     domains: &[ComposeDomainInput],
     opts: &DomainInjectionOptions,
 ) -> Result<(), JobError> {
-    let app_name_network =
-        if opts.isolated { opts.isolated_network.clone() } else { "dokploy-network".to_owned() };
+    let app_name_network = if opts.isolated {
+        opts.isolated_network.clone()
+    } else {
+        oxploy_domain::compose::DOKPLOY_NETWORK.to_owned()
+    };
 
     let Some(services) = spec.services.as_mut() else {
         return Ok(());
@@ -593,7 +596,7 @@ pub fn add_domains_to_compose(
         }
 
         if !opts.isolated {
-            add_network_to_service(&mut service.networks, "dokploy-network");
+            add_network_to_service(&mut service.networks, oxploy_domain::compose::DOKPLOY_NETWORK);
         }
     }
 
@@ -606,7 +609,10 @@ pub fn add_domains_to_compose(
             add_network_to_service(&mut service.networks, name);
         }
         if config.detach_dokploy_network {
-            remove_network_from_service(&mut service.networks, "dokploy-network");
+            remove_network_from_service(
+                &mut service.networks,
+                oxploy_domain::compose::DOKPLOY_NETWORK,
+            );
             remove_network_from_service(&mut service.networks, "default");
             remove_dokploy_network_label(&mut service.labels);
         }
@@ -616,8 +622,8 @@ pub fn add_domains_to_compose(
     if !opts.isolated {
         let injected: Vec<String> =
             opts.service_networks.iter().flat_map(|c| c.network_names.iter().cloned()).collect();
-        if network_is_used(spec, "dokploy-network") {
-            declare_network_in_root(spec, "dokploy-network");
+        if network_is_used(spec, oxploy_domain::compose::DOKPLOY_NETWORK) {
+            declare_network_in_root(spec, oxploy_domain::compose::DOKPLOY_NETWORK);
         }
         for name in injected {
             if network_is_used(spec, &name) {
@@ -883,13 +889,13 @@ mod tests {
         match &svc.networks {
             Some(serde_yaml::Value::Sequence(seq)) => {
                 let names: Vec<&str> = seq.iter().filter_map(|v| v.as_str()).collect();
-                assert!(names.contains(&"dokploy-network"));
+                assert!(names.contains(&oxploy_domain::compose::DOKPLOY_NETWORK));
             }
             other => panic!("expected network sequence, got {other:?}"),
         }
         // Root networks declares dokploy-network as external.
         let root = spec.networks.as_ref().unwrap();
-        assert!(root.contains_key("dokploy-network"));
+        assert!(root.contains_key(oxploy_domain::compose::DOKPLOY_NETWORK));
     }
 
     #[test]
@@ -966,7 +972,7 @@ mod tests {
             Some(serde_yaml::Value::Sequence(seq)) => {
                 let names: Vec<&str> = seq.iter().filter_map(|v| v.as_str()).collect();
                 assert!(names.contains(&"extra-net"));
-                assert!(!names.contains(&"dokploy-network"));
+                assert!(!names.contains(&oxploy_domain::compose::DOKPLOY_NETWORK));
             }
             other => panic!("expected network sequence, got {other:?}"),
         }

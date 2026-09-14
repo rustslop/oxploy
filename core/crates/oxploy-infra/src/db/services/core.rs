@@ -484,11 +484,16 @@ pub async fn find_all_applications(
 /// Update an application by primary key.
 ///
 /// Takes an active model with the `application_id` set and applies it.
+/// `updated_at` is always bumped here (J-55, run 6): every application row
+/// mutation that flows through this service — the API PATCH, git-provider
+/// saves, resource-limit saves — must advance the timestamp, which
+/// previously stayed frozen at the creation value.
 #[instrument(skip(db, active))]
 pub async fn update_application(
     db: &DatabaseConnection,
-    active: application::ActiveModel,
+    mut active: application::ActiveModel,
 ) -> Result<application::Model, DbErr> {
+    active.updated_at = Set(now_rfc3339());
     active.update(db).await
 }
 
@@ -1637,6 +1642,40 @@ mod test_support {
             .expect("application not found");
 
         assert_eq!(found.name, "My App");
+    }
+
+    /// J-55 (run 6): update_application must bump `updated_at`; it previously
+    /// stayed frozen at the creation value.
+    #[tokio::test]
+    async fn test_update_application_bumps_updated_at() {
+        let db = create_test_db_core().await;
+        let (_, _, project) = setup_with_project(&db).await;
+        let environment = create_environment(&db, "production".into(), project.project_id)
+            .await
+            .expect("failed to create environment");
+        let app = create_application(
+            &db,
+            "Patch Me".into(),
+            "patch-me".into(),
+            environment.environment_id,
+        )
+        .await
+        .expect("failed to create application");
+        let created_at = app.created_at.clone();
+
+        // Ensure the clock demonstrably advances (timestamps are nanosecond
+        // RFC 3339 strings, but don't rely on sub-millisecond resolution).
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+        let mut active: application::ActiveModel = app.clone().into();
+        active.name = Set("Patched".into());
+        let updated = update_application(&db, active).await.expect("failed to update application");
+
+        assert_eq!(updated.name, "Patched");
+        assert_ne!(
+            updated.updated_at, created_at,
+            "updated_at must advance past created_at on update"
+        );
     }
 
     #[tokio::test]

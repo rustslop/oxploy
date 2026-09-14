@@ -111,13 +111,16 @@ pub async fn delete_certificate(
 ///
 /// The PEM private key is written to disk (0600) and stored encrypted at
 /// rest; it is never included in any response or log line.
+// J-51 (run 6): `private_key` previously accepted the camelCase alias
+// `privateKey` — the only camelCase request field on the wire. Renamed to
+// plain snake_case (BE + the admin call site in the same commit) to match
+// every sibling field (`certificate_chain`, `organization_id`).
 #[derive(Debug, Deserialize)]
 pub struct UploadCertificateRequest {
     pub name: String,
     /// PEM certificate chain (`-----BEGIN CERTIFICATE-----`).
     pub certificate_chain: String,
     /// PEM private key (`-----BEGIN ... PRIVATE KEY-----`).
-    #[serde(rename = "privateKey")]
     pub private_key: String,
     pub organization_id: String,
     /// Optional server scope (remote servers are not yet wired for

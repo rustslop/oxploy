@@ -1981,7 +1981,7 @@ mod tests {
         assert_eq!(spec.env.get("TRAEFIK_LOG_LEVEL").map(String::as_str), Some("DEBUG"));
         // ...AND the dns-challenge credential.
         assert_eq!(spec.env.get("CF_DNS_API_TOKEN").map(String::as_str), Some("cred-token"));
-        assert_eq!(spec.name, "oxploy-traefik");
+        assert_eq!(spec.name, oxploy_traefik::TRAEFIK_CONTAINER_NAME);
     }
 
     // ---- dashboard static-config flag ----

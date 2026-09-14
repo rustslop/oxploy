@@ -208,7 +208,8 @@ impl JobScheduler {
         &self,
         record: &oxploy_infra::db::entities::backup::Model,
     ) -> Result<(), JobError> {
-        let cron_expr = record.schedule.clone();
+        // J-49: same 5-field normalization as command schedules.
+        let cron_expr = normalize_cron_expression(&record.schedule).into_owned();
         let backup_id = record.backup_id.clone();
         let closure_backup_id = backup_id.clone();
         let db = self.db.clone();
@@ -280,7 +281,7 @@ impl JobScheduler {
         if let Ok(Some(settings)) = web_server_settings::Entity::find().one(&self.db).await
             && settings.enable_docker_cleanup
         {
-            self.register_cleanup_job("local", "50 23 * * *").await?;
+            self.register_cleanup_job("local", oxploy_domain::constants::CLEANUP_CRON).await?;
             count += 1;
             info!("registered nightly Docker cleanup for local server");
         }
@@ -289,8 +290,8 @@ impl JobScheduler {
         let servers = server::Entity::find().all(&self.db).await.map_err(JobError::Database)?;
         for srv in &servers {
             if srv.enable_docker_cleanup {
-                let cron = "50 23 * * *";
-                self.register_cleanup_job(&srv.server_id, cron).await?;
+                self.register_cleanup_job(&srv.server_id, oxploy_domain::constants::CLEANUP_CRON)
+                    .await?;
                 count += 1;
                 info!(server_id = %srv.server_id, "registered nightly Docker cleanup for remote server");
             }
@@ -305,41 +306,42 @@ impl JobScheduler {
         let db = self.db.clone();
         let server_id_owned = server_id.to_string();
 
-        let job = Job::new_async(cron_expr, move |_uuid, _l| {
-            let docker = docker.clone();
-            let db = db.clone();
-            let server_id = server_id_owned.clone();
+        let job =
+            Job::new_async(normalize_cron_expression(cron_expr).as_ref(), move |_uuid, _l| {
+                let docker = docker.clone();
+                let db = db.clone();
+                let server_id = server_id_owned.clone();
 
-            Box::pin(async move {
-                info!(server_id = %server_id, "running scheduled Docker cleanup");
+                Box::pin(async move {
+                    info!(server_id = %server_id, "running scheduled Docker cleanup");
 
-                let cleanup_job = crate::job::CleanupJob {
-                    server_id: server_id.clone(),
-                    prune_dangling: true,
-                    min_age_hours: 24,
-                };
+                    let cleanup_job = crate::job::CleanupJob {
+                        server_id: server_id.clone(),
+                        prune_dangling: true,
+                        min_age_hours: 24,
+                    };
 
-                match crate::cleanup::run_cleanup(&db, &docker, cleanup_job).await {
-                    Ok(result) => {
-                        info!(
-                            server_id = %server_id,
-                            containers_removed = result.containers_removed,
-                            images_removed = result.images_removed,
-                            bytes_freed = result.bytes_freed,
-                            "scheduled Docker cleanup completed"
-                        );
+                    match crate::cleanup::run_cleanup(&db, &docker, cleanup_job).await {
+                        Ok(result) => {
+                            info!(
+                                server_id = %server_id,
+                                containers_removed = result.containers_removed,
+                                images_removed = result.images_removed,
+                                bytes_freed = result.bytes_freed,
+                                "scheduled Docker cleanup completed"
+                            );
+                        }
+                        Err(e) => {
+                            error!(
+                                server_id = %server_id,
+                                error = %e,
+                                "scheduled Docker cleanup failed"
+                            );
+                        }
                     }
-                    Err(e) => {
-                        error!(
-                            server_id = %server_id,
-                            error = %e,
-                            "scheduled Docker cleanup failed"
-                        );
-                    }
-                }
+                })
             })
-        })
-        .map_err(|e| JobError::Other(format!("invalid cleanup cron expression: {e}")))?;
+            .map_err(|e| JobError::Other(format!("invalid cleanup cron expression: {e}")))?;
 
         self.inner
             .add(job)
@@ -354,7 +356,9 @@ impl JobScheduler {
         &self,
         schedule: &oxploy_infra::db::entities::schedule::Model,
     ) -> Result<(), JobError> {
-        let cron_expr = schedule.cron_expression.clone();
+        // J-49: accept 5-field crontab entries by registering the normalized
+        // 6-field form (seconds = 0).
+        let cron_expr = normalize_cron_expression(&schedule.cron_expression).into_owned();
         let schedule_type = schedule.schedule_type;
         let command = schedule.command.clone();
         let app_name = schedule.app_name.clone();
@@ -812,15 +816,28 @@ async fn dispatch_local_command(schedule_id: &str, command: &str) -> JobResult<(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-/// Validate a cron expression exactly as scheduler registration parses it.
+/// Normalize a user-supplied cron expression to the 6/7-field (seconds-first)
+/// syntax `tokio-cron-scheduler` requires.
 ///
-/// `tokio-cron-scheduler` requires the seconds field (6/7-field syntax,
-/// e.g. `"0 0 2 * * *"`), so plain 5-field crontab entries are rejected.
-/// An empty expression means "manual-only" and is always valid.
+/// Standard 5-field crontab entries (the node-cron / Unix-cron format Dokploy
+/// users know, e.g. `"50 23 * * *"`) get a `0` seconds field prepended so
+/// they fire at the same wall-clock times; `@`-descriptors (`@daily`,
+/// `@hourly`, …) and already-6/7-field expressions pass through unchanged
+/// (J-49, run 6).
+pub fn normalize_cron_expression(expression: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = expression.trim();
+    if trimmed.starts_with('@') || trimmed.split_whitespace().count() != 5 {
+        return std::borrow::Cow::Borrowed(expression);
+    }
+    std::borrow::Cow::Owned(format!("0 {trimmed}"))
+}
+
+/// Validate a cron expression used for schedules or backups.
+///
+/// Both 5-field crontab syntax and the 6/7-field (seconds-first) syntax are
+/// accepted — 5-field entries are validated in normalized form (see
+/// [`normalize_cron_expression`]). An empty expression means "manual-only"
+/// and is always valid.
 ///
 /// Used by the backup API so invalid schedules fail with 400 (RFC 9457) at
 /// request time instead of persisting a cron that silently never fires
@@ -833,14 +850,20 @@ pub fn validate_cron_expression(expression: &str) -> Result<(), String> {
     if expression.trim().is_empty() {
         return Ok(());
     }
-    Job::new_async(expression, |_uuid, _l| Box::pin(async {}))
+    let normalized = normalize_cron_expression(expression);
+    Job::new_async(normalized.as_ref(), |_uuid, _l| Box::pin(async {}))
         .map_err(|e| {
             format!(
-                "invalid cron expression '{expression}' (6/7-field syntax with seconds required, e.g. '0 0 2 * * *'): {e}"
+                "invalid cron expression '{expression}' (5-field crontab or 6/7-field syntax \
+                 with seconds, e.g. '50 23 * * *' or '0 0 2 * * *'): {e}"
             )
         })
         .map(|_| ())
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod cron_validation_tests {
@@ -853,16 +876,44 @@ mod cron_validation_tests {
     }
 
     #[test]
-    fn rejects_five_field_and_garbage() {
-        // tokio-cron-scheduler requires the seconds field.
-        assert!(validate_cron_expression("0 2 * * *").is_err());
+    fn accepts_five_field_crontab_syntax() {
+        // J-49 (run 6): node-cron / Unix-cron compatibility — these are the
+        // standard 5-field spellings users expect to "just work".
+        assert!(validate_cron_expression("0 2 * * *").is_ok());
+        assert!(validate_cron_expression("50 23 * * *").is_ok());
+        assert!(validate_cron_expression("*/5 * * * *").is_ok());
+    }
+
+    #[test]
+    fn rejects_garbage() {
         assert!(validate_cron_expression("not a cron").is_err());
+        assert!(validate_cron_expression("* * * *").is_err());
     }
 
     #[test]
     fn empty_means_manual_only_and_is_valid() {
         assert!(validate_cron_expression("").is_ok());
         assert!(validate_cron_expression("   ").is_ok());
+    }
+
+    #[test]
+    fn five_field_expressions_are_normalized_with_a_zero_seconds_field() {
+        use super::normalize_cron_expression;
+        assert_eq!(
+            normalize_cron_expression("50 23 * * *"),
+            "0 50 23 * * *",
+            "5-field entry must gain a 0 seconds field"
+        );
+        assert_eq!(
+            normalize_cron_expression("  */5 * * * *  "),
+            "0 */5 * * * *",
+            "surrounding whitespace is trimmed"
+        );
+        assert_eq!(normalize_cron_expression("0 0 2 * * *"), "0 0 2 * * *");
+        assert_eq!(normalize_cron_expression("0 0 2 * * * 2030"), "0 0 2 * * * 2030");
+        assert_eq!(normalize_cron_expression("@daily"), "@daily");
+        assert_eq!(normalize_cron_expression(""), "");
+        assert_eq!(normalize_cron_expression("* * * *"), "* * * *");
     }
 }
 

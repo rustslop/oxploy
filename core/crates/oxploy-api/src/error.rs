@@ -8,6 +8,11 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use std::collections::HashMap;
 
+/// Upper bound for the original (plain-text) body echoed into the `detail`
+/// member when reshaping a rejection (J-32). Extractor rejections are short
+/// one-liners; the cap only guards against echoing a pathological body.
+const REJECTION_DETAIL_LIMIT: usize = 512;
+
 /// Unified API error type.
 #[derive(Debug)]
 pub enum ApiError {
@@ -106,8 +111,87 @@ impl IntoResponse for ApiError {
             },
         };
 
-        (status, Json(problem)).into_response()
+        // J-32 (run 6): the problem body was previously served with axum's
+        // default `application/json` content type — `Json` never emits the
+        // RFC 9457 media type, so no handler error actually claimed
+        // problem+json on the wire. Set it explicitly.
+        let mut response = (status, Json(problem)).into_response();
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/problem+json"),
+        );
+        response
     }
+}
+
+/// Reshape every non-problem+json 4xx/5xx response into RFC 9457 (J-32).
+///
+/// Handler-emitted [`ApiError`]s already serialize as problem+json, but axum
+/// extractors and the router itself answer failures OUTSIDE the handler with
+/// plain-text bodies: `Json`/`Query`/`Path` rejections (400/415/422), 405
+/// Method Not Allowed, 413 body-limit overflows, and governor 429s. Applied
+/// as a layer on the API router, this middleware detects error responses
+/// whose content type is not `application/problem+json` and rewrites them
+/// into the canonical problem shape — status is preserved, the original
+/// short body text becomes `detail`, and non-entity headers (e.g. the
+/// governor's `Retry-After`) are carried over. Successful responses and
+/// already-shaped problem responses pass through untouched.
+pub(crate) async fn shape_problem_json(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let res = next.run(req).await;
+    if !res.status().is_client_error() && !res.status().is_server_error() {
+        return res;
+    }
+
+    let already_problem = res
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("application/problem+json"));
+    if already_problem {
+        return res;
+    }
+
+    let (mut parts, body) = res.into_parts();
+    let original = axum::body::to_bytes(body, REJECTION_DETAIL_LIMIT)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
+        .unwrap_or_default();
+    let mut detail: String = original.chars().take(REJECTION_DETAIL_LIMIT).collect();
+    if detail.is_empty() {
+        parts.status.canonical_reason().unwrap_or("request rejected").clone_into(&mut detail);
+    }
+
+    let title = parts.status.canonical_reason().unwrap_or("Error").to_owned();
+    let problem = ProblemJson {
+        r#type: format!(
+            "https://docs.oxploy.dev/errors/{}",
+            title.to_lowercase().replace(' ', "-")
+        ),
+        title,
+        status: parts.status.as_u16(),
+        detail,
+        instance: None,
+        errors: None,
+    };
+
+    // Carry over non-entity headers (Retry-After, WWW-Authenticate, CORS
+    // headers set by outer layers) so reshaping does not drop semantics.
+    let old_headers = std::mem::take(&mut parts.headers);
+    let mut response = (parts.status, Json(problem)).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/problem+json"),
+    );
+    for (name, value) in old_headers.iter() {
+        if matches!(name, &http::header::CONTENT_TYPE | &http::header::CONTENT_LENGTH) {
+            continue;
+        }
+        response.headers_mut().append(name, value.clone());
+    }
+    response
 }
 
 impl From<garde::Report> for ApiError {
@@ -271,5 +355,132 @@ mod tests {
     fn traefik_required_error_passes_through_other_errors() {
         let mapped = traefik_required_error(bollard_error(503, "not a swarm manager"));
         assert!(matches!(mapped, ApiError::Upstream(_)));
+    }
+
+    // --- J-32: rejection shaping middleware ---
+
+    use axum::extract::Query;
+    use axum::routing::{get, post};
+    use http::header::CONTENT_TYPE;
+    use tower::ServiceExt;
+
+    fn test_router() -> axum::Router {
+        axum::Router::new()
+            .route(
+                "/echo",
+                post(|body: Json<serde_json::Value>| async move {
+                    Json(serde_json::json!({ "got": body.0 }))
+                }),
+            )
+            .route(
+                "/page",
+                get(|q: Query<std::collections::HashMap<String, u64>>| async move {
+                    Json(serde_json::json!({ "page": q.0 }))
+                }),
+            )
+            .route("/bad", get(|| async { ApiError::BadRequest("handler 400".into()) }))
+            .route("/ok", get(|| async { Json(serde_json::json!({ "fine": true })) }))
+            .layer(axum::middleware::from_fn(shape_problem_json))
+    }
+
+    async fn response_of(
+        router: axum::Router,
+        req: http::Request<String>,
+    ) -> axum::response::Response {
+        router.oneshot(req.map(axum::body::Body::from)).await.expect("infallible oneshot")
+    }
+
+    #[tokio::test]
+    async fn json_rejection_is_reshaped_to_problem_json() {
+        let res = response_of(
+            test_router(),
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/echo")
+                .header(CONTENT_TYPE, "application/json")
+                .body("{not json".to_owned())
+                .expect("request builds"),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            res.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.starts_with("application/problem+json"))
+        );
+        let body = axum::body::to_bytes(res.into_body(), 8192).await.expect("body");
+        let val: serde_json::Value = serde_json::from_slice(&body).expect("problem json parses");
+        assert_eq!(val["status"], 400);
+        assert_eq!(val["title"], "Bad Request");
+        assert!(val["detail"].as_str().is_some_and(|d| d.contains("JSON")));
+    }
+
+    #[tokio::test]
+    async fn query_rejection_is_reshaped_to_problem_json() {
+        let res = response_of(
+            test_router(),
+            axum::http::Request::builder()
+                .uri("/page?page=abc")
+                .body(String::new())
+                .expect("request builds"),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            res.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.starts_with("application/problem+json"))
+        );
+    }
+
+    #[tokio::test]
+    async fn handler_problem_responses_pass_through_undoubled() {
+        let res = response_of(
+            test_router(),
+            axum::http::Request::builder().uri("/bad").body(String::new()).expect("request builds"),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(res.into_body(), 8192).await.expect("body");
+        let val: serde_json::Value = serde_json::from_slice(&body).expect("problem json parses");
+        assert_eq!(val["detail"], "handler 400");
+    }
+
+    #[tokio::test]
+    async fn success_responses_are_never_touched() {
+        let res = response_of(
+            test_router(),
+            axum::http::Request::builder().uri("/ok").body(String::new()).expect("request builds"),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            res.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.starts_with("application/json"))
+        );
+    }
+
+    #[tokio::test]
+    async fn method_not_allowed_is_reshaped_to_problem_json() {
+        let res = response_of(
+            test_router(),
+            axum::http::Request::builder()
+                .method("DELETE")
+                .uri("/ok")
+                .body(String::new())
+                .expect("request builds"),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert!(
+            res.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.starts_with("application/problem+json"))
+        );
     }
 }

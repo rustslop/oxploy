@@ -597,7 +597,7 @@ pub fn write_certificate_files(
     data_dir: &str,
 ) -> Result<PathBuf, ApiError> {
     if certificate_chain.trim().is_empty() || private_key.trim().is_empty() {
-        return Err(ApiError::BadRequest("certificateChain and privateKey are required".into()));
+        return Err(ApiError::BadRequest("certificate_chain and private_key are required".into()));
     }
     // J-33 fix (run 6): real PEM validation — every block must have a
     // matching END line and a base64 body that actually decodes. A substring
@@ -614,7 +614,7 @@ pub fn write_certificate_files(
         &["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY"],
     ) {
         return Err(ApiError::BadRequest(
-            "privateKey does not look like a PEM private key (expected a complete, base64-decodable KEY block)".into(),
+            "private_key does not look like a PEM private key (expected a complete, base64-decodable KEY block)".into(),
         ));
     }
 
@@ -890,7 +890,7 @@ pub(crate) fn persisted_proxy_ports(data_dir: &str) -> Option<(u16, u16)> {
 /// The config directory is bind-mounted, so recreation preserves all
 /// dynamic config; the dynamic configs also survive because they live on
 /// the host filesystem.
-#[instrument(skip(state, extra_env), fields(container = "oxploy-traefik"))]
+#[instrument(skip(state, extra_env), fields(container = oxploy_traefik::TRAEFIK_CONTAINER_NAME))]
 pub(crate) async fn recreate_traefik_container(
     state: &AppState,
     extra_env: HashMap<String, String>,

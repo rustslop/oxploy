@@ -68,8 +68,9 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
 10. **Application Monitoring tab**: upstream renders TanStack-Charts sparkline
     charts per metric; oxploy renders the same stat cards (CPU/Memory/Network)
     from the identical `/applications/{id}/monitoring` sample feed plus a
-    tabular sample list (chart.js is installed but no per-app chart component
-    exists in admin; logged as divergence).
+    tabular sample list (a shared `LineChart` component exists since fix-run 6
+    (J-36) but is wired only on the Monitoring page — the per-app tab still
+    has no charts; logged as divergence).
 11. **Schedules tab** (application + compose detail): list/create/run/delete
     mirror the Schedules page idiom; upstream links schedules via server-side
     joins and renders a cron editor dialog — oxploy uses a plain cron text
@@ -82,8 +83,9 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
 13. **Task 19 small dialogs**: AI models/test, registry test/edit, SSH-key
     generate, tag bulk-assign, certificate upload dialogs added in the house
     settings idiom (upstream equivalents use shadcn form primitives; oxploy's
-    admin lacks formsnap wiring for these pages). Git-provider EDIT is absent:
-    the backend has no PATCH /git-providers/{id} route.
+    admin lacks formsnap wiring for these pages). Git-provider EDIT was absent
+    at the time (no PATCH route then) — since superseded by entry 27, which
+    ships the Edit dialog + PATCH /git-providers/{id}.
 
 ## admin-ui round 31 batch B (2026-09-07)
 
@@ -145,12 +147,13 @@ All other UI is copied Tailwind-class-for-class from `dokploy/apps/dokploy/`.
     per-member permissions dialog (canAccessTo* switches) and member
     role-change UI are omitted this round (routes exist; dialog not built);
     remote-servers-only toggle omitted (no dedicated route — folded into
-    settings PATCH the UI doesn't expose). ADDITIONAL DISCLOSURE (judge r32):
-    the Traefik env editor and ports editor target backend handlers that are
-    deliberate NO-OP STUBS returning {status:"ok"} (settings.rs
-    write_traefik_env, update_traefik_ports) — nothing persists; the UI now
-    shows an amber "not yet persisted by the backend" notice on both editors
-    until the backend implements them.
+    settings PATCH the UI doesn't expose). SUPERSEDED (judge r32 disclosure,
+    resolved by run 6 verification): BOTH editors now persist — ports via
+    entry 25 (`ports.env` + managed-proxy recreate), Traefik env via
+    `write_traefik_env` writing `{data_dir}/traefik/traefik.env` (0600) with
+    best-effort apply to the managed proxy container; the amber "not yet
+    persisted" notices are gone — the only remaining notice is the honest
+    503 empty-state when Traefik is not installed on the host.
 23. **Redirects page (task 11)**: house-idiom settings page (create with app
     selector, regen-config, delete) against the real /redirects CRUD;
     upstream renders redirects inside application settings. Impersonation

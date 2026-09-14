@@ -17,7 +17,7 @@
 
 - **Backend:** 14-crate Rust workspace in `core/` (docs saying 11 are stale). All 8 audit
   tiers complete: 81/81 items resolved, most with commit hashes, in `audit.md` Plan §.
-  ~2,175 Rust tests passing, zero clippy warnings, ~96% `#[instrument]` coverage.
+  ~2,480 Rust tests passing, zero clippy warnings, ~96% `#[instrument]` coverage.
 - **Working end-to-end:** app+compose deploy (local & SSH-remote Docker), 6 DB engines full
   lifecycle API surface, manual backup/restore (DB, compose volumes, web-server) to/from S3,
   cron scheduler for shell-command schedules, startup crash recovery, all 6 WebSocket
@@ -50,6 +50,15 @@
   (+1,989 upstream commits per `git rev-list --count` at sync time 2026-09-06; newest tag
   reachable from HEAD is v0.30.3) with 6 research-doc commits on top. The `dokploy/` dir
   inside oxploy is an empty placeholder.
+- **Audit fix-run 6 (2026-09-12) wire/behavior facts:** every error response carries
+  `content-type: application/problem+json` with global rejection shaping (bad JSON/query
+  bodies included); application + six DB-engine delete handlers return 404 on missing ids;
+  5-field cron expressions are accepted (normalized to 6-field internally); certificate
+  upload takes `private_key` and the billing response family is snake_case (camelCase
+  outliers removed); application PATCH bumps `updated_at`; registry passwords are
+  AES-256-GCM encrypted at rest; name sanitization is BE-enforced on create (the FE
+  `cleanAppName` export was deleted — the helper survives module-internally for
+  app_name derivation).
 
 ## 2. Rulings (settled — do not re-litigate)
 
@@ -95,7 +104,7 @@ These resolve contradictions the digest agents found across docs:
 | B1 | Real Railpack, Heroku, Paketo builders | Currently clear-error stubs + `GET /settings/build-types` query API | audit #5 |
 | B2 | Compose template subsystem (7 ops per audit; audit names 6 — resolve count during A2): deployTemplate, templates, getTags, processTemplate, previewTemplate, import | Requires template registry completion | audit #30 |
 | B3 | Template remote registry sync | Engine done; sync missing | scorecard |
-| B4 | Zip-upload (drop) build path | Missing entirely; UI button only console.logs | audit §4#8, §23.2 |
+| B4 | Zip-upload (drop) build path | Backend route still missing entirely; the FE phantom upload call was removed in fix-run 6 (J-9) — the Source "Upload" tab now renders an explicit unavailability notice (docs/ui-divergence.md #29) | audit §4#8, §23.2 |
 | B5 | Settings: 3 remaining ops — WebSocket settings endpoint, request-log integration, full utoipa OpenAPI generation | audit #35 |
 | B6 | Pending-deployments queue listing endpoint | audit §1 |
 | B7 | Job-runner concurrency-by-server parity with dokploy `apps/api` | Verify A4 first | audit arch note |
@@ -110,7 +119,7 @@ These resolve contradictions the digest agents found across docs:
 | B16 | Certificate auto-renewal | audit §25 |
 | B17 | Notification test-all endpoint | audit §25 |
 | B18 | Cookie SameSite decision (Lax vs Strict) — decide and document | audit §22#7 |
-| B19 | Small admin bugs: Destinations form missing `access_key`/`secret_key` fields; `isPreviewDeployment` property bug | audit §23.4–5 |
+| B19 | ✅ Resolved (fix-run 6): Destinations form collects/sends `access_key`/`secret_access_key` + bucket/region/organization_id (J-14); `isPreviewDeployment` no longer exists in admin | audit §23.4–5 |
 
 ## 5. Backlog — Tier C: Admin UI gaps (each requires the §7 visual-parity gate)
 

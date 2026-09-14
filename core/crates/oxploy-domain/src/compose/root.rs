@@ -108,7 +108,7 @@ networks:
 
         let networks = spec.networks.unwrap();
         assert!(networks.contains_key("frontend-a1b2c3d4"));
-        assert!(networks.contains_key("dokploy-network"));
+        assert!(networks.contains_key(crate::compose::DOKPLOY_NETWORK));
     }
 
     #[test]

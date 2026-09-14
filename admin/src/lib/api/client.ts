@@ -1535,11 +1535,13 @@ export const certificatesApi = {
 	get: (id: string) => apiFetch<Certificate>(`/certificates/${id}`),
 
 	/** Upload a custom certificate (proxy-domains task 4): writes chain.crt/
-	 * privkey.key + dynamic certificate.yml. Private key encrypted at rest. */
+	 * privkey.key + dynamic certificate.yml. Private key encrypted at rest.
+	 * J-51 (run 6): the key field is snake_case like every other wire field
+	 * (was the camelCase outlier `privateKey`). */
 	upload: (body: {
 		name: string;
 		certificate_chain: string;
-		privateKey: string;
+		private_key: string;
 		organization_id: string;
 		server_id?: string;
 	}) =>

@@ -32,7 +32,8 @@
 			await certificatesApi.upload({
 				name: uploadName.trim(),
 				certificate_chain: uploadChain.trim(),
-				privateKey: uploadKey.trim(),
+				// J-51 (run 6): snake_case wire field (was the camelCase outlier).
+				private_key: uploadKey.trim(),
 				organization_id: "default",
 			});
 			uploadOpen = false;

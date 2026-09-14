@@ -5,9 +5,9 @@
 use axum::Json;
 use axum::Router;
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::routing::get;
 
+use crate::error::ApiError;
 use crate::state::AppState;
 
 /// Build the health check router.
@@ -28,6 +28,14 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 /// Readiness check -- returns OK only when DB pool is connected.
-async fn ready(State(state): State<AppState>) -> Result<&'static str, StatusCode> {
-    if state.db.ping().await.is_ok() { Ok("ok") } else { Err(StatusCode::SERVICE_UNAVAILABLE) }
+///
+/// J-58 (run 6): the failure half used to be a bare 503 status with an empty
+/// text/plain body; it now carries the same RFC 9457 problem shape as every
+/// other handler (status code unchanged, probes are unaffected).
+async fn ready(State(state): State<AppState>) -> Result<&'static str, ApiError> {
+    if state.db.ping().await.is_ok() {
+        Ok("ok")
+    } else {
+        Err(ApiError::Unavailable("database is not ready".into()))
+    }
 }

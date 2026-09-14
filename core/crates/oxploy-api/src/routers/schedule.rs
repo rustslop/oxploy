@@ -90,8 +90,6 @@ pub struct CreateScheduleRequest {
     pub enabled: Option<bool>,
 }
 
-/// Create a new schedule.
-#[instrument(skip_all)]
 /// Map a request `schedule_type` string to the entity enum. Strict
 /// (fixarea-H): unknown values are rejected with a 422 instead of silently
 /// coercing to an Application schedule. The wire spelling of DokployServer
@@ -118,6 +116,11 @@ fn map_schedule_type(
     }
 }
 
+/// Create a new schedule.
+// J-40 (run 6): the #[instrument] used to sit on the private
+// `map_schedule_type` helper above, leaving this public async handler
+// (CLAUDE.md rule 8) untraced.
+#[instrument(skip_all)]
 pub async fn create_schedule(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -60,7 +60,7 @@ pub async fn deploy_database(
 
     // Attach to dokploy-network
     task.networks = Some(vec![bollard::service::NetworkAttachmentConfig {
-        target: Some("dokploy-network".to_string()),
+        target: Some(oxploy_domain::compose::DOKPLOY_NETWORK.to_string()),
         ..Default::default()
     }]);
 

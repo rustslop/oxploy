@@ -24,8 +24,13 @@ use tracing::instrument;
 // ---------------------------------------------------------------------------
 
 /// Subscription status returned by `get_subscription`.
+// J-59 (run 6): the five response structs previously serialized camelCase
+// (`#[serde(rename_all = "camelCase")]`) — the only camelCase outliers on an
+// otherwise snake_case wire. Chosen fix: rename to snake_case (over a docs
+// divergence entry) because the entire oxploy REST contract is snake_case,
+// the `cloud` build is dormant, and no FE consumer exists (grep-verified).
+
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SubscriptionResponse {
     /// Whether the subscription is currently active.
     pub is_active: bool,
@@ -45,7 +50,6 @@ pub struct SubscriptionResponse {
 
 /// A single billing plan returned by `list_plans`.
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PlanResponse {
     /// Unique plan identifier.
     pub id: String,
@@ -65,7 +69,6 @@ pub struct PlanResponse {
 
 /// Stripe checkout session returned by `create_checkout`.
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CheckoutSessionResponse {
     /// Stripe Checkout Session URL to redirect the user to.
     pub url: String,
@@ -73,7 +76,6 @@ pub struct CheckoutSessionResponse {
 
 /// Stripe customer portal session returned by `create_portal`.
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PortalSessionResponse {
     /// Stripe Customer Portal URL.
     pub url: String,
@@ -81,7 +83,6 @@ pub struct PortalSessionResponse {
 
 /// A single invoice returned by `list_invoices`.
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct InvoiceResponse {
     /// Stripe invoice ID.
     pub id: String,

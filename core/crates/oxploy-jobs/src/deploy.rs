@@ -1492,7 +1492,7 @@ fn resolve_network_attachments(
     app_name: &str,
 ) -> Vec<NetworkAttachmentConfig> {
     let mut attachments = vec![NetworkAttachmentConfig {
-        target: Some("dokploy-network".to_owned()),
+        target: Some(oxploy_domain::compose::DOKPLOY_NETWORK.to_owned()),
         aliases: Some(vec![app_name.to_owned()]),
         ..Default::default()
     }];
@@ -1501,7 +1501,7 @@ fn resolve_network_attachments(
         for id in ids {
             if let Some(name) = id.as_str()
                 && !name.is_empty()
-                && name != "dokploy-network"
+                && name != oxploy_domain::compose::DOKPLOY_NETWORK
             {
                 attachments.push(NetworkAttachmentConfig {
                     target: Some(name.to_owned()),
@@ -2794,16 +2794,17 @@ mod tests {
     fn test_resolve_network_attachments_defaults_to_dokploy_network_with_alias() {
         let attachments = resolve_network_attachments(&None, "my-app");
         assert_eq!(attachments.len(), 1);
-        assert_eq!(attachments[0].target.as_deref(), Some("dokploy-network"));
+        assert_eq!(attachments[0].target.as_deref(), Some(oxploy_domain::compose::DOKPLOY_NETWORK));
         assert_eq!(attachments[0].aliases.as_deref(), Some(["my-app".to_owned()].as_slice()));
     }
 
     #[test]
     fn test_resolve_network_attachments_includes_extra_networks() {
-        let ids = serde_json::json!(["net-a", "", "dokploy-network", "net-b"]);
+        let ids =
+            serde_json::json!(["net-a", "", oxploy_domain::compose::DOKPLOY_NETWORK, "net-b"]);
         let attachments = resolve_network_attachments(&Some(ids), "my-app");
         let targets: Vec<_> = attachments.iter().filter_map(|a| a.target.clone()).collect();
-        assert_eq!(targets, vec!["dokploy-network", "net-a", "net-b"]);
+        assert_eq!(targets, vec![oxploy_domain::compose::DOKPLOY_NETWORK, "net-a", "net-b"]);
     }
 
     #[test]

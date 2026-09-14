@@ -3,8 +3,11 @@
 //! Uses the Argon2id algorithm with OWASP-recommended parameters for
 //! secure password storage. All errors are handled gracefully without
 //! panicking.
-
-#![allow(clippy::expect_used, clippy::redundant_closure)]
+//!
+//! J-38 (run 6): the former file-level `#![allow(clippy::expect_used,
+//! clippy::redundant_closure)]` is scoped down to the single reasoned
+//! `expect` in [`argon2_config`] — the crate-wide deny stays enforceable
+//! everywhere else in this module.
 
 use argon2::{
     Algorithm, Argon2, Params, Version,
@@ -25,6 +28,10 @@ const _SALT_LENGTH: usize = 16;
 /// - t=2 iterations
 /// - p=1 parallelism
 /// - Version: 0x13 (RFC 9106)
+// The expect guards a compile-time-constant `Params::new` call: the OWASP
+// parameters above are valid by construction (m/t/p within range, output
+// length 32), so a panic here can only mean the argon2 crate contract broke.
+#[expect(clippy::expect_used, reason = "static OWASP params are valid by construction")]
 fn argon2_config() -> Argon2<'static> {
     let params = Params::new(19456, 2, 1, Some(32)).expect("OWASP Argon2id params are valid");
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)

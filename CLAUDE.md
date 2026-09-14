@@ -76,6 +76,7 @@ argon2id (m=19456 KiB, t=2, p=1) · session cookie `__Host-oxploy_session` (Secu
 ## Architecture invariants
 
 - **Build dispatch:** `oxploy-domain::build_type::BuildType` closed enum → `oxploy-jobs` matches statically; Railpack/Heroku/Paketo are error stubs (master plan B1).
+- **Wire format:** enums serialize as their lowercase DB strings (`"nixpacks"`, `"idle"`, `"heroku_buildpacks"`) — plain strings, never PascalCase, never quoted/double-encoded; JSON body field names are snake_case (`private_key`, never `privateKey`).
 - **Env resolution:** `Project.env → Environment.env → Service.env`, refs `${{project.VAR}}` / `${{environment.VAR}}` / `${{VAR}}`, cycle detection.
 - **Deploy queue:** apalis + Postgres; one deployment per server via `pg_try_advisory_xact_lock(hashtext(server_id))`.
 - **Zero-downtime:** Swarm `UpdateConfig { parallelism: 1, order: StartFirst, ... }`; rollback stores full app state.

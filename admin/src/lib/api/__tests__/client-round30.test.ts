@@ -131,15 +131,16 @@ describe("tagsApi / certificatesApi (task 19)", () => {
 		expect(result.assigned).toEqual(["p1"]);
 	});
 
-	it("certificate upload keeps the privateKey rename", async () => {
+	it("certificate upload sends snake_case private_key (J-51 rename)", async () => {
 		mockFetch.mockReturnValue(okJson({ id: "c1", name: "x", certificate_type: "custom", expires_at: null, created_at: "now" }));
 		await certificatesApi.upload({
 			name: "x", certificate_chain: "-----BEGIN CERTIFICATE-----",
-			privateKey: "-----BEGIN PRIVATE KEY-----", organization_id: "default",
+			private_key: "-----BEGIN PRIVATE KEY-----", organization_id: "default",
 		});
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/certificates");
 		const body = JSON.parse(mockFetch.mock.calls[0][1].body);
-		expect(body.privateKey).toBe("-----BEGIN PRIVATE KEY-----");
+		expect(body.private_key).toBe("-----BEGIN PRIVATE KEY-----");
+		expect(body).not.toHaveProperty("privateKey");
 		expect(body.certificate_chain).toContain("BEGIN CERTIFICATE");
 	});
 });

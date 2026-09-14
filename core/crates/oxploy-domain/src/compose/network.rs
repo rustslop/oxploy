@@ -129,10 +129,10 @@ networks:
         let nets = spec.networks.unwrap();
         assert!(nets.contains_key("frontend-a1b2c3d4"));
         assert!(nets.contains_key("backend-a1b2c3d4"));
-        assert!(nets.contains_key("dokploy-network")); // preserved
+        assert!(nets.contains_key(crate::compose::DOKPLOY_NETWORK)); // preserved
         assert!(!nets.contains_key("frontend"));
         assert_eq!(rename_map.get("frontend").unwrap(), "frontend-a1b2c3d4");
-        assert!(!rename_map.contains_key("dokploy-network"));
+        assert!(!rename_map.contains_key(crate::compose::DOKPLOY_NETWORK));
     }
 
     #[test]
@@ -158,7 +158,7 @@ networks:
         if let serde_yaml::Value::Sequence(arr) = nets {
             assert_eq!(arr[0], serde_yaml::Value::String("frontend-a1b2c3d4".into()));
             assert_eq!(arr[1], serde_yaml::Value::String("backend-a1b2c3d4".into()));
-            assert_eq!(arr[2], serde_yaml::Value::String("dokploy-network".into()));
+            assert_eq!(arr[2], serde_yaml::Value::String(crate::compose::DOKPLOY_NETWORK.into()));
         } else {
             panic!("expected sequence");
         }
@@ -186,7 +186,11 @@ networks:
         let nets = app.networks.as_ref().unwrap();
         if let serde_yaml::Value::Mapping(map) = nets {
             assert!(map.contains_key(&serde_yaml::Value::String("frontend-a1b2c3d4".into())));
-            assert!(map.contains_key(&serde_yaml::Value::String("dokploy-network".into())));
+            assert!(
+                map.contains_key(&serde_yaml::Value::String(
+                    crate::compose::DOKPLOY_NETWORK.into()
+                ))
+            );
             // aliases should be preserved
             let aliases_val =
                 map.get(&serde_yaml::Value::String("frontend-a1b2c3d4".into())).unwrap();
@@ -244,7 +248,7 @@ networks:
         let mut spec = parse_compose(yaml).unwrap();
         apply_suffix_to_all_networks(&mut spec, "a1b2c3d4");
         let nets = spec.networks.unwrap();
-        assert!(nets.contains_key("dokploy-network"));
+        assert!(nets.contains_key(crate::compose::DOKPLOY_NETWORK));
         assert_eq!(nets.len(), 1);
     }
 }

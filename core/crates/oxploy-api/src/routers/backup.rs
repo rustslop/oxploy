@@ -145,20 +145,33 @@ async fn ensure_backup_log_parent_dir(log_path: &str) -> bool {
     }
 }
 
+/// Open (creating if needed) the backup log in append mode; `None` on
+/// failure (already WARN-logged).
+async fn open_backup_log(log_path: &str) -> Option<tokio::fs::File> {
+    match tokio::fs::OpenOptions::new().create(true).append(true).open(log_path).await {
+        Ok(f) => Some(f),
+        Err(e) => {
+            tracing::warn!(log_path = %log_path, error = %e, "could not open backup log file");
+            None
+        }
+    }
+}
+
 /// Open (creating if needed) the backup log in append mode and write one
 /// line; failures are WARN-logged and dropped.
 async fn write_backup_log_line(log_path: &str, line: &str) {
     use tokio::io::AsyncWriteExt;
-    let mut file =
-        match tokio::fs::OpenOptions::new().create(true).append(true).open(log_path).await {
-            Ok(f) => f,
-            Err(e) => {
-                tracing::warn!(log_path = %log_path, error = %e, "could not open backup log file");
-                return;
-            }
-        };
+    let Some(mut file) = open_backup_log(log_path).await else { return };
     if let Err(e) = file.write_all(format!("{line}\n").as_bytes()).await {
         tracing::warn!(log_path = %log_path, error = %e, "could not write backup log line");
+        return;
+    }
+    // F5a (run 6) flake fix: write_all does not guarantee the spawned
+    // blocking write has landed (tokio fs in-flights writes); a reader
+    // opening the file right after the append could miss the line. flush()
+    // waits for the in-flight write, making appends deterministic.
+    if let Err(e) = file.flush().await {
+        tracing::warn!(log_path = %log_path, error = %e, "could not flush backup log line");
     }
 }
 

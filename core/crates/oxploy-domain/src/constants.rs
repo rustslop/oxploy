@@ -5,11 +5,10 @@
 /// Cron expression for the daily cleanup job (23:50 every day).
 pub const CLEANUP_CRON: &str = "50 23 * * *";
 
-/// Default HTTP port for the Oxploy server.
-pub const DEFAULT_SERVER_PORT: u16 = 3000;
-
-/// Default bind address for the Oxploy server.
-pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0:3000";
+// J-56 (run 6): the dead `DEFAULT_SERVER_PORT`/`DEFAULT_BIND_ADDR` consts
+// were removed — the server's port/bind come from CLI args + config in
+// oxploy-cli (`--port`, `--bind` with their own defaults), so these carried
+// no real value and nothing referenced them.
 
 /// Default data directory in production.
 pub const DEFAULT_BASE_PATH: &str = "/etc/oxploy";

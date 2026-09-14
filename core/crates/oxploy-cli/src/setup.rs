@@ -23,8 +23,12 @@ use anyhow::Result;
 use oxploy_caddy::CaddyProxy;
 use oxploy_infra::docker::DockerClient;
 use oxploy_proxy::{ProxyType, ReverseProxy};
-use oxploy_traefik::TraefikProxy;
+use oxploy_traefik::{TRAEFIK_CONTAINER_NAME, TraefikProxy};
 use tracing::{info, warn};
+
+/// J-57 (run 6): named const for the shared Postgres harness service the
+/// setup command deploys into the swarm (was an inline magic string).
+const POSTGRES_SERVICE_NAME: &str = "oxploy-postgres";
 
 /// Data directories created during setup.
 pub const DATA_SUBDIRS: &[&str] = &[
@@ -178,7 +182,7 @@ async fn start_proxy_container(
     let container_name = proxy.container_name();
 
     // Stop any OTHER proxy containers that might be using ports 80/443
-    let known_containers = ["oxploy-traefik", "oxploy-caddy"];
+    let known_containers = [TRAEFIK_CONTAINER_NAME, "oxploy-caddy"];
     for name in &known_containers {
         if name != &container_name
             && let Ok(info) = docker.inspect_container(name).await
@@ -463,7 +467,7 @@ fn remap_traefik_ports_with(
 // Complexity is inherent: postgres bootstrap handles first-run vs existing deployment.
 #[allow(clippy::cognitive_complexity)]
 async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
-    let service_name = "oxploy-postgres";
+    let service_name = POSTGRES_SERVICE_NAME;
     let cred_path = std::path::Path::new(data_dir).join(".postgres-connection");
 
     // Skip if already exists with published port — but write credential file if missing

@@ -307,3 +307,17 @@ pub fn apply_suffix(spec: &mut ComposeSpecification, suffix: &str) {
     configs::apply_suffix_to_all_configs(spec, suffix);
     secrets::apply_suffix_to_all_secrets(spec, suffix);
 }
+
+#[cfg(test)]
+mod network_const_tests {
+    use super::DOKPLOY_NETWORK;
+
+    /// J-57 (run 6): every module now references the const instead of
+    /// repeating the literal — this test is the single place that still pins
+    /// the concrete upstream value (`dokploy-network`, the shared Dokploy
+    /// overlay that compose randomization must never suffix).
+    #[test]
+    fn dokploy_network_const_pins_upstream_value() {
+        assert_eq!(DOKPLOY_NETWORK, "dokploy-network");
+    }
+}

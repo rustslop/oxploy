@@ -65,10 +65,11 @@ fn build_cors_layer(admin_url: &str) -> tower_http::cors::CorsLayer {
             Method::DELETE,
             Method::PUT,
         ]))
+        // J-47: COOKIE is a forbidden header on fetch/XHR — listing it is a
+        // no-op; the session cookie rides via allow_credentials instead.
         .allow_headers(AllowHeaders::list([
             http::header::CONTENT_TYPE,
             http::header::AUTHORIZATION,
-            http::header::COOKIE,
         ]))
         .allow_credentials(true)
 }
@@ -79,6 +80,11 @@ fn build_cors_layer(admin_url: &str) -> tower_http::cors::CorsLayer {
 /// to the API v1 routes to record all mutating operations.
 pub fn app(state: state::AppState) -> axum::Router {
     let api = routers::build_api_v1(&state);
+
+    // J-32: extractor/router rejections (bad JSON, malformed query, 405/413,
+    // governor 429) bypass handlers and answer plain-text — reshape them into
+    // RFC 9457 problem+json so EVERY api error honors the wire contract.
+    let api = api.layer(axum::middleware::from_fn(error::shape_problem_json));
 
     // Conditionally apply the audit-log layer for enterprise (cloud) builds.
     #[cfg(feature = "cloud")]

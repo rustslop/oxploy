@@ -157,7 +157,10 @@ pub async fn delete_ai(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Settings)?;
     let result = svc::delete_ai(&state.db, &id).await?;
-    Ok(Json(serde_json::json!({"ok": result.rows_affected > 0, "id": id})))
+    if result.rows_affected == 0 {
+        return Err(ApiError::NotFound(format!("ai configuration {id} not found")));
+    }
+    Ok(Json(serde_json::json!({"ok": true, "id": id})))
 }
 
 #[cfg(test)]

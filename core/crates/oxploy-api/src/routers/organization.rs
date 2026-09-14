@@ -703,6 +703,13 @@ pub async fn delete_organization(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_org_owner_or_admin(&auth, &state, &id).await?;
 
+    // Admins bypass require_org_owner_or_admin's lookup, so the existence
+    // check here is what guarantees 404 (not ok:true) on a missing id.
+    use oxploy_infra::db::entities::organization as org_entity;
+    if org_entity::Entity::find_by_id(&id).one(&state.db).await?.is_none() {
+        return Err(ApiError::NotFound(format!("organization {id} not found")));
+    }
+
     let projects =
         oxploy_infra::db::services::core::find_projects_by_organization(&state.db, &id).await?;
     if !projects.is_empty() {

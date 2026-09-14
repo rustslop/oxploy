@@ -608,7 +608,7 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
     db.execute(Statement::from_string::<&str>(
         DatabaseBackend::Sqlite,
         r#"
-        CREATE TABLE IF NOT EXISTS "ssh-key" (
+        CREATE TABLE IF NOT EXISTS "ssh_key" (
             "sshKeyId"       TEXT PRIMARY KEY,
             "private_key"    TEXT NOT NULL,
             "public_key"     TEXT NOT NULL,
@@ -671,19 +671,19 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "host"                  TEXT NOT NULL,
             "https"                 INTEGER NOT NULL DEFAULT 0,
             "port"                  INTEGER DEFAULT 3000,
-            "customEntrypoint"      TEXT,
+            "custom_entrypoint"     TEXT,
             "path"                  TEXT DEFAULT '/',
-            "serviceName"           TEXT,
-            "domainType"            TEXT DEFAULT 'application',
-            "uniqueConfigKey"       INTEGER,
-            "createdAt"             TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            "service_name"          TEXT,
+            "domain_type"           TEXT DEFAULT 'application',
+            "unique_config_key"     INTEGER,
+            "created_at"            TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             "composeId"             TEXT,
-            "customCertResolver"    TEXT,
+            "custom_cert_resolver"  TEXT,
             "applicationId"         TEXT,
             "previewDeploymentId"   TEXT,
-            "certificateType"       TEXT NOT NULL DEFAULT 'none',
-            "internalPath"          TEXT DEFAULT '/',
-            "stripPath"             INTEGER NOT NULL DEFAULT 0,
+            "certificate_type"      TEXT NOT NULL DEFAULT 'none',
+            "internal_path"         TEXT DEFAULT '/',
+            "strip_path"            INTEGER NOT NULL DEFAULT 0,
             "middlewares"           TEXT DEFAULT '[]',
             "enabled"               INTEGER NOT NULL DEFAULT 1,
             "forwardAuthEnabled"    INTEGER NOT NULL DEFAULT 0

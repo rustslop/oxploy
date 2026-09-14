@@ -144,9 +144,9 @@ pub async fn delete_mongo(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Database)?;
-    // Missing row → 404 (run-6 F2-judge delete-consistency nit: the
-    // application delete already 404s on a missing id; all delete handlers
-    // share that convention now).
+    // Missing row → 404 (delete-consistency convention: every DB-row delete
+    // handler in the routers returns 404 problem+json on a missing id —
+    // none return ok:true-on-missing).
     let item = oxploy_infra::db::services::infra::find_mongo_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;

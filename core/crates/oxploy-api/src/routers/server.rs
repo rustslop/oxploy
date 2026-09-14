@@ -217,7 +217,10 @@ pub async fn delete_server(
         )));
     }
 
-    oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
+    let res = oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
+    if res.rows_affected == 0 {
+        return Err(ApiError::NotFound(format!("server {id} not found")));
+    }
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

@@ -246,10 +246,13 @@ pub async fn delete_api_key(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Settings)?;
 
-    oxploy_infra::db::entities::api_key::Entity::delete_by_id(id)
+    let res = oxploy_infra::db::entities::api_key::Entity::delete_by_id(id.as_str())
         .exec(&state.db)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if res.rows_affected == 0 {
+        return Err(ApiError::NotFound(format!("api key {id} not found")));
+    }
 
     Ok(Json(serde_json::json!({"ok": true})))
 }

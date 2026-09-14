@@ -562,6 +562,8 @@ pub struct RemoveVolumeParams {
 }
 
 /// Remove a Docker volume.
+// Delete-consistency (run-6 round 5): a missing volume is a 404 like every
+// other delete handler, not an upstream 502.
 #[instrument(skip_all)]
 pub async fn delete_volume(
     auth: AuthUser,
@@ -570,11 +572,17 @@ pub async fn delete_volume(
     Query(_params): Query<RemoveVolumeParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
-    state
-        .docker
-        .remove_volume(&name)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to remove volume {name}: {e}")))?;
+    if let Err(e) = state.docker.remove_volume(&name).await {
+        if matches!(
+            &e,
+            oxploy_infra::error::InfraError::Docker(
+                bollard::errors::Error::DockerResponseServerError { status_code: 404, .. }
+            )
+        ) {
+            return Err(ApiError::NotFound(format!("volume {name} not found")));
+        }
+        return Err(ApiError::Upstream(format!("failed to remove volume {name}: {e}")));
+    }
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

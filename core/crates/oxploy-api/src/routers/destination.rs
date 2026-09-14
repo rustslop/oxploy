@@ -250,7 +250,10 @@ pub async fn delete_destination(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Destination)?;
-    oxploy_infra::db::services::infra::delete_destination(&state.db, &id).await?;
+    let res = oxploy_infra::db::services::infra::delete_destination(&state.db, &id).await?;
+    if res.rows_affected == 0 {
+        return Err(ApiError::NotFound(format!("destination {id} not found")));
+    }
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

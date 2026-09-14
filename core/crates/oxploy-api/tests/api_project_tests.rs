@@ -293,6 +293,49 @@ async fn test_delete_user() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+// Delete-consistency convention: DELETE on a missing id answers 404
+// problem+json, never 200 ok:true (run-6 fixer nit; round-5 follow-up
+// extends the sweep across more resources, split by harness schema:
+// core hosts schedule, infra hosts registry/ssh-key/notification/domain).
+#[tokio::test]
+async fn test_delete_missing_id_returns_404_problem_json() {
+    let state = make_state().await;
+    for uri in [
+        "/users/01AAAAAAAAAAAAAAAAAAAAAAAA",
+        "/projects/01AAAAAAAAAAAAAAAAAAAAAAAA",
+        "/servers/01AAAAAAAAAAAAAAAAAAAAAAAA",
+        "/deployments/01AAAAAAAAAAAAAAAAAAAAAAAA",
+        "/schedules/01AAAAAAAAAAAAAAAAAAAAAAAA",
+    ] {
+        let (status, body) = delete(state.clone(), uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "DELETE {uri} body: {body}");
+        let problem: serde_json::Value = serde_json::from_str(&body)
+            .unwrap_or_else(|e| panic!("DELETE {uri} not problem+json: {e} — body: {body}"));
+        assert_eq!(problem["status"], 404, "DELETE {uri} body: {body}");
+        assert_eq!(problem["title"], "Not Found", "DELETE {uri} body: {body}");
+    }
+}
+
+/// Same convention against the infra-schema tables (registry, ssh-keys,
+/// notifications and domains live in the infra schema, not the core one).
+#[tokio::test]
+async fn test_delete_missing_id_infra_schema_returns_404() {
+    let state = make_state_infra().await;
+    for uri in [
+        "/registry/01AAAAAAAAAAAAAAAAAAAAAAAA",
+        "/ssh-keys/01AAAAAAAAAAAAAAAAAAAAAAAA",
+        "/notifications/01AAAAAAAAAAAAAAAAAAAAAAAA",
+        "/domains/01AAAAAAAAAAAAAAAAAAAAAAAA",
+    ] {
+        let (status, body) = delete(state.clone(), uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "DELETE {uri} body: {body}");
+        let problem: serde_json::Value = serde_json::from_str(&body)
+            .unwrap_or_else(|e| panic!("DELETE {uri} not problem+json: {e} — body: {body}"));
+        assert_eq!(problem["status"], 404, "DELETE {uri} body: {body}");
+        assert_eq!(problem["title"], "Not Found", "DELETE {uri} body: {body}");
+    }
+}
+
 // ── Organization Tests ─────────────────────────────────────────────────
 
 #[tokio::test]

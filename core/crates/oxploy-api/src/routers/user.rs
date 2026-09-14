@@ -202,7 +202,10 @@ pub async fn delete_user(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::User)?;
-    oxploy_infra::db::services::auth::delete_user(&state.db, &id).await?;
+    let res = oxploy_infra::db::services::auth::delete_user(&state.db, &id).await?;
+    if res.rows_affected == 0 {
+        return Err(ApiError::NotFound(format!("user {id} not found")));
+    }
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

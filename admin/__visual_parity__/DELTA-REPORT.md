@@ -65,3 +65,29 @@ apps/dokploy/pages/dashboard/**).
 5. Sidebar fullPage-screenshot artifact: nav is an inner scroll container, so
    full-page captures clip the sidebar's lower items (Settings list cut after Git
    Providers) — cosmetic capture artifact only, not a page defect.
+
+---
+
+# Visual Parity — DELTA REPORT addendum (z-workflow run 6, F4 ui-fixes)
+
+Captured against the LIVE stack: Vite :5173 → API :3000 (not restarted), real
+login (admin@oxploy.local). Pages touched by F4 re-captured at 1280x600 into
+`./{slug}/fix6-f4-*.png`; full evidence narrative:
+`.z-workflow/audit-run4/fix6-f4-live-verification.txt`. Console on every
+visited page: zero page errors, zero console output besides [vite] debug lines.
+
+| page | screenshot | F4 delta |
+|---|---|---|
+| settings-registry | fix6-f4-registry.png | create-dialog sends a defaulted registry_url per type (dockerhub → https://index.docker.io/v1/, J-27); failure toast added; empty list after throwaway cleanup — layout unchanged vs upstream registry.tsx |
+| settings-server | fix6-f4-webserver.png | unchanged behavior re-verified: amber "Traefik is not installed on this host" empty-state on Traefik-less hosts (J-35 VERIFIED, pre-existing commit 18c15ae) |
+| monitoring | fix6-f4-monitoring.png, fix6-f4-monitoring-charts.png | charts re-rendered by local LineChart wrapper (J-36): all 4 canvases painted, zero state_snapshot_uncloneable warnings across 3+ poll cycles; visual output identical to svelte-chartjs (same Chart.js construction: same colors/fills/legend/axes) |
+| dashboard | fix6-f4-404.png | unknown routes now render the 404 page inside dashboard chrome (J-53), title "Page Not Found — Oxploy" |
+| dashboard (titles) | — | tab title per page via DashboardLayout effect (J-54): "Home/Overview/Projects/Tags/Users/Monitoring/Registry/Web Server — Oxploy" |
+| projects | fix6-f4-oq3-dropdown-open.png | OQ3 re-verification: card dropdown OPENS (Duplicate/Update/Delete) — run-5 "unopenable" was the compositor-freeze artifact; no code change |
+| docker | fix6-f4-docker.png | log-pane action buttons now use components/ui/button with zinc-palette overrides (J-60) — visual parity preserved |
+| traefik | fix6-f4-traefik.png | dynamic-config file rows now ghost Buttons (J-60) — visual parity preserved |
+
+J-60 conversions without dedicated screenshots (dark overlays/dialog-only
+buttons, DOM-verified): Terminal, DeploymentLogs, DashboardLayout drawer,
+Tags, Users (Revoke), Servers (close terminal), ComposeDetail (Run/Delete),
+Login (Lost access → link variant).

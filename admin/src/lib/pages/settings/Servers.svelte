@@ -377,7 +377,7 @@
 		<div class="bg-background rounded-xl shadow-lg border w-[90vw] max-w-4xl h-[80vh] flex flex-col" onclick={(e) => e.stopPropagation()}>
 			<div class="flex items-center justify-between p-4 border-b">
 				<h3 class="text-sm font-semibold">SSH Terminal: {terminalServer.name} ({terminalServer.ip_address})</h3>
-				<button class="inline-flex items-center justify-center rounded-md size-6 hover:bg-muted" onclick={() => (terminalServer = null)} aria-label="Close terminal">x</button>
+				<Button variant="ghost" size="icon-xs" onclick={() => (terminalServer = null)} aria-label="Close terminal">x</Button>
 			</div>
 			<div class="flex-1 overflow-hidden p-2">
 				<TerminalComponent wsUrl={`${typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/terminal?server_id=${terminalServer.id}`} />

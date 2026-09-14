@@ -156,11 +156,13 @@
 							<ul class="flex flex-col gap-0.5">
 								{#each directory.data.files.filter((f) => !f.is_directory) as file (file.name)}
 									<li>
-										<button
-											class="w-full text-left text-xs text-muted-foreground font-mono px-2.5 py-1 truncate rounded hover:bg-muted/50"
+										<Button
+											variant="ghost"
+											size="xs"
+											class="w-full h-auto justify-start text-left text-xs text-muted-foreground font-mono px-2.5 py-1 truncate"
 											onclick={() => openDynamic(file.name)}
 											title="Open {file.name}"
-										>{file.name}</button>
+										>{file.name}</Button>
 									</li>
 								{/each}
 								{#each directory.data.files.filter((f) => f.is_directory) as dir (dir.name)}

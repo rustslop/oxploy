@@ -1,3 +1,24 @@
+<script lang="ts" module>
+	// J-27: the BE requires a valid `registry_url` (#[garde(url)]) for every
+	// registry type, but the create form only collected a URL for "custom".
+	// Default it per provider type like upstream Dokploy (dockerhub →
+	// https://index.docker.io/v1/); ecr URLs are account-specific
+	// (https://<account>.dkr.ecr.<region>.amazonaws.com), so the form collects
+	// those explicitly.
+	export function defaultRegistryUrl(type: string): string {
+		switch (type) {
+			case "dockerhub":
+				return "https://index.docker.io/v1/";
+			case "gcr":
+				return "https://gcr.io";
+			case "ghcr":
+				return "https://ghcr.io";
+			default:
+				return "";
+		}
+	}
+</script>
+
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Button } from "$lib/components/ui/button";
@@ -10,7 +31,7 @@
 	import {
 		DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 	} from "$lib/components/ui/dropdown-menu";
-	import { Plus, MoreVertical, Trash2, Container, PlugZap, Pencil } from "lucide-svelte";
+	import { Plus, MoreVertical, Trash2, Container, PlugZap, Pencil, CheckCircle2, XCircle, X } from "lucide-svelte";
 	import { registryApi, type Registry } from "$lib/api/client";
 
 	let createOpen = $state(false);
@@ -23,6 +44,7 @@
 	let formType = $state("dockerhub");
 	let formUsername = $state("");
 	let formPassword = $state("");
+	let toast: { ok: boolean; message: string } | null = $state(null);
 
 	const registries = useQuery(() => registryApi.list());
 
@@ -70,6 +92,7 @@
 			editingRegistry = null;
 			await registries.refetch();
 		} catch (e) {
+			toast = { ok: false, message: e instanceof Error ? e.message : "Failed to update registry" };
 			console.error("Failed to update registry:", e);
 		} finally {
 			isSavingEdit = false;
@@ -99,7 +122,7 @@
 		try {
 			await registryApi.create({
 				registry_name: formName.trim(),
-				registry_url: formUrl.trim(),
+				registry_url: formUrl.trim() || defaultRegistryUrl(formType),
 				registry_type: formType,
 				username: formUsername.trim(),
 				password: formPassword || undefined,
@@ -109,6 +132,7 @@
 			resetCreateForm();
 			await registries.refetch();
 		} catch (e) {
+			toast = { ok: false, message: e instanceof Error ? e.message : "Failed to create registry" };
 			console.error("Failed to create registry:", e);
 		} finally {
 			isCreating = false;
@@ -167,10 +191,16 @@
 									<option value="custom">Custom</option>
 								</select>
 							</div>
-							{#if formType === "custom"}
+							{#if formType === "custom" || formType === "ecr"}
 								<div class="flex flex-col gap-2">
-									<Label for="reg-url">Registry URL</Label>
-									<Input id="reg-url" placeholder="https://registry.example.com" bind:value={formUrl} />
+									<Label for="reg-url">{formType === "ecr" ? "ECR Registry URL" : "Registry URL"}</Label>
+									<Input
+										id="reg-url"
+										placeholder={formType === "ecr"
+											? "https://123456789012.dkr.ecr.us-east-1.amazonaws.com"
+											: "https://registry.example.com"}
+										bind:value={formUrl}
+									/>
 								</div>
 							{/if}
 							<div class="grid grid-cols-2 gap-3">
@@ -328,3 +358,17 @@
 		</DialogFooter>
 	</DialogContent>
 </Dialog>
+
+{#if toast}
+	<div class="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg border {toast.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950 dark:border-emerald-800 dark:text-emerald-300' : 'bg-red-50 border-red-200 text-red-700 dark:bg-red-950 dark:border-red-800 dark:text-red-300'}">
+		{#if toast.ok}
+			<CheckCircle2 class="size-4" />
+		{:else}
+			<XCircle class="size-4" />
+		{/if}
+		<span class="text-sm font-medium max-w-[360px] truncate">{toast.message}</span>
+		<Button variant="ghost" size="icon" class="size-6 ml-2" onclick={() => toast = null}>
+			<X class="size-3" />
+		</Button>
+	</div>
+{/if}

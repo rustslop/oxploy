@@ -4,7 +4,7 @@ Agent guide for working in this repository. Read this file top to bottom before 
 
 ## Project
 
-**Oxploy** — a 1:1 Rust rewrite of [Dokploy](https://dokploy.com), a Docker deployment platform. Single-binary backend, static SPA admin, Traefik (or Caddy) reverse proxy, PostgreSQL for state. The upstream reference lives at `/Users/hmziq/os/deploy/dokploy` (rebased onto latest `canary`; read-only — never modify).
+**Oxploy** — a 1:1 Rust rewrite of [Dokploy](https://dokploy.com), a Docker deployment platform. Single-binary backend, static SPA admin, Traefik (or Caddy) reverse proxy, PostgreSQL for state. The upstream reference lives at `/Users/hmziq/os/deploy/dokploy` (rebased onto latest `canary`; read-only — never modify), pinned at `d91e2029343738ac91a8416dbb60c9ce2494c391`, also fetchable as branch `reference` on `github.com:hmziqrs/dokploy` (full pin + replication command in `docs/master-plan.md`).
 
 **Status: implemented and in hardening.** `core/` is a 14-crate Rust workspace (~2,175 tests passing, zero clippy warnings); `admin/` is a ~30-page Svelte 5 SPA. Do not create planning documents — the one plan is `docs/master-plan.md`. Every task comes from its backlog (§3–§7); when a task is big enough to need its own plan, create `docs/plans/<slug>.md` linked from the master plan row, and update the master plan row when done.
 

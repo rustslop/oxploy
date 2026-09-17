@@ -46,10 +46,15 @@
   **plans/wiring-fixes.md** (21 links), **plans/schema-parity.md** (18), **plans/cli-install.md**.
 - **Admin:** ~30-page Svelte 5 SPA, real API bindings, 8 e2e spec files exist (coverage
   incomplete), some pages have pre-existing type errors.
-- **Reference:** `/Users/hmziq/os/deploy/dokploy` rebased onto upstream `canary`
-  (+1,989 upstream commits per `git rev-list --count` at sync time 2026-09-06; newest tag
-  reachable from HEAD is v0.30.3) with 6 research-doc commits on top. The `dokploy/` dir
-  inside oxploy is an empty placeholder.
+- **Reference:** `/Users/hmziq/os/deploy/dokploy`, branch `canary`, pinned at
+  `d91e2029343738ac91a8416dbb60c9ce2494c391` (describe `v0.30.3-143-gd91e20293`, committed
+  2026-09-06 20:26 +0500) — upstream `Dokploy/dokploy` tip
+  `d7884c7ce94db3c35865d5ee6bf06b1f4b39d4c3` (+1,989 upstream commits per `git rev-list --count`
+  at sync time 2026-09-06; newest tag reachable from HEAD is v0.30.3) with 6 research-doc commits
+  on top. The pin is published as branch **`reference`** on the fork `hmziqrs/dokploy`; replicate
+  the exact rev elsewhere with:
+  `git clone -b reference git@github.com:hmziqrs/dokploy.git dokploy && git -C dokploy checkout d91e2029343738ac91a8416dbb60c9ce2494c391`.
+  The `dokploy/` dir inside oxploy is an empty placeholder.
 - **Audit fix-run 6 (2026-09-12) wire/behavior facts:** every error response carries
   `content-type: application/problem+json` with global rejection shaping (bad JSON/query
   bodies included); application + six DB-engine delete handlers return 404 on missing ids;

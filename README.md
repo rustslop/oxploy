@@ -12,7 +12,7 @@ A Rust-based Docker deployment platform — a 1:1 rewrite of [Dokploy](https://d
 | `admin/` | Vite + Svelte 5 SPA — served as static assets by the core binary |
 | `website/` | Public marketing site (Astro, TypeScript, Cloudflare) |
 | `docs/` | `master-plan.md` (the plan) + `archive/` (retired planning docs) + `plans/` (sub-plans) |
-| `dokploy/` | Empty placeholder — the upstream reference checkout lives at `/Users/hmziq/os/deploy/dokploy` (read-only) |
+| `dokploy/` | Empty placeholder — the upstream reference checkout lives at `/Users/hmziq/os/deploy/dokploy` (read-only), pinned at `d91e20293`; replicate via `git clone -b reference git@github.com:hmziqrs/dokploy.git` (full pin in `docs/master-plan.md`) |
 
 ## Quick start
 

@@ -59,6 +59,7 @@ pub async fn list_git_providers(
 
 /// Request body for creating a git provider.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateGitProviderRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -103,6 +104,7 @@ pub async fn create_git_provider(
 /// Request body for updating a git provider (all fields optional;
 /// absent fields keep their stored values).
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateGitProviderRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,

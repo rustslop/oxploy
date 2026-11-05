@@ -79,6 +79,7 @@ pub async fn list_postgres(
 
 /// Request body for creating a Postgres service.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreatePostgresRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -141,7 +142,7 @@ pub async fn get_postgres(
 /// Delete a Postgres service by ID.
 ///
 /// J-4 fix (run 6): the deployed engine container is named `{app_name}` and
-/// kept running on `dokploy-network` after the row was gone. Tear it down
+/// kept running on `oxploy-network` after the row was gone. Tear it down
 /// (best-effort) before deleting the row.
 #[instrument(skip_all)]
 pub async fn delete_postgres(
@@ -220,7 +221,7 @@ async fn deploy_postgres_impl(
     // re-create. Any other error surfaces instead of blindly deleting a
     // possibly-healthy container (wiring-fixes task 8).
     // databases-backups task 1/6: bind the persistent data volume, attach
-    // the shared dokploy-network (so app -> DB DNS resolves), and publish
+    // the shared oxploy-network (so app -> DB DNS resolves), and publish
     // the external port on the host when one is configured.
     let port_bindings: Vec<(u16, u16, &str)> = item
         .external_port
@@ -238,7 +239,7 @@ async fn deploy_postgres_impl(
             labels.clone(),
             binds,
             port_bindings.clone(),
-            Some(oxploy_domain::compose::DOKPLOY_NETWORK),
+            Some(oxploy_domain::compose::OXPLOY_NETWORK),
             None,
             vec![],
         )
@@ -285,7 +286,7 @@ async fn deploy_postgres_impl(
                     labels,
                     vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)],
                     port_bindings,
-                    Some(oxploy_domain::compose::DOKPLOY_NETWORK),
+                    Some(oxploy_domain::compose::OXPLOY_NETWORK),
                     None,
                     vec![],
                 )
@@ -792,6 +793,7 @@ pub async fn search(
 
 /// Request body for updating a Postgres service.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdatePostgresRequest {
     /// Database name.
     pub database_name: Option<String>,

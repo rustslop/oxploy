@@ -12,7 +12,7 @@
 |---|---|---|---|---|---|
 | PLT-001 | One-line installer | DC | ✅ | `install.sh`: 28 KB, compose and standalone modes | — |
 | PLT-002 | Update from the CLI | DC | ✅ | `install.sh:588`; health wait and pinned images | — |
-| PLT-003 | Update from the panel | DC | 🟡 | `core/crates/oxploy-api/src/routers/settings.rs:755`; unproven, and no rollback | P16.S04 |
+| PLT-003 | Update from the panel | DC | 🟡 | `core/crates/oxploy-api/src/routers/settings.rs:760`; unproven, and no rollback | P16.S04 |
 | PLT-004 | Scheduled auto-update | C | ❌ | Coolify `is_auto_update_enabled`, `CheckForUpdatesJob` | P16.S04 |
 | PLT-005 | Back up before updating | C | ❌ | Tracked as BAK-018 | P16.S04 |
 | PLT-006 | Admin CLI: setup, reset password, reset 2FA, doctor | DC | ✅ | `core/crates/oxploy-cli/src/main.rs:27` | — |

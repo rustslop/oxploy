@@ -124,6 +124,7 @@ pub async fn list_swarm_nodes(
 
 /// Request body for deploying a Swarm service.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeploySwarmRequest {
     pub service_name: String,
     pub image: String,

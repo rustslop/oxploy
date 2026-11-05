@@ -12,23 +12,23 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| APP-001 | Create, read, update, delete | DC | ✅ | `core/crates/oxploy-api/src/routers/application.rs:465`; live, and delete leaves nothing behind | — |
+| APP-001 | Create, read, update, delete | DC | ✅ | `core/crates/oxploy-api/src/routers/application.rs:482`; live, and delete leaves nothing behind | — |
 | APP-002 | Deploy, redeploy, stop, start, reload | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:202`; live once the network exists (REP-011) | — |
 | APP-003 | Search | D | ✅ | `GET /applications/search` | — |
 | APP-004 | Move to another environment | DC | ✅ | `POST /applications/{id}/move` | — |
 | APP-005 | Move to another server, with data | DC | ❌ | Dokploy `transfer.start`, Coolify `MigrateResourceToDestination`; nothing here | P05.S09 |
 | APP-006 | Clone an application | C | ❌ | Coolify `/applications/{uuid}/clone`; no route | P05.S09 |
 | APP-007 | Runtime logs | DC | ✅ | `GET /applications/{id}/logs`; WS stream | — |
-| APP-008 | Automatic rollback snapshot on every deploy | DC | 🟡 | Rollback rows are only created by `core/crates/oxploy-api/src/routers/rollbacks.rs:69`; the deploy never creates one | P05.S07 |
-| APP-009 | Roll back to a previous version | DC | 🟡 | `core/crates/oxploy-api/src/routers/rollbacks.rs:123` works only on manually created rows | P05.S07 |
+| APP-008 | Automatic rollback snapshot on every deploy | DC | 🟡 | Rollback rows are only created by `core/crates/oxploy-api/src/routers/rollbacks.rs:70`; the deploy never creates one | P05.S07 |
+| APP-009 | Roll back to a previous version | DC | 🟡 | `core/crates/oxploy-api/src/routers/rollbacks.rs:124` works only on manually created rows | P05.S07 |
 | APP-010 | Pre-deploy and post-deploy commands | C | ❌ | No columns; Coolify `pre_deployment_command` | P05.S08 |
 | APP-011 | Deploy by token | DC | ✅ | `POST /deploy/{refresh_token}`, rate limited | — |
-| APP-012 | Watch paths | DC | ✅ | `core/crates/oxploy-api/src/routers/git_provider.rs:197` | — |
-| APP-013 | Skip deploy on `[skip ci]` | DC | ✅ | `core/crates/oxploy-api/src/routers/gitlab.rs:459` | — |
+| APP-012 | Watch paths | DC | ✅ | `core/crates/oxploy-api/src/routers/git_provider.rs:199` | — |
+| APP-013 | Skip deploy on `[skip ci]` | DC | ✅ | `core/crates/oxploy-api/src/routers/gitlab.rs:461` | — |
 | APP-014 | Git patches on deploy | D | ✅ | Applied at `core/crates/oxploy-jobs/src/deploy.rs:67` | — |
 | APP-015 | Patch editor: browse repo, save a file as a patch | D | ❌ | Upstream `patch.readRepoFile`, `saveFileAsPatch`; CRUD and apply only | P05.S10 |
 | APP-016 | Nginx quickstart | D | ✅ | `POST /applications/nginx-quickstart` | — |
-| APP-017 | Per-app proxy config read and edit | D | ✅ | `core/crates/oxploy-api/src/routers/application.rs:1515` | — |
+| APP-017 | Per-app proxy config read and edit | D | ✅ | `core/crates/oxploy-api/src/routers/application.rs:1555` | — |
 | APP-018 | Per-app monitoring | D | ✅ | `GET /applications/{id}/monitoring` | — |
 | APP-019 | Force rebuild without cache | DC | ✅ | `clean_cache`: `core/crates/oxploy-jobs/src/job.rs:65` | — |
 | APP-020 | Check for a newer image and redeploy automatically | K | ❌ | `ref/komodo/docsite/docs/deploy/auto-update.md` | P05.S11 |
@@ -39,7 +39,7 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| PRV-001 | Preview deploy per pull request | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1235`; webhook trigger at `core/crates/oxploy-api/src/routers/git_provider.rs:439` | — |
+| PRV-001 | Preview deploy per pull request | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1242`; webhook trigger at `core/crates/oxploy-api/src/routers/git_provider.rs:441` | — |
 | PRV-002 | Preview domain, env, build args | DC | ✅ | `preview_*` columns are read by the preview path | — |
 | PRV-003 | PR status comment | DC | ✅ | `core/crates/oxploy-api/src/routers/github.rs:274` | — |
 | PRV-004 | Tear down on PR close | DC | 🟡 | Delete route exists; close-event cleanup needs proof | P05.S06 |
@@ -54,12 +54,12 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| SRC-001 | Public Git URL | DC | 🟡 | Build works live when the URL is set through `repo_url`. The save endpoint's URL is ignored: REP-014 | P00.S09 |
-| SRC-002 | Private Git with deploy key | DC | 🟡 | Key is resolved at `core/crates/oxploy-jobs/src/deploy.rs:1459`, but the URL has the same bug: REP-014. Not run live | P00.S09 |
+| SRC-001 | Public Git URL | DC | ✅ | Live on Linux in `scripts/smoke.sh`: builds from a local smart-HTTP repository written by the test, set through `custom_git_url`. No third-party repository was used | — |
+| SRC-002 | Private Git with deploy key | DC | 🟡 | The URL bug is fixed, and the key is resolved in `core/crates/oxploy-jobs/src/deploy.rs`. Not run live with a real private repository | P05.S05 |
 | SRC-003 | GitHub, GitLab, Gitea, Bitbucket | DC | ✅ | Clone with provider token; `save-*-provider` routes | — |
-| SRC-004 | Docker image | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1896`; live | — |
+| SRC-004 | Docker image | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1918`; live | — |
 | SRC-005 | Inline Dockerfile | C | ❌ | Coolify `/applications/dockerfile`; `dockerfile` here is a path | P05.S03 |
-| SRC-006 | Zip upload ("drop") | D | ❌ | `core/crates/oxploy-api/src/routers/application.rs:1597` takes a path, not an upload | P05.S04 |
+| SRC-006 | Zip upload ("drop") | D | ❌ | `core/crates/oxploy-api/src/routers/application.rs:1637` takes a path, not an upload | P05.S04 |
 | SRC-007 | Git submodules | DC | ✅ | `core/crates/oxploy-infra/src/git/mod.rs:8` | — |
 | SRC-008 | Git LFS | C | ❌ | No LFS handling in the clone path | P05.S05 |
 | SRC-009 | Shallow clone | C | ❌ | No depth option | P05.S05 |
@@ -78,7 +78,7 @@
 | BLD-007 | Build args and build secrets | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:102` | — |
 | BLD-008 | Dockerfile target stage and context path | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:170` | — |
 | BLD-009 | Publish directory and SPA fallback | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:430` | — |
-| BLD-010 | Push image to a registry | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:428` | — |
+| BLD-010 | Push image to a registry | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:435` | — |
 | BLD-011 | Install, build and start command overrides | C | ❌ | Coolify `install_command`, `build_command`, `start_command` | P05.S03 |
 | BLD-012 | Base directory | DC | ✅ | `build_path` columns | — |
 | BLD-013 | Choice of static server image | C | ❌ | Coolify `static_image` | P05.S03 |
@@ -112,7 +112,7 @@
 - **Features:** BLD-005, BLD-006
 - **Depends on:** P05.S01
 - **Refs:** `ref/dokploy/packages/server/src/utils/builders/heroku.ts`, `ref/dokploy/packages/server/src/utils/builders/paketo.ts`
-- **Do:** Add the `pack` CLI. Implement both with `pack build` and the right builder image, honoring `heroku_version`, env and build args. Remove the stub errors and the "unsupported" list in `core/crates/oxploy-api/src/routers/settings.rs:158`.
+- **Do:** Add the `pack` CLI. Implement both with `pack build` and the right builder image, honoring `heroku_version`, env and build args. Remove the stub errors and the "unsupported" list in `core/crates/oxploy-api/src/routers/settings.rs:159`.
 - **Acceptance:** A sample app builds and serves with each. `GET /settings/build-types` returns an empty `unsupported`.
 - **Verify:** `just e2e app_git_heroku app_git_paketo`
 - **Size:** M
@@ -136,11 +136,11 @@
 - **Size:** M
 
 ### P05.S05 — Git options
-- **Features:** SRC-008, SRC-009, SRC-010
+- **Features:** SRC-002, SRC-008, SRC-009, SRC-010
 - **Depends on:** P03.S02
 - **Files:** `core/crates/oxploy-infra/src/git/mod.rs`
 - **Do:** `git2` has no LFS support, so use the `git` CLI for LFS repos. Add shallow clone (on by default, as in Coolify) and pin-to-commit. Provisioning installs `git-lfs`.
-- **Acceptance:** An LFS repo materializes real files. A shallow clone has one commit. A pinned commit deploys that commit.
+- **Acceptance:** A private repo clones with a deploy key. An LFS repo materializes real files. A shallow clone has one commit. A pinned commit deploys that commit.
 - **Verify:** `just e2e git_options`
 - **Size:** S
 

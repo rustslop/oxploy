@@ -105,6 +105,7 @@ pub async fn list_mounts(
 
 /// Request body for creating a mount.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateMountRequest {
     #[garde(length(min = 1, max = 255))]
     pub mount_type: String,
@@ -186,6 +187,7 @@ pub async fn get_mount(
 /// Request body for updating a mount (apps-builds task 10 — edit without
 /// delete/recreate; upstream routers/mount.ts:138).
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateMountRequest {
     #[garde(length(min = 1, max = 500))]
     pub mount_path: Option<String>,

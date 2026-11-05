@@ -136,6 +136,7 @@ fn creds_map(config: &serde_json::Value) -> std::collections::HashMap<String, St
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateDnsProviderRequest {
     pub name: String,
     pub provider_type: String,
@@ -204,6 +205,7 @@ pub async fn get_dns_provider(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateDnsProviderRequest {
     pub name: Option<String>,
     pub config: Option<serde_json::Value>,
@@ -386,6 +388,7 @@ pub async fn list_dns_records(
 
 /// Request body for creating a DNS record.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRecordRequest {
     pub zone_id: String,
     #[serde(rename = "type")]

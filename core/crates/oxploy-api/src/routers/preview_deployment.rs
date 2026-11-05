@@ -65,6 +65,7 @@ pub async fn list_preview_deployments(
 
 /// Request body for creating a preview deployment.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreatePreviewDeploymentRequest {
     #[garde(length(min = 1, max = 255))]
     pub branch: String,
@@ -144,6 +145,7 @@ pub async fn delete_preview_deployment(
 
 /// Request body for triggering a preview deploy from PR info.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct PreviewDeployRequest {
     /// The branch name being previewed.
     #[garde(length(min = 1, max = 255))]

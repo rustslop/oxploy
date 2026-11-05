@@ -1,16 +1,16 @@
 //! Maps to: dokploy/packages/server/src/utils/docker/compose/network.ts
 //!
 //! Network suffixing: renames root keys and updates service references.
-//! `dokploy-network` is never suffixed.
+//! `oxploy-network` is never suffixed.
 
 #![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
 
 use crate::compose::randomize::add_suffix;
-use crate::compose::{ComposeSpecification, DOKPLOY_NETWORK};
+use crate::compose::{ComposeSpecification, OXPLOY_NETWORK};
 use std::collections::HashMap;
 
 /// Apply suffix to all networks (root definitions + service references).
-/// `dokploy-network` is never suffixed.
+/// `oxploy-network` is never suffixed.
 /// Maps to: dokploy addSuffixToAllNetworks
 pub fn apply_suffix_to_all_networks(spec: &mut ComposeSpecification, suffix: &str) {
     let rename_map = suffix_root_networks(spec, suffix);
@@ -18,7 +18,7 @@ pub fn apply_suffix_to_all_networks(spec: &mut ComposeSpecification, suffix: &st
 }
 
 /// Add suffix to root-level network definition keys.
-/// `dokploy-network` is preserved unchanged.
+/// `oxploy-network` is preserved unchanged.
 /// Maps to: dokploy addSuffixToNetworksRoot
 fn suffix_root_networks(spec: &mut ComposeSpecification, suffix: &str) -> HashMap<String, String> {
     let Some(networks) = spec.networks.take() else {
@@ -29,7 +29,7 @@ fn suffix_root_networks(spec: &mut ComposeSpecification, suffix: &str) -> HashMa
     let mut new_networks = HashMap::new();
 
     for (name, def) in networks {
-        if name == DOKPLOY_NETWORK {
+        if name == OXPLOY_NETWORK {
             new_networks.insert(name.clone(), def);
             continue;
         }
@@ -44,7 +44,7 @@ fn suffix_root_networks(spec: &mut ComposeSpecification, suffix: &str) -> HashMa
 
 /// Update network references in all services.
 /// Handles array form, object with aliases, and object with simple networks.
-/// `dokploy-network` references are preserved.
+/// `oxploy-network` references are preserved.
 /// Maps to: dokploy addSuffixToServiceNetworks
 fn suffix_service_networks(
     spec: &mut ComposeSpecification,
@@ -100,9 +100,9 @@ fn suffix_network_value(
     }
 }
 
-/// Rename a network name, preserving `dokploy-network`.
+/// Rename a network name, preserving `oxploy-network`.
 fn rename_network(name: &str, rename_map: &HashMap<String, String>, suffix: &str) -> String {
-    if name == DOKPLOY_NETWORK {
+    if name == OXPLOY_NETWORK {
         return name.to_string();
     }
     rename_map.get(name).cloned().unwrap_or_else(|| add_suffix(name, suffix))
@@ -121,7 +121,7 @@ networks:
   frontend:
   backend:
     driver: bridge
-  dokploy-network:
+  oxploy-network:
     external: true
 "#;
         let mut spec = parse_compose(yaml).unwrap();
@@ -129,10 +129,10 @@ networks:
         let nets = spec.networks.unwrap();
         assert!(nets.contains_key("frontend-a1b2c3d4"));
         assert!(nets.contains_key("backend-a1b2c3d4"));
-        assert!(nets.contains_key(crate::compose::DOKPLOY_NETWORK)); // preserved
+        assert!(nets.contains_key(crate::compose::OXPLOY_NETWORK)); // preserved
         assert!(!nets.contains_key("frontend"));
         assert_eq!(rename_map.get("frontend").unwrap(), "frontend-a1b2c3d4");
-        assert!(!rename_map.contains_key(crate::compose::DOKPLOY_NETWORK));
+        assert!(!rename_map.contains_key(crate::compose::OXPLOY_NETWORK));
     }
 
     #[test]
@@ -144,11 +144,11 @@ services:
     networks:
       - frontend
       - backend
-      - dokploy-network
+      - oxploy-network
 networks:
   frontend:
   backend:
-  dokploy-network:
+  oxploy-network:
     external: true
 "#;
         let mut spec = parse_compose(yaml).unwrap();
@@ -158,7 +158,7 @@ networks:
         if let serde_yaml::Value::Sequence(arr) = nets {
             assert_eq!(arr[0], serde_yaml::Value::String("frontend-a1b2c3d4".into()));
             assert_eq!(arr[1], serde_yaml::Value::String("backend-a1b2c3d4".into()));
-            assert_eq!(arr[2], serde_yaml::Value::String(crate::compose::DOKPLOY_NETWORK.into()));
+            assert_eq!(arr[2], serde_yaml::Value::String(crate::compose::OXPLOY_NETWORK.into()));
         } else {
             panic!("expected sequence");
         }
@@ -174,10 +174,10 @@ services:
       frontend:
         aliases:
           - myapp
-      dokploy-network: null
+      oxploy-network: null
 networks:
   frontend:
-  dokploy-network:
+  oxploy-network:
     external: true
 "#;
         let mut spec = parse_compose(yaml).unwrap();
@@ -187,9 +187,7 @@ networks:
         if let serde_yaml::Value::Mapping(map) = nets {
             assert!(map.contains_key(&serde_yaml::Value::String("frontend-a1b2c3d4".into())));
             assert!(
-                map.contains_key(&serde_yaml::Value::String(
-                    crate::compose::DOKPLOY_NETWORK.into()
-                ))
+                map.contains_key(&serde_yaml::Value::String(crate::compose::OXPLOY_NETWORK.into()))
             );
             // aliases should be preserved
             let aliases_val =
@@ -242,13 +240,13 @@ networks:
     fn dokploy_network_alone_unchanged() {
         let yaml = r#"
 networks:
-  dokploy-network:
+  oxploy-network:
     external: true
 "#;
         let mut spec = parse_compose(yaml).unwrap();
         apply_suffix_to_all_networks(&mut spec, "a1b2c3d4");
         let nets = spec.networks.unwrap();
-        assert!(nets.contains_key(crate::compose::DOKPLOY_NETWORK));
+        assert!(nets.contains_key(crate::compose::OXPLOY_NETWORK));
         assert_eq!(nets.len(), 1);
     }
 }

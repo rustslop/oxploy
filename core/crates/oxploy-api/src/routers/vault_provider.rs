@@ -134,6 +134,7 @@ fn decrypt_sensitive(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateVaultProviderRequest {
     pub name: String,
     pub provider_type: String,
@@ -202,6 +203,7 @@ pub async fn get_vault_provider(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateVaultProviderRequest {
     pub name: Option<String>,
     pub config: Option<serde_json::Value>,

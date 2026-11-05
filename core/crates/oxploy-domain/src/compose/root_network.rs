@@ -1,23 +1,23 @@
 //! Maps to: dokploy/packages/server/src/utils/docker/collision/root-network.ts
 //!
-//! Adds dokploy-network or app-name networks for isolated deployments.
+//! Adds oxploy-network or app-name networks for isolated deployments.
 
 #![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
 
-use crate::compose::{ComposeSpecification, DOKPLOY_NETWORK, NetworkDefinition};
+use crate::compose::{ComposeSpecification, NetworkDefinition, OXPLOY_NETWORK};
 
-/// Add the dokploy-network to all services and root networks.
+/// Add the oxploy-network to all services and root networks.
 /// Used when injecting the shared proxy network for Traefik routing.
 /// Maps to: dokploy addDokployNetworkToRoot + addDokployNetworkToService
 pub fn add_dokploy_network(spec: &mut ComposeSpecification) {
     // Add to root networks if not present
     let networks = spec.networks.get_or_insert_with(Default::default);
-    if !networks.contains_key(DOKPLOY_NETWORK) {
+    if !networks.contains_key(OXPLOY_NETWORK) {
         let def = NetworkDefinition {
             external: Some(serde_yaml::Value::Bool(true)),
             ..Default::default()
         };
-        networks.insert(DOKPLOY_NETWORK.to_string(), def);
+        networks.insert(OXPLOY_NETWORK.to_string(), def);
     }
 
     // Add to each service's networks
@@ -26,7 +26,7 @@ pub fn add_dokploy_network(spec: &mut ComposeSpecification) {
     };
 
     for (_name, svc) in services.iter_mut() {
-        add_network_to_service(svc, DOKPLOY_NETWORK);
+        add_network_to_service(svc, OXPLOY_NETWORK);
     }
 }
 
@@ -106,17 +106,17 @@ services:
         let mut spec = parse_compose(yaml).unwrap();
         add_dokploy_network(&mut spec);
 
-        // Root networks should have dokploy-network
+        // Root networks should have oxploy-network
         let nets = spec.networks.as_ref().unwrap();
-        assert!(nets.contains_key(DOKPLOY_NETWORK));
-        let dn = nets.get(DOKPLOY_NETWORK).unwrap();
+        assert!(nets.contains_key(OXPLOY_NETWORK));
+        let dn = nets.get(OXPLOY_NETWORK).unwrap();
         assert_eq!(dn.external, Some(serde_yaml::Value::Bool(true)));
 
         // Service should reference it
         let app = spec.services.as_ref().unwrap().get("app").unwrap();
         let svc_nets = app.networks.as_ref().unwrap();
         if let serde_yaml::Value::Sequence(arr) = svc_nets {
-            assert!(arr.contains(&serde_yaml::Value::String(DOKPLOY_NETWORK.to_string())));
+            assert!(arr.contains(&serde_yaml::Value::String(OXPLOY_NETWORK.to_string())));
         } else {
             panic!("expected sequence");
         }
@@ -138,14 +138,14 @@ networks:
 
         let nets = spec.networks.as_ref().unwrap();
         assert!(nets.contains_key("frontend"));
-        assert!(nets.contains_key(DOKPLOY_NETWORK));
+        assert!(nets.contains_key(OXPLOY_NETWORK));
 
         let app = spec.services.as_ref().unwrap().get("app").unwrap();
         let svc_nets = app.networks.as_ref().unwrap();
         if let serde_yaml::Value::Sequence(arr) = svc_nets {
             assert_eq!(arr.len(), 2);
             assert!(arr.contains(&serde_yaml::Value::String("frontend".into())));
-            assert!(arr.contains(&serde_yaml::Value::String(DOKPLOY_NETWORK.into())));
+            assert!(arr.contains(&serde_yaml::Value::String(OXPLOY_NETWORK.into())));
         }
     }
 
@@ -156,9 +156,9 @@ services:
   app:
     image: nginx
     networks:
-      - dokploy-network
+      - oxploy-network
 networks:
-  dokploy-network:
+  oxploy-network:
     external: true
 "#;
         let mut spec = parse_compose(yaml).unwrap();

@@ -55,6 +55,7 @@ impl From<oxploy_infra::db::entities::sso_provider::Model> for SsoProviderRespon
 
 /// Request body for creating an SSO provider.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateSsoProviderRequest {
     /// Unique slug ([a-z0-9-]) used in the login/callback URLs.
     #[garde(length(min = 1, max = 100))]
@@ -74,6 +75,7 @@ pub struct CreateSsoProviderRequest {
 
 /// Request body for updating an SSO provider.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateSsoProviderRequest {
     #[garde(url)]
     pub issuer: Option<String>,
@@ -549,6 +551,7 @@ async fn auto_join_organization(
 
 /// Request body for the enforce-SSO toggle.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct EnforceSsoRequest {
     #[garde(skip)]
     pub enabled: bool,
@@ -612,6 +615,7 @@ pub async fn set_enforce_sso(
 
 /// Request body for replacing the trusted-origins list.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct TrustedOriginsRequest {
     #[garde(length(min = 1, max = 100))]
     pub origins: Vec<String>,
@@ -700,6 +704,7 @@ pub async fn set_trusted_origins(
 /// Per-domain forward-auth proxy settings (cloud-gated).
 #[cfg(feature = "cloud")]
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ForwardAuthSettingsRequest {
     #[garde(length(min = 1, max = 255))]
     pub auth_domain: String,

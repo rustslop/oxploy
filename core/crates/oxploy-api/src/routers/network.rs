@@ -216,6 +216,7 @@ async fn upsert_network_row(
 
 /// Request body for creating a managed network.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateNetworkRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -549,7 +550,7 @@ mod tests {
     fn network_response_from_model() {
         let model = oxploy_infra::db::entities::network::Model {
             network_id: "net_1".to_string(),
-            name: oxploy_domain::compose::DOKPLOY_NETWORK.to_string(),
+            name: oxploy_domain::compose::OXPLOY_NETWORK.to_string(),
             docker_id: Some("abc".to_string()),
             driver: NetworkDriver::Overlay,
             internal: false,
@@ -564,7 +565,7 @@ mod tests {
         };
         let resp = NetworkResponse::from(model);
         assert_eq!(resp.network_id, "net_1");
-        assert_eq!(resp.name, oxploy_domain::compose::DOKPLOY_NETWORK);
+        assert_eq!(resp.name, oxploy_domain::compose::OXPLOY_NETWORK);
         assert_eq!(resp.driver, "overlay");
         assert!(resp.attachable);
         assert!(!resp.internal);

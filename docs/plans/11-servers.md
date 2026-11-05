@@ -16,7 +16,7 @@
 | SRV-002 | SSH keys: store, generate, encrypt | DC | ✅ | `core/crates/oxploy-api/src/routers/ssh_key.rs` | — |
 | SRV-003 | Provision a server, with logs | DC | 🟡 | 16-distro script: `core/crates/oxploy-infra/src/server/provision.rs:35`. Never run on a real distro in a test | P11.S02 |
 | SRV-004 | Validate prerequisites | DC | 🟡 | `GET /servers/{id}/prerequisites` exists; `validate` is wrong: P03.S01 | P11.S01 |
-| SRV-005 | Security audit | D | ✅ | `core/crates/oxploy-api/src/routers/server.rs:572` runs checks over SSH | — |
+| SRV-005 | Security audit | D | ✅ | `core/crates/oxploy-api/src/routers/server.rs:573` runs checks over SSH | — |
 | SRV-006 | fail2ban status, configure, ban and unban | D | ❌ | 12 `server-security` procedures upstream; no routes | P11.S03 |
 | SRV-007 | Exposed ports list | D | ❌ | Upstream `serverSecurity.exposedPorts` | P11.S03 |
 | SRV-008 | SSH settings and authorized keys | D | ❌ | Upstream `sshSecurity`, `updateSshSettings`, `removeAuthorizedKey` | P11.S03 |
@@ -27,7 +27,7 @@
 | SRV-013 | Reachability checks and alerts | C | ❌ | Coolify `ServerConnectionCheckJob`, `Unreachable`, `Reachable` | P11.S05 |
 | SRV-014 | Disk usage checks and alerts | C | ❌ | Coolify `ServerStorageCheckJob`, `HighDiskUsage`; local thresholds only: `core/crates/oxploy-monitoring/src/health.rs:76` | P11.S05 |
 | SRV-015 | Delete guard for active resources | D | ❌ | Upstream refuses; no check here | P11.S01 |
-| SRV-016 | Build server role | DC | ✅ | `server_type` column; `core/crates/oxploy-jobs/src/deploy.rs:1701` | — |
+| SRV-016 | Build server role | DC | ✅ | `server_type` column; `core/crates/oxploy-jobs/src/deploy.rs:1703` | — |
 | SRV-017 | Docker cleanup schedule | DC | ✅ | `core/crates/oxploy-jobs/src/cleanup.rs` | — |
 | SRV-018 | Cleanup by disk threshold, with history | C | ❌ | Coolify `docker_cleanup_threshold`, `DockerCleanupExecution` | P11.S05 |
 | SRV-019 | Host terminal | DC | ✅ | `/ws/terminal`, with auth and periodic session re-check | — |
@@ -69,7 +69,7 @@
 | DCK-010 | Networks: create, list, import, sync, remove | D | ✅ | `core/crates/oxploy-api/src/routers/network.rs:85` | — |
 | DCK-011 | Network inspect and recreate | D | ❌ | Upstream `network.inspect`, `recreate` | P11.S10 |
 | DCK-012 | Swarm: nodes, apps, stats | D | ✅ | `GET /swarm/nodes`, `/swarm/apps/{service_id}/stats` | — |
-| DCK-013 | Cluster: add, remove, join tokens | D | ✅ | `core/crates/oxploy-api/src/routers/cluster.rs:246` | — |
+| DCK-013 | Cluster: add, remove, join tokens | D | ✅ | `core/crates/oxploy-api/src/routers/cluster.rs:255` | — |
 | DCK-014 | Cluster-wide file upload | D | ❌ | Exists on `implementation`: P00.S07 | P11.S10 |
 | DCK-015 | Prune images, volumes, containers, builder | DC | ✅ | `POST /settings/clean-*` | — |
 | DCK-016 | Stop or kill container by the UI | C | ✅ | `POST /docker/containers/{id}/kill` | — |

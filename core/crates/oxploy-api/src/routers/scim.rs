@@ -39,6 +39,7 @@ pub struct ScimProviderResponse {
 
 /// Request body for creating a SCIM provider.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateScimProviderRequest {
     pub provider_id: String,
     pub organization_id: Option<String>,
@@ -184,6 +185,7 @@ pub async fn scim_list_users(
 
 /// SCIM create request.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScimCreateUser {
     #[serde(rename = "userName")]
     pub user_name: String,

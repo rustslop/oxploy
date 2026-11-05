@@ -11,11 +11,11 @@
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
 | DBS-001 | PostgreSQL | DC | ✅ | `core/crates/oxploy-api/src/routers/postgres.rs`; live: data survives rebuild and restart | — |
-| DBS-002 | MySQL | DC | ✅ | `core/crates/oxploy-api/src/routers/mysql.rs` | — |
-| DBS-003 | MariaDB | DC | ✅ | `core/crates/oxploy-api/src/routers/mariadb.rs` | — |
-| DBS-004 | MongoDB | DC | ✅ | `core/crates/oxploy-api/src/routers/mongo.rs` | — |
-| DBS-005 | Redis | DC | 🟡 | `core/crates/oxploy-api/src/routers/redis.rs`; starts with no password until REP-020 is fixed | P07.S01 |
-| DBS-006 | LibSQL | D | ✅ | `core/crates/oxploy-api/src/routers/libsql.rs` | — |
+| DBS-002 | MySQL | DC | ✅ | `core/crates/oxploy-api/src/routers/mysql.rs`; live: refuses a wrong password, and root with no password | — |
+| DBS-003 | MariaDB | DC | ✅ | `core/crates/oxploy-api/src/routers/mariadb.rs`; live: refuses a wrong password, and root with no password | — |
+| DBS-004 | MongoDB | DC | ✅ | `core/crates/oxploy-api/src/routers/mongo.rs`; live: refuses a client with no password | — |
+| DBS-005 | Redis | DC | ✅ | `core/crates/oxploy-api/src/routers/redis.rs`; live: refuses a client with no password, and a password change applies to the running server | — |
+| DBS-006 | LibSQL | D | ✅ | `core/crates/oxploy-api/src/routers/libsql.rs`; live: refuses a client with no credentials | — |
 | DBS-007 | LibSQL replicas | D | 🟡 | Columns exist; replica wiring unproven | P07.S01 |
 | DBS-008 | KeyDB | C | ❌ | Not an engine here | P07.S02 |
 | DBS-009 | Dragonfly | C | ❌ | Not an engine here | P07.S02 |
@@ -23,10 +23,10 @@
 | DBS-011 | SQLite as a managed resource | C | ❌ | Coolify `StartSqlite` | P07.S02 |
 | DBS-012 | Start, stop, reload, rebuild, deploy with logs | DC | ✅ | Shared route set on all six engine routers | — |
 | DBS-013 | Change password | D | ✅ | `POST /postgres/{id}/change-password`, shell-quoted | — |
-| DBS-014 | Data volume persistence | DC | ✅ | Named volume bound at `core/crates/oxploy-api/src/routers/postgres.rs:230`; live | — |
+| DBS-014 | Data volume persistence | DC | ✅ | Named volume bound at `core/crates/oxploy-api/src/routers/postgres.rs:231`; live | — |
 | DBS-015 | External port | DC | ✅ | `POST /postgres/{id}/save-connection` | — |
 | DBS-016 | Update settings, image, resources | DC | 🟡 | `POST /postgres/{id}/update` saves; limits are not applied to the service | P04.S01 |
-| DBS-017 | Custom args and env | D | ✅ | `args` and `env` columns | — |
+| DBS-017 | Custom args and env | D | 🟡 | `env` is applied. `command` and `args` are stored and ignored at deploy, except Redis `args`: every engine starts with an empty command in its router, such as `core/crates/oxploy-api/src/routers/postgres.rs` | P07.S04 |
 | DBS-018 | Move between environments | DC | ✅ | `POST /postgres/{id}/move` | — |
 | DBS-019 | Logs with search | DC | ✅ | `GET /postgres/{id}/logs` | — |
 | DBS-020 | TLS with a managed CA | C | ❌ | Coolify `enable_ssl`, `ssl_mode`, `RegenerateSslCertJob` | P07.S03 |
@@ -47,7 +47,7 @@
 ## Steps
 
 ### P07.S01 — Prove the current engines
-- **Features:** DBS-005, DBS-007, DBS-026
+- **Features:** DBS-007, DBS-026
 - **Depends on:** P04.S02
 - **Refs:** `ref/dokploy/packages/server/src/utils/databases/libsql.ts`
 - **Do:** Databases run as plain containers today, even on Swarm; [D-07](../decisions.md#locked-decisions) keeps that for now. Write the parametrized scenario and run it for all six engines. It will find bugs, and fixing them belongs to this step. Add an engine-appropriate health check to each. Wire LibSQL's primary and replica mode, with its gRPC and admin ports.
@@ -75,10 +75,10 @@
 - **Size:** L
 
 ### P07.S04 — Config, init scripts and flush
-- **Features:** DBS-021, DBS-022, DBS-025
+- **Features:** DBS-017, DBS-021, DBS-022, DBS-025
 - **Depends on:** P07.S02
-- **Do:** Add a custom config field, mounted as a file and validated where the engine offers a check command. Init scripts mount into the engine's init directory and run on first boot only, which the UI must say. Flush requires an explicit confirm.
-- **Acceptance:** A custom `max_connections` shows up in `SHOW`. An init script creates a table once. A flush empties Redis.
+- **Do:** Apply stored `command` and `args` at deploy. Add a custom config field, mounted as a file and validated where the engine offers a check command. Init scripts mount into the engine's init directory and run on first boot only, which the UI must say. Flush requires an explicit confirm.
+- **Acceptance:** A stored extra arg reaches the running process. A custom `max_connections` shows up in `SHOW`. An init script creates a table once. A flush empties Redis.
 - **Verify:** `just e2e db_config`
 - **Size:** M
 

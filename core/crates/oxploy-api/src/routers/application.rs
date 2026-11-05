@@ -145,6 +145,7 @@ pub async fn list_applications(
 
 /// Request body for creating an application.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateApplicationRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -152,6 +153,9 @@ pub struct CreateApplicationRequest {
     pub description: Option<String>,
     #[garde(length(min = 1))]
     pub project_id: String,
+    /// Environment to create in. The project's default when not set.
+    #[garde(skip)]
+    pub environment_id: Option<String>,
     #[garde(skip)]
     pub server_id: Option<String>,
     #[garde(skip)]
@@ -205,14 +209,26 @@ pub async fn create_application(
     let envs =
         oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
             .await?;
-    let environment_id = envs
-        .iter()
-        .find(|e| e.is_default)
-        .or_else(|| envs.first())
-        .map(|e| e.environment_id.clone())
-        .ok_or_else(|| {
-            ApiError::Internal(format!("no environment found for project {}", body.project_id))
-        })?;
+    let environment_id = if let Some(requested) = &body.environment_id {
+        // A foreign environment must fail, and never land in the default one.
+        envs.iter()
+            .find(|e| &e.environment_id == requested)
+            .map(|e| e.environment_id.clone())
+            .ok_or_else(|| ApiError::Validation {
+                fields: std::collections::HashMap::from([(
+                    "environment_id".to_owned(),
+                    vec![format!("environment {requested} is not in this project")],
+                )]),
+            })?
+    } else {
+        envs.iter()
+            .find(|e| e.is_default)
+            .or_else(|| envs.first())
+            .map(|e| e.environment_id.clone())
+            .ok_or_else(|| {
+                ApiError::Internal(format!("no environment found for project {}", body.project_id))
+            })?
+    };
 
     let app = oxploy_infra::db::services::core::create_application(
         &state.db,
@@ -287,6 +303,7 @@ pub async fn get_application(
 
 /// Request body for updating an application.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateApplicationRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
@@ -419,7 +436,7 @@ pub async fn update_application(
         active.repository = Set(Some(repo_url.clone()));
     }
     if let Some(env_vars) = body.env_vars {
-        active.env = Set(Some(env_vars.to_string()));
+        active.env = Set(Some(super::normalized_env(&env_vars)?));
     }
     if let Some(docker_image) = body.docker_image {
         active.docker_image = Set(Some(docker_image));
@@ -887,6 +904,22 @@ pub struct SaveEnvironmentRequest {
 }
 
 /// Save environment variables (and builder inputs) for an application.
+/// Read an application's stored environment variables, as `KEY=VALUE` lines.
+///
+/// Values can be secrets, so this needs update permission, not just read.
+#[instrument(skip_all)]
+pub async fn get_environment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    Ok(Json(serde_json::json!({"env": existing.env.unwrap_or_default()})))
+}
+
 #[instrument(skip_all)]
 pub async fn save_environment(
     auth: AuthUser,
@@ -900,7 +933,7 @@ pub async fn save_environment(
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
-    active.env = Set(Some(body.env_vars.to_string()));
+    active.env = Set(Some(super::normalized_env(&body.env_vars)?));
     if let Some(v) = body.build_args {
         active.build_args = Set(Some(v));
     }
@@ -939,6 +972,7 @@ pub async fn save_environment(
 
 /// Request body for saving build type configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveBuildTypeRequest {
     pub build_type: String,
     pub dockerfile: Option<String>,
@@ -993,6 +1027,7 @@ pub async fn save_build_type(
 
 /// Request body for saving GitHub provider configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveGithubProviderRequest {
     pub repository: Option<String>,
     pub branch: Option<String>,
@@ -1038,6 +1073,7 @@ pub async fn save_github_provider(
 
 /// Request body for saving GitLab provider configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveGitlabProviderRequest {
     pub gitlab_repository: Option<String>,
     pub gitlab_owner: Option<String>,
@@ -1086,6 +1122,7 @@ pub async fn save_gitlab_provider(
 
 /// Request body for saving Bitbucket provider configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveBitbucketProviderRequest {
     pub bitbucket_repository: Option<String>,
     pub bitbucket_repository_slug: Option<String>,
@@ -1132,6 +1169,7 @@ pub async fn save_bitbucket_provider(
 
 /// Request body for saving Gitea provider configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveGiteaProviderRequest {
     pub gitea_repository: Option<String>,
     pub gitea_owner: Option<String>,
@@ -1176,6 +1214,7 @@ pub async fn save_gitea_provider(
 
 /// Request body for saving Docker provider configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveDockerProviderRequest {
     pub docker_image: Option<String>,
     pub username: Option<String>,
@@ -1210,6 +1249,7 @@ pub async fn save_docker_provider(
 
 /// Request body for saving raw Git provider configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveGitProviderRequest {
     pub custom_git_url: Option<String>,
     pub custom_git_branch: Option<String>,
@@ -1703,6 +1743,7 @@ pub async fn drop_deployment(
 
 /// Request body for drop deployment.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DropDeploymentRequest {
     pub drop_build_path: Option<String>,
 }
@@ -1713,6 +1754,7 @@ pub struct DropDeploymentRequest {
 
 /// Request body for the nginx quickstart.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct NginxQuickstartRequest {
     #[garde(length(min = 1))]
     pub environment_id: String,
@@ -1931,6 +1973,7 @@ pub async fn read_logs(
 
 /// Request body for moving an application to a different environment.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MoveApplicationRequest {
     pub target_environment_id: String,
 }
@@ -2721,16 +2764,14 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn test_deserialize_unknown_fields_ignored() {
+    fn test_deserialize_unknown_fields_rejected() {
         let json = r#"{
             "name": "app",
             "project_id": "p1",
-            "unknown_field": "should be ignored",
+            "unknown_field": "should be rejected",
             "another_unknown": 42
         }"#;
-        let req: CreateApplicationRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.name, "app");
-        assert_eq!(req.project_id, "p1");
+        assert!(serde_json::from_str::<CreateApplicationRequest>(json).is_err());
     }
 
     #[test]

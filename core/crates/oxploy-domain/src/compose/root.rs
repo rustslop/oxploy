@@ -97,10 +97,10 @@ services:
     image: nginx
     networks:
       - frontend
-      - dokploy-network
+      - oxploy-network
 networks:
   frontend:
-  dokploy-network:
+  oxploy-network:
     external: true
 "#;
         let result = randomize_compose_with_suffix(yaml, "a1b2c3d4").unwrap();
@@ -108,7 +108,7 @@ networks:
 
         let networks = spec.networks.unwrap();
         assert!(networks.contains_key("frontend-a1b2c3d4"));
-        assert!(networks.contains_key(crate::compose::DOKPLOY_NETWORK));
+        assert!(networks.contains_key(crate::compose::OXPLOY_NETWORK));
     }
 
     #[test]

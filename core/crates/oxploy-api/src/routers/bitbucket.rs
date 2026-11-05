@@ -48,6 +48,7 @@ pub struct ListBitbucketBranchesParams {
 
 /// Request body for exchanging an OAuth authorization code for a Bitbucket access token.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BitbucketTokenExchangeRequest {
     /// The authorization code received from Bitbucket OAuth callback.
     pub code: String,
@@ -57,6 +58,7 @@ pub struct BitbucketTokenExchangeRequest {
 
 /// Request body for refreshing a Bitbucket access token.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BitbucketTokenRefreshRequest {
     /// The refresh token.
     pub refresh_token: String,

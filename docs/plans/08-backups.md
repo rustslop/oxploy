@@ -15,7 +15,7 @@
 | BAK-003 | Scheduled database backups | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:106` | — |
 | BAK-004 | Retention: keep latest N | DC | ✅ | `core/crates/oxploy-jobs/src/backup.rs:10` | — |
 | BAK-005 | Restore a database | DC | ✅ | `core/crates/oxploy-jobs/src/restore.rs:38`; live on Postgres, data came back | — |
-| BAK-006 | Restore with a live log | D | 🟡 | `core/crates/oxploy-api/src/routers/backup.rs:1398` is marked as a stub | P08.S01 |
+| BAK-006 | Restore with a live log | D | 🟡 | `core/crates/oxploy-api/src/routers/backup.rs:1403` is marked as a stub | P08.S01 |
 | BAK-007 | Compose volume backup and restore | D | ✅ | `POST /backups/{id}/manual/compose`, `/restore/compose` | — |
 | BAK-008 | Instance backup and restore | DC | ✅ | `POST /backups/{id}/manual/webserver`, `/restore/webserver` | — |
 | BAK-009 | Volume backups: CRUD and run now | DC | 🟡 | `core/crates/oxploy-api/src/routers/volume_backups.rs:82`; missing update, run now, restore | P08.S02 |
@@ -28,7 +28,7 @@
 | BAK-016 | Local-only backups | C | ❌ | Coolify keeps dumps on the server if no S3 is set | P08.S03 |
 | BAK-017 | Limit CPU used by compression | C | ❌ | Coolify `backup_compression_cpu_percentage` | P08.S03 |
 | BAK-018 | Back up before updating Oxploy | C | ❌ | Coolify `is_backup_before_update_enabled` | P16.S04 |
-| BAK-020 | Destination provider and extra flags | D | 🟡 | Saved at `core/crates/oxploy-api/src/routers/destination.rs:171`, but nothing passes `additional_flags` to the S3 client | P08.S03 |
+| BAK-020 | Destination provider and extra flags | D | 🟡 | Saved at `core/crates/oxploy-api/src/routers/destination.rs:173`, but nothing passes `additional_flags` to the S3 client | P08.S03 |
 | BAK-021 | Delete dead error variant | O | 🟡 | `core/crates/oxploy-infra/src/s3.rs:74` still says S3 is not implemented, though it is | P08.S03 |
 | BAK-022 | Point-in-time recovery from a continuous archive | T | ❌ | `ref/temps/crates/temps-providers/src/continuous_archive.rs` | P08.S05 |
 | BAK-023 | Restore plan: capability check and dry run | T | ❌ | `ref/temps/crates/temps-backup` | P08.S05 |

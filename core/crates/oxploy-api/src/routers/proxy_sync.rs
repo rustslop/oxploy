@@ -900,20 +900,20 @@ pub(crate) async fn recreate_traefik_container(
     // Host-side entry ports from the persisted ports file (DIV-22) — the
     // container-internal entryPoints stay :80/:443, only bindings move.
     // OQ1 fix (run 6): the Traefik container must sit on the same overlay as
-    // the application containers it routes to (`dokploy-network`) — the
+    // the application containers it routes to (`oxploy-network`) — the
     // previous `oxploy-network` literal either does not exist or cannot reach
     // any app backend.
     let spec = match persisted_proxy_ports(&state.config.data_dir) {
         Some((http_port, https_port)) => proxy.container_spec_with_ports(
             &traefik_dir,
-            oxploy_domain::compose::DOKPLOY_NETWORK,
+            oxploy_domain::compose::OXPLOY_NETWORK,
             extra_env,
             http_port,
             https_port,
         ),
         None => proxy.container_spec_with_env(
             &traefik_dir,
-            oxploy_domain::compose::DOKPLOY_NETWORK,
+            oxploy_domain::compose::OXPLOY_NETWORK,
             extra_env,
         ),
     };

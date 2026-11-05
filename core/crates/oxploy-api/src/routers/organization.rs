@@ -56,6 +56,7 @@ impl From<oxploy_infra::db::entities::organization::Model> for OrganizationRespo
 }
 
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateOrganizationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -91,6 +92,7 @@ pub async fn get_organization(
 }
 
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateOrganizationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -220,6 +222,7 @@ impl From<oxploy_infra::db::entities::invitation::Model> for InvitationResponse 
 
 /// Request body for inviting a member.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct InviteMemberRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -365,6 +368,7 @@ pub async fn remove_invitation(
 
 /// Request body for accepting an invitation (public route).
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct AcceptInvitationRequest {
     #[garde(length(min = 1, max = 128))]
     pub token: String,
@@ -438,6 +442,7 @@ pub async fn accept_invitation(
 
 /// Request body for changing a member's role.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateMemberRoleRequest {
     #[garde(length(min = 1, max = 64))]
     pub role: String,
@@ -591,6 +596,7 @@ async fn require_org_owner_or_admin(
 
 /// Request body for updating a member's granular permissions.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateMemberPermissionsRequest {
     #[garde(skip)]
     pub can_create_projects: Option<bool>,

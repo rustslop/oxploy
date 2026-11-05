@@ -25,7 +25,7 @@
 )]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use futures::StreamExt;
 use sea_orm::{DatabaseConnection, EntityTrait};
@@ -297,14 +297,21 @@ async fn run_application_deploy_inner(
             id: job.application_id.clone(),
         })?;
 
+    // 2b. A `git` source keeps its settings in the custom_git_* columns. They
+    // win over the shared repository columns, which `repo_url` still sets.
+    let job = apply_custom_git(
+        job,
+        app.custom_git_url.as_deref(),
+        app.custom_git_branch.as_deref(),
+        app.custom_git_build_path.as_deref(),
+    );
+
     // 3. Resolve environment variables (three-level). Preview deploys use
     // the dedicated `previewEnv` overlay when configured (apps-builds task 2).
     let env_vars = if job.is_preview && app.preview_env.is_some() {
         let mut base = resolve_app_env_vars(db, &app).await?;
-        if let Ok(pairs) = parse_env_string(app.preview_env.as_deref().unwrap_or_default()) {
-            for (k, v) in pairs {
-                base.insert(k, v);
-            }
+        for (k, v) in parse_env_string(app.preview_env.as_deref().unwrap_or_default()) {
+            base.insert(k, v);
         }
         base
     } else {
@@ -1354,18 +1361,15 @@ async fn resolve_app_env_vars(
         EnvironmentEntity::find_by_id(app.environment_id.clone()).one(db).await
     {
         // Environment env vars
-        if let Ok(pairs) = parse_env_string(&environment.env) {
-            for (k, v) in pairs {
-                merged.insert(k, v);
-            }
+        for (k, v) in parse_env_string(&environment.env) {
+            merged.insert(k, v);
         }
 
         // Project env vars (from project record)
         if let Ok(Some(project)) =
             ProjectEntity::find_by_id(environment.project_id.clone()).one(db).await
-            && let Ok(pairs) = parse_env_string(&project.env)
         {
-            for (k, v) in pairs {
+            for (k, v) in parse_env_string(&project.env) {
                 // Only insert if not already set (environment overrides project)
                 merged.entry(k).or_insert(v);
             }
@@ -1373,10 +1377,8 @@ async fn resolve_app_env_vars(
     }
 
     // 2. Application-level env vars (highest priority)
-    if let Some(env_str) = &app.env
-        && let Ok(pairs) = parse_env_string(env_str)
-    {
-        for (k, v) in pairs {
+    if let Some(env_str) = &app.env {
+        for (k, v) in parse_env_string(env_str) {
             merged.insert(k, v);
         }
     }
@@ -1483,7 +1485,7 @@ async fn resolve_git_ssh_key(
 /// Build the Swarm network attachment list for an application
 /// (wiring-fixes task 3).
 ///
-/// Always attaches `dokploy-network` with the application name as a network
+/// Always attaches `oxploy-network` with the application name as a network
 /// alias (so both `{app_name}` and `oxploy-{app_name}` resolve inside the
 /// overlay), then attaches any extra networks from the application's
 /// `network_ids` jsonb array.
@@ -1492,7 +1494,7 @@ fn resolve_network_attachments(
     app_name: &str,
 ) -> Vec<NetworkAttachmentConfig> {
     let mut attachments = vec![NetworkAttachmentConfig {
-        target: Some(oxploy_domain::compose::DOKPLOY_NETWORK.to_owned()),
+        target: Some(oxploy_domain::compose::OXPLOY_NETWORK.to_owned()),
         aliases: Some(vec![app_name.to_owned()]),
         ..Default::default()
     }];
@@ -1501,7 +1503,7 @@ fn resolve_network_attachments(
         for id in ids {
             if let Some(name) = id.as_str()
                 && !name.is_empty()
-                && name != oxploy_domain::compose::DOKPLOY_NETWORK
+                && name != oxploy_domain::compose::OXPLOY_NETWORK
             {
                 attachments.push(NetworkAttachmentConfig {
                     target: Some(name.to_owned()),
@@ -1739,28 +1741,55 @@ async fn resolve_build_docker_client(
     Ok(Some(client))
 }
 
-/// Parse a JSON or newline-delimited env string into key-value pairs.
-fn parse_env_string(env_str: &str) -> Result<Vec<(String, String)>, serde_json::Error> {
-    // Try JSON first (Dokploy stores env vars as JSON array of objects)
-    if env_str.trim().starts_with('[') {
-        let parsed: Vec<serde_json::Value> = serde_json::from_str(env_str)?;
-        return Ok(parsed
-            .iter()
-            .filter_map(|item| {
-                let name = item.get("name")?.as_str()?;
-                let value = item.get("value")?.as_str()?;
-                Some((name.to_owned(), value.to_owned()))
-            })
-            .collect());
-    }
+/// Parse a stored env column into key-value pairs.
+fn parse_env_string(env_str: &str) -> Vec<(String, String)> {
+    oxploy_domain::env::parse_stored_env(env_str)
+}
 
-    // Fallback: try as Vec<(String, String)>
-    if let Ok(pairs) = serde_json::from_str::<Vec<(String, String)>>(env_str) {
-        return Ok(pairs);
+/// Copy the `custom_git_*` settings onto a job for a `git` source.
+fn apply_custom_git(
+    mut job: DeployJob,
+    url: Option<&str>,
+    branch: Option<&str>,
+    build_path: Option<&str>,
+) -> DeployJob {
+    if job.source_type != "git" {
+        return job;
     }
+    if let Some(url) = url.filter(|u| !u.is_empty()) {
+        job.repository = Some(url.to_owned());
+    }
+    if let Some(branch) = branch.filter(|b| !b.is_empty()) {
+        job.branch = Some(branch.to_owned());
+    }
+    if let Some(path) = build_path.filter(|p| !p.is_empty()) {
+        job.build_path = Some(path.to_owned());
+    }
+    job
+}
 
-    // Fallback: parse as KEY=VALUE lines
-    Ok(env_str.lines().filter_map(|line| EnvResolver::parse_env_line(line)).collect())
+/// Resolve a build path inside the clone, and refuse to leave it.
+///
+/// `/` and `/sub` mean paths from the repository root. Joining them as they
+/// are would replace the clone directory and build from the host's root.
+fn resolve_build_dir(clone_dir: &Path, build_path: Option<&str>) -> JobResult<PathBuf> {
+    let Some(raw) = build_path else {
+        return Ok(clone_dir.to_path_buf());
+    };
+    let relative = Path::new(raw.trim_start_matches('/'));
+    if relative
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+    {
+        return Err(JobError::Other(format!("build path must stay inside the repository: {raw}")));
+    }
+    let sub = clone_dir.join(relative);
+    if sub.exists() {
+        Ok(sub)
+    } else {
+        warn!(build_path = %raw, "specified build path does not exist, using repo root");
+        Ok(clone_dir.to_path_buf())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1823,19 +1852,7 @@ async fn clone_and_prepare(job: &DeployJob, ssh_key_path: Option<&str>) -> JobRe
     );
 
     // If a build path is specified, use that subdirectory
-    let effective_build_dir = if let Some(ref bp) = job.build_path {
-        let sub = build_dir.join(bp);
-        if sub.exists() {
-            sub
-        } else {
-            warn!(build_path = %bp, "specified build path does not exist, using repo root");
-            build_dir
-        }
-    } else {
-        build_dir
-    };
-
-    Ok(effective_build_dir)
+    resolve_build_dir(&build_dir, job.build_path.as_deref())
 }
 
 /// Build a git URL from the job's repository, owner, and source type.
@@ -1864,6 +1881,11 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
                 .unwrap_or("https://gitea.example.com");
             let base = base.trim_end_matches('/');
             format!("{base}/{owner}/{repo}.git")
+        }
+        "git" => {
+            return Err(JobError::Other(
+                "this application has no Git URL: set custom_git_url".to_owned(),
+            ));
         }
         _ => {
             return Err(JobError::Other(format!(
@@ -2541,6 +2563,73 @@ mod tests {
     // build_git_url
     // -----------------------------------------------------------------------
 
+    /// Regression (P00.S09): `save-git-provider` wrote custom_git_url, and the
+    /// deploy only read `repository`, so every custom Git deploy failed.
+    #[test]
+    fn test_custom_git_settings_reach_the_clone() {
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = None;
+        job.owner = None;
+        let job = apply_custom_git(
+            job,
+            Some("http://git.example.com/app.git"),
+            Some("release"),
+            Some("/services/api"),
+        );
+        assert_eq!(build_git_url(&job).unwrap(), "http://git.example.com/app.git");
+        assert_eq!(job.branch.as_deref(), Some("release"));
+        assert_eq!(job.build_path.as_deref(), Some("/services/api"));
+    }
+
+    #[test]
+    fn test_custom_git_settings_do_not_touch_other_sources() {
+        let job = apply_custom_git(make_deploy_job(), Some("http://x/y.git"), Some("b"), None);
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/myorg/myrepo.git");
+        assert_eq!(job.branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn test_git_source_keeps_repo_url_when_no_custom_url() {
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = Some("https://example.com/r.git".to_owned());
+        let job = apply_custom_git(job, None, None, None);
+        assert_eq!(build_git_url(&job).unwrap(), "https://example.com/r.git");
+    }
+
+    #[test]
+    fn test_git_source_with_no_url_says_what_is_missing() {
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = None;
+        let err = build_git_url(&job).unwrap_err().to_string();
+        assert!(err.contains("custom_git_url"), "{err}");
+    }
+
+    /// `/` from the admin form must mean the repository root. Joining it as it
+    /// is replaced the clone directory and built from the host's root.
+    #[test]
+    fn test_build_path_stays_inside_the_clone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("services/api")).unwrap();
+        assert_eq!(resolve_build_dir(root, None).unwrap(), root);
+        assert_eq!(resolve_build_dir(root, Some("/")).unwrap(), root);
+        assert_eq!(resolve_build_dir(root, Some("")).unwrap(), root);
+        assert_eq!(
+            resolve_build_dir(root, Some("/services/api")).unwrap(),
+            root.join("services/api")
+        );
+        assert_eq!(
+            resolve_build_dir(root, Some("services/api")).unwrap(),
+            root.join("services/api")
+        );
+        assert_eq!(resolve_build_dir(root, Some("missing")).unwrap(), root);
+        assert!(resolve_build_dir(root, Some("../etc")).is_err());
+        assert!(resolve_build_dir(root, Some("/a/../../etc")).is_err());
+    }
+
     #[test]
     fn test_build_git_url_github() {
         let job = make_deploy_job();
@@ -2647,7 +2736,7 @@ mod tests {
     #[test]
     fn test_parse_env_json_array_of_objects() {
         let input = r#"[{"name":"FOO","value":"bar"},{"name":"BAZ","value":"qux"}]"#;
-        let pairs = parse_env_string(input).unwrap();
+        let pairs = parse_env_string(input);
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[0], ("FOO".to_owned(), "bar".to_owned()));
         assert_eq!(pairs[1], ("BAZ".to_owned(), "qux".to_owned()));
@@ -2656,8 +2745,16 @@ mod tests {
     #[test]
     fn test_parse_env_json_array_of_objects_empty() {
         let input = "[]";
-        let pairs = parse_env_string(input).unwrap();
+        let pairs = parse_env_string(input);
         assert!(pairs.is_empty());
+    }
+
+    /// Regression (P00.S09): the admin's object body was stored raw and this
+    /// parser found nothing, so no env var reached the container.
+    #[test]
+    fn test_parse_env_reads_a_stored_json_object() {
+        let pairs = parse_env_string(r#"{"FOO":"bar"}"#);
+        assert_eq!(pairs, vec![("FOO".to_owned(), "bar".to_owned())]);
     }
 
     #[test]
@@ -2667,14 +2764,14 @@ mod tests {
         // "name"/"value" keys, they are all filtered out, producing an empty
         // result. The tuple fallback branch is never reached.
         let input = r#"[["KEY1","val1"],["KEY2","val2"]]"#;
-        let pairs = parse_env_string(input).unwrap();
+        let pairs = parse_env_string(input);
         assert!(pairs.is_empty(), "tuple arrays should be silently skipped");
     }
 
     #[test]
     fn test_parse_env_key_value_lines() {
         let input = "DB_HOST=localhost\nDB_PORT=5432\n";
-        let pairs = parse_env_string(input).unwrap();
+        let pairs = parse_env_string(input);
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[0], ("DB_HOST".to_owned(), "localhost".to_owned()));
         assert_eq!(pairs[1], ("DB_PORT".to_owned(), "5432".to_owned()));
@@ -2683,7 +2780,7 @@ mod tests {
     #[test]
     fn test_parse_env_key_value_quoted() {
         let input = r#"MSG="hello world""#;
-        let pairs = parse_env_string(input).unwrap();
+        let pairs = parse_env_string(input);
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0], ("MSG".to_owned(), "hello world".to_owned()));
     }
@@ -2691,21 +2788,21 @@ mod tests {
     #[test]
     fn test_parse_env_key_value_single_quoted() {
         let input = "PATH_VAR='some/path'";
-        let pairs = parse_env_string(input).unwrap();
+        let pairs = parse_env_string(input);
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0], ("PATH_VAR".to_owned(), "some/path".to_owned()));
     }
 
     #[test]
     fn test_parse_env_empty_string() {
-        let pairs = parse_env_string("").unwrap();
+        let pairs = parse_env_string("");
         assert!(pairs.is_empty());
     }
 
     #[test]
     fn test_parse_env_comments_and_blank_lines() {
         let input = "# comment\n\nKEY=val\n# another comment";
-        let pairs = parse_env_string(input).unwrap();
+        let pairs = parse_env_string(input);
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0], ("KEY".to_owned(), "val".to_owned()));
     }
@@ -2714,7 +2811,7 @@ mod tests {
     fn test_parse_env_invalid_json_falls_through_to_kv() {
         // Not valid JSON (doesn't start with '['), so it falls through to KEY=VALUE parsing
         let input = "FOO=bar";
-        let pairs = parse_env_string(input).unwrap();
+        let pairs = parse_env_string(input);
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0], ("FOO".to_owned(), "bar".to_owned()));
     }
@@ -2723,7 +2820,7 @@ mod tests {
     fn test_parse_env_malformed_lines_skipped() {
         // Lines without '=' are skipped by parse_env_line
         let input = "VALID=yes\nNOEQUALSIGN\nALSO=yes";
-        let pairs = parse_env_string(input).unwrap();
+        let pairs = parse_env_string(input);
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[0], ("VALID".to_owned(), "yes".to_owned()));
         assert_eq!(pairs[1], ("ALSO".to_owned(), "yes".to_owned()));
@@ -2794,17 +2891,16 @@ mod tests {
     fn test_resolve_network_attachments_defaults_to_dokploy_network_with_alias() {
         let attachments = resolve_network_attachments(&None, "my-app");
         assert_eq!(attachments.len(), 1);
-        assert_eq!(attachments[0].target.as_deref(), Some(oxploy_domain::compose::DOKPLOY_NETWORK));
+        assert_eq!(attachments[0].target.as_deref(), Some(oxploy_domain::compose::OXPLOY_NETWORK));
         assert_eq!(attachments[0].aliases.as_deref(), Some(["my-app".to_owned()].as_slice()));
     }
 
     #[test]
     fn test_resolve_network_attachments_includes_extra_networks() {
-        let ids =
-            serde_json::json!(["net-a", "", oxploy_domain::compose::DOKPLOY_NETWORK, "net-b"]);
+        let ids = serde_json::json!(["net-a", "", oxploy_domain::compose::OXPLOY_NETWORK, "net-b"]);
         let attachments = resolve_network_attachments(&Some(ids), "my-app");
         let targets: Vec<_> = attachments.iter().filter_map(|a| a.target.clone()).collect();
-        assert_eq!(targets, vec![oxploy_domain::compose::DOKPLOY_NETWORK, "net-a", "net-b"]);
+        assert_eq!(targets, vec![oxploy_domain::compose::OXPLOY_NETWORK, "net-a", "net-b"]);
     }
 
     #[test]

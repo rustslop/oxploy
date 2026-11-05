@@ -963,8 +963,7 @@ impl DockerClient {
     #[instrument(skip(self))]
     pub async fn is_swarm_active(&self) -> Result<bool, InfraError> {
         let info = self.docker.info().await.map_err(InfraError::Docker)?;
-        Ok(info.swarm.is_some()
-            && info.swarm.as_ref().is_some_and(|s| s.local_node_state.is_some()))
+        Ok(swarm_is_active(&info))
     }
 
     // ---------------------------------------------------------------------------
@@ -1012,13 +1011,15 @@ impl DockerClient {
     }
 
     /// Initialize Docker Swarm on this host.
+    ///
+    /// `advertise_addr` is the address other nodes use to reach this one.
+    /// With `None`, the daemon chooses, and it returns an error naming the
+    /// problem if the host has several addresses to choose from.
     #[instrument(skip(self))]
-    pub async fn init_swarm(&self) -> Result<String, InfraError> {
-        // bollard's init_swarm takes an optional SwarmInitRequest
-        // Use a simple default initialization
+    pub async fn init_swarm(&self, advertise_addr: Option<&str>) -> Result<String, InfraError> {
         let request = bollard::models::SwarmInitRequest {
             listen_addr: Some("0.0.0.0:2377".to_string()),
-            advertise_addr: Some("127.0.0.1".to_string()),
+            advertise_addr: advertise_addr.map(str::to_owned),
             force_new_cluster: Some(false),
             ..Default::default()
         };
@@ -1247,6 +1248,26 @@ impl DockerClient {
     }
 }
 
+/// Whether a Docker error says the resource already exists (HTTP 409).
+#[must_use]
+pub const fn is_conflict(err: &InfraError) -> bool {
+    matches!(
+        err,
+        InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+            status_code: 409,
+            ..
+        })
+    )
+}
+
+/// Whether this daemon's node is an active member of a Swarm.
+fn swarm_is_active(info: &bollard::models::SystemInfo) -> bool {
+    matches!(
+        info.swarm.as_ref().and_then(|s| s.local_node_state.as_ref()),
+        Some(bollard::models::LocalNodeState::ACTIVE)
+    )
+}
+
 /// Build a tar archive from a filesystem path for use as a Docker build context.
 ///
 /// Recursively archives the directory contents. If the path points to a file,
@@ -1306,6 +1327,46 @@ pub struct ExecResult {
 
 #[cfg(test)]
 mod tests {
+    use bollard::models::{LocalNodeState, SwarmInfo, SystemInfo};
+
+    fn info_with_state(state: Option<LocalNodeState>) -> SystemInfo {
+        SystemInfo {
+            swarm: Some(SwarmInfo { local_node_state: state, ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn is_conflict_only_matches_http_409() {
+        let with_status = |status_code| {
+            crate::error::InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+                status_code,
+                message: "x".to_owned(),
+            })
+        };
+        assert!(super::is_conflict(&with_status(409)));
+        assert!(!super::is_conflict(&with_status(500)));
+        assert!(!super::is_conflict(&with_status(403)));
+    }
+
+    /// Regression (P00.S09): an `inactive` node reported Swarm as active, so
+    /// `oxploy setup` never initialized it and every deploy failed.
+    #[test]
+    fn swarm_is_active_only_for_the_active_state() {
+        assert!(super::swarm_is_active(&info_with_state(Some(LocalNodeState::ACTIVE))));
+        for state in [
+            LocalNodeState::INACTIVE,
+            LocalNodeState::PENDING,
+            LocalNodeState::ERROR,
+            LocalNodeState::LOCKED,
+            LocalNodeState::EMPTY,
+        ] {
+            assert!(!super::swarm_is_active(&info_with_state(Some(state))), "{state:?}");
+        }
+        assert!(!super::swarm_is_active(&info_with_state(None)));
+        assert!(!super::swarm_is_active(&SystemInfo::default()));
+    }
+
     use super::*;
 
     #[test]

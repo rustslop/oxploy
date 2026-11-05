@@ -39,6 +39,7 @@ impl From<oxploy_infra::db::entities::environment::Model> for EnvironmentRespons
 }
 
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateEnvironmentRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -93,6 +94,7 @@ pub async fn list_environments(
 
 /// Request body for duplicating an environment.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct DuplicateEnvironmentRequest {
     /// Name for the new (duplicated) environment.
     #[garde(length(min = 1, max = 255))]
@@ -136,6 +138,7 @@ pub async fn duplicate_environment(
 
 /// Request body for updating an environment.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateEnvironmentRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,

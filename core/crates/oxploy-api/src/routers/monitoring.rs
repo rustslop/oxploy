@@ -78,6 +78,7 @@ pub struct AlertThresholdsResponse {
 
 /// Request body for `PUT /monitoring/alert-thresholds`.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateAlertThresholdsRequest {
     /// New alert thresholds (partial update supported — `None` fields are left unchanged).
     pub thresholds: AlertThreshold,

@@ -4,7 +4,7 @@
 
 **Goal:** deploys, backups and restores survive restarts, queue properly, and can be cancelled.
 
-**Why:** today, work runs as `tokio::spawn` inside the HTTP handler (`core/crates/oxploy-api/src/routers/application.rs:621` and 17 other sites). A restart loses it. `apalis` is listed as the queue but no code uses it on `master`.
+**Why:** today, work runs as `tokio::spawn` inside the HTTP handler (`core/crates/oxploy-api/src/routers/application.rs:638` and 17 other sites). A restart loses it. `apalis` is listed as the queue but no code uses it on `master`.
 
 **Done means:** `crash_recovery` passes, and no router calls `tokio::spawn` to run long work.
 
@@ -12,13 +12,13 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| JOB-001 | Durable job queue that survives restarts | DC | ❌ | Handlers spawn tasks directly: `core/crates/oxploy-api/src/routers/application.rs:621` | P02.S01 |
-| JOB-002 | All long work goes through the queue | DC | ❌ | 18 `tokio::spawn` sites in routers, for example `core/crates/oxploy-api/src/routers/backup.rs:684` | P02.S03 |
+| JOB-001 | Durable job queue that survives restarts | DC | ❌ | Handlers spawn tasks directly: `core/crates/oxploy-api/src/routers/application.rs:638` | P02.S01 |
+| JOB-002 | All long work goes through the queue | DC | ❌ | 18 `tokio::spawn` sites in routers, for example `core/crates/oxploy-api/src/routers/backup.rs:687` | P02.S03 |
 | JOB-003 | Queue listing | D | ❌ | No route; upstream `deployment.queueList` | P02.S04 |
 | JOB-004 | Per-server build concurrency that queues | DC | 🟡 | `core/crates/oxploy-jobs/src/concurrency.rs:1` rejects when over the limit; upstream waits | P02.S02 |
 | JOB-005 | Queue length limit per server | C | ❌ | Coolify `deployment_queue_limit` | P02.S02 |
-| JOB-006 | Cancel a queued or running deployment | DC | 🟡 | Routes exist: `core/crates/oxploy-api/src/routers/compose.rs:904`. No queue to cancel from; stopping running builds is unproven | P02.S05 |
-| JOB-007 | Kill a running build | D | 🟡 | Route exists: `core/crates/oxploy-api/src/routers/compose.rs:1024`; unproven | P02.S05 |
+| JOB-006 | Cancel a queued or running deployment | DC | 🟡 | Routes exist: `core/crates/oxploy-api/src/routers/compose.rs:906`. No queue to cancel from; stopping running builds is unproven | P02.S05 |
+| JOB-007 | Kill a running build | D | 🟡 | Route exists: `core/crates/oxploy-api/src/routers/compose.rs:1026`; unproven | P02.S05 |
 | JOB-008 | Cancel superseded deployments | C | ❌ | Coolify `CancelSupersededDeployment`; nothing here | P02.S05 |
 | JOB-009 | Clean queues and clear history | D | 🟡 | Routes exist; they will mean something once P02.S01 lands | P02.S04 |
 | JOB-010 | Crash recovery | DC | 🟡 | Live: after `kill -9`, the stale deployment is marked `cancelled` at boot (`core/crates/oxploy-cli/src/serve.rs:153`). Nothing is resumed | P02.S06 |

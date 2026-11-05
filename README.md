@@ -2,7 +2,7 @@
 
 A self-hosted deployment platform in Rust: every feature of [Dokploy](https://dokploy.com) and [Coolify](https://coolify.io), then the features of [Komodo](https://komo.do), [Pier](https://pier.team), [Temps](https://temps.sh) and [Ployer](https://github.com/nusendra/ployer), in one binary, with a deliberately simple frontend.
 
-> **Status: not ready for use.** A clean install cannot deploy an app yet. Start with the [master plan](docs/README.md), which shows exactly what works, what does not, and what comes next.
+> **Status: not ready for use.** A clean install can deploy an app on one server, but remote servers, resource limits and much else are not done. Start with the [master plan](docs/README.md), which shows exactly what works, what does not, and what comes next.
 
 ## Layout
 

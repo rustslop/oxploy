@@ -77,6 +77,7 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
 
 /// Create domain request body.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateDomainRequest {
     /// Hostname for the domain (e.g. "app.example.com", "*.example.com").
     pub host: String,
@@ -311,6 +312,7 @@ pub async fn create_domain(
 
 /// Request body for updating a domain (all fields optional).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateDomainRequest {
     pub host: Option<String>,
     pub https: Option<bool>,
@@ -440,6 +442,7 @@ pub async fn can_generate_traefik_me_domains(
 
 /// Request body for traefik.me domain generation.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GenerateTraefikMeRequest {
     pub app_name: String,
     pub server_id: Option<String>,

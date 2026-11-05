@@ -90,6 +90,7 @@ pub async fn list_ports(
 
 /// Request body for creating a port.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreatePortRequest {
     #[garde(range(min = 1, max = 65535))]
     pub published_port: i32,
@@ -191,6 +192,7 @@ pub async fn get_port(
 /// Request body for updating a port (apps-builds task 10 — edit without
 /// delete/recreate; upstream routers/port.ts:87).
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdatePortRequest {
     #[garde(range(min = 1, max = 65535))]
     pub published_port: Option<i32>,

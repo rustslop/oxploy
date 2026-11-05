@@ -53,6 +53,7 @@ pub struct CreateApiKeyResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateApiKeyRequest {
     pub name: Option<String>,
     pub rate_limit_max: Option<i32>,
@@ -61,6 +62,7 @@ pub struct CreateApiKeyRequest {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateApiKeyRequest {
     pub name: Option<String>,
     pub enabled: Option<bool>,

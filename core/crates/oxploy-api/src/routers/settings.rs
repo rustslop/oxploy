@@ -28,6 +28,7 @@ pub struct SettingsResponse {
 
 /// Request body for updating platform settings.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateSettingsRequest {
     #[garde(skip)]
     pub registry_url: Option<String>,
@@ -189,6 +190,7 @@ pub async fn reload_traefik(
 
 /// Request body for toggling the Traefik dashboard.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToggleDashboardRequest {
     pub enabled: bool,
 }
@@ -318,6 +320,7 @@ pub async fn read_traefik_config(
 
 /// Request body for updating a Traefik configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateTraefikConfigRequest {
     pub config: String,
 }
@@ -440,6 +443,7 @@ pub async fn read_traefik_env(
 
 /// Request body for writing Traefik environment variables.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WriteTraefikEnvRequest {
     pub env: HashMap<String, String>,
 }
@@ -616,6 +620,7 @@ pub async fn read_traefik_file(
 
 /// Request body for updating a specific Traefik file.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateTraefikFileRequest {
     pub path: String,
     pub content: String,
@@ -812,6 +817,7 @@ pub async fn check_infrastructure_health(
 
 /// Request body for GPU setup.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetupGpuRequest {
     pub server_id: Option<String>,
 }
@@ -886,6 +892,7 @@ pub async fn check_gpu_status(
 
 /// Request body for updating Traefik ports.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateTraefikPortsRequest {
     pub ports: Vec<u32>,
 }
@@ -1044,6 +1051,7 @@ pub async fn get_cloud_ips(
 
 /// Request body for the global builds-concurrency limit.
 #[derive(Debug, Deserialize, garde::Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateGlobalBuildsConcurrencyRequest {
     #[garde(range(min = 1, max = 64))]
     pub builds_concurrency: i32,
@@ -1135,6 +1143,7 @@ pub async fn have_activate_requests(
 
 /// Request body for toggling request logging.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToggleRequestsRequest {
     pub enabled: bool,
 }
@@ -1255,6 +1264,7 @@ pub async fn read_stats(
 
 /// Request body for updating the log cleanup cron schedule.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateLogCleanupRequest {
     pub cron_expression: String,
 }
@@ -1531,6 +1541,7 @@ pub async fn get_docker_disk_usage(
 
 /// Update Docker cleanup cron setting.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateCleanupRequest {
     pub enabled: bool,
 }
@@ -1557,6 +1568,7 @@ pub async fn update_docker_cleanup(
 
 /// Save the global SSH private key.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveSshKeyRequest {
     pub private_key: String,
 }
@@ -1603,6 +1615,7 @@ pub async fn clean_ssh_private_key(
 
 /// Assign domain to the server (host, LE email, HTTPS).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AssignDomainRequest {
     pub host: String,
     pub lets_encrypt_email: Option<String>,
@@ -1638,6 +1651,7 @@ pub async fn assign_domain_server(
 
 /// Update the server IP address.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateServerIpRequest {
     pub server_ip: String,
 }

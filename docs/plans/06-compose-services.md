@@ -12,16 +12,16 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| CMP-001 | Compose create, read, update, delete | DC | ✅ | `core/crates/oxploy-api/src/routers/compose.rs:486` removes containers and files | — |
-| CMP-002 | Deploy from raw YAML | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:546`; live | — |
-| CMP-003 | Deploy from Git | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:859` | — |
-| CMP-004 | Compose and Swarm stack modes | D | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:635` | — |
-| CMP-005 | Domain labels injected per service | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:667`; live, routes through labels | — |
+| CMP-001 | Compose create, read, update, delete | DC | ✅ | `core/crates/oxploy-api/src/routers/compose.rs:488` removes containers and files | — |
+| CMP-002 | Deploy from raw YAML | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:553`; live | — |
+| CMP-003 | Deploy from Git | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:866` | — |
+| CMP-004 | Compose and Swarm stack modes | D | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:642` | — |
+| CMP-005 | Domain labels injected per service | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:674`; live, routes through labels | — |
 | CMP-006 | Name randomization | D | ✅ | `core/crates/oxploy-jobs/src/job.rs:92` | — |
 | CMP-007 | Isolated deployment network | D | ✅ | `core/crates/oxploy-jobs/src/job.rs:110` | — |
 | CMP-008 | Custom command, sanitized | DC | ✅ | `core/crates/oxploy-jobs/src/compose_builder.rs:128` | — |
 | CMP-009 | Load services, mounts, converted file | D | ✅ | `GET /compose/{id}/load-services`, `/load-mounts`, `/converted-compose` | — |
-| CMP-010 | Stop and start without destroying | DC | ✅ | `core/crates/oxploy-api/src/routers/compose.rs:784` | — |
+| CMP-010 | Stop and start without destroying | DC | ✅ | `core/crates/oxploy-api/src/routers/compose.rs:786` | — |
 | CMP-011 | Fresh-volumes deploy | D | ❌ | No option to run `down --volumes` first | P06.S01 |
 | CMP-012 | Separate custom build command | C | ❌ | Coolify `docker_compose_custom_build_command` | P06.S01 |
 | CMP-013 | Raw mode with no injected changes | C | 🟡 | Raw YAML still gets network and label changes | P06.S01 |

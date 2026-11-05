@@ -1,0 +1,124 @@
+# P17 — Frontend, kept dead simple
+
+**Depends on:** P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16
+
+**Goal:** every backend feature can be used from the browser, with the least UI that works.
+
+**The rules** (see [D-03](../decisions.md#locked-decisions)):
+
+1. Keep the existing Svelte SPA. Do not rewrite it.
+2. A new feature gets one table and one form, built from shared components.
+3. No new npm dependencies without a written reason.
+4. No charts, canvases, drag and drop, or animation in new work.
+5. Matching Dokploy's look is **not** a goal. The old 1:1 visual parity rule is gone.
+6. Backend first. A page is added only after its API passes tests.
+
+**Done means:** a user can reach every ✅ feature from the UI, and a browser smoke test covers each page group.
+
+## Feature status
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| UI-001 | SPA builds and typechecks | O | ✅ | 0 errors, 18 warnings; 188 tests pass. See [evidence](../status/evidence.md) | — |
+| UI-002 | Old visual-parity rule removed | O | ✅ | Removed by this docs reset; the screenshots go in P00.S03 | — |
+| UI-003 | Shared table and form components | O | ❌ | Each of the 43 pages is hand-written | P17.S01 |
+| UI-004 | Simple navigation and fewer dependencies | O | 🟡 | 248 packages installed; check `cmdk`, `chart.js`, `formsnap` and `sveltekit-superforms` for need | P17.S02 |
+| UI-005 | Generated API client | O | 🟡 | Hand-written `admin/src/lib/api`; generated after P16.S02 | P17.S02 |
+| UI-006 | Applications: settings, source, builds, logs, terminal | DC | 🟡 | `admin/src/lib/pages/project/ApplicationDetail.svelte`; most new options missing | P17.S03 |
+| UI-007 | Runtime and Swarm settings | DC | ❌ | No form writes these reliably; P04 makes them real | P17.S03 |
+| UI-008 | Preview deployments | DC | 🟡 | Tab exists; no limit, template, or redeploy | P17.S03 |
+| UI-009 | Compose and service catalog browser | DC | 🟡 | `admin/src/lib/pages/project/ComposeDetail.svelte`; no catalog browser | P17.S04 |
+| UI-010 | Databases: all engines, TLS, import | DC | 🟡 | `admin/src/lib/pages/project/DatabaseDetail.svelte`; six engines only | P17.S05 |
+| UI-011 | Backups: history, replicas, download | DC | 🟡 | Tab in database detail; no history or replica fields | P17.S05 |
+| UI-012 | Domains, proxy, DNS | DC | 🟡 | `admin/src/lib/pages/Traefik.svelte`, `admin/src/lib/pages/settings/Dns.svelte` | P17.S06 |
+| UI-013 | Git providers | DC | 🟡 | `admin/src/lib/pages/settings/GitProviders.svelte`; no manifest flow or test button | P17.S06 |
+| UI-014 | Servers: validate, security, patching, cloud | DC | 🟡 | `admin/src/lib/pages/settings/Servers.svelte`; none of the new tools | P17.S07 |
+| UI-015 | Docker and Swarm tools | D | ✅ | `admin/src/lib/pages/Docker.svelte`, `admin/src/lib/pages/Swarm.svelte` | — |
+| UI-016 | Monitoring, logs, drains | DC | 🟡 | `admin/src/lib/pages/Monitoring.svelte`; no drains or telemetry | P17.S08 |
+| UI-017 | Notifications: all channels and events | DC | 🟡 | `admin/src/lib/pages/settings/Notifications.svelte`; 8 of 18 events | P17.S08 |
+| UI-018 | Users, roles, tokens, SSO, audit | DC | 🟡 | `admin/src/lib/pages/settings/Users.svelte`, `admin/src/lib/pages/settings/ApiKeys.svelte`, `admin/src/lib/pages/settings/AuditLogs.svelte` | P17.S09 |
+| UI-019 | Variables and secret managers | DC | 🟡 | `admin/src/lib/pages/settings/Secrets.svelte`; text blob only | P17.S09 |
+| UI-020 | Settings, updates, onboarding, search | DC | 🟡 | `admin/src/lib/pages/settings/WebServer.svelte`; `admin/src/lib/pages/Overview.svelte` | P17.S10 |
+| UI-021 | Remove fake UI | O | 🟡 | The upload tab shows "unavailable"; other tabs may do the same | P17.S02 |
+
+## Steps
+
+### P17.S01 — Shared table and form
+- **Features:** UI-003
+- **Depends on:** P16.S02
+- **Do:** Build `ResourceTable` and `ResourceForm`, driven by a typed field list: text, secret, number, toggle, select, code, list. They handle loading, empty, error, and problem+json field errors. Convert one existing settings page as proof, and remove more lines than are added. All later steps use these.
+- **Acceptance:** A new CRUD page takes under 50 lines. The converted page behaves the same.
+- **Verify:** `cd admin && bun run check && bun run test`
+- **Size:** M
+
+### P17.S02 — Simplify
+- **Features:** UI-004, UI-005, UI-021
+- **Depends on:** P17.S01
+- **Do:** Remove unused dependencies. Keep `chart.js` only for the existing monitoring page. Switch to the generated client. Group navigation by Projects, Servers, Settings. Remove every UI control that leads to a 501, or show that it is unavailable, and remove them all by 1.0.
+- **Acceptance:** `bun run build` passes with fewer packages. No visible control leads to a 501.
+- **Verify:** `cd admin && bun run build`
+- **Size:** S
+
+### P17.S03 — Application pages
+- **Features:** UI-006, UI-007, UI-008
+- **Depends on:** P17.S01, P04.S06, P05.S03, P05.S06, P05.S07
+- **Do:** Add form sections for sources, builders, build options, limits, health checks, Swarm settings, hooks, previews, rollback, clone and move. Show JSON fields as a code box with server-side validation.
+- **Acceptance:** Each option can be set from the UI, and the browser smoke confirms a saved value is applied at deploy.
+- **Verify:** `cd admin && bunx playwright test applications`
+- **Size:** L
+
+### P17.S04 — Compose and catalog pages
+- **Features:** UI-009
+- **Depends on:** P17.S01, P06.S04
+- **Do:** Add a searchable template list with a category filter, and a deploy form that shows generated values. Add per-service start, stop, restart. The list is plain text and icons, with no custom layout.
+- **Acceptance:** Search and deploy a template in under a minute from the browser.
+- **Verify:** `cd admin && bunx playwright test compose`
+- **Size:** M
+
+### P17.S05 — Database and backup pages
+- **Features:** UI-010, UI-011
+- **Depends on:** P17.S01, P07.S05, P08.S04
+- **Do:** Generate one detail page from the engine description so new engines add no page code. Add TLS, config, init scripts and import. Add backup history, replica destination, download and restore with live logs.
+- **Acceptance:** All ten engines use one page. A restore from the UI shows live logs.
+- **Verify:** `cd admin && bunx playwright test databases`
+- **Size:** M
+
+### P17.S06 — Proxy, DNS and Git pages
+- **Features:** UI-012, UI-013
+- **Depends on:** P17.S01, P09.S08, P10.S02
+- **Do:** Add a proxy choice per server, certificate list, DNS records, tunnels, and forward auth. Add Git provider test buttons and the GitHub App manifest flow. Show DNS warnings on the domain form.
+- **Acceptance:** Create a domain with auto DNS from the browser against a fake provider. Create a GitHub App through the manifest flow against a fake GitHub.
+- **Verify:** `cd admin && bunx playwright test proxy git`
+- **Size:** M
+
+### P17.S07 — Server pages
+- **Features:** UI-014
+- **Depends on:** P17.S01, P11.S03, P11.S04, P11.S08
+- **Do:** Add per-check validation results, security tools, patching, cloud token and create-server forms. Destructive actions need a typed confirm.
+- **Acceptance:** Add a server through a fake Hetzner from the browser. A ban and an unban work.
+- **Verify:** `cd admin && bunx playwright test servers`
+- **Size:** M
+
+### P17.S08 — Observability and notification pages
+- **Features:** UI-016, UI-017
+- **Depends on:** P17.S01, P12.S05, P13.S03
+- **Do:** Use number tiles and tables, except for the charts that already exist. Add drain and telemetry forms. Add all event toggles.
+- **Acceptance:** Enable a drain and an event from the browser, and both take effect.
+- **Verify:** `cd admin && bunx playwright test monitoring notifications`
+- **Size:** S
+
+### P17.S09 — Identity and variable pages
+- **Features:** UI-018, UI-019
+- **Depends on:** P17.S01, P14.S04, P14.S08, P15.S05
+- **Do:** Add token scopes, OAuth and SSO settings, SCIM tokens and passkeys. Add a per-variable table with flags, plus paste-as-`.env`, shared variables and secret manager links.
+- **Acceptance:** Create a scoped token, and it is limited as expected. Paste a `.env` and see correct rows.
+- **Verify:** `cd admin && bunx playwright test identity variables`
+- **Size:** M
+
+### P17.S10 — Settings, updates, onboarding, search
+- **Features:** UI-020
+- **Depends on:** P17.S01, P16.S04
+- **Do:** Add update controls with a changelog, a global search box, and the instance settings still missing. Keep onboarding to a short checklist.
+- **Acceptance:** A panel update works from the browser. Search finds a resource by name.
+- **Verify:** `cd admin && bunx playwright test settings`
+- **Size:** S

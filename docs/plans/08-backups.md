@@ -1,0 +1,68 @@
+# P08 — Backups and restore
+
+**Depends on:** P00, P01, P02, P03, P07, P13
+
+**Goal:** backups run on schedule, can be seen, and have been proven to restore.
+
+**Done means:** a scheduled backup fires, reaches S3, is restored into a clean database, and the data matches. A missed backup raises an alert.
+
+## Feature status
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| BAK-001 | S3 destinations: create, edit, delete, test | DC | ✅ | `core/crates/oxploy-api/src/routers/destination.rs`; `core/crates/oxploy-infra/src/s3.rs:19` | — |
+| BAK-002 | Manual database backup, all engines | DC | ✅ | `POST /backups/{id}/manual/*`; live on Postgres | — |
+| BAK-003 | Scheduled database backups | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:106` | — |
+| BAK-004 | Retention: keep latest N | DC | ✅ | `core/crates/oxploy-jobs/src/backup.rs:10` | — |
+| BAK-005 | Restore a database | DC | ✅ | `core/crates/oxploy-jobs/src/restore.rs:38`; live on Postgres, data came back | — |
+| BAK-006 | Restore with a live log | D | 🟡 | `core/crates/oxploy-api/src/routers/backup.rs:1398` is marked as a stub | P08.S01 |
+| BAK-007 | Compose volume backup and restore | D | ✅ | `POST /backups/{id}/manual/compose`, `/restore/compose` | — |
+| BAK-008 | Instance backup and restore | DC | ✅ | `POST /backups/{id}/manual/webserver`, `/restore/webserver` | — |
+| BAK-009 | Volume backups: CRUD and run now | DC | 🟡 | `core/crates/oxploy-api/src/routers/volume_backups.rs:82`; missing update, run now, restore | P08.S02 |
+| BAK-010 | List backup files | D | ✅ | `GET /backups/{id}/files` | — |
+| BAK-011 | Download a backup | D | ❌ | `presign` exists at `core/crates/oxploy-infra/src/s3.rs:275`; no route | P08.S03 |
+| BAK-012 | Backup execution history | C | ❌ | Coolify `ScheduledDatabaseBackupExecution`; no table | P08.S01 |
+| BAK-013 | Second S3 destination (replica) | C | ❌ | Coolify `DatabaseBackupS3Replica`, `VolumeBackupS3Replica` | P08.S04 |
+| BAK-014 | Missed backup detection | C | ❌ | Coolify `CheckMissingDatabaseBackupsJob` | P08.S04 |
+| BAK-015 | Re-check failing S3 storage | C | ❌ | Coolify `RevalidateUnusableS3StoragesJob` | P08.S04 |
+| BAK-016 | Local-only backups | C | ❌ | Coolify keeps dumps on the server if no S3 is set | P08.S03 |
+| BAK-017 | Limit CPU used by compression | C | ❌ | Coolify `backup_compression_cpu_percentage` | P08.S03 |
+| BAK-018 | Back up before updating Oxploy | C | ❌ | Coolify `is_backup_before_update_enabled` | P16.S04 |
+| BAK-020 | Destination provider and extra flags | D | 🟡 | Saved at `core/crates/oxploy-api/src/routers/destination.rs:171`, but nothing passes `additional_flags` to the S3 client | P08.S03 |
+| BAK-021 | Delete dead error variant | O | 🟡 | `core/crates/oxploy-infra/src/s3.rs:74` still says S3 is not implemented, though it is | P08.S03 |
+
+## Steps
+
+### P08.S01 — Execution history and live restore log
+- **Features:** BAK-006, BAK-012
+- **Depends on:** P02.S03
+- **Do:** Add a `backup_execution` table: job id, status, size, duration, file key, error. Write one row per run. Stream backup and restore logs through the same WS as deployments. Return real output from `restore-with-logs`.
+- **Acceptance:** Each run makes one row, with size. A failed run stores the error. The restore log streams live.
+- **Verify:** `just e2e backup_restore_postgres backup_history`
+- **Size:** M
+
+### P08.S02 — Complete volume backups
+- **Features:** BAK-009
+- **Depends on:** P08.S01, P03.S03
+- **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/volume-backups.ts`, `ref/coolify/app/Jobs/VolumeBackupJob.php`
+- **Do:** Add update, run now and restore-with-logs. Stop the container while copying if the setting requires it, and always restart it, even after a failure.
+- **Acceptance:** A volume backed up and restored has matching checksums. A failure during backup still restarts the container.
+- **Verify:** `just e2e volume_backup_restore`
+- **Size:** M
+
+### P08.S03 — Backup options
+- **Features:** BAK-011, BAK-016, BAK-017, BAK-020, BAK-021
+- **Depends on:** P08.S01
+- **Do:** Add a signed download URL with a short expiry and a permission check. Add local-only mode with its own retention. Run compression under `nice` and a CPU limit. Apply stored `additional_flags` when building the S3 client. Delete the dead `NotImplemented` variant.
+- **Acceptance:** A download link works and then expires. A local backup restores. CPU use stays near the limit in a test on a large dump.
+- **Verify:** `just e2e backup_options`
+- **Size:** M
+
+### P08.S04 — Backup safety net
+- **Features:** BAK-013, BAK-014, BAK-015
+- **Depends on:** P08.S01, P13.S01
+- **Refs:** `ref/coolify/app/Jobs/CheckMissingDatabaseBackupsJob.php`, `ref/coolify/app/Jobs/RevalidateUnusableS3StoragesJob.php`, `ref/coolify/app/Models/DatabaseBackupS3Replica.php`
+- **Do:** Upload to a replica destination after the primary, with a replica failure reported as a warning and not as a failed backup. An hourly job alerts when a schedule has no success within 1.5 times its interval. Mark failing storage unusable and re-test it hourly.
+- **Acceptance:** Blocking the primary S3 target produces one alert, and recovery clears it. A replica holds a copy.
+- **Verify:** `just e2e backup_safety_net`
+- **Size:** M

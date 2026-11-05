@@ -1,39 +1,60 @@
 # Oxploy
 
-A Rust-based Docker deployment platform — a 1:1 rewrite of [Dokploy](https://dokploy.com) (alternative to Coolify / Heroku). Single Rust binary backend (Axum + SeaORM + apalis + bollard + git2 + russh), Svelte 5 SPA admin (shadcn-svelte + TanStack Query/Form/Table), Traefik or Caddy for the reverse proxy, PostgreSQL for state.
+A self-hosted deployment platform in Rust: every feature of [Dokploy](https://dokploy.com) and [Coolify](https://coolify.io), in one binary, with a deliberately simple frontend.
 
-> **Status — implemented, in hardening.** `core/` is a 14-crate Rust workspace (~2,175 tests passing); `admin/` is a ~30-page Svelte 5 SPA. Remaining work and priorities live in **[`docs/master-plan.md`](docs/master-plan.md)** — the single plan.
+> **Status: not ready for use.** A clean install cannot deploy an app yet. Start with the [master plan](docs/README.md), which shows exactly what works, what does not, and what comes next.
 
-## Structure
+## Layout
 
 | Path | Purpose |
 |---|---|
-| `core/` | Rust workspace: API, jobs, scheduler, monitoring, CLI (14 crates) |
-| `admin/` | Vite + Svelte 5 SPA — served as static assets by the core binary |
-| `website/` | Public marketing site (Astro, TypeScript, Cloudflare) |
-| `docs/` | `master-plan.md` (the plan) + `archive/` (retired planning docs) + `plans/` (sub-plans) |
-| `dokploy/` | Empty placeholder — the upstream reference checkout lives at `/Users/hmziq/os/deploy/dokploy` (read-only), pinned at `d91e20293`; replicate via `git clone -b reference git@github.com:hmziqrs/dokploy.git` (full pin in `docs/master-plan.md`) |
+| `core/` | Rust workspace: API, jobs, CLI |
+| `admin/` | Svelte web UI, served as static files by the binary |
+| `website/` | Marketing site (Astro), separate from the product |
+| `docs/` | [Master plan](docs/README.md), sub-plans, decisions, evidence |
+| `scripts/` | Plan checker, live smoke test, reference sync |
+| `ref/` | Reference projects, ignored by git. Get them with `scripts/sync_refs.sh` |
 
-## Quick start
+## Develop
+
+You need Rust (pinned in `core/rust-toolchain.toml`), [Bun](https://bun.sh), Docker and Python 3.
 
 ```bash
-just install        # bun install for admin + website
-just setup          # provision Docker Swarm + network + data dirs (--proxy traefik|caddy)
-just setup-admin    # create the initial admin user
-just dev            # website + core + admin dev servers together
-
-just test           # core (cargo test --workspace) + admin (vitest)
-just check          # clippy -D warnings + fmt --check + admin svelte-check
+just install
 ```
 
-## Prerequisites
+```bash
+just dev
+```
 
-- [Rust](https://rustup.rs/) (pinned via `core/rust-toolchain.toml`, currently 1.88)
-- [Bun](https://bun.sh/) (admin SPA + website)
-- Docker with Swarm enabled (`docker swarm init`)
-- PostgreSQL 16+ (or `just dev-docker` for a compose-managed one)
-- Traefik 3+ (auto-installed by `oxploy setup` on a target server)
+```bash
+just test
+```
+
+```bash
+just check
+```
+
+Check the real binary end to end, on a throwaway Docker-in-Docker host:
+
+```bash
+cd core && cargo build -p oxploy-cli && cd .. && OXPLOY_BIN=core/target/debug/oxploy scripts/smoke.sh
+```
+
+Validate the plan, or see what is ready to work on:
+
+```bash
+python3 scripts/check_plan.py
+```
+
+```bash
+python3 scripts/check_plan.py --next
+```
 
 ## Contributing
 
-Read **`CLAUDE.md`** (conventions, hard rules, architecture invariants) and **`docs/master-plan.md`** (what to work on, in what order). UI changes must pass the visual-parity gate; parity with Dokploy is measured end-to-end per capability, not by file names.
+Read the [engineering rules](docs/engineering.md). Work comes from the [master plan](docs/README.md), one step at a time. A feature is done when it works on a clean install, not when its route exists.
+
+## License
+
+Not settled yet. See [decision O-1](docs/decisions.md#open-decisions).

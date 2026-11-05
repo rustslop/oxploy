@@ -1,0 +1,90 @@
+# P16 — Platform: API docs, install, updates, AI
+
+**Depends on:** P00, P01, P02, P03, P08, P14
+
+**Goal:** install, upgrade and script Oxploy with confidence.
+
+**Done means:** a fresh VM installs with one command, upgrades with a rollback path, and the published OpenAPI document matches the real API.
+
+## Feature status
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| PLT-001 | One-line installer | DC | ✅ | `install.sh`: 28 KB, compose and standalone modes | — |
+| PLT-002 | Update from the CLI | DC | ✅ | `install.sh:588`; health wait and pinned images | — |
+| PLT-003 | Update from the panel | DC | 🟡 | `core/crates/oxploy-api/src/routers/settings.rs:755`; unproven, and no rollback | P16.S04 |
+| PLT-004 | Scheduled auto-update | C | ❌ | Coolify `is_auto_update_enabled`, `CheckForUpdatesJob` | P16.S04 |
+| PLT-005 | Back up before updating | C | ❌ | Tracked as BAK-018 | P16.S04 |
+| PLT-006 | Admin CLI: setup, reset password, reset 2FA, doctor | DC | ✅ | `core/crates/oxploy-cli/src/main.rs:27` | — |
+| PLT-007 | Real OpenAPI document | DC | ❌ | No `utoipa::path` in the code. Live: both `GET /settings/openapi` and `oxploy openapi` return 0 paths | P16.S01 |
+| PLT-008 | Health and version endpoints | DC | ✅ | `core/crates/oxploy-api/src/routers/health.rs`; DB checked | — |
+| PLT-009 | Resource-agnostic deploy API | C | ❌ | Coolify `/deploy` by tag or uuid; `/resources` list | P16.S02 |
+| PLT-010 | Tags and bulk deploy by tag | DC | 🟡 | Tags: `core/crates/oxploy-api/src/routers/tag.rs`; no deploy by tag | P16.S02 |
+| PLT-011 | Onboarding | DC | ✅ | `GET /projects/onboarding/status` | — |
+| PLT-012 | Project and environment CRUD, duplicate | DC | ✅ | `core/crates/oxploy-api/src/routers/project.rs` | — |
+| PLT-013 | Global search | DC | 🟡 | Per-type search; no single search. Coolify `GlobalSearch` | P16.S02 |
+| PLT-014 | AI: providers, models, analyze logs | D | ✅ | `core/crates/oxploy-api/src/routers/ai.rs:44` | — |
+| PLT-015 | AI: suggest and deploy compose | D | ✅ | `POST /compose/ai/suggest`, `/compose/ai/deploy` | — |
+| PLT-016 | AI: custom providers and enabled list | D | ❌ | Upstream `ai.saveCustomProviders`, `getEnabledProviders` | P16.S05 |
+| PLT-017 | MCP server | C | ❌ | Coolify `/mcp`, Temps `temps-mcp-server` | P16.S06 |
+| PLT-018 | Instance settings: IP, domain, Docker cleanup | DC | ✅ | `core/crates/oxploy-api/src/routers/settings.rs` | — |
+| PLT-019 | Timezone and SMTP instance settings | C | 🟡 | Instance SMTP is covered by channels; timezone is not. Coolify `instance_timezone` | P16.S03 |
+| PLT-020 | Release channel and changelog | DC | 🟡 | `GET /settings/release-tag`; no changelog. Coolify `ChangelogService` | P16.S04 |
+| PLT-021 | Config truth: documented env vars only | O | 🟡 | `oxploy config` prints live values; full reference is not written | P16.S03 |
+| PLT-022 | Rate limits on API | DC | ✅ | `core/crates/oxploy-api/src/routers/mod.rs:100` | — |
+| PLT-023 | Body size limits | O | ✅ | Set per route group in `core/crates/oxploy-api/src/routers/mod.rs` | — |
+
+## Steps
+
+### P16.S01 — Real OpenAPI
+- **Features:** PLT-007
+- **Depends on:** P00.S07
+- **Files:** `core/crates/oxploy-api/src/routers/mod.rs`, `core/crates/oxploy-cli/src/main.rs`
+- **Do:** Consider `docs.rs` from P00.S07. Annotate handlers and request and response types with `utoipa`, starting with the highest-traffic ones. Serve `/api/openapi.json`, and make `oxploy openapi` print the same. Add a test that lists every route that has no annotation, with an allow-list that must reach zero by the end of this step. Error responses use problem+json in the document.
+- **Acceptance:** Every route is in the document. `oxploy openapi` output validates with an OpenAPI linter.
+- **Verify:** `cargo test -p oxploy-api openapi_ && cargo run -p oxploy-cli -- openapi > /dev/null`
+- **Size:** XL
+
+### P16.S02 — Contract tests, deploy API and search
+- **Features:** TST-008, PLT-009, PLT-010, PLT-013
+- **Depends on:** P16.S01
+- **Refs:** `ref/coolify/routes/api.php`, `ref/coolify/app/Livewire/GlobalSearch.php`
+- **Do:** Generate TypeScript types from the OpenAPI document in CI. Fail the admin build if the generated file is out of date or if `admin/src/lib/api` calls a route that does not exist. Add `POST /deploy` by resource id or tag, `GET /resources`, and a single search across projects, apps, compose, databases and servers, filtered by the user's access.
+- **Acceptance:** Renaming a backend field breaks the admin build. Deploy by tag starts every tagged resource the token may deploy. Search never returns a resource the user cannot see.
+- **Verify:** `just gen-api && git diff --exit-code admin/src/lib/api/generated.ts && cargo test -p oxploy-api search_`
+- **Size:** L
+
+### P16.S03 — Configuration reference
+- **Features:** PLT-019, PLT-021
+- **Depends on:** P00.S01
+- **Do:** List every env var, flag and default in one generated reference. Add a CI test that compares the reference to the `clap` definitions. Add an instance timezone used by cron and display.
+- **Acceptance:** A new flag with no entry fails CI. A cron schedule uses the configured timezone.
+- **Verify:** `cargo test -p oxploy-cli config_reference`
+- **Size:** S
+
+### P16.S04 — Safe updates
+- **Features:** PLT-003, PLT-004, PLT-005, PLT-020, BAK-018
+- **Depends on:** P08.S01, P00.S08
+- **Refs:** `ref/coolify/app/Actions/Server/UpdateCoolify.php`, `ref/coolify/app/Jobs/UpdateCoolifyJob.php`, `ref/coolify/app/Jobs/CheckForUpdatesJob.php`, `ref/coolify/app/Services/ChangelogService.php`
+- **Do:** Panel updates run through a detached updater container, so the panel can restart itself safely. Sequence: back up the database, pull the pinned image, run migrations, health check, and on failure restore the image and the backup. Migrations stay forward-only, so restoring the backup is the rollback. Add a schedule toggle, a window, and a changelog view. Test upgrade from the previous release in CI.
+- **Acceptance:** An update to a deliberately broken image rolls back automatically, and the panel returns with data intact. An upgrade from the last release passes in CI.
+- **Verify:** `just e2e update_rollback update_from_previous`
+- **Size:** L
+
+### P16.S05 — AI provider settings
+- **Features:** PLT-016
+- **Depends on:** P00.S01
+- **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/ai.ts`
+- **Do:** Add custom provider saving and the enabled list. Keep API keys encrypted. AI features stay optional and off by default, and send nothing out unless configured.
+- **Acceptance:** A custom OpenAI-compatible endpoint works against a fake server. With no provider set, nothing is sent.
+- **Verify:** `cargo test -p oxploy-api ai_`
+- **Size:** S
+
+### P16.S06 — MCP server
+- **Features:** PLT-017
+- **Depends on:** P16.S01, P14.S04
+- **Refs:** `ref/temps/crates/temps-mcp-server`, `ref/coolify/routes/api.php`
+- **Do:** Expose read tools by default, using the same token scopes as the API. Writes need a `write` scope and an instance toggle that is off by default. The MIT/Apache Temps crate may be adapted, with attribution. Keep the tool list generated from the OpenAPI document so they cannot drift.
+- **Acceptance:** An MCP client lists and calls tools. A `read` token cannot call a write tool. With the toggle off, write tools are absent.
+- **Verify:** `cargo test -p oxploy-api mcp_`
+- **Size:** M

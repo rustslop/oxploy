@@ -1,0 +1,92 @@
+# Engineering rules
+
+Short on purpose. CI should enforce these wherever it can.
+
+## Definition of done
+
+A feature is ✅ only when all of these are true:
+
+1. The route, job and infrastructure code exist and are wired together.
+2. A test proves the behaviour against the real thing: real Postgres, and real Docker for anything touching containers.
+3. Its E2E scenario passes, if it has one.
+4. It works on a clean install, not only on a machine with leftover state.
+5. It can be used from the UI, or the UI step is recorded in [P17](plans/17-frontend.md).
+6. Its row in the plan is updated, in the same PR.
+
+## Working through a plan
+
+1. Pick the next step whose dependencies are all done, following the order in the [master index](README.md).
+2. Write the failing test from its **Acceptance** line first.
+3. Build it, and run its **Verify** command.
+4. Change the feature rows to ✅, with evidence and `—` as the step.
+5. Run `python3 scripts/check_plan.py --write`, and commit the result with the code.
+
+If you find a bug or a missing upstream feature along the way, add a row. Do not leave it in a chat or a TODO comment.
+
+## Rust
+
+- `#![deny(unsafe_code)]` in every crate.
+- `thiserror` in libraries. `anyhow` only in `oxploy-cli`.
+- Handlers return `Result<T, ApiError>`, which becomes RFC 9457 problem+json. Internal details never reach the client.
+- No `unwrap` or `expect` outside tests and startup.
+- Use enums and `match` for closed sets: builders, runtimes, proxies, cloud providers, database engines.
+- Keep `oxploy-domain` pure. No I/O in it.
+- `#[instrument]` on public async functions, with structured fields.
+- Explicit `db.begin()` for multi-table writes.
+- Comment the cancellation safety of each `select!` arm.
+- Migrations are append-only.
+
+## API
+
+- Mutating requests use `#[serde(deny_unknown_fields)]`.
+- Unimplemented work returns `501`, never a fake success.
+- Long work returns `202` with a job id.
+- Every route has an OpenAPI annotation and a permission check, or is on the public allow-list.
+- Keep JSON field names in `snake_case`. Enum values are lowercase strings.
+
+## Security
+
+- User input reaches a process only through `Command::arg`.
+- Paths go through `SafePath`.
+- New secret columns are encrypted, or the exception is written down (P15.S03).
+- Never log tokens, passwords, keys or env values.
+- Destructive actions need an explicit confirm field in the request.
+
+## Tests
+
+- A bug fix starts with a failing test.
+- Tests run on Postgres, not SQLite.
+- A flaky test is a bug. Quarantine it with `#[ignore]` and an issue link; never just re-run it.
+- Test against behaviour, not against the shape of a struct. A test that only proves a request deserializes does not count as evidence for a feature.
+
+## Frontend
+
+See the rules in [P17](plans/17-frontend.md). In short: one table and one form from shared components, with no new dependencies and no parity work.
+
+## Reference code
+
+See [references](references.md). Never copy GPL, AGPL or Dokploy `/proprietary` code. Credit reused Apache or MIT code in `NOTICE`.
+
+## Commands
+
+```bash
+just dev          # website + core + admin
+just test         # cargo test + admin tests
+just check        # clippy -D warnings + fmt --check + admin check
+```
+
+```bash
+OXPLOY_BIN=core/target/debug/oxploy scripts/smoke.sh    # live end-to-end check
+```
+
+```bash
+python3 scripts/check_plan.py          # validate the plan
+```
+
+```bash
+python3 scripts/check_plan.py --write  # regenerate the scoreboard
+```
+
+```bash
+scripts/sync_refs.sh                   # clone reference projects into ref/
+```

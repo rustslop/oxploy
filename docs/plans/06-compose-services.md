@@ -1,0 +1,94 @@
+# P06 — Compose and one-click services
+
+**Depends on:** P00, P01, P02, P03, P04, P08
+
+**Goal:** deploy any compose file, and offer both projects' template catalogs through one engine.
+
+**Done means:** a sample from each catalog deploys and answers through the proxy, and the whole Coolify catalog passes a parse test.
+
+## Feature status
+
+### Compose
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| CMP-001 | Compose create, read, update, delete | DC | ✅ | `core/crates/oxploy-api/src/routers/compose.rs:486` removes containers and files | — |
+| CMP-002 | Deploy from raw YAML | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:546`; live | — |
+| CMP-003 | Deploy from Git | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:859` | — |
+| CMP-004 | Compose and Swarm stack modes | D | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:635` | — |
+| CMP-005 | Domain labels injected per service | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:667`; live, routes through labels | — |
+| CMP-006 | Name randomization | D | ✅ | `core/crates/oxploy-jobs/src/job.rs:92` | — |
+| CMP-007 | Isolated deployment network | D | ✅ | `core/crates/oxploy-jobs/src/job.rs:110` | — |
+| CMP-008 | Custom command, sanitized | DC | ✅ | `core/crates/oxploy-jobs/src/compose_builder.rs:128` | — |
+| CMP-009 | Load services, mounts, converted file | D | ✅ | `GET /compose/{id}/load-services`, `/load-mounts`, `/converted-compose` | — |
+| CMP-010 | Stop and start without destroying | DC | ✅ | `core/crates/oxploy-api/src/routers/compose.rs:784` | — |
+| CMP-011 | Fresh-volumes deploy | D | ❌ | No option to run `down --volumes` first | P06.S01 |
+| CMP-012 | Separate custom build command | C | ❌ | Coolify `docker_compose_custom_build_command` | P06.S01 |
+| CMP-013 | Raw mode with no injected changes | C | 🟡 | Raw YAML still gets network and label changes | P06.S01 |
+| CMP-014 | Start, stop, restart one service | C | ❌ | Coolify `/services/{uuid}/applications/{app_uuid}/start`; whole stack only | P06.S02 |
+| CMP-015 | Per-service logs | DC | 🟡 | `GET /compose/{id}/logs` covers the stack | P06.S02 |
+| CMP-016 | Compose patches | D | ✅ | Clone path applies patches: `core/crates/oxploy-jobs/src/deploy.rs:67` | — |
+
+### Service templates
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| TPL-001 | Template engine with variables and helpers | D | ✅ | `core/crates/oxploy-templates/src/processors.rs`; 127 tests | — |
+| TPL-002 | Dokploy registry fetch | D | ✅ | `core/crates/oxploy-templates/src/registry.rs:20` | — |
+| TPL-003 | List, preview, deploy, import | D | ✅ | `GET /templates`, `POST /compose/templates/deploy`, `POST /compose/import` | — |
+| TPL-004 | Template bookmarks | D | ✅ | `POST /users/me/bookmarks/{template_id}` | — |
+| TPL-005 | Coolify magic variables | C | ❌ | `SERVICE_FQDN_*`, `SERVICE_URL_*`, `SERVICE_PASSWORD_*`, `SERVICE_USER_*`, `SERVICE_BASE64_*`; nothing parses these | P06.S03 |
+| TPL-006 | Coolify catalog of 353 services | C | ❌ | Not imported | P06.S04 |
+| TPL-007 | Generated credentials stored and shown | C | ❌ | Coolify keeps them as env rows; here they exist only in the rendered file | P06.S03 |
+| TPL-008 | Detect databases inside a service, for backups | C | ❌ | Coolify `ServiceDatabase`; compose backups need manual setup | P06.S05 |
+| TPL-009 | Catalog refresh | C | ❌ | Coolify `PullTemplatesFromCDN` | P06.S04 |
+| TPL-010 | Template search and categories | DC | 🟡 | Tags exist: `GET /compose/templates/tags`; no category filter | P06.S04 |
+| TPL-011 | Offline catalog | O | ❌ | Dokploy templates need network access, so a failed fetch means an empty list | P06.S04 |
+
+## Steps
+
+### P06.S01 — Remaining compose options
+- **Features:** CMP-011, CMP-012, CMP-013
+- **Depends on:** P03.S02
+- **Files:** `core/crates/oxploy-jobs/src/compose_builder.rs`
+- **Refs:** `ref/dokploy/packages/server/src/utils/builders/compose.ts`, `ref/coolify/bootstrap/helpers/parsers.php`
+- **Do:** Add a fresh-volumes flag, which requires an explicit confirm field because it destroys data. Add a separate build command, sanitized like the start command. Add raw mode: no label or network changes, and the proxy is the user's job.
+- **Acceptance:** Fresh-volumes wipes data only when confirmed. Raw mode's deployed file is byte-identical to the input.
+- **Verify:** `just e2e compose_options`
+- **Size:** S
+
+### P06.S02 — Per-service operations
+- **Features:** CMP-014, CMP-015
+- **Depends on:** P03.S04
+- **Refs:** `ref/coolify/app/Actions/Service/RestartServiceApplication.php`, `ref/coolify/app/Actions/Service/StopServiceApplication.php`
+- **Do:** Add start, stop and restart for one service in a stack, on compose and on Swarm stack modes. Add a `service` filter to logs and WS streams.
+- **Acceptance:** Restarting one service leaves the others' container IDs unchanged.
+- **Verify:** `just e2e compose_service_ops`
+- **Size:** S
+
+### P06.S03 — Magic variables
+- **Features:** TPL-005, TPL-007
+- **Depends on:** P06.S01
+- **Refs:** `ref/coolify/bootstrap/helpers/parsers.php`, `ref/coolify/bootstrap/helpers/services.php`, `ref/coolify/templates/compose/uptime-kuma.yaml`
+- **Do:** Port the behaviour to `oxploy-templates`, not the code. Parse every magic-variable form, including the port suffix on `SERVICE_FQDN_APP_3000`. Generate values once and store them as encrypted env rows, so a redeploy never rotates a password. Create domain rows for FQDN and URL variables. Parsing is pure, so it gets table tests with the forms found across the catalog.
+- **Acceptance:** Redeploying keeps generated passwords. `uptime-kuma.yaml` deploys with a working domain, with no manual config.
+- **Verify:** `cargo test -p oxploy-templates magic_ && just e2e template_coolify_uptime_kuma`
+- **Size:** L
+
+### P06.S04 — One catalog
+- **Features:** TPL-006, TPL-009, TPL-010, TPL-011
+- **Depends on:** P06.S03
+- **Refs:** `ref/coolify/templates/service-templates.json`, `ref/coolify/templates/compose`, `ref/coolify/app/Jobs/PullTemplatesFromCDN.php`
+- **Do:** Vendor the Apache-2.0 Coolify templates under `core/crates/oxploy-templates/catalog/`, with attribution in `NOTICE`, and embed them in the binary. Pier's catalog is AGPL, and is not used. Merge with the Dokploy registry into one listing tagged by format, and cache the remote list on disk. A refresh updates the remote part only. A failed fetch still shows the bundled list. Before adding the Dokploy registry to a release, confirm the license of `Dokploy/templates`.
+- **Acceptance:** A test parses all 353 templates. The catalog lists them with no network. Search filters by category and tag.
+- **Verify:** `cargo test -p oxploy-templates catalog_parses_all`
+- **Size:** M
+
+### P06.S05 — Database detection in services
+- **Features:** TPL-008
+- **Depends on:** P06.S03, P08.S01
+- **Refs:** `ref/coolify/app/Models/ServiceDatabase.php`, `ref/coolify/templates/test-database-detection.yaml`
+- **Do:** Detect common DB images in a compose file, record them, and offer one-click scheduled backups using the generated credentials.
+- **Acceptance:** A service with a Postgres container offers backup, and the backup restores.
+- **Verify:** `just e2e service_db_backup`
+- **Size:** M

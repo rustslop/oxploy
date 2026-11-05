@@ -1,0 +1,155 @@
+# P09 — Proxy, domains, TLS and DNS
+
+**Depends on:** P00, P01, P02, P03, P04, P11, P13
+
+**Goal:** domains and certificates work on Traefik and Caddy, with DNS handled for the user where possible.
+
+**Done means:** domain scenarios pass on both proxies, and `Caddy` is no longer only a setup option.
+
+## Feature status
+
+### Reverse proxy
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| PRX-001 | Traefik install and dynamic config | DC | 🟡 | Installs and runs: `core/crates/oxploy-cli/src/setup.rs:175`. Joined to the wrong network, and its files are rejected: REP-011, REP-012 | P00.S09 |
+| PRX-002 | Atomic config writes | O | ✅ | `core/crates/oxploy-traefik/src/writer.rs` | — |
+| PRX-003 | Edit Traefik files, env, ports | DC | ✅ | `core/crates/oxploy-api/src/routers/settings.rs:327` | — |
+| PRX-004 | Traefik dashboard toggle | D | ✅ | `POST /settings/toggle-dashboard` | — |
+| PRX-005 | Reload and restart the proxy | DC | ✅ | `POST /settings/reload-traefik` | — |
+| PRX-006 | Redirects | DC | ✅ | `core/crates/oxploy-api/src/routers/redirects.rs` | — |
+| PRX-007 | Basic auth | DC | ✅ | `core/crates/oxploy-api/src/routers/security.rs`; `core/crates/oxploy-api/src/routers/proxy_sync.rs:455` | — |
+| PRX-008 | IP allow-list and rate-limit middleware | D | ✅ | `core/crates/oxploy-api/src/routers/proxy_sync.rs:457` | — |
+| PRX-009 | Caddy on the deploy path | C | ❌ | `core/crates/oxploy-caddy/src/lib.rs:23` generates config, and only `core/crates/oxploy-cli/src/setup.rs:23` uses it. Domain sync is Traefik only | P09.S01 |
+| PRX-010 | No proxy: bring your own | C | ❌ | Coolify `ProxyTypes::NONE` | P09.S01 |
+| PRX-011 | Traefik version check and upgrade | DC | ❌ | Dokploy `updateTraefik`, Coolify `CheckTraefikVersionJob` | P09.S02 |
+| PRX-012 | Traefik overview | D | ❌ | Dokploy `getTraefikOverview` | P09.S02 |
+| PRX-013 | Panel port toggle | D | ❌ | Dokploy `togglePanelPort`, added 2026-11 | P09.S02 |
+| PRX-014 | Force HTTPS per app | C | 🟡 | Global redirect only; Coolify `is_force_https_enabled` | P09.S03 |
+| PRX-015 | www and non-www redirect | C | ❌ | Coolify `RedirectTypes` | P09.S03 |
+| PRX-016 | Gzip toggle | C | ❌ | Coolify `is_gzip_enabled` | P09.S03 |
+| PRX-017 | Strip path prefix | DC | ✅ | `strip_path` in `core/crates/oxploy-api/src/routers/domain.rs:80` | — |
+| PRX-018 | Forward auth | D | 🟡 | Settings only: `core/crates/oxploy-api/src/routers/sso.rs:719`. Upstream has 10 operations, including deploy to a server | P09.S04 |
+
+### Domains and certificates
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| DOM-001 | Domain create, read, update, delete | DC | 🟡 | CRUD works: `core/crates/oxploy-api/src/routers/domain.rs:80`. Generated file is rejected by Traefik, so apps return 404: REP-012. Routes correctly once the keys are fixed by hand | P00.S09 |
+| DOM-002 | Let's Encrypt over HTTP | DC | ✅ | Resolver in generated Traefik config | — |
+| DOM-003 | Wildcard certificates over DNS-01 | DC | ✅ | `core/crates/oxploy-cli/src/setup.rs:98` | — |
+| DOM-004 | Custom certificates | DC | ✅ | `core/crates/oxploy-api/src/routers/certificate.rs:58` | — |
+| DOM-005 | Update a certificate | D | ❌ | Upstream `certificate.update`; no route | P09.S05 |
+| DOM-006 | Free `traefik.me` domains | D | ✅ | `core/crates/oxploy-api/src/routers/domain.rs:402` | — |
+| DOM-007 | Toggle a domain on and off | D | ❌ | Upstream `domain.toggleEnable`; no route | P09.S05 |
+| DOM-008 | Validate DNS points here | DC | 🟡 | `GET /domains/validate` exists; Coolify also warns before deploy | P09.S06 |
+| DOM-009 | CDN detection | D | ✅ | `GET /domains/detect-cdn` | — |
+| DOM-010 | List and manage issued ACME certificates | C | ❌ | Coolify `GetTraefikCertificates`, `DeleteTraefikCertificate` | P09.S07 |
+| DOM-011 | Back up and restore `acme.json` | C | ❌ | Coolify `ListTraefikAcmeBackups`, `RestoreTraefikAcmeBackup` | P09.S07 |
+| DOM-012 | Certificate expiry alerts | C | ❌ | Coolify `SslExpirationNotification` | P09.S07 |
+| DOM-013 | Server wildcard domain for generated URLs | C | ❌ | Coolify `wildcard_domain`; `traefik.me` is the only generator here | P09.S05 |
+| DOM-014 | Panel domain and TLS | DC | ✅ | `POST /settings/assign-domain` | — |
+
+### DNS and tunnels
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| DNS-001 | DNS providers: Cloudflare, Route53, Porkbun, Infomaniak | D | ✅ | `core/crates/oxploy-api/src/routers/dns_provider.rs:27` | — |
+| DNS-002 | List zones and records, create and delete records | D | ✅ | `GET /dns-providers/{id}/zones`, `/records`; tested against fake servers only | — |
+| DNS-003 | Update a record | D | ❌ | Upstream `dnsProvider.updateRecord`; no route | P09.S08 |
+| DNS-004 | Create DNS records automatically on deploy | C | ❌ | Coolify `ConfigureDnsRecordJob`, `ManagedDnsRecord` | P09.S08 |
+| DNS-005 | Remove DNS records when no longer used | C | ❌ | Coolify `ReleaseManagedDnsRecordsJob`, `ReleaseRemovedDnsHostnamesJob` | P09.S08 |
+| DNS-006 | Provider tokens with zone sync | C | ❌ | Coolify `IntegrationToken`, `DnsProviderZone` | P09.S08 |
+| DNS-007 | Cloudflare Domain Connect | C | ❌ | Coolify `InteractsWithCloudflareDomainConnect` | P09.S08 |
+| DNS-008 | Cloudflare Tunnel per server | C | ❌ | Coolify `ConfigureCloudflared`, `CloudflareTunnelService` | P09.S09 |
+| DNS-009 | Internal CA for servers | C | ❌ | Coolify `Server/CaCertificate` | P09.S10 |
+
+## Steps
+
+### P09.S01 — Proxy trait on the deploy path
+- **Features:** PRX-009, PRX-010
+- **Depends on:** P04.S01
+- **Files:** `core/crates/oxploy-proxy/src/lib.rs`, `core/crates/oxploy-api/src/routers/proxy_sync.rs`, `core/crates/oxploy-caddy/src/lib.rs`
+- **Refs:** `ref/coolify/app/Actions/Proxy/StartProxy.php`, `ref/coolify/bootstrap/helpers/proxy.php`, `ref/ployer/crates/ployer-proxy/src`
+- **Do:** Route domain, redirect, basic auth and middleware sync through `ReverseProxy`, chosen per server. Implement it fully for Caddy, using its admin API or label-free file config. Add a `None` implementation, which writes nothing and has a UI warning. Add a feature-support table so the API returns `422` for any option a proxy cannot do, rather than silently ignoring it.
+- **Acceptance:** Every domain scenario passes with `OXPLOY_E2E_PROXY=caddy`. An unsupported option returns 422. Switching proxy on a server requires a confirm, and regenerates config.
+- **Verify:** `OXPLOY_E2E_PROXY=caddy just e2e domain_`
+- **Size:** XL
+
+### P09.S02 — Proxy operations
+- **Features:** PRX-011, PRX-012, PRX-013
+- **Depends on:** P09.S01
+- **Refs:** `ref/coolify/app/Jobs/CheckTraefikVersionJob.php`, `ref/dokploy/apps/dokploy/server/api/routers/settings.ts`
+- **Do:** Add version reporting and a controlled upgrade with a health check and automatic revert. A scheduled check raises a notification when outdated. Add a read-only overview of routers and services from the Traefik API. Add a panel-port toggle that refuses to close the port unless a working panel domain exists, so a user cannot lock themselves out.
+- **Acceptance:** An upgrade to a bad tag reverts and traffic continues. The panel-port toggle refuses without a working domain.
+- **Verify:** `just e2e proxy_ops`
+- **Size:** M
+
+### P09.S03 — Per-app routing options
+- **Features:** PRX-014, PRX-015, PRX-016
+- **Depends on:** P09.S01
+- **Do:** Add these three settings per application, in both proxies' config generation, with snapshot tests of the generated output.
+- **Acceptance:** Each option's effect is visible in a real HTTP request: a 301 for force HTTPS, a redirect for www, and `Content-Encoding: gzip`.
+- **Verify:** `just e2e domain_routing_options`
+- **Size:** S
+
+### P09.S04 — Forward auth
+- **Features:** PRX-018
+- **Depends on:** P09.S01
+- **Do:** Design this from the outside behaviour: an auth domain, listing providers, deploying an auth service to a server, removing it, status, and enabling it per domain. Per [D-12](../decisions.md#locked-decisions), do not read or translate upstream's `proprietary/forward-auth.ts`. Use Traefik's `forwardAuth` and Caddy's `forward_auth` directive.
+- **Acceptance:** An unauthenticated request to a protected domain redirects to sign in. After sign-in it reaches the app, with user headers set.
+- **Verify:** `just e2e forward_auth`
+- **Size:** L
+
+### P09.S05 — Domain and certificate gaps
+- **Features:** DOM-005, DOM-007, DOM-013
+- **Depends on:** P09.S01
+- **Do:** Add `POST /domains/{id}/toggle` and `PATCH /certificates/{id}`. Both rewrite live proxy config. Add a per-server wildcard domain used to generate default URLs, with `traefik.me` as the fallback.
+- **Acceptance:** A disabled domain returns 404 from the proxy, and works again once re-enabled. A replaced certificate is what gets served.
+- **Verify:** `just e2e domain_toggle certificate_update`
+- **Size:** S
+
+### P09.S06 — DNS pre-checks
+- **Features:** DOM-008
+- **Depends on:** P09.S05
+- **Refs:** `ref/coolify/app/Actions/Shared/CheckDomainDns.php`, `ref/coolify/app/Jobs/CheckDomainDnsJob.php`
+- **Do:** Before requesting a certificate, resolve the domain and warn if it does not point at this server. It is a warning, not a block, since a CDN or a proxy may be in front.
+- **Acceptance:** A wrong A record produces a warning in the deploy log and the API response.
+- **Verify:** `cargo test -p oxploy-domain dns_check`
+- **Size:** S
+
+### P09.S07 — ACME certificate management
+- **Features:** DOM-010, DOM-011, DOM-012
+- **Depends on:** P09.S01, P13.S01
+- **Refs:** `ref/coolify/app/Actions/Proxy/GetTraefikCertificates.php`, `ref/coolify/app/Services/TraefikAcmeService.php`
+- **Do:** Parse `acme.json` to list certificates with expiry, and delete one with an atomic rewrite and a proxy reload. Snapshot before every change, and allow listing and restoring snapshots. Never log key material. Alert 14 days before any certificate expires.
+- **Acceptance:** A corrupted `acme.json` can be restored from a snapshot. Deleting one certificate leaves the others.
+- **Verify:** `cargo test -p oxploy-traefik acme_ && just e2e acme_management`
+- **Size:** M
+
+### P09.S08 — Managed DNS
+- **Features:** DNS-003, DNS-004, DNS-005, DNS-006, DNS-007
+- **Depends on:** P09.S06
+- **Refs:** `ref/coolify/app/Services/Dns`, `ref/coolify/app/Jobs/ConfigureDnsRecordJob.php`, `ref/coolify/app/Models/ManagedDnsRecord.php`, `ref/coolify/app/Models/ManagedDnsRecordReference.php`
+- **Do:** Add update-record. Add encrypted provider tokens with zone sync. On domain save, if a zone matches, create the record with reference counting. Delete it only when the last reference goes, and only if Oxploy created it. Never touch a record the user made by hand. Add Domain Connect for Cloudflare.
+- **Acceptance:** Saving a domain creates a record against a fake Cloudflare. Deleting the last reference removes it. A manually created record is never removed.
+- **Verify:** `cargo test -p oxploy-api managed_dns_`
+- **Size:** L
+
+### P09.S09 — Cloudflare Tunnel
+- **Features:** DNS-008
+- **Depends on:** P11.S02
+- **Refs:** `ref/coolify/app/Actions/Server/ConfigureCloudflared.php`, `ref/coolify/app/Services/CloudflareTunnelService.php`
+- **Do:** Run `cloudflared` as a managed container with an encrypted token. Add enable, disable, status and update. A server reachable only through a tunnel can use SSH over the tunnel, via `cloudflared access`, so also handle that in `ServerContext`.
+- **Acceptance:** Enabling starts the container; disabling removes it and the token. A fake tunnel endpoint verifies the config. A real-tunnel test is a manual step, listed in the release checklist.
+- **Verify:** `just e2e cloudflared_lifecycle`
+- **Size:** M
+
+### P09.S10 — Internal CA
+- **Features:** DNS-009
+- **Depends on:** P11.S02
+- **Refs:** `ref/coolify/app/Models/SslCertificate.php`
+- **Do:** Generate a CA per server, with its key encrypted at rest, and rotate it by command. Used by P07.S03.
+- **Acceptance:** The CA can be downloaded, and a certificate issued by it verifies. Rotating re-issues dependent certificates.
+- **Verify:** `cargo test -p oxploy-infra internal_ca_`
+- **Size:** M

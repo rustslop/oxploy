@@ -1,0 +1,77 @@
+# P15 — Environment variables and secrets
+
+**Depends on:** P00, P01, P02, P03
+
+**Goal:** variables at every level, kept secret, with outside secret managers as an option.
+
+**Done means:** a secret from an external manager reaches a running container and never appears in a log.
+
+## Feature status
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| ENV-001 | Project, environment and service variables | DC | 🟡 | Resolver is sound: `core/crates/oxploy-domain/src/env.rs:625`. But values saved through the API never reach the container: REP-013 | P00.S09 |
+| ENV-002 | References with cycle detection | D | ✅ | `${{project.X}}`, `${{environment.X}}`, `${{X}}` in the same file | — |
+| ENV-003 | Preview-only variables | DC | ✅ | `preview_env` column | — |
+| ENV-004 | Team and server level variables | C | ❌ | Coolify `SharedEnvironmentVariable`; no table | P15.S01 |
+| ENV-005 | Build-time and runtime flags per variable | C | ❌ | Variables are one text blob; Coolify has per-variable rows | P15.S02 |
+| ENV-006 | Multiline and literal values | C | ❌ | Same cause | P15.S02 |
+| ENV-007 | Variable-level API with bulk update | C | ❌ | Coolify `/applications/{uuid}/envs/bulk` | P15.S02 |
+| ENV-008 | Hide values from logs | C | ❌ | No redaction found in deploy logs | P15.S03 |
+| ENV-009 | Sort and show or hide secrets | C | ❌ | Coolify `is_env_sorting_enabled` | P15.S02 |
+| ENV-010 | `.env` file written for builds | DC | ✅ | `create_env_file`: `core/crates/oxploy-jobs/src/build.rs:98` | — |
+| SEC-001 | Encryption at rest | DC | ✅ | AES-256-GCM: `core/crates/oxploy-api/src/crypto.rs`; 2FA, registry and DB passwords | — |
+| SEC-002 | Rotate the encryption key | O | ✅ | `oxploy migrate-secret`: `core/crates/oxploy-cli/src/main.rs:72` | — |
+| SEC-003 | Audit which secret fields are encrypted | O | 🟡 | Env values and some provider tokens need review | P15.S03 |
+| SEC-004 | Secret manager records | D | ✅ | `core/crates/oxploy-api/src/routers/vault_provider.rs:80`: create, list, test | — |
+| SEC-005 | List secret names | D | 🟡 | `GET /vault-providers/{id}/secrets`; some types return "not implemented" at `core/crates/oxploy-api/src/routers/vault_provider.rs:347` | P15.S04 |
+| SEC-006 | Use manager secrets at deploy | DC | ❌ | Nothing resolves references: `core/crates/oxploy-domain/src/env.rs:44` | P15.S05 |
+| SEC-007 | HashiCorp Vault, Infisical, Doppler | DC | 🟡 | Records exist; Coolify `VaultService`, `InfisicalService`, `DopplerService` | P15.S04 |
+| SEC-008 | AWS, Azure, Scaleway, Phase | D | 🟡 | Types listed; test connection missing for some | P15.S04 |
+| SEC-009 | Link and import per resource | C | ❌ | Coolify `SecretManagerLink`, `/{resource_type}/{uuid}/secret-manager/*` | P15.S05 |
+
+## Steps
+
+### P15.S01 — Shared variables
+- **Features:** ENV-004
+- **Depends on:** P15.S02
+- **Refs:** `ref/coolify/app/Models/SharedEnvironmentVariable.php`, `ref/coolify/app/Livewire/SharedVariables`
+- **Do:** Add team and server scopes to the resolver, and references such as `${{team.X}}` and `${{server.X}}`. Define the order: service, environment, project, server, team. Changing a shared variable lists the affected resources and marks them for redeploy, but never redeploys on its own.
+- **Acceptance:** Table tests cover precedence and cycles. A changed shared variable applies after redeploy, and the UI lists who is affected.
+- **Verify:** `cargo test -p oxploy-domain env_`
+- **Size:** M
+
+### P15.S02 — Per-variable records
+- **Features:** ENV-005, ENV-006, ENV-007, ENV-009
+- **Depends on:** P01.S01
+- **Refs:** `ref/coolify/app/Models/EnvironmentVariable.php`
+- **Do:** Add an `env_var` table: key, encrypted value, build-time and runtime flags, multiline, literal, preview, sort order. Migrate existing blobs with a forward migration, and keep a "paste as `.env`" import and export for both. Add list, create, update, delete and bulk routes.
+- **Acceptance:** Migration round-trips the old blobs, proven with test data. Build-only variables are absent at runtime. Multiline values survive. Values are encrypted in the database.
+- **Verify:** `cargo test -p oxploy-infra env_var_ && just e2e env_flags`
+- **Size:** L
+
+### P15.S03 — Redaction and secret audit
+- **Features:** ENV-008, SEC-003
+- **Depends on:** P15.S02
+- **Do:** Filter deploy and build logs, replacing known secret values before they reach disk or the WS. Handle values split across chunks. List every sensitive column and confirm that each is encrypted or that the exception is written down. Add a test that fails if a new column looks sensitive by name and has no decision recorded.
+- **Acceptance:** A build that prints a secret shows `***` in the log file and the stream. The table of sensitive columns is complete.
+- **Verify:** `cargo test -p oxploy-jobs redact_`
+- **Size:** M
+
+### P15.S04 — Finish provider clients
+- **Features:** SEC-005, SEC-007, SEC-008
+- **Depends on:** P01.S01
+- **Refs:** `ref/coolify/app/Services/VaultService.php`, `ref/coolify/app/Services/InfisicalService.php`, `ref/coolify/app/Services/DopplerService.php`, `ref/coolify/app/Services/SecretManagers`, `ref/dokploy/apps/dokploy/server/api/routers/vault-provider.ts`
+- **Do:** Implement test connection, list and fetch for all seven providers, tested against fake servers. Remove the "not implemented" branches. Read-only access is enough; say so in the docs.
+- **Acceptance:** Each provider passes success and auth-failure tests.
+- **Verify:** `cargo test -p oxploy-providers vault_`
+- **Size:** L
+
+### P15.S05 — Use manager secrets at deploy
+- **Features:** SEC-006, SEC-009
+- **Depends on:** P15.S02, P15.S04
+- **Refs:** `ref/coolify/app/Models/SecretManagerLink.php`
+- **Do:** Add a reference syntax, for example `${{vault.provider/path#key}}`. Resolve during deploy, and fail with a clear error and no partial deploy when a secret is missing. Do not store resolved values. Add link and import per resource. Redact resolved values with P15.S03.
+- **Acceptance:** A secret from a fake Vault reaches a container. A missing secret fails the deploy and the old version keeps serving. The value never appears in the database or the logs.
+- **Verify:** `just e2e vault_secret_deploy`
+- **Size:** M

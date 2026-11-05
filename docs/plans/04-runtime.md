@@ -1,0 +1,123 @@
+# P04 — Runtime targets and container settings
+
+**Depends on:** P00, P01, P02, P03
+
+**Goal:** every setting a user saves actually reaches the running container, on Swarm and on plain Docker.
+
+**Why:** the database stores CPU and memory limits plus 11 Swarm settings, and the deploy never reads them. Limits are built empty: `limits: Some(Limit { ..Default::default() })` at `core/crates/oxploy-jobs/src/deploy.rs:2015`. Coolify also runs on plain Docker with no Swarm, which Oxploy cannot do at all.
+
+**Done means:** `app_limits_applied` passes, and the same scenarios pass on both runtime targets.
+
+## Feature status
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| RUN-001 | Swarm service deploy | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1961`; live once the network exists, see [evidence](../status/evidence.md) | — |
+| RUN-002 | Zero-downtime updates on Swarm | D | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1983`; live, 40 of 40 requests succeeded during a redeploy | — |
+| RUN-003 | Replicas | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:2025` | — |
+| RUN-004 | Published ports | DC | ✅ | Endpoint spec from the port table: `core/crates/oxploy-jobs/src/deploy.rs:2032` | — |
+| RUN-005 | Mounts: volume, bind, file | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1643` | — |
+| RUN-006 | Attach to chosen networks | DC | ✅ | Network attachments passed at `core/crates/oxploy-jobs/src/deploy.rs:1969` | — |
+| RUN-007 | CPU and memory limits and reservations | DC | ❌ | Columns unused; empty `Limit` at `core/crates/oxploy-jobs/src/deploy.rs:2015` | P04.S01 |
+| RUN-008 | Swap, swappiness, cpuset, CPU shares | C | ❌ | Coolify `limits_*`; no columns | P04.S06 |
+| RUN-009 | Swarm health check | D | ❌ | `health_check_swarm` stored, never read | P04.S01 |
+| RUN-010 | Swarm restart policy | D | ❌ | `restart_policy_swarm` ignored; hardcoded at `core/crates/oxploy-jobs/src/deploy.rs:2010` | P04.S01 |
+| RUN-011 | Swarm placement constraints | DC | ❌ | `placement_swarm` stored, never read | P04.S01 |
+| RUN-012 | Swarm update config | D | ❌ | `update_config_swarm` ignored; hardcoded at `core/crates/oxploy-jobs/src/deploy.rs:1983` | P04.S01 |
+| RUN-013 | Swarm rollback config | D | ❌ | `rollback_config_swarm` stored, never read | P04.S01 |
+| RUN-014 | Swarm mode: replicated or global | D | ❌ | `mode_swarm` ignored | P04.S01 |
+| RUN-015 | Swarm service labels | D | ❌ | `labels_swarm` stored, never read | P04.S01 |
+| RUN-016 | Swarm network overrides | D | ❌ | `network_swarm` stored, never read | P04.S01 |
+| RUN-017 | Stop grace period | D | ❌ | `stop_grace_period_swarm` stored, never read | P04.S01 |
+| RUN-018 | Ulimits | D | ❌ | `ulimits_swarm` stored, never read | P04.S01 |
+| RUN-019 | Endpoint spec override | D | ❌ | `endpoint_spec_swarm` stored, never read | P04.S01 |
+| RUN-020 | Custom command and args | DC | 🟡 | `core/crates/oxploy-jobs/src/deploy.rs:1996` passes the whole string as one argument | P04.S02 |
+| RUN-021 | HTTP health checks: path, port, method, code, timing | C | ❌ | Coolify `health_check_*`; nothing here | P04.S03 |
+| RUN-022 | Standalone Docker runtime, no Swarm | C | ❌ | Deploys always call `create_service` | P04.S04 |
+| RUN-023 | Zero-downtime updates on plain Docker | C | ❌ | Needs health checks and label-based routing | P04.S04 |
+| RUN-024 | Named Docker networks per server (Coolify "destinations") | C | 🟡 | `network` table exists: `core/crates/oxploy-api/src/routers/network.rs:85`; not selectable as a deploy target | P04.S05 |
+| RUN-025 | Deploy one app to several servers | C | ❌ | Coolify `additional_destinations`; apps have a single `server_id` | P04.S07 |
+| RUN-026 | Custom Docker run options | C | ❌ | Coolify `custom_docker_run_options` | P04.S06 |
+| RUN-027 | Custom labels | C | ❌ | Coolify `custom_labels` | P04.S06 |
+| RUN-028 | Network aliases | C | ❌ | Coolify `custom_network_aliases` | P04.S06 |
+| RUN-029 | GPU access | DC | 🟡 | Host setup at `core/crates/oxploy-api/src/routers/settings.rs:821`; per-app toggle missing | P04.S06 |
+| RUN-030 | Sysbox runtime | C | ❌ | Coolify `InstallSysbox` | P04.S06 |
+| RUN-031 | Stable container names | C | ❌ | Coolify `is_consistent_container_name_enabled` | P04.S06 |
+| RUN-032 | Live status reconciliation | C | ❌ | Status is written by deploy jobs only, so a crashed container still reads "running" | P04.S08 |
+| RUN-033 | Restart-loop detection | C | ❌ | Coolify `RestartCountTracker` and `max_restart_count` | P04.S08 |
+| RUN-034 | Mark running manually | D | ✅ | `POST /applications/{id}/mark-running` | — |
+| RUN-035 | Deployment success means the container is running | DC | ❌ | Live: a container that exits at once still reports `done` with replicas `0/1` | P04.S03 |
+
+## Steps
+
+### P04.S01 — Apply all stored Swarm settings
+- **Features:** DBS-016, RUN-007, RUN-009, RUN-010, RUN-011, RUN-012, RUN-013, RUN-014, RUN-015, RUN-016, RUN-017, RUN-018, RUN-019
+- **Depends on:** P03.S02
+- **Files:** `core/crates/oxploy-jobs/src/deploy.rs`
+- **Refs:** `ref/dokploy/packages/server/src/utils/docker/utils.ts`
+- **Do:** Extract a pure function `build_service_spec(app, mounts, ports, networks) -> ServiceSpec` from `create_or_update_swarm_service`. Read every column above, and use today's hardcoded values only when a column is empty. Reject malformed JSON at save time with a `422`, not at deploy time. Convert CPU strings to nano-CPUs and memory strings to bytes in `oxploy-domain`. Do the same for database services, so limits apply there too. Snapshot-test the output for a full and an empty app.
+- **Acceptance:** `docker service inspect` shows each configured value. An empty app produces today's defaults. Malformed JSON returns 422.
+- **Verify:** `cargo test -p oxploy-jobs build_service_spec && just e2e app_limits_applied`
+- **Size:** L
+
+### P04.S02 — Fix command and args
+- **Features:** RUN-020
+- **Depends on:** P04.S01
+- **Do:** Parse with shell-word rules in `oxploy-domain`, reject unbalanced quotes with a `422`, and test against quoting edge cases. Apply the same parser to database args.
+- **Acceptance:** `sh -c "echo hi && sleep 100"` runs as intended.
+- **Verify:** `cargo test -p oxploy-domain command_parse && just e2e app_custom_command`
+- **Size:** S
+
+### P04.S03 — HTTP health checks
+- **Features:** RUN-021, RUN-035
+- **Depends on:** P04.S01
+- **Refs:** `ref/coolify/app/Models/Application.php`
+- **Do:** Add columns for enabled, type (HTTP or command), method, scheme, host, port, path, expected code, response text, interval, timeout, retries and start period. Generate the container health check from these. On Swarm, wire it into the update monitor, so a failed new version does not replace the old one. Even without a health check, a deploy must wait for its tasks to reach running and stay there for a few seconds before it reports `done`. Report the container's exit code and log tail on failure.
+- **Acceptance:** A new version that fails its health check leaves the old version serving, and marks the deployment failed. A container that exits at once reports `error`, never `done`.
+- **Verify:** `just e2e app_bad_healthcheck_keeps_old app_crash_reports_error`
+- **Size:** M
+
+### P04.S04 — Standalone Docker runtime
+- **Features:** RUN-022, RUN-023
+- **Depends on:** P04.S03
+- **Refs:** `ref/coolify/app/Jobs/ApplicationDeploymentJob.php`
+- **Do:** Add a `RuntimeTarget` enum (`Swarm`, `Standalone`) per [D-07](../decisions.md#locked-decisions), set per server. Standalone rolling update: start the new container with proxy labels, wait for healthy, then stop the old one; on failure remove the new one. Without a health check, wait a fixed start period and warn in the deploy log. `RuntimeTarget` is an enum with a `match`, not a trait object. Proxy routing must work on both.
+- **Acceptance:** Every scenario in P01.S03 passes on a server with Swarm disabled, including `app_redeploy_zero_downtime`.
+- **Verify:** `OXPLOY_E2E_RUNTIME=standalone just e2e`
+- **Size:** XL
+
+### P04.S05 — Networks as deploy targets
+- **Features:** RUN-024
+- **Depends on:** P04.S04
+- **Refs:** `ref/coolify/app/Models/StandaloneDocker.php`, `ref/coolify/app/Models/SwarmDocker.php`
+- **Do:** Allow a resource to select a server plus a named network. The proxy joins that network automatically. Keep the word `network`, because `destination` already means an S3 target here.
+- **Acceptance:** Apps on separate networks cannot reach each other by name. Both are reachable through the proxy.
+- **Verify:** `just e2e network_isolation`
+- **Size:** M
+
+### P04.S06 — Remaining container options
+- **Features:** RUN-008, RUN-026, RUN-027, RUN-028, RUN-029, RUN-030, RUN-031
+- **Depends on:** P04.S04
+- **Refs:** `ref/coolify/app/Actions/Server/InstallSysbox.php`
+- **Do:** Add columns and apply each option on both runtimes. Parse custom run options with an allow-list rather than passing raw strings to a shell. Options that cannot apply on Swarm return `422` with a reason. Sysbox installs per server, and the app chooses the runtime.
+- **Acceptance:** Each option has a test that inspects the running container. A disallowed run option, such as `--privileged`, requires an explicit admin setting.
+- **Verify:** `just e2e app_container_options`
+- **Size:** L
+
+### P04.S07 — Deploy to several servers
+- **Features:** RUN-025
+- **Depends on:** P04.S05
+- **Refs:** `ref/coolify/app/Actions/Application/StopApplicationOneServer.php`
+- **Do:** Add an `application_server` join table. A deploy creates one job per server and groups them under one deployment. Show partial failure clearly. Stop, start and delete act on all servers, or on one when specified.
+- **Acceptance:** One app runs on two nodes. One node failing is reported and does not hide the other's success.
+- **Verify:** `just e2e two_node_multi_destination`
+- **Size:** L
+
+### P04.S08 — Status reconciliation
+- **Features:** RUN-032, RUN-033
+- **Depends on:** P03.S04
+- **Refs:** `ref/coolify/app/Actions/Docker/GetContainersStatus.php`, `ref/coolify/app/Services/ContainerStatusAggregator.php`, `ref/coolify/app/Services/RestartCountTracker.php`
+- **Do:** A per-server job polls every 30 seconds, skipping servers with no resources, and updates resource status (running, degraded, exited, restarting). It sends a notification on change. Stop automatic restarts past `max_restart_count`, and notify.
+- **Acceptance:** `docker kill` on an app's container flips its status within 60 seconds. A crash-looping app stops and sends one notification.
+- **Verify:** `just e2e status_reconcile restart_loop`
+- **Size:** M

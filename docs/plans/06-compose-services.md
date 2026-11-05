@@ -28,6 +28,13 @@
 | CMP-014 | Start, stop, restart one service | C | ❌ | Coolify `/services/{uuid}/applications/{app_uuid}/start`; whole stack only | P06.S02 |
 | CMP-015 | Per-service logs | DC | 🟡 | `GET /compose/{id}/logs` covers the stack | P06.S02 |
 | CMP-016 | Compose patches | D | ✅ | Clone path applies patches: `core/crates/oxploy-jobs/src/deploy.rs:67` | — |
+| CMP-017 | Combine several compose files | K | ❌ | `ref/komodo/docsite/docs/resources.md` | P06.S06 |
+| CMP-018 | Deploy only if changed, and restart only changed services | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/stack.rs` | P06.S06 |
+| CMP-019 | Run a one-off command from a stack service | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/stack.rs` | P06.S06 |
+| CMP-020 | Edit a Git-backed compose file in the UI and commit it back | K | ❌ | `ref/komodo/client/core/rs/src/api/write/stack.rs` | P06.S06 |
+| CMP-021 | Compose validation and a security policy | T | ❌ | `ref/temps/crates/temps-presets/src/compose_security.rs`, `ref/temps/docs/features/compose-security-policies.md` | P06.S07 |
+| CMP-022 | Adopt a compose project already on a server | K | ❌ | `ref/komodo/client/core/rs/src/api/read/docker.rs` | P06.S07 |
+| CMP-023 | Move a stateless stack to another server | P | ❌ | `ref/pier/crates/pier-core/src/api/migration.rs` | P06.S07 |
 
 ### Service templates
 
@@ -91,4 +98,20 @@
 - **Do:** Detect common DB images in a compose file, record them, and offer one-click scheduled backups using the generated credentials.
 - **Acceptance:** A service with a Postgres container offers backup, and the backup restores.
 - **Verify:** `just e2e service_db_backup`
+- **Size:** M
+
+### P06.S06 — Compose workflow options
+- **Features:** CMP-017, CMP-018, CMP-019, CMP-020
+- **Depends on:** P06.S02
+- **Do:** Accept an ordered list of compose files. Hash the resolved config per service, so a deploy can skip when nothing changed or restart only what changed. Add a one-off run. For Git-backed stacks, save an edit from the UI as a commit, using the configured provider token.
+- **Acceptance:** A no-change deploy starts nothing. Changing one service restarts only it. An edit appears as a commit in a local Git repo.
+- **Verify:** `just e2e compose_workflow`
+- **Size:** M
+
+### P06.S07 — Compose safety and adoption
+- **Features:** CMP-021, CMP-022, CMP-023
+- **Depends on:** P06.S01, P03.S02
+- **Do:** Validate compose before deploy. Add a per-project policy that can refuse privileged mode, host networking and host mounts. List compose projects found on a server, and adopt one. Move a stack with no named volumes to another server; refuse and explain if it has any.
+- **Acceptance:** A privileged service is refused under the policy with a clear reason. An adopted project can be redeployed. A stack with a named volume gets `422` on move.
+- **Verify:** `just e2e compose_policy compose_adopt compose_move`
 - **Size:** M

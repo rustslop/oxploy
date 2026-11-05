@@ -30,6 +30,10 @@
 | BAK-018 | Back up before updating Oxploy | C | ❌ | Coolify `is_backup_before_update_enabled` | P16.S04 |
 | BAK-020 | Destination provider and extra flags | D | 🟡 | Saved at `core/crates/oxploy-api/src/routers/destination.rs:171`, but nothing passes `additional_flags` to the S3 client | P08.S03 |
 | BAK-021 | Delete dead error variant | O | 🟡 | `core/crates/oxploy-infra/src/s3.rs:74` still says S3 is not implemented, though it is | P08.S03 |
+| BAK-022 | Point-in-time recovery from a continuous archive | T | ❌ | `ref/temps/crates/temps-providers/src/continuous_archive.rs` | P08.S05 |
+| BAK-023 | Restore plan: capability check and dry run | T | ❌ | `ref/temps/crates/temps-backup` | P08.S05 |
+| BAK-024 | Emergency export: password-protected archive of env and dumps | P | ❌ | `ref/pier/crates/pier-core/src/export/mod.rs` | P08.S06 |
+| BAK-025 | Bunny Storage as a destination | P | ❌ | `ref/pier/crates/pier-core/src/s3/bunny.rs` | P08.S06 |
 
 ## Steps
 
@@ -65,4 +69,20 @@
 - **Do:** Upload to a replica destination after the primary, with a replica failure reported as a warning and not as a failed backup. An hourly job alerts when a schedule has no success within 1.5 times its interval. Mark failing storage unusable and re-test it hourly.
 - **Acceptance:** Blocking the primary S3 target produces one alert, and recovery clears it. A replica holds a copy.
 - **Verify:** `just e2e backup_safety_net`
+- **Size:** M
+
+### P08.S05 — Restore plans and point-in-time recovery
+- **Features:** BAK-022, BAK-023
+- **Depends on:** P08.S01
+- **Do:** Before a restore, report what will happen: version match, free disk, and data that would be lost. For Postgres, add WAL archiving to the destination, and restore to a chosen timestamp.
+- **Acceptance:** A version mismatch is reported before anything changes. A restore to a timestamp brings back the row written before it and not the row written after it.
+- **Verify:** `just e2e restore_plan postgres_pitr`
+- **Size:** L
+
+### P08.S06 — Emergency export and Bunny
+- **Features:** BAK-024, BAK-025
+- **Depends on:** P08.S01
+- **Do:** Stream an AES-256 password-protected zip of env vars and local database dumps for a service, a project or a server, leaving nothing on disk. Mark what was skipped, and why, in a manifest. Add Bunny Storage as a destination type.
+- **Acceptance:** The archive opens only with the password and contains the env and dump. No temp file remains. A backup round-trips through a fake Bunny server.
+- **Verify:** `just e2e emergency_export`
 - **Size:** M

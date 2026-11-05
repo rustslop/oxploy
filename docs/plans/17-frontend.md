@@ -40,6 +40,7 @@
 | UI-019 | Variables and secret managers | DC | 🟡 | `admin/src/lib/pages/settings/Secrets.svelte`; text blob only | P17.S09 |
 | UI-020 | Settings, updates, onboarding, search | DC | 🟡 | `admin/src/lib/pages/settings/WebServer.svelte`; `admin/src/lib/pages/Overview.svelte` | P17.S10 |
 | UI-021 | Remove fake UI | O | 🟡 | The upload tab shows "unavailable"; other tabs may do the same | P17.S02 |
+| UI-022 | Pages for the Rust reference features: builds, groups, terminals, alert history | KPTY | ❌ | No pages yet. Plans P20 to P26 each add their own table and form | P17.S11 |
 
 ## Steps
 
@@ -122,3 +123,11 @@
 - **Acceptance:** A panel update works from the browser. Search finds a resource by name.
 - **Verify:** `cd admin && bunx playwright test settings`
 - **Size:** S
+
+### P17.S11 — Pages for the Rust reference features
+- **Features:** UI-022
+- **Depends on:** P17.S01, P05.S13, P06.S06, P11.S12, P13.S04, P14.S10, P15.S06
+- **Do:** Add one table and one form each for builds, service dependencies, compose options, alert history, user groups, global variables, and terminal sessions. No new dependencies.
+- **Acceptance:** Each feature can be used from the browser, and the browser smoke covers it.
+- **Verify:** `cd admin && bunx playwright test rust_refs`
+- **Size:** M

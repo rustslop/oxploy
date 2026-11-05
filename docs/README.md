@@ -1,6 +1,6 @@
 # Oxploy master plan
 
-Oxploy is a self-hosted deployment platform in Rust: every feature of Dokploy and Coolify, in one binary, with a deliberately simple frontend.
+Oxploy is a self-hosted deployment platform in Rust: every feature of Dokploy and Coolify, then the features of Komodo, Pier, Temps and Ployer, in one binary, with a deliberately simple frontend.
 
 This page is the index. It shows where things stand and what to do next. Details live in the sub-plans.
 
@@ -10,7 +10,7 @@ This page is the index. It shows where things stand and what to do next. Details
 
 - **Solid:** about 120k lines of Rust, 2,487 passing tests, a working 43-page admin. With a few manual workarounds, the core path works live: deploy, zero-downtime redeploy, compose, Postgres, backup and restore, and notifications.
 - **Broken:** `oxploy setup` fails on a fresh host, deploys need a network that setup never creates, generated Traefik files are rejected, env vars never reach containers, Redis has no password, and apps assigned to a remote server deploy locally with no error.
-- **Missing:** almost everything specific to Coolify, a durable job queue, and a real OpenAPI document.
+- **Missing:** almost everything specific to Coolify, a durable job queue, a real OpenAPI document, and everything specific to the Rust projects.
 
 The full story, including what was and was not tested, is in [evidence](status/evidence.md).
 
@@ -23,10 +23,16 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All upstream features** | 432 | 161 | 70 | 201 | 37% |
-| Dokploy (D + DC) | 295 | 160 | 64 | 71 | 54% |
-| Coolify (C + DC) | 326 | 110 | 55 | 161 | 34% |
-| Oxploy engineering (O) | 69 | 11 | 14 | 44 | 16% |
+| **All reference features** | 580 | 161 | 70 | 349 | 28% |
+| Dokploy | 296 | 160 | 64 | 72 | 54% |
+| Coolify | 329 | 111 | 55 | 163 | 34% |
+| Komodo | 79 | 26 | 5 | 48 | 33% |
+| Pier | 107 | 50 | 12 | 45 | 47% |
+| Temps | 128 | 29 | 9 | 90 | 23% |
+| Ployer | 38 | 18 | 7 | 13 | 47% |
+| Oxploy engineering (O) | 63 | 11 | 14 | 38 | 17% |
+
+A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
 ### By sub-plan
 
@@ -34,28 +40,35 @@ The full story, including what was and was not tested, is in [evidence](status/e
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 9 | 20 | 1 | 2 | 17 | 5% | 24 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 5 | 10 | 3 | 3 | 4 | 30% | 28 | P00 |
-| P02 | [Durable job engine](plans/02-job-engine.md) | 7 | 16 | 2 | 6 | 8 | 12% | 27 | P00, P01 |
+| P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 18 | 2 | 6 | 10 | 11% | 30 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 18 | 2 | 3 | 13 | 11% | 35 | P00, P01, P02 |
-| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 8 | 35 | 7 | 3 | 25 | 20% | 49 | P00, P01, P02, P03 |
-| P05 | [Applications and builds](plans/05-applications.md) | 10 | 57 | 27 | 9 | 21 | 47% | 38 | P00, P01, P02, P03, P04, P10 |
-| P06 | [Compose and one-click services](plans/06-compose-services.md) | 5 | 27 | 15 | 3 | 9 | 56% | 16 | P00, P01, P02, P03, P04, P08 |
-| P07 | [Databases](plans/07-databases.md) | 5 | 26 | 12 | 3 | 11 | 46% | 32 | P00, P01, P02, P03, P04, P09 |
-| P08 | [Backups and restore](plans/08-backups.md) | 4 | 20 | 8 | 4 | 8 | 40% | 12 | P00, P01, P02, P03, P07, P13 |
-| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 10 | 41 | 16 | 5 | 20 | 39% | 46 | P00, P01, P02, P03, P04, P11, P13 |
-| P10 | [Git providers and webhooks](plans/10-git-providers.md) | 4 | 18 | 7 | 5 | 6 | 39% | 8 | P00, P01 |
-| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 10 | 47 | 19 | 3 | 25 | 40% | 58 | P00, P01, P02, P03, P13 |
-| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 6 | 22 | 8 | 1 | 13 | 36% | 26 | P00, P01, P02, P03, P13 |
-| P13 | [Notifications](plans/13-notifications.md) | 3 | 26 | 10 | 2 | 14 | 38% | 5 | P00, P01, P02 |
-| P14 | [Identity and access](plans/14-identity-access.md) | 9 | 31 | 15 | 3 | 13 | 48% | 33 | P00, P01, P13 |
-| P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 5 | 19 | 6 | 5 | 8 | 32% | 25 | P00, P01, P02, P03 |
-| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 6 | 23 | 11 | 6 | 6 | 48% | 36 | P00, P01, P02, P03, P08, P14 |
-| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 10 | 21 | 3 | 16 | 2 | 14% | 29 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
+| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 9 | 36 | 7 | 3 | 26 | 19% | 50 | P00, P01, P02, P03 |
+| P05 | [Applications and builds](plans/05-applications.md) | 15 | 68 | 27 | 9 | 32 | 40% | 66 | P00, P01, P02, P03, P04, P10 |
+| P06 | [Compose and one-click services](plans/06-compose-services.md) | 7 | 34 | 15 | 3 | 16 | 44% | 22 | P00, P01, P02, P03, P04, P08 |
+| P07 | [Databases](plans/07-databases.md) | 7 | 33 | 12 | 3 | 18 | 36% | 48 | P00, P01, P02, P03, P04, P09 |
+| P08 | [Backups and restore](plans/08-backups.md) | 6 | 24 | 8 | 4 | 12 | 33% | 23 | P00, P01, P02, P03, P07, P13 |
+| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 12 | 48 | 16 | 5 | 27 | 33% | 52 | P00, P01, P02, P03, P04, P11, P13 |
+| P10 | [Git providers and webhooks](plans/10-git-providers.md) | 5 | 20 | 7 | 5 | 8 | 35% | 9 | P00, P01 |
+| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 13 | 55 | 19 | 3 | 33 | 35% | 67 | P00, P01, P02, P03, P13 |
+| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 7 | 23 | 8 | 1 | 14 | 35% | 29 | P00, P01, P02, P03, P13 |
+| P13 | [Notifications](plans/13-notifications.md) | 4 | 31 | 10 | 2 | 19 | 32% | 8 | P00, P01, P02 |
+| P14 | [Identity and access](plans/14-identity-access.md) | 11 | 37 | 15 | 3 | 19 | 41% | 44 | P00, P01, P13 |
+| P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 7 | 22 | 6 | 5 | 11 | 27% | 29 | P00, P01, P02, P03 |
+| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 11 | 6 | 9 | 42% | 45 | P00, P01, P02, P03, P08, P14 |
+| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 11 | 22 | 3 | 16 | 3 | 14% | 32 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 8 | 10 | 0 | 2 | 8 | 0% | 30 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
-| P19 | [Optional, decision-gated work](plans/19-optional.md) | 7 | 14 | 0 | 0 | 14 | 0% | 51 | P00, P01, P02, P03, P04, P05, P09, P11, P12, P14, P16, P17, P18 |
+| P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
+| P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |
+| P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 0 | 0 | 13 | 0% | 84 | P18 |
+| P22 | [Developer tools](plans/22-developer-tools.md) | 6 | 12 | 0 | 0 | 12 | 0% | 57 | P18 |
+| P23 | [Application observability](plans/23-app-observability.md) | 7 | 16 | 0 | 0 | 16 | 0% | 65 | P18 |
+| P24 | [Application services](plans/24-app-services.md) | 3 | 6 | 0 | 0 | 6 | 0% | 19 | P18, P23 |
+| P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 0 | 9 | 0% | 27 | P18 |
+| P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 0 | 0 | 9 | 0% | 61 | P18, P23 |
 
-Upstream units mapped: **928 of 928** (647 Dokploy procedures, 281 Coolify routes groups, actions, jobs and models). 19 are marked N/A with a written reason.
+Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0, excluding P19: 557 engineer-days** (S=1, M=3, L=8, XL=15). Treat this as scale, not a schedule.
+**Rough effort to 1.0: 671 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 
@@ -69,7 +82,7 @@ Upstream units mapped: **928 of 928** (647 Dokploy procedures, 281 Coolify route
 
 A route, a database column or a passing unit test does not make a feature done. The earlier docs counted those and overstated progress. Some ✅ rows rest on code review alone, and may drop to 🟡 once the E2E suite covers them. See [what this audit did not cover](status/evidence.md#what-this-audit-did-not-cover).
 
-Each feature row has an ID, its source (`D` Dokploy, `C` Coolify, `DC` both, `O` Oxploy engineering), its status, evidence, and the step that finishes it.
+Each feature row has an ID, its source (`D` Dokploy, `C` Coolify, `K` Komodo, `P` Pier, `T` Temps, `Y` Ployer, in any combination, or `O` for Oxploy engineering), its status, evidence, and the step that finishes it.
 
 ## Order of work
 
@@ -134,9 +147,24 @@ python3 scripts/check_plan.py --next
 | [P17](plans/17-frontend.md) | The least UI that exposes everything. Can run in parallel with earlier milestones, once P16.S02 lands |
 | [P18](plans/18-release.md) | Security review, release pipeline, importers, final upstream re-check |
 
-### After 1.0
+### Milestone 6: After 1.0, from the Rust projects
 
-[P19](plans/19-optional.md) holds billing, canvas views, GitHub runners and other optional work. Each item waits on a [decision](decisions.md#open-decisions).
+*Exit test: the scoreboard shows no ❌ for Komodo, Pier, Temps or Ployer, except where a decision says otherwise.*
+
+These follow 1.0 so they build on a platform that works. Within this milestone, the order can change to follow demand, as long as dependencies hold.
+
+| Do | Why |
+|---|---|
+| [P19](plans/19-optional.md) | Upstream features that each wait on a [decision](decisions.md#open-decisions): billing, canvas views, GitHub runners, translations |
+| [P20](plans/20-automation.md) | Komodo: procedures, scripted actions, resource sync |
+| [P21](plans/21-mesh-federation.md) | Outbound agents, WireGuard mesh, federation, multi-node, failover |
+| [P22](plans/22-developer-tools.md) | Data editor, npm registry, vulnerability scans, more importers, plugins |
+| [P23](plans/23-app-observability.md) | Temps: analytics, error tracking, traces, log search, status pages |
+| [P24](plans/24-app-services.md) | Temps: email, KV, blob, feature flags, SDKs |
+| [P25](plans/25-edge-security.md) | Temps: edge rules, attack mode, access gate |
+| [P26](plans/26-ai-sandboxes.md) | Temps: AI gateway, agents, sandboxes |
+
+The Rust projects' deployment features are not here. They are rows in the plans above, such as builds as a resource in P05 and user groups in P14, and most of them are part of 1.0.
 
 ## Decisions you need to make
 
@@ -148,7 +176,9 @@ Nothing is blocked. Work proceeds on the default until you say otherwise.
 | [O-2](decisions.md#open-decisions) | Build Stripe billing and license keys? | No |
 | [O-3](decisions.md#open-decisions) | Build canvas views and traffic charts? | Not for 1.0 |
 | [O-4](decisions.md#open-decisions) | Run GitHub Actions runners? | Not for 1.0 |
-| [O-5](decisions.md#open-decisions) | Add config-as-code and automation? | Decide after 1.0 |
+| [O-6](decisions.md#open-decisions) | Ship Temps' non-deployment products in 1.0? | No, they follow 1.0 |
+| [O-7](decisions.md#open-decisions) | Where do analytics, traces and logs live? | Postgres first |
+| [O-8](decisions.md#open-decisions) | How do edge rules run on the request path? | Forward-auth hook |
 
 ## Keeping this true
 
@@ -160,7 +190,7 @@ python3 scripts/check_plan.py
 
 It fails when:
 
-- an upstream Dokploy or Coolify unit has no feature row or written `N/A`
+- a unit from any of the six reference projects has no feature row or written `N/A`
 - a feature that is not done has no step, or its step does not list it
 - a step has no acceptance test, verify command or size
 - a dependency points at a step that does not exist, or forms a cycle
@@ -168,7 +198,7 @@ It fails when:
 - the order of work below breaks a dependency, or leaves out a plan
 - this scoreboard is out of date
 
-So the chain holds: **upstream unit → feature → step → acceptance test**. The checker proves that the plan is connected. It cannot prove that the plan is right. Only running the code does that, which is why `scripts/smoke.sh` exists, and why P01 replaces it with a full suite.
+So the chain holds: **reference unit → feature → step → acceptance test**. The checker proves that the plan is connected. It cannot prove that the plan is right. Only running the code does that, which is why `scripts/smoke.sh` exists, and why P01 replaces it with a full suite.
 
 When you finish a step: update its feature rows, then run `python3 scripts/check_plan.py --write`, and commit the result with the code.
 
@@ -177,7 +207,7 @@ When you finish a step: update its feature rows, then run `python3 scripts/check
 | Doc | Purpose |
 |---|---|
 | [evidence](status/evidence.md) | What was tested, what was found, and the limits of this audit |
-| [upstream coverage](status/upstream-coverage.md) | Every Dokploy and Coolify unit mapped to a feature |
+| [reference coverage](status/upstream-coverage.md) | Every unit from all six reference projects, mapped to a feature |
 | [decisions](decisions.md) | Locked decisions with reasons, and open questions |
 | [architecture](architecture.md) | Crates, data model, deploy flow, security boundaries |
 | [engineering](engineering.md) | Definition of done, code rules, commands |

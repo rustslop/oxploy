@@ -30,6 +30,9 @@
 | PRX-016 | Gzip toggle | C | ❌ | Coolify `is_gzip_enabled` | P09.S03 |
 | PRX-017 | Strip path prefix | DC | ✅ | `strip_path` in `core/crates/oxploy-api/src/routers/domain.rs:80` | — |
 | PRX-018 | Forward auth | D | 🟡 | Settings only: `core/crates/oxploy-api/src/routers/sso.rs:719`. Upstream has 10 operations, including deploy to a server | P09.S04 |
+| PRX-019 | Proxy watchdog: restart and alert when it stops answering | P | ❌ | `ref/pier/crates/pier-core/src/proxy/watchdog.rs` | P09.S11 |
+| PRX-020 | Rebuild every route from the database | PY | ❌ | `ref/ployer/crates/ployer-api/src/services/caddy_reconcile.rs` | P09.S11 |
+| PRX-021 | Discover routes from an existing Traefik | T | ❌ | `ref/temps/crates/temps-traefik-discovery` | P09.S11 |
 
 ### Domains and certificates
 
@@ -49,6 +52,10 @@
 | DOM-012 | Certificate expiry alerts | C | ❌ | Coolify `SslExpirationNotification` | P09.S07 |
 | DOM-013 | Server wildcard domain for generated URLs | C | ❌ | Coolify `wildcard_domain`; `traefik.me` is the only generator here | P09.S05 |
 | DOM-014 | Panel domain and TLS | DC | ✅ | `POST /settings/assign-domain` | — |
+| DOM-015 | `nip.io` address for a panel with no domain | Y | ❌ | `ref/ployer/docs/dashboard-domain.md` | P09.S12 |
+| DOM-016 | On-demand TLS with an ask endpoint | TY | ❌ | `ref/ployer/crates/ployer-api/src/routes/settings.rs`, `ref/temps/crates/temps-domains` | P09.S12 |
+| DOM-017 | Move the panel domain from settings and create its DNS record | Y | ❌ | `ref/ployer/docs/dashboard-domain.md` | P09.S12 |
+| DOM-018 | Mark one domain as primary | Y | ❌ | `ref/ployer/crates/ployer-api/src/routes/domains.rs` | P09.S12 |
 
 ### DNS and tunnels
 
@@ -152,4 +159,20 @@
 - **Do:** Generate a CA per server, with its key encrypted at rest, and rotate it by command. Used by P07.S03.
 - **Acceptance:** The CA can be downloaded, and a certificate issued by it verifies. Rotating re-issues dependent certificates.
 - **Verify:** `cargo test -p oxploy-infra internal_ca_`
+- **Size:** M
+
+### P09.S11 — Proxy resilience
+- **Features:** PRX-019, PRX-020, PRX-021
+- **Depends on:** P09.S01
+- **Do:** Probe the proxy on a schedule, restart it after repeated failures, and raise an alert. Add a reconcile that regenerates all routes from the database, run on startup and on demand. List routers from a Traefik API, and offer to import them.
+- **Acceptance:** Killing the proxy brings it back and sends one alert. Deleting a route file and running reconcile restores routing. Discovery lists routes from a test Traefik.
+- **Verify:** `just e2e proxy_watchdog proxy_reconcile traefik_discovery`
+- **Size:** M
+
+### P09.S12 — Domain options
+- **Features:** DOM-015, DOM-016, DOM-017, DOM-018
+- **Depends on:** P09.S08
+- **Do:** Offer `<ip>.nip.io` when no domain is set. Add an ask endpoint that allows on-demand certificates only for known hosts. Move the panel domain from settings, creating the record through a configured DNS provider. Let one domain be primary, and redirect the others to it.
+- **Acceptance:** A fresh panel is reachable at its `nip.io` name. The ask endpoint refuses an unknown host. A moved panel keeps working, and its old address still answers until removed. Secondary domains redirect.
+- **Verify:** `just e2e domain_options`
 - **Size:** M

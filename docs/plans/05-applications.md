@@ -31,6 +31,9 @@
 | APP-017 | Per-app proxy config read and edit | D | ✅ | `core/crates/oxploy-api/src/routers/application.rs:1515` | — |
 | APP-018 | Per-app monitoring | D | ✅ | `GET /applications/{id}/monitoring` | — |
 | APP-019 | Force rebuild without cache | DC | ✅ | `clean_cache`: `core/crates/oxploy-jobs/src/job.rs:65` | — |
+| APP-020 | Check for a newer image and redeploy automatically | K | ❌ | `ref/komodo/docsite/docs/deploy/auto-update.md` | P05.S11 |
+| APP-021 | Adopt a running container as a managed app | KT | ❌ | `ref/komodo/client/core/rs/src/api/write/deployment.rs`, `ref/temps/crates/temps-import-docker` | P05.S11 |
+| APP-022 | Service dependencies: redeploying one redeploys its dependents | KP | ❌ | `ref/pier/crates/pier-core/src/api/dependencies.rs`, `ref/komodo/docsite/docs/automate/sync-resources.md` | P05.S12 |
 
 ### Preview deployments
 
@@ -84,6 +87,14 @@
 | BLD-016 | Control over injecting build args | C | ❌ | Coolify `inject_build_args_to_dockerfile` | P05.S03 |
 | BLD-017 | Debug build output | C | ❌ | Coolify `is_debug_enabled` | P05.S03 |
 | BLD-018 | Build cache cleanup per app type | D | ✅ | `cleanup_cache_*` in `core/crates/oxploy-infra/src/db/entities/web_server_settings.rs` | — |
+| BLD-019 | Multi-platform images with Buildx | K | ❌ | `ref/komodo/docsite/docs/build.md` | P05.S13 |
+| BLD-020 | Versioned image tags: auto-increment, commit hash, postfix | K | ❌ | `ref/komodo/docsite/docs/build.md` | P05.S13 |
+| BLD-021 | A build as its own resource that deployments can follow | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/build.rs`, `ref/komodo/client/core/rs/src/api/write/build.rs` | P05.S13 |
+| BLD-022 | On-demand cloud builders: start an instance, build, terminate | K | ❌ | `ref/komodo/bin/core/src/cloud/aws` | P05.S14 |
+| BLD-023 | Build statistics | K | ❌ | `ref/komodo/client/core/rs/src/api/read/build.rs` | P05.S13 |
+| BLD-024 | Framework and monorepo detection presets | T | ❌ | `ref/temps/crates/temps-presets/src` | P05.S15 |
+| BLD-025 | Builder memory warnings and a parallel build cap | P | ❌ | `ref/pier/crates/pier-core/src/api/settings_railpack.rs` | P05.S15 |
+| BLD-026 | Register images built by external CI, with scoped tokens | T | ❌ | `ref/temps/crates/temps-ci-tokens` | P05.S15 |
 
 ## Steps
 
@@ -176,3 +187,43 @@
 - **Acceptance:** Edit a file through the API, and the next deploy includes the change. A traversal path returns 400.
 - **Verify:** `just e2e patch_workflow`
 - **Size:** M
+
+### P05.S11 — Image updates and adoption
+- **Features:** APP-020, APP-021
+- **Depends on:** P05.S07
+- **Do:** Poll the registry digest for image-based apps. Offer per-app modes: off, notify, redeploy. Add a global run-now. Add an endpoint that turns a container found on a server into a managed app, copying image, env, ports, mounts and labels.
+- **Acceptance:** Pushing a new digest to a local registry redeploys an app in redeploy mode, and only sends an alert in notify mode. An adopted container survives a redeploy with the same settings.
+- **Verify:** `just e2e image_auto_update adopt_container`
+- **Size:** M
+
+### P05.S12 — Service dependencies
+- **Features:** APP-022
+- **Depends on:** P02.S03
+- **Do:** Add dependency edges within a project, rejecting cycles on write. A deploy of a service queues its dependents in order, after the first is healthy.
+- **Acceptance:** A cycle gets `422`. Redeploying A redeploys B after A is healthy, and a failed A stops the chain.
+- **Verify:** `just e2e service_dependencies`
+- **Size:** S
+
+### P05.S13 — Builds as a resource
+- **Features:** BLD-019, BLD-020, BLD-021, BLD-023
+- **Depends on:** P05.S01
+- **Do:** Add a `build` resource with source, builder, tag rules and registry. A deployment may follow a build and take its newest version. Add Buildx for multi-platform output. Add monthly build counts and duration.
+- **Acceptance:** A build produces `linux/amd64` and `linux/arm64` manifests. Versions increment. A following deployment picks up the new version. Stats show the run.
+- **Verify:** `just e2e build_resource`
+- **Size:** L
+
+### P05.S14 — On-demand cloud builders
+- **Features:** BLD-022
+- **Depends on:** P03.S06
+- **Do:** Add a builder type that starts a cloud instance, connects through `ServerContext`, builds, and always terminates the instance, including after a failed build or a panel restart. Design from Komodo's docs only, because its code is GPL. Start with AWS, behind a provider trait.
+- **Acceptance:** Against a fake cloud API, every path ends with the instance terminated. A panel restart mid-build still terminates it.
+- **Verify:** `cargo test -p oxploy-jobs cloud_builder_`
+- **Size:** L
+
+### P05.S15 — Build presets and external images
+- **Features:** BLD-024, BLD-025, BLD-026
+- **Depends on:** P05.S01
+- **Do:** Detect the framework and monorepo layout from a repository and prefill build settings. Temps' MIT or Apache presets may be reused with attribution. Warn when the host has too little memory for the chosen builder, and cap parallel builds per server. Add scoped CI tokens that register an already-built image against an app.
+- **Acceptance:** Fixture repos for Next.js, Vite, Go, Python, Rust and a pnpm workspace get correct settings. A host under the limit shows a warning. A CI token can only touch its own app.
+- **Verify:** `cargo test -p oxploy-jobs preset_`
+- **Size:** L

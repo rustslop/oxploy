@@ -36,6 +36,10 @@
 | SRV-022 | Move a server between Oxploy instances | C | ❌ | Coolify `MigrateServerToInstanceJob`, `CheckTransferFinishStepsJob`, `Server/Transfer` | P11.S09 |
 | SRV-023 | Registry credentials per server | C | ❌ | Coolify `Server/DockerRegistries` | P11.S06 |
 | SRV-024 | Remote servers only: no apps on the panel host | D | ❌ | `remote_servers_only` column exists, with no route and no enforcement | P11.S01 |
+| SRV-025 | Start, stop, restart or pause everything on a server | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/server.rs` | P11.S11 |
+| SRV-026 | Process list | K | ❌ | `ref/komodo/client/core/rs/src/api/read/server.rs` | P11.S11 |
+| SRV-027 | Host system logs in the panel | P | ❌ | `ref/pier/crates/pier-core/src/api/system_logs.rs` | P11.S11 |
+| SRV-028 | Persistent shared terminal sessions, history and a run-command API | K | ❌ | `ref/komodo/docsite/docs/terminals.md` | P11.S12 |
 
 ### Cloud providers
 
@@ -69,6 +73,10 @@
 | DCK-014 | Cluster-wide file upload | D | ❌ | Exists on `implementation`: P00.S07 | P11.S10 |
 | DCK-015 | Prune images, volumes, containers, builder | DC | ✅ | `POST /settings/clean-*` | — |
 | DCK-016 | Stop or kill container by the UI | C | ✅ | `POST /docker/containers/{id}/kill` | — |
+| DCK-017 | Attach to a container's main process | K | ❌ | `ref/komodo/docsite/docs/terminals.md` | P11.S12 |
+| DCK-018 | Image history and Buildx prune | K | ❌ | `ref/komodo/client/core/rs/src/api/read/docker.rs`, `ref/komodo/client/core/rs/src/api/execute/server.rs` | P11.S13 |
+| DCK-019 | Swarm configs and secrets: create, rotate, remove | K | ❌ | `ref/komodo/docsite/docs/swarm.md` | P11.S13 |
+| DCK-020 | Swarm stacks, services and tasks: list, inspect, remove; node update | K | ❌ | `ref/komodo/client/core/rs/src/api/read/swarm.rs`, `ref/komodo/client/core/rs/src/api/execute/swarm.rs`. Compare `implementation` branch in P00.S07 | P11.S13 |
 
 ## Steps
 
@@ -161,4 +169,28 @@
 - **Do:** Add the volume file browser using a short-lived helper container, with paths contained. Add network inspect and a recreate that refuses when containers are attached. Add the remaining container lookups. Take or rewrite cluster upload after the P00.S07 review.
 - **Acceptance:** A file written through the volume browser is visible in the container. A traversal path gets 400. Recreate on a network in use gets 409.
 - **Verify:** `just e2e docker_tools`
+- **Size:** M
+
+### P11.S11 — Bulk actions and host views
+- **Features:** SRV-025, SRV-026, SRV-027
+- **Depends on:** P03.S04
+- **Do:** Add server-wide container actions, with a typed confirm for destructive ones. Show the process list. Read `journald` units through `ServerContext`, limited to a fixed allow-list of units.
+- **Acceptance:** Stop-all then start-all on a test node restores every container. A unit off the allow-list gets `422`.
+- **Verify:** `just e2e server_bulk_actions`
+- **Size:** M
+
+### P11.S12 — Better terminals
+- **Features:** SRV-028, DCK-017
+- **Depends on:** P03.S04
+- **Do:** Add named sessions that outlive a browser disconnect, can be shared by several users, and keep a bounded scrollback. Add attach alongside exec. Add a run-command API with audit logging.
+- **Acceptance:** A session survives a reconnect with its scrollback. Two clients see the same output. A role without terminal access gets `403`. Each API run is in the audit log.
+- **Verify:** `just e2e terminal_sessions`
+- **Size:** M
+
+### P11.S13 — Swarm resources
+- **Features:** DCK-018, DCK-019, DCK-020
+- **Depends on:** P03.S04
+- **Do:** Add routes for image history, Buildx prune, Swarm stacks, services, tasks and node updates, plus configs and secrets. Docker configs and secrets are immutable, so a rotate creates a new version, updates the services using it, and removes the old one.
+- **Acceptance:** Rotating a secret updates a test service with no manual steps, and the old version is gone. Draining a node moves its tasks.
+- **Verify:** `just e2e swarm_resources`
 - **Size:** M

@@ -28,6 +28,8 @@
 | GIT-016 | Sync GitHub App permissions | C | ❌ | Coolify `GithubAppPermissionJob` | P10.S02 |
 | GIT-017 | Deploy on Docker registry push | D | 🟡 | GHCR handled: `core/crates/oxploy-providers/tests/webhook_registry.rs`; no other registries | P10.S04 |
 | GIT-018 | Registries: create, edit, delete, test | DC | ✅ | `core/crates/oxploy-api/src/routers/registry.rs`; passwords encrypted | — |
+| GIT-019 | Webhook delivery history | Y | ❌ | `ref/ployer/crates/ployer-api/src/routes/webhooks.rs` | P10.S05 |
+| GIT-020 | Read a repository to prefill settings | PT | ❌ | `ref/temps/crates/temps-git`, `ref/pier/crates/pier-core/src/api/sources.rs` | P10.S05 |
 
 ## Steps
 
@@ -65,4 +67,12 @@
 - **Do:** Add per-provider manual webhook secrets for apps with no connected provider. Detect public repos and default branches through `git ls-remote` and provider APIs. Accept Docker Hub and generic registry webhooks with a token, with the Coolify-style `/deploy` API by tag or uuid handled in P16.S02.
 - **Acceptance:** A signed manual webhook deploys, and a bad signature gets 401 with no deploy. A public URL returns its default branch.
 - **Verify:** `cargo test -p oxploy-api webhook_manual_`
+- **Size:** S
+
+### P10.S05 — Deliveries and repository inspection
+- **Features:** GIT-019, GIT-020
+- **Depends on:** P10.S01
+- **Do:** Record each webhook with its status, commit and outcome, with a retention limit. Add routes that read a file from a repository, so the UI can detect a compose file, `.env.example` or Dockerfile.
+- **Acceptance:** A signed and an unsigned delivery both appear with the right status. Reading a file from a fake provider returns it, and a missing file returns `404`.
+- **Verify:** `cargo test -p oxploy-api webhook_deliveries`
 - **Size:** S

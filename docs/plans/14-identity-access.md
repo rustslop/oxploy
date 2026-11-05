@@ -43,6 +43,12 @@
 | IAM-029 | API IP allow-list | C | ❌ | Coolify `allowed_ip_ranges` | P14.S04 |
 | IAM-030 | Team delete and cleanup | C | ❌ | Coolify `DeleteTeam`, `DeleteTeamData`; org delete is guarded but leaves resources | P14.S03 |
 | IAM-031 | Project and environment access tiers | C | ❌ | Coolify `AccessLevel`, `AccessScope` | P14.S01 |
+| IAM-032 | User groups with permission assignment | K | ❌ | `ref/komodo/client/core/rs/src/api/write/user_group.rs` | P14.S10 |
+| IAM-033 | Per-resource capabilities: logs, inspect, terminal, attach, processes | K | ❌ | `ref/komodo/docsite/docs/configuration/permissioning.md` | P14.S10 |
+| IAM-034 | Service users with their own API keys | K | ❌ | `ref/komodo/client/core/rs/src/api/write/api_key.rs`, `ref/komodo/client/core/rs/src/api/write/user.rs` | P14.S10 |
+| IAM-035 | Step-up confirmation for destructive actions | PT | ❌ | `ref/pier/crates/pier-core/src/api/security.rs`, `ref/temps/crates/temps-auth` | P14.S11 |
+| IAM-036 | CLI login through the browser | PT | ❌ | `ref/pier/crates/pier-core/src/api/npm_web_login.rs`, `ref/temps/crates/temps-auth` | P14.S11 |
+| IAM-037 | First-run setup token | P | ❌ | A fresh panel makes the first signup an admin, with no token: `core/crates/oxploy-api/src/routers/auth.rs:206`. Pier: `ref/pier/crates/pier-core/src/auth/setup_token.rs` | P14.S11 |
 
 ## Steps
 
@@ -122,3 +128,19 @@
 - **Acceptance:** Settings survive a restart. An SVG with a script is rejected or sanitized.
 - **Verify:** `cargo test -p oxploy-api whitelabel_`
 - **Size:** S
+
+### P14.S10 — Groups, capabilities and service users
+- **Features:** IAM-032, IAM-033, IAM-034
+- **Depends on:** P14.S01
+- **Do:** Add groups, including an everyone group, that hold permissions. Add capability flags per resource, so a user can read logs without getting a terminal. Add non-login service users with their own keys. Design from Komodo's docs only, because its code is GPL.
+- **Acceptance:** A matrix test covers each capability for each resource type. A service user's key works and it cannot log in. Removing a user from a group takes effect on the next request.
+- **Verify:** `cargo test -p oxploy-api rbac_matrix`
+- **Size:** L
+
+### P14.S11 — Stronger authentication
+- **Features:** IAM-035, IAM-036, IAM-037
+- **Depends on:** P14.S01
+- **Do:** Generate a setup token at install, print it once, and require it for the first admin, so nobody else can claim a fresh panel. Add an optional password or 2FA re-check on delete and on other destructive actions. Add a browser approval flow for the CLI.
+- **Acceptance:** Registering the first admin without the token gets `403`. A delete without the re-check gets `403` when the setting is on. A CLI login completes through a browser approval, and an unapproved session times out.
+- **Verify:** `just e2e setup_token step_up cli_login`
+- **Size:** M

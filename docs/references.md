@@ -21,15 +21,17 @@ Dokploy's `/proprietary` directories are `apps/dokploy/server/api/routers/propri
 |---|---|---|---|
 | **Dokploy** | 647 tRPC procedures, 58 tables | The primary feature list. Swarm options, Traefik layout, per-procedure surface | Its four-app design (Next.js, Hono API, schedules, Go monitoring). One binary is simpler |
 | **Coolify** | 338 API routes, 102 actions, 72 jobs, 74 models, 353 service templates | Standalone Docker runtime, destinations, magic variables, cloud provisioning, log drains, DNS management, secret managers, status reconciliation | Laravel's job design, or its PHP-heavy deploy job as a single file |
-| **Temps** | About 2M lines, 100+ crates | `temps-import-dokploy` and `temps-import-coolify` for P18. `temps-mcp-server` for P16. Its workspace discipline | Its scope. It bundles analytics, session replay and error tracking, which are other products |
-| **Ployer** | About 16k lines, 8 crates | Proof that small works. Its Caddy and Cloudflare handling, for P09 | Its limited feature set |
-| **Komodo** | About 70k lines, plus 35k of client types | The Periphery agent model and its tradeoffs. Resource sync. Clean separation of core and agent | Its code (GPL) |
-| **Pier** | About 72k lines | Its 20 to 40 MB idle RAM target, as a budget to measure ourselves against. Warning users about builder memory needs. The panel self-update design | Its code and templates (AGPL). SQLite, see [D-09](decisions.md#locked-decisions) |
+| **Temps** | About 2M lines, 100+ crates | Features in P20 to P26: analytics, errors, traces, status pages, email, KV, blob, flags, edge rules, sandboxes, AI. Importers for P18 and P22. `temps-mcp-server` for P16. Its feature maturity labels | Its own proxy on the request path, unless [O-8](decisions.md#open-decisions) changes. Its ClickHouse dependency, unless [O-7](decisions.md#open-decisions) changes |
+| **Ployer** | About 16k lines, 8 crates | Proof that small works. Its Caddy and Cloudflare handling, `nip.io` fallback, TLS ask endpoint and health monitor | Nothing further: its features are all mapped |
+| **Komodo** | About 70k lines, plus 35k of client types | The features of P20: procedures, actions, resource sync. The outbound agent model in P21. Builds as a resource, user groups, global variables | Its code (GPL) |
+| **Pier** | About 72k lines | Features in P21 and P22: mesh, federation, data editor, npm registry. Emergency export. Its 20 to 40 MB idle RAM target, as a budget. Builder memory warnings. The panel self-update design | Its code and templates (AGPL). SQLite, see [D-09](decisions.md#locked-decisions) |
+
+**Features are not code.** Building a feature because Komodo or Pier has one is fine. Copying or translating their code is not. For these two, design from public docs and API names, and write the code from scratch.
 
 ## Updating
 
 1. Run `scripts/sync_refs.sh --latest`.
-2. Run `python3 scripts/check_plan.py`. It lists any upstream unit that is not yet mapped.
+2. Run `python3 scripts/check_plan.py`. It lists any reference unit that is not yet mapped.
 3. For each one, add a row to [upstream-coverage.md](status/upstream-coverage.md) and a feature row in the right plan.
 4. Update the pinned commits in this file and in `scripts/sync_refs.sh`.
 

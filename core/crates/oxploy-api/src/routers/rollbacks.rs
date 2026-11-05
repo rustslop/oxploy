@@ -55,6 +55,7 @@ pub async fn list_rollbacks(
 
 /// Request body for creating a rollback.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRollbackRequest {
     #[garde(length(min = 1, max = 255))]
     pub deployment_id: String,
@@ -330,12 +331,9 @@ mod tests {
     }
 
     #[test]
-    fn test_create_rollback_request_deserialize_extra_fields_ignored() {
+    fn test_create_rollback_request_deserialize_extra_fields_rejected() {
         let raw = r#"{"deployment_id":"d1","version":2,"image":"img:tag","unexpected":"data"}"#;
-        let req: CreateRollbackRequest = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.deployment_id, "d1");
-        assert_eq!(req.version, Some(2));
-        assert_eq!(req.image.as_deref(), Some("img:tag"));
+        assert!(serde_json::from_str::<CreateRollbackRequest>(raw).is_err());
     }
 
     #[test]

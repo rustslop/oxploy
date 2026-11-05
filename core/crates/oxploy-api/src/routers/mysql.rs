@@ -78,6 +78,7 @@ pub async fn list_mysql(
 
 /// Request body for creating a MySQL service.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateMysqlRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -147,7 +148,7 @@ pub async fn get_mysql(
 ///
 /// J-4 fix (run 6): tear down the deployed engine container (named
 /// `{app_name}`) before deleting the row — a plain row delete leaked the
-/// running container on `dokploy-network`.
+/// running container on `oxploy-network`.
 #[instrument(skip_all)]
 pub async fn delete_mysql(
     auth: AuthUser,
@@ -220,7 +221,7 @@ async fn deploy_mysql_impl(
     labels.insert("com.oxploy.serviceId".into(), id.to_owned());
 
     // databases-backups task 1/6: bind the persistent data volume, attach
-    // the shared dokploy-network (so app -> DB DNS resolves), and publish
+    // the shared oxploy-network (so app -> DB DNS resolves), and publish
     // the external port on the host when one is configured.
     let port_bindings: Vec<(u16, u16, &str)> = item
         .external_port
@@ -238,7 +239,7 @@ async fn deploy_mysql_impl(
             labels.clone(),
             binds,
             port_bindings.clone(),
-            Some(oxploy_domain::compose::DOKPLOY_NETWORK),
+            Some(oxploy_domain::compose::OXPLOY_NETWORK),
             None,
             vec![],
         )
@@ -286,7 +287,7 @@ async fn deploy_mysql_impl(
                     labels,
                     vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)],
                     port_bindings,
-                    Some(oxploy_domain::compose::DOKPLOY_NETWORK),
+                    Some(oxploy_domain::compose::OXPLOY_NETWORK),
                     None,
                     vec![],
                 )
@@ -737,6 +738,7 @@ pub async fn search(
 
 /// Request body for updating a Mysql service.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateMysqlRequest {
     /// Database name.
     pub database_name: Option<String>,

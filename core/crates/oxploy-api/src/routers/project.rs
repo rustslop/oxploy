@@ -94,6 +94,7 @@ pub async fn list_projects(
 
 /// Request body for creating a project.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateProjectRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -162,6 +163,7 @@ pub async fn get_project(
 
 /// Request body for updating a project.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateProjectRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
@@ -206,6 +208,7 @@ pub async fn delete_project(
 
 /// Request body for duplicating a project.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct DuplicateProjectRequest {
     /// Name for the new (duplicated) project.
     #[garde(length(min = 1, max = 100))]

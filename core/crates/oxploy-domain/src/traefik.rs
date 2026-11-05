@@ -206,7 +206,12 @@ impl TraefikLabels {
 #[non_exhaustive]
 pub struct TraefikRouter {
     /// Router entry points.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        rename = "entryPoints",
+        alias = "entrypoints",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub entrypoints: Vec<String>,
     /// Routing rule (e.g., `Host(\`example.com\`)`).
     pub rule: String,
@@ -232,11 +237,17 @@ impl TraefikRouter {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TraefikTlsConfig {
-    /// Whether TLS is enabled.
-    #[serde(default = "default_true")]
+    /// Whether TLS is enabled. Never written: Traefik has no such key, and
+    /// the presence of the `tls` mapping is what enables it.
+    #[serde(default = "default_true", skip_serializing)]
     pub enabled: bool,
     /// Certificate resolver name (e.g., "letsencrypt").
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "certResolver",
+        alias = "cert_resolver",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cert_resolver: Option<String>,
 }
 
@@ -257,6 +268,7 @@ const fn default_true() -> bool {
 #[non_exhaustive]
 pub struct TraefikService {
     /// Load balancer configuration.
+    #[serde(rename = "loadBalancer", alias = "load_balancer")]
     pub load_balancer: TraefikLoadBalancer,
 }
 
@@ -275,7 +287,12 @@ pub struct TraefikLoadBalancer {
     /// List of backend servers.
     pub servers: Vec<TraefikServer>,
     /// Optional health check configuration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "healthCheck",
+        alias = "health_check",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub health_check: Option<TraefikHealthCheck>,
 }
 
@@ -472,6 +489,37 @@ pub fn router_name(domain_type: DomainType, app_name: &str, idx: usize) -> Strin
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    /// Regression (P00.S09): Traefik refuses a whole file with one unknown key,
+    /// so `load_balancer` and `entrypoints` meant no application domain routed.
+    #[test]
+    fn dynamic_config_uses_the_keys_traefik_accepts() {
+        let mut lb = super::TraefikLoadBalancer::new(vec![super::TraefikServer::new(
+            "http://app:80".to_owned(),
+        )]);
+        lb.health_check = Some(super::TraefikHealthCheck {
+            path: "/".to_owned(),
+            interval: "10s".to_owned(),
+            timeout: "2s".to_owned(),
+        });
+        let mut router = super::TraefikRouter::new("Host(`a.test`)".to_owned(), "svc".to_owned());
+        router.entrypoints = vec!["web".to_owned()];
+        router.tls = Some(super::TraefikTlsConfig::letsencrypt());
+        let mut config = super::TraefikDynamicConfig::default();
+        config.http.routers.insert("r".to_owned(), router);
+        config.http.services.insert("svc".to_owned(), super::TraefikService::new(lb));
+
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        for bad in ["load_balancer", "entrypoints", "cert_resolver", "health_check", "enabled"] {
+            assert!(!yaml.contains(bad), "`{bad}` is not a Traefik key:\n{yaml}");
+        }
+        for good in ["loadBalancer", "entryPoints", "certResolver", "healthCheck"] {
+            assert!(yaml.contains(good), "missing `{good}`:\n{yaml}");
+        }
+        // Old stored or hand-written shapes still read back.
+        let back: super::TraefikDynamicConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert!(back.http.routers["r"].tls.is_some());
+    }
+
     use super::*;
 
     #[test]

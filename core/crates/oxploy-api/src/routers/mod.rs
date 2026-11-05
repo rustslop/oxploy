@@ -275,6 +275,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/start", post(application::start))
         .route("/applications/{id}/redeploy", post(application::redeploy))
         .route("/applications/{id}/reload", post(application::reload))
+        .route("/applications/{id}/environment", get(application::get_environment))
         .route("/applications/{id}/save-environment", post(application::save_environment))
         .route("/applications/{id}/save-build-type", post(application::save_build_type))
         .route("/applications/{id}/save-github-provider", post(application::save_github_provider))
@@ -339,6 +340,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/randomize", post(compose::randomize_compose))
         .route("/compose/{id}/isolated-deployment", post(compose::isolated_deployment))
         .route("/compose/{id}/default-command", get(compose::get_default_command))
+        .route("/compose/{id}/environment", get(compose::get_environment))
         .route("/compose/{id}/save-environment", post(compose::save_environment))
         .route("/compose/templates", get(compose::templates))
         .route("/compose/templates/tags", get(compose::get_tags))
@@ -1128,6 +1130,13 @@ pub fn build_ws_router(state: AppState) -> Router<AppState> {
 /// no metacharacter (`"`, `$`, backtick, `;`, whitespace, ...) inside `s`
 /// can break out.
 /// Validate a user-supplied port (DB `i32`) into `u16` instead of truncating.
+/// Normalize an `env_vars` request field into the stored `KEY=VALUE` lines.
+pub(crate) fn normalized_env(value: &serde_json::Value) -> Result<String, crate::error::ApiError> {
+    oxploy_domain::env::normalize_env_input(value).map_err(|e| crate::error::ApiError::Validation {
+        fields: std::collections::HashMap::from([("env_vars".to_owned(), vec![e.to_string()])]),
+    })
+}
+
 pub(crate) fn valid_port(port: i32) -> Result<u16, crate::error::ApiError> {
     u16::try_from(port).map_err(|_| {
         crate::error::ApiError::BadRequest(format!("port {port} is out of range 0-65535"))
@@ -1155,7 +1164,7 @@ pub(crate) fn sql_quote(s: &str) -> String {
 
 /// Tear down a database-engine container by `app_name` during DELETE
 /// (J-4 fix, run 6): engine deletes previously removed only the DB rows and
-/// leaked the running container on `dokploy-network`. Best-effort — a 404
+/// leaked the running container on `oxploy-network`. Best-effort — a 404
 /// means the engine was never deployed; other failures warn but do not
 /// block the row delete (mirrors the application delete teardown).
 pub(crate) async fn remove_engine_container(

@@ -61,6 +61,7 @@ impl Default for WhitelabelSettings {
 
 /// Request body for updating whitelabel settings.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateWhitelabelRequest {
     #[garde(length(min = 1, max = 64))]
     pub app_name: Option<String>,

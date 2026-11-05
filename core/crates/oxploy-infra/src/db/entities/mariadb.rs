@@ -51,7 +51,7 @@ pub struct Model {
     /// Managed networks to attach (upstream `networkIds`, stored as jsonb).
     #[sea_orm(column_name = "networkIds")]
     pub network_ids: Option<Json>,
-    /// Skip the default `dokploy-network` attachment.
+    /// Skip the default `oxploy-network` attachment.
     #[sea_orm(column_name = "detachDokployNetwork")]
     pub detach_dokploy_network: bool,
 }

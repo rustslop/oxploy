@@ -107,13 +107,24 @@ pub fn app(state: state::AppState) -> axum::Router {
         .with_state(state)
 }
 
+/// Whether a path belongs to the API, and so must never get the SPA page.
+fn is_api_path(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
 /// Serve the admin SPA static files.
 async fn serve_admin_spa(
     req: axum::extract::Request,
     admin_dir: std::path::PathBuf,
 ) -> axum::response::Response {
     use axum::body::Body;
+    use axum::response::IntoResponse;
     use tokio::fs;
+
+    if is_api_path(req.uri().path()) {
+        return error::ApiError::NotFound(format!("no API route at {}", req.uri().path()))
+            .into_response();
+    }
 
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };

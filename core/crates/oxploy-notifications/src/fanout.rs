@@ -95,7 +95,14 @@ pub async fn dispatch_event(
 }
 
 /// Build a sender for one notification row and send the message through it.
-async fn register_and_send(
+///
+/// Real events and test buttons both use this, so a passing test means real
+/// events will arrive.
+///
+/// # Errors
+///
+/// Returns an error if the channel is not configured, or the send fails.
+pub async fn register_and_send(
     db: &DatabaseConnection,
     n: &notification::Model,
     message: &NotificationMessage,

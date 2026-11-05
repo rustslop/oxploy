@@ -74,6 +74,7 @@ pub async fn list_libsql(
 
 /// Request body for creating a LibSQL service.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateLibsqlRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -83,6 +84,8 @@ pub struct CreateLibsqlRequest {
     pub database_user: String,
     #[garde(length(min = 1, max = 255))]
     pub database_password: String,
+    #[garde(skip)]
+    pub description: Option<String>,
     #[garde(skip)]
     pub docker_image: Option<String>,
     #[garde(length(min = 1, max = 255))]
@@ -130,6 +133,9 @@ pub async fn create_libsql(
     // databases-backups task 14: primary/replica node + external gRPC/admin
     // ports are second-pass columns (the create service predates them).
     let mut active: oxploy_infra::db::entities::libsql::ActiveModel = item.into();
+    if let Some(v) = body.description {
+        active.description = sea_orm::Set(Some(v));
+    }
     if let Some(node) = body.sqld_node.as_deref() {
         active.sqld_node = sea_orm::Set(match node {
             "primary" => oxploy_infra::db::entities::enums::SqldNode::Primary,
@@ -174,7 +180,7 @@ pub async fn get_libsql(
 ///
 /// J-4 fix (run 6): tear down the deployed engine container (named
 /// `{app_name}`) before deleting the row — a plain row delete leaked the
-/// running container on `dokploy-network`.
+/// running container on `oxploy-network`.
 #[instrument(skip_all)]
 pub async fn delete_libsql(
     auth: AuthUser,
@@ -191,6 +197,16 @@ pub async fn delete_libsql(
     crate::routers::remove_engine_container(&state.docker, &item.app_name).await;
     oxploy_infra::db::services::infra::delete_libsql(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// The value that makes `sqld` require the stored credentials.
+///
+/// `sqld` has no user or password variables of its own. It reads basic auth
+/// from `SQLD_HTTP_AUTH`, so without this any client could read and write.
+fn sqld_http_auth(user: &str, password: &str) -> String {
+    use base64::Engine;
+    let credentials = format!("{user}:{password}");
+    format!("basic:{}", base64::engine::general_purpose::STANDARD.encode(credentials))
 }
 
 /// Deploy a LibSQL service.
@@ -237,11 +253,10 @@ async fn deploy_libsql_impl(
     if let Some(ref url) = item.sqld_primary_url {
         env.insert("SQLD_PRIMARY_URL".into(), url.clone());
     }
-    env.insert("SQLD_DB_USER".into(), item.database_user.clone());
     let db_password =
         crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-    env.insert("SQLD_DB_PASS".into(), db_password);
+    env.insert("SQLD_HTTP_AUTH".into(), sqld_http_auth(&item.database_user, &db_password));
     if let Some(ref extra_env) = item.env {
         for line in extra_env.lines() {
             if let Some((k, v)) = line.split_once('=') {
@@ -255,7 +270,7 @@ async fn deploy_libsql_impl(
     labels.insert("com.oxploy.serviceId".into(), id.to_owned());
 
     // databases-backups task 1/6: bind the persistent data volume, attach
-    // the shared dokploy-network (so app -> DB DNS resolves), and publish
+    // the shared oxploy-network (so app -> DB DNS resolves), and publish
     // the external port on the host when one is configured.
     let port_bindings: Vec<(u16, u16, &str)> = item
         .external_port
@@ -273,7 +288,7 @@ async fn deploy_libsql_impl(
             labels.clone(),
             binds,
             port_bindings.clone(),
-            Some(oxploy_domain::compose::DOKPLOY_NETWORK),
+            Some(oxploy_domain::compose::OXPLOY_NETWORK),
             None,
             vec![],
         )
@@ -321,7 +336,7 @@ async fn deploy_libsql_impl(
                     labels,
                     vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)],
                     port_bindings,
-                    Some(oxploy_domain::compose::DOKPLOY_NETWORK),
+                    Some(oxploy_domain::compose::OXPLOY_NETWORK),
                     None,
                     vec![],
                 )
@@ -596,7 +611,7 @@ pub async fn change_password(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;
 
-    // LibSQL reads auth from SQLD_DB_PASS env var at startup — no live ALTER.
+    // LibSQL reads auth from SQLD_HTTP_AUTH at startup — no live ALTER.
     // Password change takes effect on next rebuild/redeploy.
     tracing::info!(container = %existing.app_name, "libsql password updated in DB, will apply on next rebuild");
 
@@ -762,6 +777,7 @@ pub async fn search(
 
 /// Request body for updating a LibSQL service.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateLibsqlRequest {
     /// Database / service name.
     pub name: Option<String>,
@@ -870,6 +886,13 @@ pub async fn update_libsql(
 mod tests {
     use super::*;
 
+    /// Regression (P00.S09): `SQLD_DB_USER` and `SQLD_DB_PASS` do not exist in
+    /// `sqld`, so stored credentials were never enforced.
+    #[test]
+    fn sqld_auth_uses_basic_credentials() {
+        assert_eq!(sqld_http_auth("app", "s3cret"), "basic:YXBwOnMzY3JldA==");
+    }
+
     // ---------- LibsqlResponse ----------
 
     #[test]
@@ -951,6 +974,7 @@ mod tests {
     #[test]
     fn create_libsql_request_validate_passes() {
         let req = CreateLibsqlRequest {
+            description: None,
             name: "my-libsql".into(),
             app_name: "my-libsql-app".into(),
             database_user: "admin".into(),
@@ -968,6 +992,7 @@ mod tests {
     #[test]
     fn create_libsql_request_validate_empty_name_fails() {
         let req = CreateLibsqlRequest {
+            description: None,
             name: String::new(),
             app_name: "app".into(),
             database_user: "u".into(),
@@ -985,6 +1010,7 @@ mod tests {
     #[test]
     fn create_libsql_request_validate_name_too_long_fails() {
         let req = CreateLibsqlRequest {
+            description: None,
             name: "a".repeat(256),
             app_name: "app".into(),
             database_user: "u".into(),
@@ -1002,6 +1028,7 @@ mod tests {
     #[test]
     fn create_libsql_request_validate_empty_env_id_fails() {
         let req = CreateLibsqlRequest {
+            description: None,
             name: "libsql".into(),
             app_name: "app".into(),
             database_user: "u".into(),

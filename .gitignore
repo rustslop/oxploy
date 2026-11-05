@@ -32,3 +32,6 @@ test-results/
 # z-workflow state
 .z-workflow/
 .oxploy-data/
+
+# Reference projects (scripts/sync_refs.sh)
+ref/

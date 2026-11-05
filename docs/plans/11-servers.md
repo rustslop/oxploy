@@ -1,0 +1,196 @@
+# P11 — Servers, cloud providers and Docker tools
+
+**Depends on:** P00, P01, P02, P03, P13
+
+**Goal:** add a server by IP or from a cloud account, keep it healthy, and inspect everything on it.
+
+**Done means:** a fresh Ubuntu VM goes from nothing to running an app from the API, and each server tool works on a remote node.
+
+## Feature status
+
+### Servers
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| SRV-001 | Server create, read, update, delete | DC | ✅ | `core/crates/oxploy-api/src/routers/server.rs` | — |
+| SRV-002 | SSH keys: store, generate, encrypt | DC | ✅ | `core/crates/oxploy-api/src/routers/ssh_key.rs` | — |
+| SRV-003 | Provision a server, with logs | DC | 🟡 | 16-distro script: `core/crates/oxploy-infra/src/server/provision.rs:35`. Never run on a real distro in a test | P11.S02 |
+| SRV-004 | Validate prerequisites | DC | 🟡 | `GET /servers/{id}/prerequisites` exists; `validate` is wrong: P03.S01 | P11.S01 |
+| SRV-005 | Security audit | D | ✅ | `core/crates/oxploy-api/src/routers/server.rs:573` runs checks over SSH | — |
+| SRV-006 | fail2ban status, configure, ban and unban | D | ❌ | 12 `server-security` procedures upstream; no routes | P11.S03 |
+| SRV-007 | Exposed ports list | D | ❌ | Upstream `serverSecurity.exposedPorts` | P11.S03 |
+| SRV-008 | SSH settings and authorized keys | D | ❌ | Upstream `sshSecurity`, `updateSshSettings`, `removeAuthorizedKey` | P11.S03 |
+| SRV-009 | Login sessions and activity | D | ❌ | Upstream `disconnectSession`, `activity` | P11.S03 |
+| SRV-010 | Pending package updates and patching | DC | ❌ | Dokploy `pendingUpdates`, Coolify `ServerPatchCheckJob`, `CheckUpdates`, `UpdatePackage` | P11.S04 |
+| SRV-011 | Automatic security updates | C | ❌ | Coolify `ConfigureAutomaticSecurityUpdates` | P11.S04 |
+| SRV-012 | Reboot | C | ❌ | Coolify `RebootServer` | P11.S04 |
+| SRV-013 | Reachability checks and alerts | C | ❌ | Coolify `ServerConnectionCheckJob`, `Unreachable`, `Reachable` | P11.S05 |
+| SRV-014 | Disk usage checks and alerts | C | ❌ | Coolify `ServerStorageCheckJob`, `HighDiskUsage`; local thresholds only: `core/crates/oxploy-monitoring/src/health.rs:76` | P11.S05 |
+| SRV-015 | Delete guard for active resources | D | ❌ | Upstream refuses; no check here | P11.S01 |
+| SRV-016 | Build server role | DC | ✅ | `server_type` column; `core/crates/oxploy-jobs/src/deploy.rs:1703` | — |
+| SRV-017 | Docker cleanup schedule | DC | ✅ | `core/crates/oxploy-jobs/src/cleanup.rs` | — |
+| SRV-018 | Cleanup by disk threshold, with history | C | ❌ | Coolify `docker_cleanup_threshold`, `DockerCleanupExecution` | P11.S05 |
+| SRV-019 | Host terminal | DC | ✅ | `/ws/terminal`, with auth and periodic session re-check | — |
+| SRV-020 | Terminal access controls | C | ❌ | Coolify `is_terminal_enabled` and IP rules | P11.S06 |
+| SRV-021 | Server time, public IP, default commands | D | ✅ | `GET /servers/{id}/time`, `/servers/public-ip`, `/servers/{id}/default-command` | — |
+| SRV-022 | Move a server between Oxploy instances | C | ❌ | Coolify `MigrateServerToInstanceJob`, `CheckTransferFinishStepsJob`, `Server/Transfer` | P11.S09 |
+| SRV-023 | Registry credentials per server | C | ❌ | Coolify `Server/DockerRegistries` | P11.S06 |
+| SRV-024 | Remote servers only: no apps on the panel host | D | ❌ | `remote_servers_only` column exists, with no route and no enforcement | P11.S01 |
+| SRV-025 | Start, stop, restart or pause everything on a server | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/server.rs` | P11.S11 |
+| SRV-026 | Process list | K | ❌ | `ref/komodo/client/core/rs/src/api/read/server.rs` | P11.S11 |
+| SRV-027 | Host system logs in the panel | P | ❌ | `ref/pier/crates/pier-core/src/api/system_logs.rs` | P11.S11 |
+| SRV-028 | Persistent shared terminal sessions, history and a run-command API | K | ❌ | `ref/komodo/docsite/docs/terminals.md` | P11.S12 |
+
+### Cloud providers
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| CLD-001 | Provider tokens with validation | C | ❌ | Coolify `CloudProviderToken`; nothing here | P11.S07 |
+| CLD-002 | Create a Hetzner server | C | ❌ | Coolify `HetznerService` | P11.S07 |
+| CLD-003 | Create a Vultr server | C | ❌ | Coolify `VultrService` | P11.S08 |
+| CLD-004 | Create a DigitalOcean server | C | ❌ | Coolify `DigitalOceanService` | P11.S08 |
+| CLD-005 | Create a Hostinger server | C | ❌ | Coolify `HostingerService` | P11.S08 |
+| CLD-006 | Cloud-init scripts | C | ❌ | Coolify `CloudInitScript` | P11.S07 |
+| CLD-007 | Cloud server status and delete | C | ❌ | Coolify `ServerCloudProviderStatusCheckJob` | P11.S07 |
+
+### Docker and cluster tools
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| DCK-001 | Containers: list, start, stop, restart, kill, remove | DC | ✅ | `core/crates/oxploy-api/src/routers/docker.rs`; local only until P03.S04 | — |
+| DCK-002 | Container file browser | D | ✅ | `GET /docker/containers/{id}/files` | — |
+| DCK-003 | Upload a file to a container | D | ✅ | `POST /docker/containers/{id}/upload` | — |
+| DCK-004 | Find containers by app, label or stack | D | 🟡 | Upstream has 4 lookups; `core/crates/oxploy-api/src/routers/application.rs` filters by name only | P11.S10 |
+| DCK-005 | Images: list, config, remove | DC | ✅ | `GET /docker/images`, `/image-config`, `POST /docker/images/remove` | — |
+| DCK-006 | Volumes: list, config, size, remove | DC | ✅ | `GET /docker/volumes/{name}/config`, `/size` | — |
+| DCK-007 | Volume file browser | D | ❌ | Upstream `listVolumeFiles`, `readVolumeFile`, `writeVolumeFile`, `deleteVolumeFile` | P11.S10 |
+| DCK-008 | Build cache and disk usage | D | ✅ | `GET /docker/build-cache`, `GET /settings/docker-disk-usage` | — |
+| DCK-009 | Events and health | D | ✅ | `GET /docker/events`, `/docker/health` | — |
+| DCK-010 | Networks: create, list, import, sync, remove | D | ✅ | `core/crates/oxploy-api/src/routers/network.rs:85` | — |
+| DCK-011 | Network inspect and recreate | D | ❌ | Upstream `network.inspect`, `recreate` | P11.S10 |
+| DCK-012 | Swarm: nodes, apps, stats | D | ✅ | `GET /swarm/nodes`, `/swarm/apps/{service_id}/stats` | — |
+| DCK-013 | Cluster: add, remove, join tokens | D | ✅ | `core/crates/oxploy-api/src/routers/cluster.rs:255` | — |
+| DCK-014 | Cluster-wide file upload | D | ❌ | Exists on `implementation`: P00.S07 | P11.S10 |
+| DCK-015 | Prune images, volumes, containers, builder | DC | ✅ | `POST /settings/clean-*` | — |
+| DCK-016 | Stop or kill container by the UI | C | ✅ | `POST /docker/containers/{id}/kill` | — |
+| DCK-017 | Attach to a container's main process | K | ❌ | `ref/komodo/docsite/docs/terminals.md` | P11.S12 |
+| DCK-018 | Image history and Buildx prune | K | ❌ | `ref/komodo/client/core/rs/src/api/read/docker.rs`, `ref/komodo/client/core/rs/src/api/execute/server.rs` | P11.S13 |
+| DCK-019 | Swarm configs and secrets: create, rotate, remove | K | ❌ | `ref/komodo/docsite/docs/swarm.md` | P11.S13 |
+| DCK-020 | Swarm stacks, services and tasks: list, inspect, remove; node update | K | ❌ | `ref/komodo/client/core/rs/src/api/read/swarm.rs`, `ref/komodo/client/core/rs/src/api/execute/swarm.rs`. Compare `implementation` branch in P00.S07 | P11.S13 |
+
+## Steps
+
+### P11.S01 — Validation and delete guard
+- **Features:** SRV-004, SRV-015, SRV-024
+- **Depends on:** P03.S01
+- **Refs:** `ref/dokploy/packages/server/src/setup/server-validate.ts`, `ref/coolify/app/Actions/Server/ValidateServer.php`
+- **Do:** Report per-check results: SSH, sudo, Docker version, Docker group, Swarm, network, directories, builders, disk and memory. Refuse to delete a server that has active resources; list them in the error. Add the remote-servers-only setting, and refuse local deploys while it is on.
+- **Acceptance:** A server with no Docker shows that check failed and the rest passed. Deleting a server with an app returns 409 and names the app. With remote-servers-only on, a local deploy returns a clear error.
+- **Verify:** `just e2e two_node_validate server_delete_guard`
+- **Size:** S
+
+### P11.S02 — Provisioning proven on real distros
+- **Features:** SRV-003
+- **Depends on:** P11.S01
+- **Files:** `core/crates/oxploy-infra/src/server/provision.rs`
+- **Refs:** `ref/dokploy/packages/server/src/setup/server-setup.ts`, `ref/coolify/app/Actions/Server/InstallDocker.php`, `ref/coolify/app/Actions/Server/InstallPrerequisites.php`
+- **Do:** Test on Ubuntu, Debian, Fedora, Alma, Rocky and Alpine using container or VM images with `sshd`. Make the script safe to re-run. Install `git-lfs`, `nixpacks`, `railpack` and `pack` on build servers. Include the proxy, and check for Docker installed through snap.
+- **Acceptance:** A CI matrix of the six distros ends with a passing validate. Running provisioning twice changes nothing.
+- **Verify:** `just e2e provision_matrix`
+- **Size:** L
+
+### P11.S03 — Server security tools
+- **Features:** SRV-006, SRV-007, SRV-008, SRV-009
+- **Depends on:** P11.S02
+- **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/server-security.ts`
+- **Do:** Implement the 12 procedures over `ServerContext`. Changes to SSH settings must verify a new connection works before they commit, and revert otherwise, so a user cannot lock themselves out. Never remove the key that Oxploy itself uses. Support distros without fail2ban with a clear message.
+- **Acceptance:** Ban and unban change `fail2ban-client status`. A bad `sshd_config` change reverts and access survives. Oxploy's own key cannot be removed.
+- **Verify:** `just e2e server_security_tools`
+- **Size:** L
+
+### P11.S04 — Patching and reboot
+- **Features:** SRV-010, SRV-011, SRV-012
+- **Depends on:** P11.S02
+- **Refs:** `ref/coolify/app/Actions/Server/CheckUpdates.php`, `ref/coolify/app/Actions/Server/UpdatePackage.php`, `ref/coolify/app/Actions/Server/ConfigureAutomaticSecurityUpdates.php`, `ref/coolify/app/Actions/Server/RebootServer.php`, `ref/coolify/app/Jobs/ServerPatchCheckJob.php`
+- **Do:** Add a scheduled check and notification for pending updates, per distro package manager. Add update-one and update-all as queued jobs with logs. Add auto-security-update configuration. Reboot requires a confirm and waits for SSH and Docker to return.
+- **Acceptance:** Pending updates are listed on Ubuntu and Alma test images. After a reboot, the server reports healthy and apps are back.
+- **Verify:** `just e2e server_patching`
+- **Size:** M
+
+### P11.S05 — Health jobs
+- **Features:** SRV-013, SRV-014, SRV-018
+- **Depends on:** P03.S01, P13.S01
+- **Refs:** `ref/coolify/app/Jobs/ServerManagerJob.php`, `ref/coolify/app/Jobs/ServerConnectionCheckJob.php`, `ref/coolify/app/Jobs/ServerStorageCheckJob.php`, `ref/coolify/app/Jobs/DockerCleanupJob.php`
+- **Do:** Run periodic reachability and disk checks per server, with jitter so that many servers do not check at once. Alert on state change, not on every failure. Run cleanup when disk passes a threshold and record each run.
+- **Acceptance:** Stopping a node gives one unreachable alert, and starting it gives one recovered alert. Filling a disk past the threshold triggers cleanup and writes a history row.
+- **Verify:** `just e2e server_health_jobs`
+- **Size:** M
+
+### P11.S06 — Terminal controls and per-server registries
+- **Features:** SRV-020, SRV-023
+- **Depends on:** P03.S04
+- **Refs:** `ref/coolify/app/Livewire/Terminal/Index.php`, `ref/coolify/app/Services/DockerRegistryLogins.php`
+- **Do:** Add a per-server terminal toggle and an IP allow-list checked on the WS upgrade. Log terminal sessions in the audit log. Let registry credentials attach to servers, with `docker login` run during deploy and credentials never written to the deploy log.
+- **Acceptance:** A disabled terminal refuses the WS upgrade. A private image pulls on a server using its attached credentials.
+- **Verify:** `just e2e terminal_controls server_registries`
+- **Size:** S
+
+### P11.S07 — Cloud provisioning: Hetzner first
+- **Features:** CLD-001, CLD-002, CLD-006, CLD-007
+- **Depends on:** P11.S02
+- **Refs:** `ref/coolify/app/Services/HetznerService.php`, `ref/coolify/app/Models/CloudProviderToken.php`, `ref/coolify/app/Models/CloudInitScript.php`, `ref/coolify/app/Jobs/ValidateNewCloudServerJob.php`, `ref/coolify/app/Jobs/ServerCloudProviderStatusCheckJob.php`
+- **Do:** Add a `CloudProvider` enum with `match` dispatch, in a new `oxploy-cloud` crate. Add encrypted tokens with a validate call, list regions, sizes, images and SSH keys, create a server with cloud-init, wait, run P11.S02, and register it. Deleting asks whether to also delete the cloud server. Track status, and never delete a cloud server without explicit confirmation.
+- **Acceptance:** Against a fake Hetzner API, the full flow creates a registered server. A failed provision does not leave a billable server without telling the user. One real run is a manual release-checklist step.
+- **Verify:** `cargo test -p oxploy-cloud hetzner_`
+- **Size:** L
+
+### P11.S08 — Vultr, DigitalOcean, Hostinger
+- **Features:** CLD-003, CLD-004, CLD-005
+- **Depends on:** P11.S07
+- **Refs:** `ref/coolify/app/Services/VultrService.php`, `ref/coolify/app/Services/DigitalOceanService.php`, `ref/coolify/app/Services/HostingerService.php`
+- **Do:** Add each provider behind the same enum, with the same test shape as Hetzner.
+- **Acceptance:** Same as P11.S07 per provider.
+- **Verify:** `cargo test -p oxploy-cloud`
+- **Size:** L
+
+### P11.S09 — Move a server between instances
+- **Features:** SRV-022
+- **Depends on:** P03.S09, P11.S02
+- **Refs:** `ref/coolify/app/Jobs/MigrateServerToInstanceJob.php`, `ref/coolify/app/Services/ServerTransfer`
+- **Do:** Export a server and its resources as a signed bundle, transfer ownership to the target instance, re-key SSH access, and hand over without downtime. Containers keep running. Secrets are re-encrypted with the target's key.
+- **Acceptance:** A server with an app moves between two Oxploy instances in E2E, the app never stops, and the source no longer controls it.
+- **Verify:** `just e2e two_instance_server_transfer`
+- **Size:** XL
+
+### P11.S10 — Docker tool gaps
+- **Features:** DCK-004, DCK-007, DCK-011, DCK-014
+- **Depends on:** P03.S04, P00.S07
+- **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/docker-volume.ts`, `ref/dokploy/apps/dokploy/server/api/routers/network.ts`
+- **Do:** Add the volume file browser using a short-lived helper container, with paths contained. Add network inspect and a recreate that refuses when containers are attached. Add the remaining container lookups. Take or rewrite cluster upload after the P00.S07 review.
+- **Acceptance:** A file written through the volume browser is visible in the container. A traversal path gets 400. Recreate on a network in use gets 409.
+- **Verify:** `just e2e docker_tools`
+- **Size:** M
+
+### P11.S11 — Bulk actions and host views
+- **Features:** SRV-025, SRV-026, SRV-027
+- **Depends on:** P03.S04
+- **Do:** Add server-wide container actions, with a typed confirm for destructive ones. Show the process list. Read `journald` units through `ServerContext`, limited to a fixed allow-list of units.
+- **Acceptance:** Stop-all then start-all on a test node restores every container. A unit off the allow-list gets `422`.
+- **Verify:** `just e2e server_bulk_actions`
+- **Size:** M
+
+### P11.S12 — Better terminals
+- **Features:** SRV-028, DCK-017
+- **Depends on:** P03.S04
+- **Do:** Add named sessions that outlive a browser disconnect, can be shared by several users, and keep a bounded scrollback. Add attach alongside exec. Add a run-command API with audit logging.
+- **Acceptance:** A session survives a reconnect with its scrollback. Two clients see the same output. A role without terminal access gets `403`. Each API run is in the audit log.
+- **Verify:** `just e2e terminal_sessions`
+- **Size:** M
+
+### P11.S13 — Swarm resources
+- **Features:** DCK-018, DCK-019, DCK-020
+- **Depends on:** P03.S04
+- **Do:** Add routes for image history, Buildx prune, Swarm stacks, services, tasks and node updates, plus configs and secrets. Docker configs and secrets are immutable, so a rotate creates a new version, updates the services using it, and removes the old one.
+- **Acceptance:** Rotating a secret updates a test service with no manual steps, and the old version is gone. Draining a node moves its tasks.
+- **Verify:** `just e2e swarm_resources`
+- **Size:** M

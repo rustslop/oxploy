@@ -235,11 +235,11 @@ pub fn default_main_config_yaml() -> String {
     let acme_storage = format!("{dynamic_dir}/acme.json");
     // OQ1 fix (run 6): `providers.docker.network` tells Traefik which network
     // to resolve docker-provider backends on. Application containers attach
-    // to the `dokploy-network` overlay (see
-    // `oxploy_domain::compose::DOKPLOY_NETWORK`); pointing this at the
+    // to the `oxploy-network` overlay (see
+    // `oxploy_domain::compose::OXPLOY_NETWORK`); pointing this at the
     // infra-created `oxploy-network` made Traefik unable to reach any
     // docker-discovered backend.
-    let network = oxploy_domain::compose::DOKPLOY_NETWORK;
+    let network = oxploy_domain::compose::OXPLOY_NETWORK;
 
     format!(
         r#"providers:
@@ -484,15 +484,12 @@ mod tests {
     }
 
     #[test]
-    fn default_main_config_provider_network_is_dokploy_network() {
-        // OQ1 (run 6): docker-provider backends resolve on the overlay the
-        // application containers actually attach to. The generated
-        // `providers.docker.network` must never regress to the nonexistent
-        // `oxploy-network`.
+    fn default_main_config_provider_network_is_the_shared_network() {
+        // Docker-provider backends resolve on the overlay the application
+        // containers attach to, so this must match the shared network.
         let yaml = default_main_config_yaml();
-        let network_line = format!("network: {}", oxploy_domain::compose::DOKPLOY_NETWORK);
+        let network_line = format!("network: {}", oxploy_domain::compose::OXPLOY_NETWORK);
         assert!(yaml.contains(&network_line), "providers.docker.network must be '{network_line}'");
-        assert!(!yaml.contains("network: oxploy-network"));
     }
 
     #[test]

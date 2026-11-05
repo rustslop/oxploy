@@ -110,6 +110,7 @@ pub(crate) fn user_agent(headers: &HeaderMap) -> Option<String> {
 
 /// Request body for initial admin setup.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct AdminSetupRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -171,6 +172,7 @@ pub async fn admin_setup(
 
 /// Request body for banning a user.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct BanUserRequest {
     #[garde(length(min = 1, max = 512))]
     pub ban_reason: String,

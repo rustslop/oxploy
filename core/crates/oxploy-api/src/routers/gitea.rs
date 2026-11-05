@@ -48,6 +48,7 @@ pub struct ListGiteaBranchesParams {
 
 /// Request body for exchanging an OAuth authorization code for a Gitea access token.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GiteaTokenExchangeRequest {
     /// The authorization code received from Gitea OAuth callback.
     pub code: String,
@@ -57,6 +58,7 @@ pub struct GiteaTokenExchangeRequest {
 
 /// Request body for refreshing a Gitea access token.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GiteaTokenRefreshRequest {
     /// The refresh token.
     pub refresh_token: String,

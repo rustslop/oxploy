@@ -1,0 +1,76 @@
+# Decisions
+
+Locked decisions are settled, with the reason written down. Change one only by editing this file in the same PR as the code that changes it. Open decisions each have a default, so they block nothing.
+
+## Open decisions
+
+These are yours to make. Work proceeds on the default until you say otherwise.
+
+| ID | Question | Default | Why it matters | Affects |
+|---|---|---|---|---|
+| **O-1** | Which license? | **Apache-2.0 only** | `Cargo.toml` says `MIT OR Apache-2.0`, but there is no LICENSE file. Much of the code was translated from Apache-2.0 Dokploy files, and that does not sit cleanly with also offering MIT | P00.S02 |
+| **O-2** | Build Stripe billing and license keys? | **No.** Delete the stubs at 1.0 | They only matter for a hosted service or for selling features. Both upstreams built them for their own businesses | P19.S01 |
+| **O-3** | Build canvas views and traffic charts? | **No, not for 1.0.** The data arrives in P12 | They conflict with your dead-simple frontend instruction | P19.S02 |
+| **O-4** | Run GitHub Actions runners? | **No, not for 1.0** | Running untrusted CI on deploy hosts is a security decision of its own | P19.S03 |
+| **O-6** | Should Temps' non-deployment products ship in 1.0? | **No.** They follow 1.0, in P23 to P26 | Analytics, session replay, error tracking, email, sandboxes and an AI gateway are each a product. Temps labels many of them Beta or Experimental itself. Putting them in 1.0 would delay a platform that does not yet deploy | P23, P24, P25, P26 |
+| **O-7** | Where do analytics, traces and logs live? | **Postgres first**, with partitioned tables and a size cap | High-volume events may outgrow Postgres. Temps uses ClickHouse. A second store breaks the simple install, so measure before adding one | P23.S01 |
+| **O-8** | How do edge rules run on the request path? | **Forward-auth hook** on Traefik and Caddy | Temps runs its own proxy. Writing one replaces D-08. A hook adds latency per request, so measure it first | P25.S01 |
+
+## Locked decisions
+
+### D-01: `master` is the base
+`master` has the later fixes and security work. The 4 commits on `implementation` and 2 local stashes go through a reviewed salvage list. **Why:** the branches diverged in May, and merging blind would undo September's fixes. See P00.S07.
+
+### D-02: Scope is all six reference projects, with no paid tiers
+The product is the union of the Dokploy, Coolify, Komodo, Pier, Temps and Ployer feature sets, in one Rust binary, with every feature available to everyone. This is no longer a 1:1 port. 1.0 is Dokploy, Coolify, and the deployment features of the Rust projects. Larger additions follow 1.0 in P20 to P26. Coverage is measured by [the coverage map](status/upstream-coverage.md). **Why:** this is the goal you set. Paid gates exist upstream to fund those companies, and nothing here needs them.
+
+### D-03: The frontend stays dead simple
+Keep the existing Svelte SPA. Drop the 1:1 Dokploy visual parity rule and its screenshot gate. New features get one table and one form from shared components, with no new dependencies. **Why:** it builds and works today, so rewriting it would waste time. The parity rule was the reason it grew so large. HTMX (Pier) was considered, and rejected: a rewrite buys nothing right now. Rules are in [P17](plans/17-frontend.md).
+
+### D-04: SSH first, agent optional
+Remote servers are controlled over SSH with no agent required. An optional `oxploy-agent` handles metrics, because polling over SSH does not scale and push works through NAT. **Why:** Dokploy and Coolify both work this way, so adding a server stays simple. Komodo's always-on agent and Pier's agent are a cleaner design at scale, but they make every server install a dependency, and neither upstream needs that.
+
+### D-05: Every remote operation goes through `ServerContext`
+`ServerContext::resolve(db, server_id)` is the only way to reach Docker, a shell or files. It returns an error when a server cannot be resolved, and never falls back to local. `state.docker` is removed from routers. **Why:** today's silent wrong-host deploy comes from having 124 direct local calls. Making the mistake not compile is stronger than a code-review rule.
+
+### D-06: A Postgres table is the job queue
+Add a `job` table, claimed with `FOR UPDATE SKIP LOCKED`, with heartbeats and one status transition function. Remove `apalis`. **Why:** `apalis` is an unused dependency on `master`. The `implementation` branch needed a 1,073-line custom backend to fit it. A table is about 500 lines, has no new infrastructure, and can be inspected with SQL. Coolify's deployment queue is also a table. Redis was rejected, because it adds a service to install.
+
+### D-07: Two runtime targets, as an enum
+`RuntimeTarget::{Swarm, Standalone}`, chosen per server, using `match`. Swarm stays the default until Standalone passes the same E2E suite, then gets reconsidered. Databases stay as plain containers on both for now, as they run today. **Why:** Dokploy needs Swarm features, and Coolify's plain Docker model is simpler for one server. Users need both. Kubernetes is out of scope.
+
+### D-08: Traefik by default, Caddy equal, proxy optional
+Both go through the `ReverseProxy` trait on the deploy path, chosen per server. `None` means bring your own. An option a proxy cannot do returns `422`; it is never silently ignored. **Why:** Coolify supports both, and Caddy is currently only a setup option.
+
+### D-09: PostgreSQL for the control plane
+Postgres only, in production and in integration tests. **Why:** 21 migrations and locking use Postgres behaviour, and the SQLite test harness has already hidden real migration drift. SQLite (Pier) gives lovely idle numbers, but moving now would be a large rewrite for no user-visible feature.
+
+### D-10: One template engine, two formats
+`oxploy-templates` reads Dokploy blueprints and Coolify magic-variable compose files. The Apache-2.0 Coolify catalog is vendored with attribution, so it works offline. The Dokploy registry is fetched and cached. Pier's AGPL templates are not used. **Why:** users get about 350 services on day one, with no network dependency for the bundled ones.
+
+### D-11: Licensing rules for reference code
+See [references](references.md). Apache and MIT code may be reused with attribution in `NOTICE`. GPL and AGPL projects are ideas only.
+
+### D-12: Clean-room rule for Dokploy `/proprietary`
+Features in Dokploy's `/proprietary` directories (SSO, SCIM, custom roles, audit logs, whitelabel, license keys, forward auth) may be built, but only from public behaviour, RFCs and our own design. Nobody translates that source. Existing code citing it gets reviewed in P00.S05. **Why:** that code is source-available, not open source, and the old docs told people to translate files mechanically.
+
+### D-13: The API does not lie
+No endpoint returns fake success. Unimplemented work returns `501` problem+json. A failed test returns a failure status. Request types reject unknown fields. **Why:** several silent failures found in this audit came from 200 responses for work that did not happen.
+
+### D-14: Status needs evidence
+See [Status rules](README.md#how-status-is-decided). A feature is ✅ only with real evidence. **Why:** earlier docs claimed "81/81 resolved" and "complete parity" while a clean install could not deploy.
+
+### D-15: Oxploy names only at runtime
+No `dokploy-network`, `DokployPath` or `/etc/dokploy`. There is no installed base to migrate before 1.0. **Why:** the half-finished rename is what caused the network bug that blocks clean installs.
+
+### D-16: Forward-only migrations
+Migrations only move forward. Rollback means restoring the pre-update backup. **Why:** a down migration that is never tested is worse than none.
+
+### D-17: REST API, generated OpenAPI
+`/api/v1` REST with JSON, RFC 9457 errors, and an OpenAPI document generated from the code. We do not copy the Dokploy or Coolify API shapes. **Why:** the document drives the admin's types, and the importers in P18 handle migration from those APIs.
+
+### D-19: Build Komodo-style automation after 1.0
+Procedures, scripted actions and Git-based resource sync are in scope, in P20. They need a stable resource model, which 1.0 provides. **Why:** you asked for the Rust projects' features. Neither Dokploy nor Coolify has these, so they should not delay parity.
+
+### D-18: Keep the Rust stack
+Axum, SeaORM, bollard, git2 (plus the `git` CLI for LFS), russh, tokio-cron-scheduler. Remove only `apalis`. Update the toolchain each quarter. **Why:** all are in use and working, and changing them buys no feature.

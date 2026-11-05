@@ -95,6 +95,7 @@ pub async fn get_registry(
 }
 
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRegistryRequest {
     #[garde(length(min = 1, max = 100))]
     pub registry_name: String,
@@ -159,6 +160,7 @@ pub async fn delete_registry(
 
 /// Request body for updating a registry.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateRegistryRequest {
     #[garde(length(min = 1, max = 100))]
     pub registry_name: Option<String>,
@@ -275,7 +277,7 @@ pub async fn test_registry_connection(
     if !output.status.success() {
         // stderr from docker login contains no credentials.
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Ok(Json(serde_json::json!({ "ok": false, "error": stderr.trim() })));
+        return Err(ApiError::Upstream(stderr.trim().to_owned()));
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }

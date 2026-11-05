@@ -305,7 +305,7 @@ mod tests {
             labels: labels.clone(),
             binds: vec!["/var/run/docker.sock:/var/run/docker.sock:ro".into()],
             port_bindings: vec![(80, 80, "tcp".into()), (443, 443, "tcp".into())],
-            network: Some("dokploy-network".into()),
+            network: Some("oxploy-network".into()),
             restart_policy: Some("always".into()),
             cmd: vec![],
         };
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(spec.binds.len(), 1);
         assert_eq!(spec.port_bindings.len(), 2);
         assert_eq!(spec.port_bindings[0], (80, 80, "tcp".into()));
-        assert_eq!(spec.network.as_deref(), Some("dokploy-network"));
+        assert_eq!(spec.network.as_deref(), Some("oxploy-network"));
         assert_eq!(spec.restart_policy.as_deref(), Some("always"));
         assert!(spec.cmd.is_empty());
     }

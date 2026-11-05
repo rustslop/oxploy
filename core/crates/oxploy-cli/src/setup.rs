@@ -19,8 +19,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use oxploy_caddy::CaddyProxy;
+use oxploy_domain::compose::OXPLOY_NETWORK;
 use oxploy_infra::docker::DockerClient;
 use oxploy_proxy::{ProxyType, ReverseProxy};
 use oxploy_traefik::{TRAEFIK_CONTAINER_NAME, TraefikProxy};
@@ -50,7 +51,12 @@ pub const DATA_SUBDIRS: &[&str] = &[
 /// Run the setup command.
 // Complexity is inherent: setup wizard runs provisioning steps in order.
 #[allow(clippy::cognitive_complexity)]
-pub async fn run(proxy_str: &str, data_dir: &str, database_url: Option<&str>) -> Result<()> {
+pub async fn run(
+    proxy_str: &str,
+    data_dir: &str,
+    database_url: Option<&str>,
+    advertise_addr: Option<&str>,
+) -> Result<()> {
     let proxy_type = ProxyType::from_str_ci(proxy_str).map_err(anyhow::Error::msg)?;
 
     info!(
@@ -63,7 +69,12 @@ pub async fn run(proxy_str: &str, data_dir: &str, database_url: Option<&str>) ->
     info!("Connected to Docker daemon");
 
     // 1. Initialize Docker Swarm (if not active)
-    init_swarm(&docker).await?;
+    let advertise = choose_advertise_addr(
+        advertise_addr,
+        std::env::var("DOCKER_HOST").ok().as_deref(),
+        detect_route_addr(),
+    );
+    init_swarm(&docker, advertise.as_deref()).await?;
 
     // 2. Create overlay network
     create_network(&docker).await?;
@@ -113,7 +124,7 @@ pub async fn run(proxy_str: &str, data_dir: &str, database_url: Option<&str>) ->
 
 // Complexity is inherent: swarm init must handle already-initialized and node-type cases.
 #[allow(clippy::cognitive_complexity)]
-async fn init_swarm(docker: &DockerClient) -> Result<()> {
+async fn init_swarm(docker: &DockerClient, advertise_addr: Option<&str>) -> Result<()> {
     match docker.is_swarm_active().await {
         Ok(true) => {
             info!("Docker Swarm is active");
@@ -121,7 +132,7 @@ async fn init_swarm(docker: &DockerClient) -> Result<()> {
         }
         Ok(false) => {
             info!("Initializing Docker Swarm...");
-            match docker.init_swarm().await {
+            match docker.init_swarm(advertise_addr).await {
                 Ok(node_id) => {
                     info!(node_id = %node_id, "Swarm initialized");
                     Ok(())
@@ -139,17 +150,51 @@ async fn init_swarm(docker: &DockerClient) -> Result<()> {
     }
 }
 
+/// The address other nodes use to reach this one, or `None` to let Docker choose.
+///
+/// An explicit value always wins. Otherwise the route to the internet gives the
+/// right interface, but only when the daemon runs on this machine: an address
+/// detected here means nothing to a daemon on another host.
+fn choose_advertise_addr(
+    explicit: Option<&str>,
+    docker_host: Option<&str>,
+    detected: Option<std::net::IpAddr>,
+) -> Option<String> {
+    if let Some(addr) = explicit.map(str::trim).filter(|a| !a.is_empty()) {
+        return Some(addr.to_owned());
+    }
+    if docker_host.is_some_and(|h| !h.is_empty() && !h.starts_with("unix://")) {
+        return None;
+    }
+    detected.filter(|ip| !ip.is_loopback() && !ip.is_unspecified()).map(|ip| ip.to_string())
+}
+
+/// The local address the OS would use to reach the internet. Sends no packets.
+fn detect_route_addr() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("1.1.1.1:53").ok()?;
+    socket.local_addr().ok().map(|a| a.ip())
+}
+
+/// A network that already exists is fine. Anything else must stop setup: a
+/// missing network only shows up later, as every deploy failing.
+fn network_create_outcome(
+    result: std::result::Result<(), oxploy_infra::error::InfraError>,
+) -> Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) if oxploy_infra::docker::is_conflict(&e) => Ok(()),
+        Err(e) => Err(e).context("could not create the shared Docker network"),
+    }
+}
+
 async fn create_network(docker: &DockerClient) -> Result<()> {
-    let network_name = "oxploy-network";
+    let network_name = OXPLOY_NETWORK;
     let net_type =
         if docker.is_swarm_active().await.unwrap_or(false) { "overlay" } else { "bridge" };
 
-    match docker.create_network(network_name, net_type).await {
-        Ok(_) => info!(network = network_name, net_type, "Network created"),
-        Err(e) => {
-            info!(error = %e, "Network already exists or creation skipped");
-        }
-    }
+    network_create_outcome(docker.create_network(network_name, net_type).await.map(|_| ()))?;
+    info!(network = network_name, net_type, "Network ready");
     Ok(())
 }
 
@@ -590,6 +635,57 @@ fn generate_password() -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    // ---- Swarm advertise address --------------------------------------------
+
+    #[test]
+    fn explicit_advertise_addr_always_wins() {
+        let lan = "10.0.0.5".parse().ok();
+        assert_eq!(
+            choose_advertise_addr(Some("192.0.2.1"), Some("tcp://x:2375"), lan).as_deref(),
+            Some("192.0.2.1")
+        );
+    }
+
+    #[test]
+    fn detected_addr_is_used_for_a_local_daemon_and_never_loopback() {
+        let lan = "10.0.0.5".parse().ok();
+        assert_eq!(choose_advertise_addr(None, None, lan).as_deref(), Some("10.0.0.5"));
+        assert_eq!(
+            choose_advertise_addr(None, Some("unix:///var/run/docker.sock"), lan).as_deref(),
+            Some("10.0.0.5")
+        );
+        assert_eq!(choose_advertise_addr(None, None, "127.0.0.1".parse().ok()), None);
+        assert_eq!(choose_advertise_addr(None, None, "0.0.0.0".parse().ok()), None);
+        assert_eq!(choose_advertise_addr(None, None, None), None);
+    }
+
+    /// This machine's address means nothing to a daemon on another host.
+    #[test]
+    fn remote_daemon_chooses_its_own_address() {
+        let lan = "10.0.0.5".parse().ok();
+        assert_eq!(choose_advertise_addr(None, Some("tcp://10.0.0.9:2375"), lan), None);
+        assert_eq!(choose_advertise_addr(None, Some("ssh://root@host"), lan), None);
+    }
+
+    // ---- Shared network -----------------------------------------------------
+
+    fn docker_error(status_code: u16) -> oxploy_infra::error::InfraError {
+        oxploy_infra::error::InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+            status_code,
+            message: "boom".to_owned(),
+        })
+    }
+
+    /// Regression (P00.S09): every error was logged at info level and ignored,
+    /// so setup reported success with no network.
+    #[test]
+    fn network_failures_stop_setup_but_an_existing_network_does_not() {
+        assert!(network_create_outcome(Ok(())).is_ok());
+        assert!(network_create_outcome(Err(docker_error(409))).is_ok());
+        assert!(network_create_outcome(Err(docker_error(500))).is_err());
+        assert!(network_create_outcome(Err(docker_error(403))).is_err());
+    }
 
     // ---- DATA_SUBDIRS constant ----------------------------------------------
 

@@ -48,6 +48,7 @@ pub struct LicenseStatusResponse {
 
 /// Request body for activating a license key.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ActivateLicenseRequest {
     #[garde(length(min = 1, max = 512))]
     pub license_key: String,

@@ -50,6 +50,7 @@ pub struct ListGitlabBranchesParams {
 
 /// Request body for exchanging an OAuth authorization code for a GitLab access token.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GitlabTokenExchangeRequest {
     /// The authorization code received from GitLab OAuth callback.
     pub code: String,
@@ -59,6 +60,7 @@ pub struct GitlabTokenExchangeRequest {
 
 /// Request body for refreshing a GitLab access token.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GitlabTokenRefreshRequest {
     /// The refresh token.
     pub refresh_token: String,

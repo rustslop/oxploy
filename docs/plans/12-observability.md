@@ -1,0 +1,98 @@
+# P12 — Monitoring, logs and telemetry
+
+**Depends on:** P00, P01, P02, P03, P13
+
+**Goal:** see metrics and logs for every server, and send them elsewhere when wanted.
+
+**Done means:** a remote server reports metrics through the agent, and logs reach each drain target in E2E.
+
+## Feature status
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| OBS-001 | Host metrics for the local server | DC | ✅ | `core/crates/oxploy-api/src/routers/monitoring.rs:37` | — |
+| OBS-002 | Metrics history without a separate DB | D | ✅ | Rolling JSON sampler: `core/crates/oxploy-jobs/src/scheduler.rs:113` | — |
+| OBS-003 | Container stats stream | DC | ✅ | `/ws/listen-docker-stats-monitoring/{id}` | — |
+| OBS-004 | Container and deployment log streams | DC | ✅ | `core/crates/oxploy-api/src/ws.rs:469`, `core/crates/oxploy-api/src/ws.rs:690` | — |
+| OBS-005 | Threshold alerts: CPU, memory | DC | ✅ | `core/crates/oxploy-jobs/src/monitoring.rs:98` | — |
+| OBS-006 | Metrics for remote servers | DC | ❌ | `core/crates/oxploy-api/src/routers/server.rs:330` calls an agent URL that nothing installs | P12.S01 |
+| OBS-007 | Metrics agent install on a server | DC | ❌ | Dokploy `setupMonitoring`, Coolify `StartSentinel`; route exists at `core/crates/oxploy-api/src/routers/server.rs:499`, no agent exists | P12.S01 |
+| OBS-008 | Agent token management | D | ❌ | Upstream `user.getMetricsToken` | P12.S01 |
+| OBS-009 | Per-container metrics history | DC | ❌ | Upstream `user.getContainerMetrics`, Coolify `SentinelMetricsClient` | P12.S02 |
+| OBS-010 | Fleet-wide metrics | C | ❌ | Coolify `FleetMetricsAggregator` and `Fleet/Metrics` | P12.S02 |
+| OBS-011 | Access logs and request tracking | D | ✅ | `core/crates/oxploy-api/src/routers/monitoring.rs:241`; `POST /settings/requests/toggle` | — |
+| OBS-012 | Log retention and cleanup | D | ✅ | `GET /settings/log-cleanup` | — |
+| OBS-013 | Prometheus endpoint for Oxploy | O | ❌ | `prometheus` is an unused dependency: `core/Cargo.toml:128`. No `/metrics` route for the panel | P12.S03 |
+| OBS-014 | Log drain: Axiom | C | ❌ | Coolify `logdrain_axiom_*` | P12.S04 |
+| OBS-015 | Log drain: New Relic | C | ❌ | Coolify `logdrain_newrelic_*` | P12.S04 |
+| OBS-016 | Log drain: CloudWatch | C | ❌ | Coolify `logdrain_cloudwatch_*` | P12.S04 |
+| OBS-017 | Log drain: custom Fluent Bit config | C | ❌ | Coolify `logdrain_custom_*`, `StartLogDrain` | P12.S04 |
+| OBS-018 | Telemetry providers: create, test, deploy, remove | D | ❌ | 11 upstream `telemetry-provider` procedures, added recently | P12.S05 |
+| OBS-019 | Traffic analytics with GeoIP (data) | C | ❌ | Coolify `TrafficAnalyticsAggregator`, `ConfigureTrafficAnalytics`; charts are P19 | P12.S06 |
+| OBS-020 | Overview: services, backups, domains | D | 🟡 | One `GET /overview`; upstream has three focused procedures | P12.S03 |
+| OBS-021 | Scheduled tasks on containers or hosts | DC | ✅ | `core/crates/oxploy-api/src/routers/schedule.rs:324` | — |
+| OBS-022 | Schedule run history | DC | ❌ | Coolify `ScheduledTaskExecution`; runs leave no history | P12.S03 |
+| OBS-023 | Per-app health monitor with history and auto-restart | TY | ❌ | `ref/ployer/crates/ployer-api/src/services/app_health_monitor.rs`, `ref/temps/crates/temps-runtime-health` | P12.S07 |
+
+## Steps
+
+### P12.S01 — Oxploy agent for metrics
+- **Features:** OBS-006, OBS-007, OBS-008
+- **Depends on:** P03.S01
+- **Refs:** `ref/dokploy/apps/monitoring`, `ref/coolify/app/Actions/Server/StartSentinel.php`, `ref/coolify/app/Jobs/CheckAndStartSentinelJob.php`, `ref/temps/crates/temps-node-agent`
+- **Do:** Per [D-04](../decisions.md#locked-decisions), build `oxploy-agent`: a small static Rust binary and container that samples host and container metrics, buffers locally and pushes them to the panel over HTTPS with a per-server token. A push design works through NAT and needs no open port. Install, upgrade and remove through `ServerContext`. The agent is optional: every other feature works without it. Komodo's and Pier's agent code is copyleft and is not used.
+- **Acceptance:** With the agent on node B, its CPU and memory appear within 60 seconds. Stopping the panel for 5 minutes loses no samples, within the buffer limit. A revoked token gets 401.
+- **Verify:** `just e2e two_node_agent_metrics`
+- **Size:** L
+
+### P12.S02 — Container and fleet metrics
+- **Features:** OBS-009, OBS-010
+- **Depends on:** P12.S01
+- **Refs:** `ref/coolify/app/Services/SentinelMetricsClient.php`, `ref/coolify/app/Services/FleetMetricsAggregator.php`
+- **Do:** Store per-container history with retention, in a compact form with a size cap. Add a fleet endpoint that returns totals and per-server values. Plain tables only in the UI for now.
+- **Acceptance:** A container's history survives restarts. Storage stays under its cap in a soak test.
+- **Verify:** `just e2e container_metrics_history`
+- **Size:** M
+
+### P12.S03 — Panel metrics, overview and schedule history
+- **Features:** OBS-013, OBS-020, OBS-022
+- **Depends on:** P02.S03
+- **Do:** Add an authenticated Prometheus endpoint with request, job and queue metrics, or remove the dependency if it is not worth it. Split the overview into the three upstream views. Add a `schedule_execution` table, written for each run, with output truncated at a limit.
+- **Acceptance:** `/metrics` needs a token and reports queue depth. A schedule run leaves a row with its output.
+- **Verify:** `just e2e panel_metrics schedule_history`
+- **Size:** S
+
+### P12.S04 — Log drains
+- **Features:** OBS-014, OBS-015, OBS-016, OBS-017
+- **Depends on:** P03.S04
+- **Refs:** `ref/coolify/app/Actions/Server/StartLogDrain.php`, `ref/coolify/app/Actions/Server/StopLogDrain.php`
+- **Do:** Run a managed Fluent Bit container per server, generating config for Axiom, New Relic, CloudWatch and a custom config. Encrypt keys at rest. Add a per-resource enable toggle using labels.
+- **Acceptance:** Logs reach a fake HTTP sink for each generated config. Disabling removes the container. Keys never appear in logs.
+- **Verify:** `just e2e log_drains`
+- **Size:** M
+
+### P12.S05 — Telemetry providers
+- **Features:** OBS-018
+- **Depends on:** P12.S04
+- **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/telemetry-provider.ts`
+- **Do:** Add the provider table and the 11 operations: CRUD, test connection before and after saving, per-server status, deploy, remove, and list types. Deploy an OpenTelemetry Collector container per server.
+- **Acceptance:** A collector deployed on a server forwards metrics to a fake OTLP endpoint.
+- **Verify:** `just e2e telemetry_provider`
+- **Size:** M
+
+### P12.S06 — Traffic analytics data
+- **Features:** OBS-019
+- **Depends on:** P12.S01
+- **Refs:** `ref/coolify/app/Actions/Server/ConfigureTrafficAnalytics.php`, `ref/coolify/app/Services/TrafficAnalyticsAggregator.php`, `ref/coolify/app/Enums/TrafficIpMode.php`
+- **Do:** Aggregate proxy access logs per resource into hourly and daily rollups: requests, status codes, top paths, top countries. GeoIP is optional, and the database is downloaded by the user because of its license. Respect an IP-privacy mode, with hashing as the default. API only for now.
+- **Acceptance:** Generated traffic shows correct rollups. Raw IPs are not stored in the default mode. Retention prunes old rows.
+- **Verify:** `cargo test -p oxploy-monitoring traffic_`
+- **Size:** L
+
+### P12.S07 — Application health monitor
+- **Features:** OBS-023
+- **Depends on:** P03.S02
+- **Do:** Poll each app's health endpoint from the panel. Store results with a retention limit. After a configurable number of failures, restart the app and raise an alert, with a limit so it cannot restart forever.
+- **Acceptance:** A failing app restarts once per policy, then stops and alerts at the limit. Results are listed through the API.
+- **Verify:** `just e2e app_health_monitor`
+- **Size:** M

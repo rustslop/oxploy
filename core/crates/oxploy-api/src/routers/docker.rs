@@ -415,6 +415,7 @@ pub async fn explore_container_read(
 
 /// Request body for writing a file inside a container.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WriteFileRequest {
     /// File content (plain text).
     pub content: String,

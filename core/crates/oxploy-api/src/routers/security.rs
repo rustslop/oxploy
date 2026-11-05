@@ -87,6 +87,7 @@ pub async fn list_security(
 
 /// Request body for creating a security entry.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateSecurityRequest {
     #[garde(length(min = 1, max = 255))]
     pub username: String,
@@ -120,6 +121,7 @@ pub async fn create_security(
 
 /// Request body for updating a security entry.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateSecurityRequest {
     #[garde(length(min = 1, max = 255))]
     pub username: Option<String>,

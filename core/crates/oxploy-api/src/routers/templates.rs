@@ -128,6 +128,7 @@ pub struct TemplateVariableDef {
 
 /// Request body for deploying a template.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeployTemplateBody {
     /// Target project ID.
     pub project_id: String,
@@ -140,6 +141,7 @@ pub struct DeployTemplateBody {
 
 /// Request body for previewing a template.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PreviewTemplateBody {
     /// Variable overrides keyed by variable name.
     #[serde(default)]

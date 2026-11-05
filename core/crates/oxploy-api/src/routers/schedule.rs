@@ -73,6 +73,7 @@ pub async fn list_schedules(
 
 /// Request body for creating a schedule.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateScheduleRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -215,6 +216,7 @@ pub async fn get_schedule(
 
 /// Request body for updating a schedule.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateScheduleRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,

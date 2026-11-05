@@ -405,6 +405,119 @@ impl<'a> EnvResolver<'a> {
     }
 }
 
+/// A value that cannot be stored as environment variables.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct EnvFormatError(pub String);
+
+/// Normalize user input into the one stored format: `KEY=VALUE` lines.
+///
+/// Accepts an object, a `.env` string, an array of `{name, value}` objects or
+/// an array of `KEY=VALUE` strings, or null for "no variables".
+///
+/// # Errors
+///
+/// Returns an error for any other shape, a bad name or a multi-line value.
+pub fn normalize_env_input(value: &serde_json::Value) -> Result<String, EnvFormatError> {
+    use serde_json::Value;
+    let lines = match value {
+        Value::Null => Vec::new(),
+        Value::String(text) => return normalize_env_text(text),
+        Value::Object(map) => {
+            map.iter().map(|(name, val)| env_line(name, val)).collect::<Result<Vec<_>, _>>()?
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(line) => normalize_env_text(line),
+                Value::Object(row) => {
+                    match (row.get("name").and_then(Value::as_str), row.get("value")) {
+                        (Some(name), Some(val)) => env_line(name, val),
+                        _ => Err(EnvFormatError(
+                            "each array item needs both `name` and `value`".to_owned(),
+                        )),
+                    }
+                }
+                other => Err(EnvFormatError(format!("unsupported array item: {other}"))),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        other => {
+            return Err(EnvFormatError(format!(
+                "expected an object, a .env string or an array, got {other}"
+            )));
+        }
+    };
+    Ok(lines.join("\n"))
+}
+
+/// Check `.env` text line by line, keeping comments and blank lines.
+fn normalize_env_text(text: &str) -> Result<String, EnvFormatError> {
+    let mut lines = Vec::new();
+    for raw in text.replace("\r\n", "\n").trim_end_matches('\n').lines() {
+        let line = raw.trim_end();
+        let bare = line.trim_start();
+        if bare.is_empty() || bare.starts_with('#') {
+            lines.push(line.to_owned());
+            continue;
+        }
+        let bare = bare.strip_prefix("export ").map_or(bare, str::trim_start);
+        match bare.split_once('=') {
+            Some((name, _)) if is_valid_env_name(name.trim()) => lines.push(bare.to_owned()),
+            _ => return Err(EnvFormatError(format!("not a KEY=VALUE line: {line}"))),
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Format one variable, quoting a value the line parser would otherwise change.
+fn env_line(name: &str, value: &serde_json::Value) -> Result<String, EnvFormatError> {
+    use serde_json::Value;
+    if !is_valid_env_name(name) {
+        return Err(EnvFormatError(format!("invalid variable name: {name:?}")));
+    }
+    let text = match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        other => {
+            return Err(EnvFormatError(format!("{name} must be a plain value, got {other}")));
+        }
+    };
+    if text.contains('\n') || text.contains('\r') {
+        return Err(EnvFormatError(format!("{name}: multi-line values are not supported yet")));
+    }
+    let edge_quotes = text.len() >= 2
+        && ((text.starts_with('"') && text.ends_with('"'))
+            || (text.starts_with('\'') && text.ends_with('\'')));
+    if text != text.trim() || edge_quotes {
+        return Ok(format!("{name}=\"{text}\""));
+    }
+    Ok(format!("{name}={text}"))
+}
+
+fn is_valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// Read a stored env column into pairs, including older JSON-shaped rows.
+#[must_use]
+pub fn parse_stored_env(stored: &str) -> Vec<(String, String)> {
+    let trimmed = stored.trim();
+    if trimmed.starts_with(['{', '[', '"'])
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        if let Ok(lines) = normalize_env_input(&value) {
+            return lines.lines().filter_map(EnvResolver::parse_env_line).collect();
+        }
+        // JSON, but not a shape that holds variables.
+        return Vec::new();
+    }
+    stored.lines().filter_map(EnvResolver::parse_env_line).collect()
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -412,6 +525,92 @@ impl<'a> EnvResolver<'a> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    use super::{normalize_env_input, parse_stored_env};
+    use serde_json::json;
+
+    fn pairs(stored: &str) -> Vec<(String, String)> {
+        parse_stored_env(stored)
+    }
+
+    /// Regression (P00.S09): the admin sends an object, and it was stored as
+    /// raw JSON that the deploy parser could not read. No env var ever arrived.
+    #[test]
+    fn normalize_object_round_trips_to_lines() {
+        let stored = normalize_env_input(&json!({"FOO": "bar", "N": 42, "ON": true})).unwrap();
+        assert_eq!(stored, "FOO=bar\nN=42\nON=true");
+        assert_eq!(pairs(&stored)[0], ("FOO".to_owned(), "bar".to_owned()));
+    }
+
+    /// Regression (P00.S09): a string body was stored with literal quotes.
+    #[test]
+    fn normalize_string_stores_env_text_without_quotes() {
+        let stored = normalize_env_input(&json!("A=1\r\n# note\n\nB=two words\n")).unwrap();
+        assert_eq!(stored, "A=1\n# note\n\nB=two words");
+        assert_eq!(pairs(&stored).len(), 2);
+    }
+
+    #[test]
+    fn normalize_accepts_both_array_shapes() {
+        let objects = json!([{"name": "A", "value": "1"}, {"name": "B", "value": "x=y"}]);
+        assert_eq!(normalize_env_input(&objects).unwrap(), "A=1\nB=x=y");
+        assert_eq!(normalize_env_input(&json!(["A=1", "B=2"])).unwrap(), "A=1\nB=2");
+    }
+
+    #[test]
+    fn normalize_null_and_empty_mean_no_variables() {
+        assert_eq!(normalize_env_input(&json!(null)).unwrap(), "");
+        assert_eq!(normalize_env_input(&json!({})).unwrap(), "");
+        assert_eq!(normalize_env_input(&json!("")).unwrap(), "");
+    }
+
+    /// Values that the line parser would change must survive a round trip.
+    #[test]
+    fn normalize_preserves_spaces_and_quotes_in_values() {
+        let stored =
+            normalize_env_input(&json!({"A": " padded ", "B": "\"quoted\"", "C": ""})).unwrap();
+        let got = pairs(&stored);
+        assert_eq!(got[0].1, " padded ");
+        assert_eq!(got[1].1, "\"quoted\"");
+        assert_eq!(got[2].1, "");
+    }
+
+    #[test]
+    fn normalize_rejects_what_it_cannot_store() {
+        for bad in [
+            json!(5),
+            json!(true),
+            json!({"A": {"nested": 1}}),
+            json!({"BAD NAME": "x"}),
+            json!({"": "x"}),
+            json!({"A=B": "x"}),
+            json!({"A": "two\nlines"}),
+            json!("no equals sign here"),
+            json!("=novalue"),
+            json!([1, 2]),
+            json!([{"name": "A"}]),
+        ] {
+            assert!(normalize_env_input(&bad).is_err(), "should reject {bad}");
+        }
+    }
+
+    /// Rows saved before this fix must still deploy with the right values.
+    #[test]
+    fn stored_env_reads_older_json_rows() {
+        assert_eq!(
+            parse_stored_env(r#"{"FOO":"bar"}"#),
+            vec![("FOO".to_owned(), "bar".to_owned())]
+        );
+        assert_eq!(parse_stored_env(r#""A=1\nB=2""#).len(), 2);
+        assert_eq!(
+            parse_stored_env(r#"[{"name":"A","value":"1"}]"#),
+            vec![("A".to_owned(), "1".to_owned())]
+        );
+        assert_eq!(parse_stored_env("A=1\nB=2").len(), 2);
+        assert!(parse_stored_env("").is_empty());
+        // A real value that merely starts with `{` is a normal line.
+        assert_eq!(parse_stored_env("A={x}"), vec![("A".to_owned(), "{x}".to_owned())]);
+    }
+
     use super::*;
 
     // -- Legacy $VAR / ${VAR} tests --

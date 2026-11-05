@@ -62,6 +62,7 @@ pub async fn list_redirects(
 
 /// Request body for creating a redirect.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRedirectRequest {
     #[garde(length(min = 1, max = 1000))]
     pub regex: String,
@@ -97,6 +98,7 @@ pub async fn create_redirect(
 
 /// Request body for updating a redirect.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateRedirectRequest {
     #[garde(length(min = 1, max = 1000))]
     pub regex: Option<String>,

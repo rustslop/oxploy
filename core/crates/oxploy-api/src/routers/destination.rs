@@ -62,6 +62,7 @@ pub async fn list_destinations(
 
 /// Request body for creating a destination.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateDestinationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -125,6 +126,7 @@ pub async fn get_destination(
 /// Request body for updating a destination (databases-backups task 13;
 /// upstream routers/destination.ts:150).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateDestinationRequest {
     pub name: Option<String>,
     /// Storage provider label (e.g. "aws", "r2", "minio").
@@ -191,6 +193,7 @@ pub async fn update_destination(
 /// (databases-backups task 13; upstream routers/destination.ts:25 —
 /// testConnection runs against the *request* credentials pre-save).
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct TestDestinationRequest {
     #[garde(length(min = 1, max = 255))]
     pub access_key: String,

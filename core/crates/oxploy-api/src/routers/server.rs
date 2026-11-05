@@ -78,6 +78,7 @@ pub async fn list_servers(
 
 /// Request body for creating a server.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateServerRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -142,6 +143,7 @@ pub async fn get_server(
 
 /// Request body for updating a server.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateServerRequest {
     pub name: Option<String>,
     pub ip_address: Option<String>,
@@ -242,13 +244,11 @@ pub async fn test_connection(
 
     match result {
         Ok(_stream) => Ok(Json(serde_json::json!({
+            "ok": true,
             "connected": true,
             "message": format!("Successfully connected to {addr}")
         }))),
-        Err(e) => Ok(Json(serde_json::json!({
-            "connected": false,
-            "message": format!("Failed to connect to {addr}: {e}")
-        }))),
+        Err(e) => Err(ApiError::Upstream(format!("Failed to connect to {addr}: {e}"))),
     }
 }
 
@@ -481,6 +481,7 @@ pub async fn setup_with_logs(
 
 /// Request body for setting up monitoring on a server.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetupMonitoringRequest {
     pub refresh_rate: Option<u32>,
     pub port: Option<u32>,
@@ -627,6 +628,7 @@ async fn connect_server_ssh(
 
 /// Request body for updating a server's builds concurrency.
 #[derive(Debug, Deserialize, garde::Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateBuildsConcurrencyRequest {
     #[garde(range(min = 1, max = 64))]
     pub builds_concurrency: i32,
@@ -1037,8 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn create_server_request_unknown_fields_ignored() {
-        // serde default behavior: unknown keys are ignored.
+    fn create_server_request_unknown_fields_rejected() {
         let json = r#"{
             "name": "Extra",
             "ip_address": "10.0.0.6",
@@ -1046,8 +1047,7 @@ mod tests {
             "organization_id": "org_1",
             "unexpected_key": "value"
         }"#;
-        let req: CreateServerRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.name, "Extra");
+        assert!(serde_json::from_str::<CreateServerRequest>(json).is_err());
     }
 
     #[test]
@@ -1152,10 +1152,9 @@ mod tests {
     }
 
     #[test]
-    fn update_server_request_unknown_fields_ignored() {
+    fn update_server_request_unknown_fields_rejected() {
         let json = r#"{"name": "Test", "foo": "bar"}"#;
-        let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.name.as_deref(), Some("Test"));
+        assert!(serde_json::from_str::<UpdateServerRequest>(json).is_err());
     }
 
     #[test]

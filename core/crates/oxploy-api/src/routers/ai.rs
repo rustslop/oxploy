@@ -59,6 +59,7 @@ pub async fn list_ai(
 
 /// Request body for creating an AI configuration.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateAiRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -112,6 +113,7 @@ pub async fn get_ai(
 
 /// Request body for updating an AI configuration.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateAiRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -460,6 +462,7 @@ pub async fn test_ai_connection(
 
 /// Request body for log analysis.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AnalyzeLogsRequest {
     /// Raw log text (preferred). Mutually exclusive with deploymentId.
     #[serde(default)]
@@ -537,6 +540,7 @@ pub async fn analyze_logs(
 
 /// Request body for deployment-suggestion variants.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SuggestVariantsRequest {
     #[serde(default)]
     pub prompt: String,

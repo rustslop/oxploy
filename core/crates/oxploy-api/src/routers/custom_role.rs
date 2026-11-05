@@ -79,6 +79,7 @@ pub struct PermissionStatementsResponse {
 
 /// Request body for creating a new custom role.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRoleRequest {
     /// Role name (1–255 characters, required for creation).
     #[garde(length(min = 1, max = 255))]
@@ -95,6 +96,7 @@ pub struct CreateRoleRequest {
 
 /// Request body for updating an existing custom role.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpsertRoleRequest {
     /// Role name (1–255 characters).
     #[garde(length(min = 1, max = 255))]
@@ -113,6 +115,7 @@ pub struct UpsertRoleRequest {
 
 /// Request body for updating role permissions.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdatePermissionsRequest {
     /// Permissions in `"resource_type:action"` format.
     #[garde(length(max = 500))]

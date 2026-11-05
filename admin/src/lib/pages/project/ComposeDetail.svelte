@@ -52,6 +52,7 @@
 	} from "$lib/components/ui/dropdown-menu";
 	import {
 		composeApi,
+		parseEnvLines,
 		deploymentsApi,
 		destinationsApi,
 		dockerApi,
@@ -423,25 +424,17 @@ volumes:
 	);
 
 	// Environment
-	function parseEnvVars(compose: Compose | null): Array<{ key: string; value: string }> {
-		if (!compose) return [];
-		try {
-			const raw = compose.compose_content || "";
-			const parsed = JSON.parse(raw);
-			if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-				return Object.entries(parsed).map(([key, value]) => ({ key, value: String(value) }));
-			}
-			return [];
-		} catch {
-			return [];
-		}
-	}
-
+	// Saved variables load once per service. Without this, the tab opens empty,
+	// and saving replaces everything with only what was typed.
 	$effect(() => {
-		if (compose && envVars.length === 0) {
-			const parsed = parseEnvVars(compose);
-			if (parsed.length > 0) envVars = parsed;
-		}
+		const id = serviceId;
+		composeApi
+			.getEnvironment(id)
+			.then(({ env }) => {
+				if (id !== serviceId) return;
+				envVars = Object.entries(parseEnvLines(env)).map(([key, value]) => ({ key, value }));
+			})
+			.catch((e) => console.error("Failed to load environment variables", e));
 	});
 
 	const saveEnvMut = useMutation(

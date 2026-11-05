@@ -90,6 +90,7 @@ pub async fn get_image_config(
 
 /// Request body for removing an image.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct RemoveImageRequest {
     #[garde(skip)]
     pub repository: Option<String>,

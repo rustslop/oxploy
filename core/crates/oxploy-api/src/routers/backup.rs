@@ -204,6 +204,7 @@ async fn fail_backup_deployment(
 
 /// Request body for creating a backup.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateBackupRequest {
     #[garde(length(min = 1, max = 255))]
     pub service_type: String,
@@ -492,6 +493,7 @@ pub async fn create_backup(
 /// Request body for updating a backup configuration
 /// (databases-backups task 4).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateBackupRequest {
     pub schedule: Option<String>,
     pub enabled: Option<bool>,
@@ -607,6 +609,7 @@ pub async fn delete_backup(
 
 /// Request body for triggering a restore.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RestoreBackupRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
@@ -737,6 +740,7 @@ pub async fn restore_backup(
 
 /// Request body for a compose volume restore.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ComposeRestoreRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
@@ -1166,6 +1170,7 @@ pub async fn manual_backup_webserver(
 
 /// Request body for a web-server restore.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WebServerRestoreRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
@@ -1400,6 +1405,7 @@ pub async fn list_backup_files(
 
 /// Request body for a restore-with-logs operation.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RestoreWithLogsRequest {
     /// The specific backup file (S3 key) to restore.
     pub backup_file: String,
@@ -2059,11 +2065,9 @@ mod tests {
     }
 
     #[test]
-    fn create_backup_request_deserialize_extra_fields_ignored() {
+    fn create_backup_request_deserialize_extra_fields_rejected() {
         let json = r#"{"service_type": "mongo", "service_id": "srv_005", "unexpected": true}"#;
-        let req: CreateBackupRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.service_type, "mongo");
-        assert_eq!(req.service_id, "srv_005");
+        assert!(serde_json::from_str::<CreateBackupRequest>(json).is_err());
     }
 
     #[test]
@@ -2651,10 +2655,9 @@ mod tests {
     }
 
     #[test]
-    fn restore_with_logs_request_deserialize_extra_fields_ignored() {
+    fn restore_with_logs_request_deserialize_extra_fields_rejected() {
         let json = r#"{"backup_file": "f.dump", "unknown_field": 123}"#;
-        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.backup_file, "f.dump");
+        assert!(serde_json::from_str::<RestoreWithLogsRequest>(json).is_err());
     }
 
     #[test]

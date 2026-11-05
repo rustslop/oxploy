@@ -55,6 +55,7 @@ pub async fn list_tags(
 
 /// Request body for creating a tag.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateTagRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -114,6 +115,7 @@ pub async fn get_tag(
 
 /// Request body for renaming / recoloring a tag.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateTagRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -149,6 +151,7 @@ pub async fn update_tag(
 
 /// Request body for bulk-assigning a tag to projects.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BulkAssignTagRequest {
     pub project_ids: Vec<String>,
 }
@@ -192,6 +195,7 @@ pub async fn bulk_assign_tag(
 
 /// Request body for assigning a tag to a project.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AssignTagRequest {
     pub project_id: String,
 }
@@ -221,6 +225,7 @@ pub async fn assign_tag(
 
 /// Request body for unassigning a tag from a project.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UnassignTagRequest {
     pub project_id: String,
 }
@@ -392,11 +397,10 @@ mod tests {
     }
 
     #[test]
-    fn test_create_tag_request_deserialize_extra_fields_ignored() {
+    fn test_create_tag_request_deserialize_extra_fields_rejected() {
         let raw =
             r##"{"name":"extra","color":"#000","organization_id":"org-1","unexpected":true}"##;
-        let req: CreateTagRequest = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.name, "extra");
+        assert!(serde_json::from_str::<CreateTagRequest>(raw).is_err());
     }
 
     // ---------------------------------------------------------------------------
@@ -418,10 +422,9 @@ mod tests {
     }
 
     #[test]
-    fn test_assign_tag_request_deserialize_extra_fields_ignored() {
+    fn test_assign_tag_request_deserialize_extra_fields_rejected() {
         let raw = r#"{"project_id":"p1","tag_name":"ignored"}"#;
-        let req: AssignTagRequest = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.project_id, "p1");
+        assert!(serde_json::from_str::<AssignTagRequest>(raw).is_err());
     }
 
     #[test]
@@ -450,10 +453,9 @@ mod tests {
     }
 
     #[test]
-    fn test_unassign_tag_request_deserialize_extra_fields_ignored() {
+    fn test_unassign_tag_request_deserialize_extra_fields_rejected() {
         let raw = r#"{"project_id":"p2","force":true}"#;
-        let req: UnassignTagRequest = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.project_id, "p2");
+        assert!(serde_json::from_str::<UnassignTagRequest>(raw).is_err());
     }
 
     #[test]

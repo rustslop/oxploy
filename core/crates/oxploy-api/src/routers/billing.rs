@@ -106,6 +106,7 @@ pub struct InvoiceResponse {
 
 /// Request body for creating a Stripe checkout session.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateCheckoutRequest {
     /// The plan to subscribe to.
     #[garde(length(min = 1, max = 100))]

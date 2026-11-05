@@ -125,7 +125,8 @@
 			api.update(serviceId, {
 				docker_image: advImage.trim() || undefined,
 				command: advCommand.trim() || undefined,
-				args: advArgs.trim() ? advArgs.trim().split(/\s+/) : undefined,
+				// LibSQL has no stored args, and the API rejects unknown fields.
+				args: dbType !== "libsql" && advArgs.trim() ? advArgs.trim().split(/\s+/) : undefined,
 				memory_limit: advMemoryLimit.trim() || undefined,
 				description: advDescription.trim() || undefined,
 			}),

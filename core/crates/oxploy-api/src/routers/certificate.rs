@@ -119,6 +119,7 @@ pub async fn delete_certificate(
 // plain snake_case (BE + the admin call site in the same commit) to match
 // every sibling field (`certificate_chain`, `organization_id`).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UploadCertificateRequest {
     pub name: String,
     /// PEM certificate chain (`-----BEGIN CERTIFICATE-----`).

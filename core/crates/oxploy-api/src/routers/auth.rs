@@ -27,6 +27,7 @@ use tracing::instrument;
 
 /// Login request body.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct LoginRequest {
     /// User email.
     #[garde(email, length(min = 1, max = 255))]
@@ -172,6 +173,7 @@ pub(crate) fn ensure_not_banned(user: &user::Model) -> Result<(), ApiError> {
 
 /// Registration request body.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct RegisterRequest {
     /// User email.
     #[garde(email, length(min = 1, max = 255))]
@@ -284,6 +286,7 @@ pub async fn logout(
 
 /// 2FA enrollment request.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct Enroll2faRequest {
     /// User password for verification.
     #[garde(length(min = 1))]
@@ -348,6 +351,7 @@ pub async fn enroll_2fa(
 
 /// Verify 2FA code and enable TOTP.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct Verify2faRequest {
     /// TOTP code.
     #[garde(length(min = 6, max = 8))]
@@ -384,6 +388,7 @@ pub async fn verify_2fa(
 
 /// 2FA challenge (during login).
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct Challenge2faRequest {
     /// TOTP code or recovery code.
     #[garde(length(min = 1))]
@@ -463,6 +468,7 @@ pub async fn challenge_2fa(
 
 /// Disable 2FA request.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct Disable2faRequest {
     /// User password for verification.
     #[garde(length(min = 1))]
@@ -576,6 +582,7 @@ mod recovery_code_tests {
 
 /// Request password reset (forgot password).
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ForgotPasswordRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -626,6 +633,7 @@ pub async fn forgot_password(
 
 /// Reset password with token.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ResetPasswordRequest {
     #[garde(length(min = 1))]
     pub token: String,
@@ -684,6 +692,7 @@ pub async fn reset_password(
 
 /// Request email verification.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct SendVerificationRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -735,6 +744,7 @@ pub async fn send_verification(
 
 /// Verify email address with token.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct VerifyEmailRequest {
     #[garde(length(min = 1))]
     pub token: String,
@@ -784,6 +794,7 @@ pub async fn verify_email(
 
 /// Generate backup codes for 2FA.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct BackupCodesRequest {
     #[garde(length(min = 1))]
     pub password: String,
@@ -1436,11 +1447,9 @@ mod tests {
     }
 
     #[test]
-    fn test_login_request_deserialize_extra_fields_ignored() {
+    fn test_login_request_deserialize_extra_fields_rejected() {
         let json = r#"{"email": "user@example.com", "password": "s3cret", "remember": true}"#;
-        let req: LoginRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.email, "user@example.com");
-        assert_eq!(req.password, "s3cret");
+        assert!(serde_json::from_str::<LoginRequest>(json).is_err());
     }
 
     // =========================================================================

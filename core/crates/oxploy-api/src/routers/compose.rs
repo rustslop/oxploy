@@ -140,6 +140,7 @@ pub async fn list_composes(
 
 /// Request body for creating a compose service.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateComposeRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -324,6 +325,7 @@ pub async fn get_compose(
 /// `watchPaths`, plus the deploy-shaping fields (`command`, `composePath`,
 /// `enableSubmodules`, `suffix`, `randomize`, `createEnvFile`).
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateComposeRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
@@ -1248,6 +1250,7 @@ pub async fn read_logs(
 
 /// Request body for moving a compose service to a different environment.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MoveComposeRequest {
     pub target_environment_id: String,
 }
@@ -1399,6 +1402,7 @@ pub async fn get_converted_compose(
 
 /// Update randomization settings for a compose service.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateRandomizeRequest {
     pub randomize: Option<bool>,
     pub suffix: Option<String>,
@@ -1430,6 +1434,7 @@ pub async fn randomize_compose(
 
 /// Update isolated deployment settings for a compose service.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateIsolatedRequest {
     pub isolated_deployment: Option<bool>,
     pub isolated_deployments_volume: Option<String>,
@@ -1495,10 +1500,26 @@ pub async fn save_environment(
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
-    active.env = Set(Some(body.env_vars.to_string()));
+    active.env = Set(Some(super::normalized_env(&body.env_vars)?));
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Read a compose service's stored environment variables, as `KEY=VALUE` lines.
+///
+/// Values can be secrets, so this needs update permission, not just read.
+#[instrument(skip_all)]
+pub async fn get_environment(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Compose)?;
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    Ok(Json(serde_json::json!({"env": existing.env.unwrap_or_default()})))
 }
 
 // ---------------------------------------------------------------------------
@@ -1586,6 +1607,7 @@ pub async fn get_tags(
 /// Process a template — resolve variables and return the full processed
 /// shape (envs / domains / mounts).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcessTemplateRequest {
     pub metadata: serde_json::Value,
     pub variables: std::collections::HashMap<String, String>,
@@ -1633,6 +1655,7 @@ pub async fn process_template(
 /// variables resolved. Supports a raw compose body or a registry
 /// `template_id`.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PreviewTemplateRequest {
     pub compose_content: Option<String>,
     pub template_id: Option<String>,
@@ -1685,6 +1708,7 @@ pub async fn preview_template(
 /// compose content), persist the processed domains / mounts / env / icon,
 /// then deploy (compose-templates task 9).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeployTemplateRequest {
     pub name: String,
     pub project_id: String,
@@ -1774,12 +1798,11 @@ pub async fn deploy_template(
         let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
         if let Some(ref processed) = processed {
             if !processed.envs.is_empty() {
-                let env_json: Vec<serde_json::Value> = processed
-                    .envs
-                    .iter()
-                    .map(|e| serde_json::json!({ "name": e.split_once('=').map(|(k, _)| k).unwrap_or_default(), "value": e.split_once('=').map(|(_, v)| v).unwrap_or_default() }))
-                    .collect();
-                active.env = Set(Some(serde_json::to_string(&env_json).unwrap_or_default()));
+                // Template variables are already `KEY=VALUE` strings.
+                active.env = Set(Some(processed.envs.join(
+                    "
+",
+                )));
             }
             // Template `isolated` opt-out (defaults to isolated upstream).
             if let Some(isolated) = body.isolated {
@@ -1885,6 +1908,7 @@ async fn persist_template_records(
 
 /// Import a compose service from external source.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImportComposeRequest {
     pub name: String,
     pub project_id: String,
@@ -1970,6 +1994,7 @@ pub async fn import_compose(
 /// provider; the registry matcher is the deterministic fallback when no
 /// provider is configured — declared deviation, see STATE.md.)
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AiSuggestRequest {
     pub prompt: String,
 }
@@ -2017,6 +2042,7 @@ pub async fn ai_suggest(
 
 /// `POST /compose/ai/deploy` — deploy a suggested variant.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AiDeployRequest {
     pub template_id: String,
     pub name: String,

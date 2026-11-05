@@ -16,11 +16,11 @@
 | OBS-004 | Container and deployment log streams | DC | ✅ | `core/crates/oxploy-api/src/ws.rs:469`, `core/crates/oxploy-api/src/ws.rs:690` | — |
 | OBS-005 | Threshold alerts: CPU, memory | DC | ✅ | `core/crates/oxploy-jobs/src/monitoring.rs:98` | — |
 | OBS-006 | Metrics for remote servers | DC | ❌ | `core/crates/oxploy-api/src/routers/server.rs:330` calls an agent URL that nothing installs | P12.S01 |
-| OBS-007 | Metrics agent install on a server | DC | ❌ | Dokploy `setupMonitoring`, Coolify `StartSentinel`; route exists at `core/crates/oxploy-api/src/routers/server.rs:498`, no agent exists | P12.S01 |
+| OBS-007 | Metrics agent install on a server | DC | ❌ | Dokploy `setupMonitoring`, Coolify `StartSentinel`; route exists at `core/crates/oxploy-api/src/routers/server.rs:499`, no agent exists | P12.S01 |
 | OBS-008 | Agent token management | D | ❌ | Upstream `user.getMetricsToken` | P12.S01 |
 | OBS-009 | Per-container metrics history | DC | ❌ | Upstream `user.getContainerMetrics`, Coolify `SentinelMetricsClient` | P12.S02 |
 | OBS-010 | Fleet-wide metrics | C | ❌ | Coolify `FleetMetricsAggregator` and `Fleet/Metrics` | P12.S02 |
-| OBS-011 | Access logs and request tracking | D | ✅ | `core/crates/oxploy-api/src/routers/monitoring.rs:240`; `POST /settings/requests/toggle` | — |
+| OBS-011 | Access logs and request tracking | D | ✅ | `core/crates/oxploy-api/src/routers/monitoring.rs:241`; `POST /settings/requests/toggle` | — |
 | OBS-012 | Log retention and cleanup | D | ✅ | `GET /settings/log-cleanup` | — |
 | OBS-013 | Prometheus endpoint for Oxploy | O | ❌ | `prometheus` is an unused dependency: `core/Cargo.toml:128`. No `/metrics` route for the panel | P12.S03 |
 | OBS-014 | Log drain: Axiom | C | ❌ | Coolify `logdrain_axiom_*` | P12.S04 |
@@ -30,7 +30,7 @@
 | OBS-018 | Telemetry providers: create, test, deploy, remove | D | ❌ | 11 upstream `telemetry-provider` procedures, added recently | P12.S05 |
 | OBS-019 | Traffic analytics with GeoIP (data) | C | ❌ | Coolify `TrafficAnalyticsAggregator`, `ConfigureTrafficAnalytics`; charts are P19 | P12.S06 |
 | OBS-020 | Overview: services, backups, domains | D | 🟡 | One `GET /overview`; upstream has three focused procedures | P12.S03 |
-| OBS-021 | Scheduled tasks on containers or hosts | DC | ✅ | `core/crates/oxploy-api/src/routers/schedule.rs:322` | — |
+| OBS-021 | Scheduled tasks on containers or hosts | DC | ✅ | `core/crates/oxploy-api/src/routers/schedule.rs:324` | — |
 | OBS-022 | Schedule run history | DC | ❌ | Coolify `ScheduledTaskExecution`; runs leave no history | P12.S03 |
 | OBS-023 | Per-app health monitor with history and auto-restart | TY | ❌ | `ref/ployer/crates/ployer-api/src/services/app_health_monitor.rs`, `ref/temps/crates/temps-runtime-health` | P12.S07 |
 

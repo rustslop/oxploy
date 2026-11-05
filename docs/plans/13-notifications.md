@@ -12,7 +12,7 @@
 |---|---|---|---|---|---|
 | NTF-001 | Channels: Slack, Telegram, Discord, Email, Resend, Gotify, Ntfy | DC | ✅ | `core/crates/oxploy-notifications/src/channels`; tests in `core/crates/oxploy-notifications/tests/channels.rs` | — |
 | NTF-002 | Channels: Mattermost, Pushover, custom webhook, Lark, Teams | DC | ✅ | Same crate; 12 channels in total | — |
-| NTF-003 | Channel create, edit, delete, test | DC | 🟡 | `POST /notifications/{type}/{id}/test` works live. The generic test route fails for `custom`, and create ignores event flags: REP-016, REP-017 | P00.S09 |
+| NTF-003 | Channel create, edit, delete, test | DC | ✅ | Live on Linux in `scripts/smoke.sh` for the custom channel, including a failed test returning `502`. All channels now test through the code real events use. Other channels use fake servers in tests | — |
 | NTF-004 | Test all channels | O | ✅ | `POST /notifications/test-all` | — |
 | NTF-005 | Per-channel event flags | DC | ✅ | 8 flags honored in `core/crates/oxploy-notifications/src/fanout.rs` | — |
 | NTF-006 | Events: deploy success, build failure | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:220`; live, reached a webhook | — |

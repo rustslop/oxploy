@@ -12,8 +12,8 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| OPT-001 | Stripe billing | DC | ❌ | Stubs: `core/crates/oxploy-api/src/routers/billing.rs:149`. Only useful for a hosted service | P19.S01 |
-| OPT-002 | License keys | D | ❌ | Stub: `core/crates/oxploy-api/src/routers/license.rs:194`. Pointless unless features are sold | P19.S01 |
+| OPT-001 | Stripe billing | DC | ❌ | Stubs: `core/crates/oxploy-api/src/routers/billing.rs:150`. Only useful for a hosted service | P19.S01 |
+| OPT-002 | License keys | D | ❌ | Stub: `core/crates/oxploy-api/src/routers/license.rs:195`. Pointless unless features are sold | P19.S01 |
 | OPT-003 | Canvas views of projects and servers | CP | ❌ | Coolify `Dashboard/Canvas`, `ProjectCanvas`. Conflicts with the simple frontend | P19.S02 |
 | OPT-004 | Traffic and fleet charts | C | ❌ | Coolify `Dashboard/TrafficAnalytics`. Data arrives in P12 | P19.S02 |
 | OPT-005 | GitHub Actions runners | C | ❌ | Coolify `ProvisionGithubRunnerJob`, `GithubRunnerConfig` | P19.S03 |

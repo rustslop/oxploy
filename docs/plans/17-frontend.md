@@ -40,6 +40,7 @@
 | UI-019 | Variables and secret managers | DC | 🟡 | `admin/src/lib/pages/settings/Secrets.svelte`; text blob only | P17.S09 |
 | UI-020 | Settings, updates, onboarding, search | DC | 🟡 | `admin/src/lib/pages/settings/WebServer.svelte`; `admin/src/lib/pages/Overview.svelte` | P17.S10 |
 | UI-021 | Remove fake UI | O | 🟡 | The upload tab shows "unavailable"; other tabs may do the same | P17.S02 |
+| UI-023 | Variable tabs load saved values, so saving does not wipe them | O | 🟡 | `admin/src/lib/pages/project/ApplicationDetail.svelte`, `admin/src/lib/pages/project/ComposeDetail.svelte`. Typechecked and unit-tested, and the API route is tested. Not clicked through | P17.S09 |
 | UI-022 | Pages for the Rust reference features: builds, groups, terminals, alert history | KPTY | ❌ | No pages yet. Plans P20 to P26 each add their own table and form | P17.S11 |
 
 ## Steps
@@ -109,10 +110,10 @@
 - **Size:** S
 
 ### P17.S09 — Identity and variable pages
-- **Features:** UI-018, UI-019
+- **Features:** UI-018, UI-019, UI-023
 - **Depends on:** P17.S01, P14.S04, P14.S08, P15.S05
 - **Do:** Add token scopes, OAuth and SSO settings, SCIM tokens and passkeys. Add a per-variable table with flags, plus paste-as-`.env`, shared variables and secret manager links.
-- **Acceptance:** Create a scoped token, and it is limited as expected. Paste a `.env` and see correct rows.
+- **Acceptance:** Create a scoped token, and it is limited as expected. Paste a `.env` and see correct rows. Reopen the page, and saved variables are still there.
 - **Verify:** `cd admin && bunx playwright test identity variables`
 - **Size:** M
 

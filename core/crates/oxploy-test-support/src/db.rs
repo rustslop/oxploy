@@ -640,7 +640,7 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "docker_cleanup" INTEGER NOT NULL DEFAULT 0,
             "server_threshold" INTEGER NOT NULL DEFAULT 0,
             "notification_type" TEXT NOT NULL,
-            "createdAt"      TEXT NOT NULL,
+            "created_at"     TEXT NOT NULL,
             "updatedAt"      TEXT NOT NULL DEFAULT '',
             "slackId"        TEXT,
             "telegramId"     TEXT,

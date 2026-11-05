@@ -17,7 +17,7 @@
 | GIT-005 | Test a provider connection | DC | ❌ | Upstream `testConnection` on all four; no route | P10.S01 |
 | GIT-006 | Share a provider across an organization | D | ❌ | Upstream `gitProvider.toggleShare`; no route | P10.S01 |
 | GIT-007 | Signed push webhooks | DC | ✅ | `core/crates/oxploy-api/src/routers/github.rs:16`; fails closed on unsigned requests | — |
-| GIT-008 | Pull request webhooks | DC | ✅ | `core/crates/oxploy-api/src/routers/git_provider.rs:439` | — |
+| GIT-008 | Pull request webhooks | DC | ✅ | `core/crates/oxploy-api/src/routers/git_provider.rs:441` | — |
 | GIT-009 | GitHub App installations and tokens | DC | ✅ | `core/crates/oxploy-api/src/routers/github.rs:350` | — |
 | GIT-010 | GitHub App manifest flow: one-click create | DC | ❌ | Coolify `/source/github/redirect`; the user must create an app by hand | P10.S02 |
 | GIT-011 | GitLab OAuth and token refresh | DC | 🟡 | `POST /gitlab/refresh-token`; refresh before expiry is unproven | P10.S03 |

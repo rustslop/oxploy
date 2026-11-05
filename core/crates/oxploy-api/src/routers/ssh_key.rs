@@ -111,6 +111,7 @@ pub async fn delete_ssh_key(
 }
 
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateSshKeyRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -146,6 +147,7 @@ pub async fn create_ssh_key(
 
 /// Request body for generating an SSH keypair server-side.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct GenerateSshKeyRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -217,6 +219,7 @@ pub async fn generate_ssh_key(
 
 /// Request body for updating an SSH key entry.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateSshKeyRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,

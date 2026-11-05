@@ -411,6 +411,28 @@ export interface Environment {
 	created_at: string;
 }
 
+/**
+ * Read the stored `KEY=VALUE` lines into an object. Follows the server's own
+ * parser: comments and blank lines are skipped, and one pair of surrounding
+ * quotes is removed.
+ */
+export function parseEnvLines(text: string): Record<string, string> {
+	const result: Record<string, string> = {};
+	for (const raw of text.split("\n")) {
+		const line = raw.trim();
+		if (!line || line.startsWith("#")) continue;
+		const eq = line.indexOf("=");
+		if (eq <= 0) continue;
+		let value = line.slice(eq + 1).trim();
+		const first = value[0];
+		if (value.length >= 2 && (first === '"' || first === "'") && value.at(-1) === first) {
+			value = value.slice(1, -1);
+		}
+		result[line.slice(0, eq).trim()] = value;
+	}
+	return result;
+}
+
 export const environmentsApi = {
 	list: (projectId: string) =>
 		apiFetchList<Environment>(`/projects/${projectId}/environments`),
@@ -513,6 +535,9 @@ export const applicationsApi = {
 	reload: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/applications/${id}/reload`, { method: "POST" }),
 
+	getEnvironment: (id: string) =>
+		apiFetch<{ env: string }>(`/applications/${id}/environment`),
+
 	saveEnvironment: (id: string, envVars: Record<string, string>) =>
 		apiFetch<{ ok: boolean }>(`/applications/${id}/save-environment`, {
 			method: "POST",
@@ -561,6 +586,9 @@ export const composeApi = {
 	// J-26 companion: BE UpdateComposeRequest (routers/compose.rs:327) has NO
 	// env_vars — compose env vars are saved via POST /compose/{id}/
 	// save-environment (mod.rs:342, SaveEnvironmentRequest) instead.
+	getEnvironment: (id: string) =>
+		apiFetch<{ env: string }>(`/compose/${id}/environment`),
+
 	saveEnvironment: (id: string, envVars: Record<string, string>) =>
 		apiFetch<{ ok: boolean }>(`/compose/${id}/save-environment`, {
 			method: "POST",

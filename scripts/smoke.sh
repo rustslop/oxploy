@@ -21,7 +21,12 @@ set -u
 BIN="$(cd "$(dirname "${OXPLOY_BIN:-core/target/debug/oxploy}")" && pwd)/$(basename "${OXPLOY_BIN:-core/target/debug/oxploy}")"
 [ -x "$BIN" ] || { echo "Build first: cd core && cargo build -p oxploy-cli"; exit 2; }
 
-W="$(mktemp -d "${TMPDIR:-/tmp}/oxs.XXXXXX")"
+# Not under /tmp: the dind image mounts its own empty /tmp over it, which hides
+# these files from the proxy and makes every domain return 404.
+BASE="${TMPDIR:-$HOME/.cache/oxploy-smoke}"
+case "$BASE" in /tmp|/tmp/*) BASE="$HOME/.cache/oxploy-smoke" ;; esac
+mkdir -p "$BASE"
+W="$(mktemp -d "$BASE/oxs.XXXXXX")"
 W="$(cd "$W" && pwd -P)"
 API=http://127.0.0.1:13000/api/v1
 PG_URL=postgres://oxploy:oxploy@127.0.0.1:25432/oxploy
@@ -31,7 +36,7 @@ PIDS=()
 
 cleanup() {
   for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null; done
-  docker rm -f oxs-pg oxs-dind oxs-s3 >/dev/null 2>&1
+  docker rm -fv oxs-pg oxs-dind oxs-s3 >/dev/null 2>&1
   rm -rf "$W"
 }
 trap cleanup EXIT
@@ -72,8 +77,6 @@ wait_deploy() { # deployments-path; waits for the newest deployment, prints its 
   done
   echo timeout
 }
-# Workaround for bug P00.S09 (Traefik keys): rewrite generated files to the keys Traefik accepts.
-fix_yaml() { for f in "$W"/data/traefik/dynamic/*.yml; do sed -i.bak -e 's/load_balancer:/loadBalancer:/' -e 's/entrypoints:/entryPoints:/' "$f"; rm -f "$f.bak"; done; }
 psql_q() { dd exec -e PGPASSWORD=S3cretPw1 "$(dd ps -q -f name=pg1 | head -1)" psql -U app -d app -Atc "$1"; }
 
 # Stop early if a port is taken: talking to a stale server gives false results.
@@ -130,14 +133,9 @@ python3 -I "$W/git.py" "$W/repo" & PIDS+=($!)
 
 echo "== Install"
 oxploy_env "$BIN" migrate >/dev/null 2>&1; is "migrations apply to an empty Postgres" $? 0
-if oxploy_env "$BIN" setup --proxy traefik --data-dir "$W/data" --database-url "$PG_URL" >/dev/null 2>&1; then
-  fixed "setup on a fresh host"
-else
-  bug "'oxploy setup' fails on a host with Swarm inactive (is_swarm_active)" "P00.S09"
-  dd swarm init >/dev/null 2>&1
-  dd rm -f oxploy-traefik >/dev/null 2>&1
-  oxploy_env "$BIN" setup --proxy traefik --data-dir "$W/data" --database-url "$PG_URL" >/dev/null 2>&1; is "setup after a manual 'swarm init'" $? 0
-fi
+oxploy_env "$BIN" setup --proxy traefik --data-dir "$W/data" --database-url "$PG_URL" >/dev/null 2>&1; is "setup works on a fresh host" $? 0
+is "setup started Swarm" "$(dd info --format '{{.Swarm.LocalNodeState}}')" active
+is "setup created the shared network" "$(dd network ls -q -f name=^oxploy-network$ | wc -l | tr -d ' ')" 1
 # exec, so that killing this PID on cleanup stops the server itself and not only a wrapper shell.
 (cd "$W" && exec env RUST_LOG=warn DOCKER_HOST=tcp://127.0.0.1:23750 DATABASE_URL="$PG_URL" OXPLOY_DATA_KEY="$KEY" OXPLOY_SECRET="$SECRET" OXPLOY_DATA_DIR="$W/data" "$BIN" serve --bind 127.0.0.1:13000 --data-dir "$W/data" --admin-url http://127.0.0.1:13000 > "$W/server.log" 2>&1) & PIDS+=($!)
 for _ in $(seq 1 30); do curl -sf -m 2 "$API/health" >/dev/null && break; sleep 1; done
@@ -152,8 +150,7 @@ COOKIE=$(login admin@example.com)
 need "login cookie" "$COOKIE"; pass "login sets a session cookie"
 ADMIN_COOKIE=$COOKIE
 SAVED=$COOKIE; COOKIE=; is "anonymous request is rejected" "$(status GET /projects)" 401; COOKIE=$SAVED
-c=$(status GET /does-not-exist)
-[ "$c" = 404 ] && fixed "unknown API routes" || bug "unknown API route returns $c (HTML fallback)" "P00.S09"
+is "unknown API route is a 404" "$(status GET /does-not-exist)" 404
 
 P=$(api POST /projects '{"name":"smoke"}' | j "d['id']"); need "project id" "$P"
 
@@ -161,27 +158,11 @@ echo "== Application from a Docker image"
 A=$(api POST /applications "{\"name\":\"whoami\",\"project_id\":\"$P\",\"source_type\":\"docker\",\"docker_image\":\"traefik/whoami:v1.10\"}" | j "d['id']"); need "application id" "$A"
 api POST /domains "{\"host\":\"whoami.smoke.test\",\"https\":false,\"port\":80,\"certificate_type\":\"none\",\"application_id\":\"$A\"}" >/dev/null
 api POST "/applications/$A/deploy" '{}' >/dev/null
-s=$(wait_deploy "application/$A" 30)
-if [ "$s" = done ]; then
-  fixed "deploy on a clean install"
-else
-  bug "deploy on a clean install fails: oxploy-network vs dokploy-network" "P00.S09"
-  dd network create --driver overlay --attachable dokploy-network >/dev/null
-  dd network connect dokploy-network oxploy-traefik
-  api POST "/applications/$A/deploy" '{}' >/dev/null
-  is "image app deploys (after creating the network by hand)" "$(wait_deploy "application/$A" 30)" done
-fi
+is "image app deploys on a clean install" "$(wait_deploy "application/$A" 30)" done
 for _ in $(seq 1 15); do [ "$(dd service ls --format '{{.Replicas}}' -f name=oxploy-whoami)" = 1/1 ] && break; sleep 2; done
 is "service reaches 1 replica" "$(dd service ls --format '{{.Replicas}}' -f name=oxploy-whoami)" 1/1
 sleep 4
-c=$(route whoami.smoke.test)
-if [ "$c" = 200 ]; then
-  fixed "domain routing"
-else
-  bug "domain returns $c: generated YAML uses load_balancer and entrypoints" "P00.S09"
-  fix_yaml; sleep 4
-  is "domain routes after correcting the generated file by hand" "$(route whoami.smoke.test)" 200
-fi
+is "application domain routes through Traefik" "$(route whoami.smoke.test)" 200
 
 echo "== Zero downtime and lifecycle"
 ok=0; bad=0
@@ -189,10 +170,12 @@ ok=0; bad=0
 loop=$!
 sleep 2; api POST "/applications/$A/redeploy" '{}' >/dev/null; wait "$loop"
 is "no failed requests during a redeploy" "$(grep -c n "$W/loop")" 0
-wait_deploy "application/$A" 30 >/dev/null; fix_yaml
-api POST "/applications/$A/stop" '{}' >/dev/null; sleep 4
+wait_deploy "application/$A" 30 >/dev/null
+api POST "/applications/$A/stop" '{}' >/dev/null
+# A task can take a while to shut down, and shows as 1/0 until it has.
+for _ in $(seq 1 15); do [ "$(dd service ls --format '{{.Replicas}}' -f name=oxploy-whoami)" = 0/0 ] && break; sleep 2; done
 is "stop scales to zero" "$(dd service ls --format '{{.Replicas}}' -f name=oxploy-whoami)" 0/0
-api POST "/applications/$A/start" '{}' >/dev/null; sleep 8; fix_yaml; sleep 2
+api POST "/applications/$A/start" '{}' >/dev/null; sleep 10
 is "start restores service" "$(route whoami.smoke.test)" 200
 
 echo "== Settings that must reach the container"
@@ -201,8 +184,9 @@ lim=$(dd service inspect oxploy-whoami --format '{{json .Spec.TaskTemplate.Resou
 api POST "/applications/$A/save-environment" '{"env_vars":{"FOO":"bar"}}' >/dev/null
 api POST "/applications/$A/deploy" '{}' >/dev/null; wait_deploy "application/$A" 30 >/dev/null
 e=$(dd service inspect oxploy-whoami --format '{{json .Spec.TaskTemplate.ContainerSpec.Env}}')
-case "$e" in *FOO=bar*) fixed "env vars from the admin";; *) bug "env vars saved as the admin sends them never reach the container (env: $e)" "P00.S09";; esac
-fix_yaml
+case "$e" in *FOO=bar*) pass "env vars saved the way the admin sends them reach the container";; *) fail "env vars reach the container" "env: $e";; esac
+is "saved env vars can be read back" "$(api GET "/applications/$A/environment" | j "d['env']")" FOO=bar
+is "a typo in a request field is rejected" "$(status PATCH "/applications/$A" '{"descriptionn":"x"}')" 422
 
 echo "== Failed containers"
 # alpine exits immediately, so this service can never stay up.
@@ -217,14 +201,7 @@ echo "== Build from Git"
 G=$(api POST /applications "{\"name\":\"gitapp\",\"project_id\":\"$P\",\"build_type\":\"dockerfile\",\"source_type\":\"git\"}" | j "d['id']"); need "git application id" "$G"
 api POST "/applications/$G/save-git-provider" '{"custom_git_url":"http://127.0.0.1:29200/","custom_git_branch":"main","custom_git_build_path":"/"}' >/dev/null
 api POST "/applications/$G/deploy" '{}' >/dev/null
-if [ "$(wait_deploy "application/$G" 20)" = done ]; then
-  fixed "custom Git URL"
-else
-  bug "custom Git URL saved by save-git-provider is ignored by application deploys" "P00.S09"
-  api PATCH "/applications/$G" '{"repo_url":"http://127.0.0.1:29200/","branch":"main"}' >/dev/null
-  api POST "/applications/$G/deploy" '{}' >/dev/null
-  is "Dockerfile from Git builds and deploys (URL set through repo_url)" "$(wait_deploy "application/$G" 60)" done
-fi
+is "Dockerfile from a custom Git URL builds and deploys" "$(wait_deploy "application/$G" 60)" done
 
 echo "== Compose"
 Y=$(python3 -I -c 'import json;print(json.dumps("services:\n  web:\n    image: traefik/whoami:v1.10\n"))')
@@ -252,8 +229,7 @@ is "S3 destination test" "$(status POST "/destinations/$DST/test" '{}')" 200
 BK=$(api POST /backups "{\"service_type\":\"postgres\",\"service_id\":\"$PG\",\"database\":\"app\",\"schedule\":\"0 3 * * *\",\"retention\":3,\"destination_id\":\"$DST\"}" | j "d['id']")
 
 N=$(api POST /notifications/custom '{"name":"sink","endpoint":"http://127.0.0.1:29100/hook"}' | j "d['notification_id']")
-flags=$(api GET "/notifications/$N" | j "d['app_deploy']")
-api PATCH "/notifications/$N" '{"app_deploy":true,"database_backup":true}' >/dev/null
+is "a new channel receives events by default" "$(api GET "/notifications/$N" | j "d['app_deploy']")" True
 
 TMO=60 api POST "/backups/$BK/manual/postgres" '{}' >/dev/null; sleep 12
 is "backup file is listed" "$(api GET "/backups/$BK/files" | j "d['total']")" 1
@@ -265,16 +241,57 @@ is "backup event reaches the webhook" "$(grep -c database_backup "$W/sink.log")"
 echo "== Notifications"
 api POST "/applications/$A/redeploy" '{}' >/dev/null; wait_deploy "application/$A" 30 >/dev/null; sleep 3
 [ "$(grep -c app_deploy "$W/sink.log")" -ge 1 ] && pass "deploy event reaches the webhook" || fail "deploy event reaches the webhook"
-t=$(api POST "/notifications/$N/test" '{}' | j "d.get('message','')")
-case "$t" in *"not implemented"*) bug "generic notification test says '$t' with HTTP 200" "P00.S09";; *) fixed "generic notification test";; esac
+is "generic notification test sends" "$(status POST "/notifications/$N/test" '{}')" 200
+DEAD=$(api POST /notifications/custom '{"name":"dead","endpoint":"http://127.0.0.1:9/hook"}' | j "d['notification_id']")
+is "a failed notification test returns a failure status" "$(status POST "/notifications/$DEAD/test" '{}')" 502
 
 echo "== Access control"
-api POST /users "{\"email\":\"member@example.com\",\"password\":\"$PW\",\"name\":\"m\"}" >/dev/null
+api POST /users "{\"email\":\"member@example.com\",\"password\":\"$PW\"}" >/dev/null
 COOKIE=$(login member@example.com); need "member login cookie" "$COOKIE"
 is "member cannot create a project" "$(status POST /projects '{"name":"x"}')" 403
 c=$(status GET "/applications/$A")
 [ "$c" = 200 ] && bug "a member with no project access can read an app by id" "P14.S01" || fixed "resource-level access"
 COOKIE=$ADMIN_COOKIE
+
+echo "== Database credentials are enforced"
+if [ -n "${SMOKE_SKIP_DB_AUTH:-}" ]; then
+  echo "SKIP   SMOKE_SKIP_DB_AUTH is set"
+else
+  DBPW=S3cretPw1
+  container() { dd ps -q -f "name=$1" | head -1; }
+  # Waits until a command in the named container exits 0. Prints nothing.
+  wait_ok() { local name=$1 n; shift; for _ in $(seq 1 60); do n=$(container "$name"); [ -n "$n" ] && dd exec "$n" "$@" >/dev/null 2>&1 && return 0; sleep 3; done; return 1; }
+  # Passes when a command is refused. It must not exit 0.
+  refused() { local label=$1 name=$2 n; shift 2; n=$(container "$name"); if dd exec "$n" "$@" >/dev/null 2>&1; then fail "$label" "command succeeded without valid credentials"; else pass "$label"; fi; }
+  deploy_db() { local id; id=$(api POST "/$1" "$2" | j "d['id']"); need "$1 id" "$id"; TMO=300 api POST "/$1/$id/deploy" '{}' >/dev/null; echo "$id"; }
+
+  RID=$(deploy_db redis "{\"name\":\"rd1\",\"app_name\":\"rd1\",\"database_password\":\"$DBPW\",\"environment_id\":\"$ENVID\"}")
+  wait_ok rd1 env REDISCLI_AUTH=$DBPW redis-cli ping && pass "Redis accepts its password" || fail "Redis accepts its password"
+  is "Redis refuses a client with no password" "$(dd exec "$(container rd1)" redis-cli ping 2>&1 | cut -c1-6)" NOAUTH
+  api POST "/redis/$RID/change-password" '{"new_password":"N3wPassw0rd1"}' >/dev/null
+  is "Redis password change applies to the running server" "$(dd exec -e REDISCLI_AUTH=N3wPassw0rd1 "$(container rd1)" redis-cli ping 2>&1)" PONG
+
+  deploy_db mysql "{\"name\":\"my1\",\"app_name\":\"my1\",\"database_name\":\"app\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"database_root_password\":\"R00tPw123\",\"environment_id\":\"$ENVID\"}" >/dev/null
+  wait_ok my1 mysql -h127.0.0.1 -uapp -p$DBPW app -e 'select 1' && pass "MySQL accepts its password" || fail "MySQL accepts its password"
+  refused "MySQL refuses a wrong password" my1 mysql -h127.0.0.1 -uapp -pwrong app -e 'select 1'
+  refused "MySQL refuses root with no password" my1 mysql -h127.0.0.1 -uroot -e 'select 1'
+
+  deploy_db mariadb "{\"name\":\"ma1\",\"app_name\":\"ma1\",\"database_name\":\"app\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"database_root_password\":\"R00tPw123\",\"environment_id\":\"$ENVID\"}" >/dev/null
+  wait_ok ma1 mariadb -h127.0.0.1 -uapp -p$DBPW app -e 'select 1' && pass "MariaDB accepts its password" || fail "MariaDB accepts its password"
+  refused "MariaDB refuses a wrong password" ma1 mariadb -h127.0.0.1 -uapp -pwrong app -e 'select 1'
+  refused "MariaDB refuses root with no password" ma1 mariadb -h127.0.0.1 -uroot -e 'select 1'
+
+  deploy_db mongo "{\"name\":\"mo1\",\"app_name\":\"mo1\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"environment_id\":\"$ENVID\"}" >/dev/null
+  wait_ok mo1 mongosh --quiet -u app -p $DBPW --authenticationDatabase admin --eval 'db.adminCommand({listDatabases:1})' && pass "MongoDB accepts its password" || fail "MongoDB accepts its password"
+  refused "MongoDB refuses a client with no password" mo1 mongosh --quiet --eval 'db.adminCommand({listDatabases:1})'
+
+  deploy_db libsql "{\"name\":\"li1\",\"app_name\":\"li1\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"environment_id\":\"$ENVID\"}" >/dev/null
+  sqlcall() { dd run --rm --network oxploy-network alpine:3 wget -q -S -O- --post-data='{"requests":[{"type":"execute","stmt":{"sql":"select 1"}},{"type":"close"}]}' --header 'Content-Type: application/json' "$@" http://li1:8080/v2/pipeline 2>&1; }
+  BASIC=$(printf 'app:%s' "$DBPW" | base64)
+  for _ in $(seq 1 30); do sqlcall --header "Authorization: Basic $BASIC" | grep -q ' 200 ' && break; sleep 3; done
+  sqlcall --header "Authorization: Basic $BASIC" | grep -q ' 200 ' && pass "LibSQL accepts its credentials" || fail "LibSQL accepts its credentials"
+  sqlcall | grep -q ' 401 ' && pass "LibSQL refuses a client with no credentials" || fail "LibSQL refuses a client with no credentials"
+fi
 
 echo "== Multi-server"
 SID=$(api POST /servers "{\"name\":\"remote\",\"ip_address\":\"203.0.113.10\",\"port\":22,\"username\":\"root\",\"organization_id\":\"$ORG\"}" | j "d['id']"); need "server id" "$SID"

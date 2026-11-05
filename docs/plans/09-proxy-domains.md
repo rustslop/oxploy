@@ -12,9 +12,9 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| PRX-001 | Traefik install and dynamic config | DC | 🟡 | Installs and runs: `core/crates/oxploy-cli/src/setup.rs:175`. Joined to the wrong network, and its files are rejected: REP-011, REP-012 | P00.S09 |
+| PRX-001 | Traefik install and dynamic config | DC | ✅ | Live on Linux in `scripts/smoke.sh`: setup installs Traefik, on the shared network, and it accepts the generated files | — |
 | PRX-002 | Atomic config writes | O | ✅ | `core/crates/oxploy-traefik/src/writer.rs` | — |
-| PRX-003 | Edit Traefik files, env, ports | DC | ✅ | `core/crates/oxploy-api/src/routers/settings.rs:327` | — |
+| PRX-003 | Edit Traefik files, env, ports | DC | ✅ | `core/crates/oxploy-api/src/routers/settings.rs:330` | — |
 | PRX-004 | Traefik dashboard toggle | D | ✅ | `POST /settings/toggle-dashboard` | — |
 | PRX-005 | Reload and restart the proxy | DC | ✅ | `POST /settings/reload-traefik` | — |
 | PRX-006 | Redirects | DC | ✅ | `core/crates/oxploy-api/src/routers/redirects.rs` | — |
@@ -28,8 +28,8 @@
 | PRX-014 | Force HTTPS per app | C | 🟡 | Global redirect only; Coolify `is_force_https_enabled` | P09.S03 |
 | PRX-015 | www and non-www redirect | C | ❌ | Coolify `RedirectTypes` | P09.S03 |
 | PRX-016 | Gzip toggle | C | ❌ | Coolify `is_gzip_enabled` | P09.S03 |
-| PRX-017 | Strip path prefix | DC | ✅ | `strip_path` in `core/crates/oxploy-api/src/routers/domain.rs:80` | — |
-| PRX-018 | Forward auth | D | 🟡 | Settings only: `core/crates/oxploy-api/src/routers/sso.rs:719`. Upstream has 10 operations, including deploy to a server | P09.S04 |
+| PRX-017 | Strip path prefix | DC | ✅ | `strip_path` in `core/crates/oxploy-api/src/routers/domain.rs:81` | — |
+| PRX-018 | Forward auth | D | 🟡 | Settings only: `core/crates/oxploy-api/src/routers/sso.rs:724`. Upstream has 10 operations, including deploy to a server | P09.S04 |
 | PRX-019 | Proxy watchdog: restart and alert when it stops answering | P | ❌ | `ref/pier/crates/pier-core/src/proxy/watchdog.rs` | P09.S11 |
 | PRX-020 | Rebuild every route from the database | PY | ❌ | `ref/ployer/crates/ployer-api/src/services/caddy_reconcile.rs` | P09.S11 |
 | PRX-021 | Discover routes from an existing Traefik | T | ❌ | `ref/temps/crates/temps-traefik-discovery` | P09.S11 |
@@ -38,12 +38,12 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| DOM-001 | Domain create, read, update, delete | DC | 🟡 | CRUD works: `core/crates/oxploy-api/src/routers/domain.rs:80`. Generated file is rejected by Traefik, so apps return 404: REP-012. Routes correctly once the keys are fixed by hand | P00.S09 |
+| DOM-001 | Domain create, read, update, delete | DC | ✅ | Live on Linux in `scripts/smoke.sh`: a domain created through the API routes to its app. CRUD: `core/crates/oxploy-api/src/routers/domain.rs` | — |
 | DOM-002 | Let's Encrypt over HTTP | DC | ✅ | Resolver in generated Traefik config | — |
-| DOM-003 | Wildcard certificates over DNS-01 | DC | ✅ | `core/crates/oxploy-cli/src/setup.rs:98` | — |
+| DOM-003 | Wildcard certificates over DNS-01 | DC | ✅ | `core/crates/oxploy-cli/src/setup.rs:109` | — |
 | DOM-004 | Custom certificates | DC | ✅ | `core/crates/oxploy-api/src/routers/certificate.rs:58` | — |
 | DOM-005 | Update a certificate | D | ❌ | Upstream `certificate.update`; no route | P09.S05 |
-| DOM-006 | Free `traefik.me` domains | D | ✅ | `core/crates/oxploy-api/src/routers/domain.rs:402` | — |
+| DOM-006 | Free `traefik.me` domains | D | ✅ | `core/crates/oxploy-api/src/routers/domain.rs:404` | — |
 | DOM-007 | Toggle a domain on and off | D | ❌ | Upstream `domain.toggleEnable`; no route | P09.S05 |
 | DOM-008 | Validate DNS points here | DC | 🟡 | `GET /domains/validate` exists; Coolify also warns before deploy | P09.S06 |
 | DOM-009 | CDN detection | D | ✅ | `GET /domains/detect-cdn` | — |

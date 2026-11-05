@@ -99,6 +99,7 @@ pub async fn list_users(
 
 /// Request body for creating a user.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateUserRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -178,6 +179,7 @@ pub async fn get_user(
 
 /// Request body for updating a user.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateUserRequest {
     #[garde(email)]
     pub email: Option<String>,
@@ -265,6 +267,7 @@ pub async fn delete_user(
 
 /// Request body for updating the current user's profile.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateProfileRequest {
     #[garde(length(max = 100))]
     pub first_name: Option<String>,
@@ -810,10 +813,9 @@ mod tests {
     }
 
     #[test]
-    fn test_create_user_request_deserialize_extra_fields_ignored() {
+    fn test_create_user_request_deserialize_extra_fields_rejected() {
         let raw = r#"{"email":"u@e.com","password":"longpassword","is_admin":true}"#;
-        let req: CreateUserRequest = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.email, "u@e.com");
+        assert!(serde_json::from_str::<CreateUserRequest>(raw).is_err());
     }
 
     // ---------------------------------------------------------------------------

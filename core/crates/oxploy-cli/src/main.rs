@@ -62,6 +62,9 @@ enum Commands {
         /// Database URL (if set, Postgres service is NOT deployed).
         #[arg(long, env = "DATABASE_URL")]
         database_url: Option<String>,
+        /// Address other Swarm nodes use to reach this one. Detected when not set.
+        #[arg(long, env = "OXPLOY_SWARM_ADVERTISE_ADDR")]
+        advertise_addr: Option<String>,
     },
     /// Show the live configuration resolved from environment/flags, plus the
     /// full supported environment-variable surface.
@@ -205,8 +208,8 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!(user_id = %user.id, email, "Admin user created");
             Ok(())
         }
-        Commands::Setup { proxy, data_dir, database_url } => {
-            setup::run(&proxy, &data_dir, database_url.as_deref()).await
+        Commands::Setup { proxy, data_dir, database_url, advertise_addr } => {
+            setup::run(&proxy, &data_dir, database_url.as_deref(), advertise_addr.as_deref()).await
         }
         Commands::Config => {
             print!("{}", live_config_report());
@@ -883,7 +886,7 @@ mod tests {
     fn parse_setup_with_defaults() {
         let cli = Cli::try_parse_from(["oxploy", "setup"]);
         match cli.expect("should parse") {
-            Cli { command: Commands::Setup { proxy, data_dir, database_url } } => {
+            Cli { command: Commands::Setup { proxy, data_dir, database_url, .. } } => {
                 assert_eq!(proxy, "traefik");
                 assert_eq!(data_dir, "/etc/oxploy");
                 assert!(database_url.is_none());
@@ -905,7 +908,7 @@ mod tests {
             "postgres://user:pass@db:5432/oxploy",
         ]);
         match cli.expect("should parse") {
-            Cli { command: Commands::Setup { proxy, data_dir, database_url } } => {
+            Cli { command: Commands::Setup { proxy, data_dir, database_url, .. } } => {
                 assert_eq!(proxy, "caddy");
                 assert_eq!(data_dir, "/mnt/data/oxploy");
                 assert_eq!(database_url.as_deref(), Some("postgres://user:pass@db:5432/oxploy"));

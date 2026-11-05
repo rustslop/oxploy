@@ -6,7 +6,7 @@
 
 **Done means:** a clean install can deploy an app with a domain and env vars, CI is green on `master`, `scripts/check_plan.py` runs in CI, no tracked junk remains, and every stub returns `501` instead of fake success.
 
-**Start with P00.S09.** A clean install cannot deploy anything today. `scripts/smoke.sh` proves it.
+**P00.S09 is done.** A clean install can deploy an app, and `scripts/smoke.sh` proves it on Linux with no workarounds. The other steps are cleanup.
 
 ## Feature status
 
@@ -15,23 +15,24 @@
 | REP-001 | CI runs fmt, clippy, tests and the plan check | O | ❌ | Workflow is disabled: `.github/workflows/ci.yml.bak` | P00.S01 |
 | REP-002 | LICENSE and NOTICE files exist | O | ❌ | `core/Cargo.toml:23` declares `MIT OR Apache-2.0`, but the repo has no LICENSE or NOTICE | P00.S02 |
 | REP-003 | No tracked junk | O | ❌ | `core-backup/`, `admin/playwright-report/`, `admin/test-results/`, `test-results/`, `admin/__visual_parity__/` are tracked | P00.S03 |
-| REP-004 | No Dokploy names at runtime | O | ❌ | 128 hits, for example `DOKPLOY_NETWORK` in `core/crates/oxploy-jobs/src/deploy.rs:1495` and `DokployPath` | P00.S04 |
+| REP-004 | No Dokploy names at runtime | O | 🟡 | The network name is fixed: `core/crates/oxploy-domain/src/compose/mod.rs` now has `OXPLOY_NETWORK`. `DokployPath`, `detach_dokploy_network` and other names remain | P00.S04 |
 | REP-005 | Clean-room review of code that cites Dokploy `/proprietary` | O | ❌ | `core/crates/oxploy-api/src/routers/scim.rs:8` says it maps to a proprietary file; 168 files carry `Maps to:` comments | P00.S05 |
-| REP-006 | No endpoint returns fake success | O | 🟡 | Fake data in `core/crates/oxploy-api/src/routers/license.rs:194` and `core/crates/oxploy-api/src/routers/whitelabel.rs:182`; TODO stubs in `core/crates/oxploy-api/src/routers/billing.rs:149` | P00.S06 |
+| REP-006 | No endpoint returns fake success | O | 🟡 | Fake data in `core/crates/oxploy-api/src/routers/license.rs:195` and `core/crates/oxploy-api/src/routers/whitelabel.rs:183`; TODO stubs in `core/crates/oxploy-api/src/routers/billing.rs:150` | P00.S06 |
 | REP-007 | `implementation` branch and local stashes reviewed | O | ❌ | 4 commits (about 75k lines) never reached `master`; 2 stashes (one is 15.8k lines) exist only in `~/ps/oxploy` | P00.S07 |
 | REP-008 | Toolchain is current | O | 🟡 | Pinned to 1.88 in `core/rust-toolchain.toml`; stable is 1.99 | P00.S08 |
 | REP-009 | Fresh plan docs replace the old ones | O | ✅ | This `docs/` tree. Old docs remain in git history | — |
-| REP-010 | `oxploy setup` works on a fresh host | O | ❌ | `is_swarm_active` is true for an `inactive` node: `core/crates/oxploy-infra/src/docker/client.rs:966`. Network errors are hidden at info level: `core/crates/oxploy-cli/src/setup.rs:150` | P00.S09 |
-| REP-011 | A clean install can deploy | O | ❌ | Setup and `install.sh:352` create `oxploy-network`; deploys need `dokploy-network`: `core/crates/oxploy-domain/src/compose/mod.rs:276` | P00.S09 |
-| REP-012 | Generated Traefik files are valid | O | ❌ | Traefik rejects `load_balancer` and `entrypoints`: `core/crates/oxploy-domain/src/traefik.rs:260`, `core/crates/oxploy-domain/src/traefik.rs:210`. No application domain routes | P00.S09 |
-| REP-013 | Env vars reach containers | O | ❌ | `env_vars.to_string()` stores raw JSON: `core/crates/oxploy-api/src/routers/application.rs:903`, `core/crates/oxploy-api/src/routers/compose.rs:1498`. The parser at `core/crates/oxploy-jobs/src/deploy.rs:1743` finds nothing | P00.S09 |
-| REP-014 | Custom Git URLs deploy | O | ❌ | `build_git_url` only reads `repository`: `core/crates/oxploy-jobs/src/deploy.rs:1841`. Compose reads `custom_git_url` correctly at `core/crates/oxploy-jobs/src/deploy.rs:821` | P00.S09 |
-| REP-015 | Unknown API routes return 404 | O | ❌ | SPA fallback answers `200 text/html`, without auth: `core/crates/oxploy-api/src/lib.rs:103` | P00.S09 |
-| REP-016 | Create and save calls honor what they accept | O | ❌ | Apps ignore `environment_id` and always use the default environment; unknown fields are silently dropped; channels ignore event flags on create | P00.S09 |
-| REP-017 | Test endpoints report failure as failure | O | ❌ | `core/crates/oxploy-api/src/routers/notification.rs:536` answers "Test not implemented" with HTTP 200 | P00.S09 |
-| REP-018 | Swarm init uses a routable address | O | ❌ | Hardcoded `127.0.0.1`: `core/crates/oxploy-infra/src/docker/client.rs:1021`. `install.sh:296` already detects one | P00.S09 |
-| REP-020 | Redis databases have a password | O | ❌ | Only `REDIS_PASSWORD` is set: `core/crates/oxploy-api/src/routers/redis.rs:187`, with no `--requirepass`. The official image ignores it: a test with that env gave `PONG` with no auth | P00.S09 |
-| REP-019 | Delete dead code | O | ❌ | `core/crates/oxploy-infra/src/databases/deploy.rs` is never called; databases run as containers from the routers | P00.S09 |
+| REP-010 | `oxploy setup` works on a fresh host | O | ✅ | Live on Linux in `scripts/smoke.sh`: setup starts Swarm and creates the network on a fresh host. A failed network create now stops setup: `network_failures_stop_setup_but_an_existing_network_does_not` in `core/crates/oxploy-cli/src/setup.rs` | — |
+| REP-011 | A clean install can deploy | O | ✅ | Live on Linux in `scripts/smoke.sh`: an image app deploys and reaches 1 replica with no manual steps. One network name everywhere | — |
+| REP-012 | Generated Traefik files are valid | O | ✅ | Live on Linux in `scripts/smoke.sh`: application domains route through a real Traefik. Key test: `dynamic_config_uses_the_keys_traefik_accepts` in `core/crates/oxploy-domain/src/traefik.rs` | — |
+| REP-013 | Env vars reach containers | O | ✅ | Live on Linux in `scripts/smoke.sh`: variables sent the way the admin sends them reach the container, and can be read back. Stored as `KEY=VALUE` lines, with a migration for older rows: `core/crates/oxploy-infra/src/db/migrations/m20261105_000001_normalize_stored_env.rs` | — |
+| REP-014 | Custom Git URLs deploy | O | ✅ | Live on Linux in `scripts/smoke.sh`: a Dockerfile app builds and deploys from `custom_git_url` | — |
+| REP-015 | Unknown API routes return 404 | O | ✅ | Live on Linux in `scripts/smoke.sh`. Tests: `core/crates/oxploy-api/tests/showstopper_tests.rs` | — |
+| REP-016 | Create and save calls honor what they accept | O | ✅ | Live on Linux in `scripts/smoke.sh`: a mistyped field gets `422`. Tests cover `environment_id`, and event flags at channel creation, which now default to on. Every JSON request type rejects unknown fields. The admin was checked against them, which found a dropped cluster join port, now honored | — |
+| REP-017 | Test endpoints report failure as failure | O | ✅ | Live on Linux in `scripts/smoke.sh`: the generic test sends, and a dead channel gets `502`. Channel, registry and server connection tests also return failure codes now. The admin showed a successful generic test as failed; that is fixed too | — |
+| REP-018 | Swarm init uses a routable address | O | ✅ | No hardcoded address. `--advertise-addr` overrides detection, and a remote daemon chooses its own: tests in `core/crates/oxploy-cli/src/setup.rs`. Live setup used the remote path; a local daemon using the detected address was not run live | — |
+| REP-020 | Databases enforce their stored credentials | O | ✅ | Live on Linux in `scripts/smoke.sh`: Redis and LibSQL now refuse clients with no credentials, and a Redis password change applies to the running server. LibSQL set variables `sqld` does not read, so it had no password either. MySQL, MariaDB and MongoDB were checked and already enforce theirs | — |
+| REP-021 | A build path cannot leave the clone | O | ✅ | `/` from the admin form replaced the clone directory, so a build could use the host's root. Test: `test_build_path_stays_inside_the_clone` in `core/crates/oxploy-jobs/src/deploy.rs`. Live: a build with `/` succeeds | — |
+| REP-019 | Delete dead code | O | ✅ | The unused database deploy module is deleted | — |
 
 ## Steps
 
@@ -63,7 +64,7 @@
 ### P00.S04 — Remove Dokploy names from runtime behaviour
 - **Features:** REP-004
 - **Depends on:** P00.S09
-- **Do:** Rename `DOKPLOY_NETWORK` to `OXPLOY_NETWORK` with value `oxploy-network`, `DokployPath` to `SafePath`, `detach_dokploy_network` to `detach_default_network` through a new forward migration, and `getDokployVersion`-style strings. Keep upstream names only in comments that cite a file. There is no installed base before 1.0, so no compatibility shim is needed; document that in the release notes.
+- **Do:** The network name is already fixed, in P00.S09. Rename `DokployPath` to `SafePath`, `detach_dokploy_network` to `detach_default_network` through a new forward migration, and `getDokployVersion`-style strings. Keep upstream names only in comments that cite a file. There is no installed base before 1.0, so no compatibility shim is needed; document that in the release notes.
 - **Acceptance:** `grep -ri dokploy core/crates --include='*.rs'` only matches comments. A fresh deploy uses `oxploy-network`.
 - **Verify:** `grep -rni dokploy core/crates --include='*.rs' | grep -v '//'` prints nothing.
 - **Size:** M
@@ -123,7 +124,7 @@
 - **Size:** S
 
 ### P00.S09 — Fix the showstoppers
-- **Features:** REP-010, REP-011, REP-012, REP-013, REP-014, REP-015, REP-016, REP-017, REP-018, REP-019, REP-020, ENV-001, DOM-001, SRC-001, SRC-002, PRX-001, NTF-003
+- **Features:** REP-010, REP-011, REP-012, REP-013, REP-014, REP-015, REP-016, REP-017, REP-018, REP-019, REP-020, REP-021, ENV-001, DOM-001, SRC-001, PRX-001, NTF-003
 - **Depends on:** nothing
 - **Files:** `core/crates/oxploy-infra/src/docker/client.rs`, `core/crates/oxploy-cli/src/setup.rs`, `core/crates/oxploy-domain/src/compose/mod.rs`, `core/crates/oxploy-domain/src/traefik.rs`, `core/crates/oxploy-traefik/src/setup.rs`, `core/crates/oxploy-api/src/routers/application.rs`, `core/crates/oxploy-api/src/routers/compose.rs`, `core/crates/oxploy-jobs/src/deploy.rs`, `core/crates/oxploy-api/src/lib.rs`, `core/crates/oxploy-api/src/routers/notification.rs`
 - **Do:** Do this first, ahead of S01, because every later test depends on it. Each item starts with a failing test.
@@ -136,8 +137,8 @@
   7. Add `environment_id` to `CreateApplicationRequest`. Add `#[serde(deny_unknown_fields)]` on mutating request types, so a typo returns `422` rather than a false `200`. Accept event flags at channel creation, and default them to on: a new channel that silently receives nothing is a trap.
   8. Implement the `custom` branch of generic notification test. Report failed tests with a failure status, not `200`.
   9. Use the address-detection logic from `install.sh` for Swarm init, with an override flag.
-  10. Delete `core/crates/oxploy-infra/src/databases/deploy.rs` and its re-exports.
+  10. Delete the unused database deploy module and its re-exports.
   11. Start Redis with `--requirepass`. Check that MySQL, MariaDB, Mongo and LibSQL really enforce their stored credentials too.
-- **Acceptance:** `scripts/smoke.sh` reports `FIXED` for each of these and needs no workarounds. Remove the workarounds from the script as they stop being needed. Each fix has a regression test.
+- **Acceptance:** `scripts/smoke.sh` passes each of these with no workarounds, and each fix has a regression test.
 - **Verify:** `OXPLOY_BIN=core/target/debug/oxploy scripts/smoke.sh`
 - **Size:** L

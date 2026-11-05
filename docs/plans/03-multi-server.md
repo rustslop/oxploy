@@ -4,7 +4,7 @@
 
 **Goal:** every operation runs on the server the resource belongs to.
 
-**Why this is urgent:** selecting a remote server does not deploy there today. The deploy handler passes the local client (`core/crates/oxploy-api/src/routers/application.rs:616`), and `server_id` only feeds the lock and concurrency counters (`core/crates/oxploy-jobs/src/deploy.rs:267`). The app lands on the Oxploy host with no error, which `scripts/smoke.sh` demonstrates. Routers use `state.docker` 124 times; `connect_via_ssh` has one caller, for build servers (`core/crates/oxploy-jobs/src/deploy.rs:1737`).
+**Why this is urgent:** selecting a remote server does not deploy there today. The deploy handler passes the local client (`core/crates/oxploy-api/src/routers/application.rs:633`), and `server_id` only feeds the lock and concurrency counters (`core/crates/oxploy-jobs/src/deploy.rs:267`). The app lands on the Oxploy host with no error, which `scripts/smoke.sh` demonstrates. Routers use `state.docker` 124 times; `connect_via_ssh` has one caller, for build servers (`core/crates/oxploy-jobs/src/deploy.rs:1739`).
 
 **Done means:** a two-node E2E proves each resource type lands on, and is operated on, the correct node.
 
@@ -13,20 +13,20 @@
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
 | EXE-001 | One `ServerContext` for Docker, shell and files | O | ❌ | Traits exist in `core/crates/oxploy-infra/src/process.rs:44`, but each caller wires its own | P03.S01 |
-| EXE-002 | Application deploy honors its server | DC | ❌ | `core/crates/oxploy-api/src/routers/application.rs:616` always passes the local client. Live: an app on an unroutable server reported `done` and ran locally | P03.S02 |
-| EXE-003 | Compose deploy honors its server | DC | ❌ | Same pattern: `core/crates/oxploy-api/src/routers/compose.rs:612` | P03.S02 |
-| EXE-004 | Database lifecycle honors its server | DC | ❌ | `core/crates/oxploy-api/src/routers/postgres.rs:197`; `deploy_database` has no server input | P03.S03 |
+| EXE-002 | Application deploy honors its server | DC | ❌ | `core/crates/oxploy-api/src/routers/application.rs:633` always passes the local client. Live: an app on an unroutable server reported `done` and ran locally | P03.S02 |
+| EXE-003 | Compose deploy honors its server | DC | ❌ | Same pattern: `core/crates/oxploy-api/src/routers/compose.rs:614` | P03.S02 |
+| EXE-004 | Database lifecycle honors its server | DC | ❌ | `core/crates/oxploy-api/src/routers/postgres.rs:198`; `deploy_database` has no server input | P03.S03 |
 | EXE-005 | Backup and restore honor the server | DC | ❌ | `server_id` is "reserved" in `core/crates/oxploy-api/src/routers/backup.rs` | P03.S03 |
 | EXE-006 | Docker tools take a server | DC | ❌ | `core/crates/oxploy-api/src/routers/docker.rs` only uses `state.docker` | P03.S04 |
 | EXE-007 | Logs and stats streams honor the server | DC | ❌ | `core/crates/oxploy-api/src/ws.rs:469` streams from the local client | P03.S04 |
 | EXE-008 | Container terminal honors the server | DC | 🟡 | Host terminal uses SSH; container exec is local | P03.S04 |
 | EXE-009 | Proxy config written to the owning server | DC | ❌ | `core/crates/oxploy-api/src/routers/proxy_sync.rs:32` writes local files only | P03.S05 |
 | EXE-010 | Remote schedules | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:715` uses `RemoteExecutor` | — |
-| EXE-011 | Remote build servers | DC | 🟡 | `core/crates/oxploy-jobs/src/deploy.rs:1701` handles Docker builds; the image must still reach the target node | P03.S06 |
+| EXE-011 | Remote build servers | DC | 🟡 | `core/crates/oxploy-jobs/src/deploy.rs:1703` handles Docker builds; the image must still reach the target node | P03.S06 |
 | EXE-012 | Server validate checks the actual server | DC | ❌ | `core/crates/oxploy-api/src/routers/server.rs:294` pings the local daemon | P03.S01 |
 | EXE-013 | SSH connection reuse | C | ❌ | Each call reconnects; Coolify multiplexes | P03.S07 |
 | EXE-014 | Jump server support | C | ❌ | Coolify `is_jump_server` | P03.S07 |
-| EXE-015 | SSH host key verification | O | ✅ | Trust on first use: `core/crates/oxploy-jobs/src/deploy.rs:1721` | — |
+| EXE-015 | SSH host key verification | O | ✅ | Trust on first use: `core/crates/oxploy-jobs/src/deploy.rs:1723` | — |
 | EXE-016 | Lint that forbids bypassing `ServerContext` | O | ❌ | Nothing stops a new `state.docker` call | P03.S08 |
 | EXE-017 | Remote registry login | DC | 🟡 | Login only happens on the local path: `core/crates/oxploy-jobs/src/build.rs:108` | P03.S06 |
 | EXE-018 | Copy a volume or path between servers | C | ❌ | Coolify `VolumeCloneJob`, `HostPathCloneJob`, `CloneVolumeDataWithSourceStopped` | P03.S09 |
@@ -54,7 +54,7 @@
 ### P03.S03 — Databases and backups run on the right server
 - **Features:** EXE-004, EXE-005
 - **Depends on:** P03.S01
-- **Files:** `core/crates/oxploy-infra/src/databases/deploy.rs`, `core/crates/oxploy-jobs/src/backup.rs`, `core/crates/oxploy-jobs/src/restore.rs`
+- **Files:** `core/crates/oxploy-jobs/src/backup.rs`, `core/crates/oxploy-jobs/src/restore.rs`
 - **Do:** Route the six DB routers and their shared helpers through `ServerContext`. Backups run `pg_dump` and friends on the DB's server, and stream the result from there to S3 without buffering the whole dump on the Oxploy host. Restore mirrors this.
 - **Acceptance:** A Postgres DB on node B can be created, stopped, backed up and restored, with all containers on B.
 - **Verify:** `just e2e two_node_db two_node_backup_restore`

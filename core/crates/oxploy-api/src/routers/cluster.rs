@@ -63,9 +63,13 @@ pub async fn cluster_status(
 
 /// Request body for joining a cluster.
 #[derive(Debug, serde::Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct JoinClusterRequest {
     #[garde(length(min = 1, max = 255))]
     pub remote_address: String,
+    /// Swarm port on the manager. Docker's default applies when not set.
+    #[garde(skip)]
+    pub remote_port: Option<u16>,
     #[garde(length(min = 1, max = 255))]
     pub join_token: String,
 }
@@ -79,7 +83,10 @@ pub async fn join_cluster(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     body.validate()?;
-    state.docker.join_swarm(&body.remote_address, &body.join_token).await?;
+    let remote = body
+        .remote_port
+        .map_or_else(|| body.remote_address.clone(), |p| format!("{}:{p}", body.remote_address));
+    state.docker.join_swarm(&remote, &body.join_token).await?;
 
     Ok(Json(serde_json::json!({
         "status": "ok",
@@ -108,6 +115,7 @@ pub async fn leave_cluster(
 
 /// Request body for updating a node's availability (drain/activate/pause).
 #[derive(Debug, serde::Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateNodeRequest {
     #[garde(length(min = 1, max = 255))]
     pub node_id: String,
@@ -170,6 +178,7 @@ pub async fn join_tokens(
 
 /// Request body for adding a node from a stored remote server.
 #[derive(Debug, serde::Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct AddNodeRequest {
     /// Stored server id whose daemon joins the local Swarm.
     #[garde(length(min = 1, max = 255))]
@@ -341,6 +350,7 @@ mod tests {
     #[test]
     fn test_join_cluster_request_validate_valid() {
         let req = JoinClusterRequest {
+            remote_port: None,
             remote_address: "10.0.0.1:2377".into(),
             join_token: "SWMTKN-1-abcdef123456".into(),
         };
@@ -349,14 +359,18 @@ mod tests {
 
     #[test]
     fn test_join_cluster_request_validate_empty_remote_address() {
-        let req =
-            JoinClusterRequest { remote_address: String::new(), join_token: "SWMTKN-1-abc".into() };
+        let req = JoinClusterRequest {
+            remote_address: String::new(),
+            remote_port: None,
+            join_token: "SWMTKN-1-abc".into(),
+        };
         assert!(req.validate().is_err());
     }
 
     #[test]
     fn test_join_cluster_request_validate_empty_join_token() {
         let req = JoinClusterRequest {
+            remote_port: None,
             remote_address: "10.0.0.1:2377".into(),
             join_token: String::new(),
         };
@@ -365,7 +379,11 @@ mod tests {
 
     #[test]
     fn test_join_cluster_request_validate_both_empty() {
-        let req = JoinClusterRequest { remote_address: String::new(), join_token: String::new() };
+        let req = JoinClusterRequest {
+            remote_address: String::new(),
+            remote_port: None,
+            join_token: String::new(),
+        };
         assert!(req.validate().is_err());
     }
 }

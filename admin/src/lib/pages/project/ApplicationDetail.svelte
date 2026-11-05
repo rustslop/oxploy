@@ -71,6 +71,7 @@
 	import { previewDeploymentApi, rollbackApi, volumeBackupApi, type PreviewDeployment, type Rollback, type VolumeBackup } from "$lib/api/client";
 	import {
 		applicationsApi,
+		parseEnvLines,
 		deploymentsApi,
 		destinationsApi,
 		domainsApi,
@@ -126,10 +127,18 @@
 	let envVarValue = $state("");
 	let envVars = $state<Record<string, string>>({});
 
-	// Note: env vars are NOT re-fetched on load — GET /applications/{id}
-	// (ApplicationResponse) serializes neither env_vars nor build_secrets,
-	// so there is nothing to hydrate from (J-45 removed the dead
-	// build_secrets parse that could never fire against the response).
+	// Saved variables load once per application. Without this, the tab opens
+	// empty, and saving replaces everything with only what was typed.
+	// Build secrets are still not returned by the API.
+	$effect(() => {
+		const id = serviceId;
+		applicationsApi
+			.getEnvironment(id)
+			.then(({ env }) => {
+				if (id === serviceId) envVars = parseEnvLines(env);
+			})
+			.catch((e) => console.error("Failed to load environment variables", e));
+	});
 
 	// Build secrets editor state
 	let secretKey = $state("");

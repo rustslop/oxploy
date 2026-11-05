@@ -63,6 +63,7 @@ pub async fn list_patches(
 
 /// Request body for creating a patch.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreatePatchRequest {
     #[garde(length(min = 1, max = 255))]
     pub patch_type: String,
@@ -164,6 +165,7 @@ pub async fn delete_patch(
 
 /// Request body for updating a patch.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdatePatchRequest {
     #[garde(length(min = 1))]
     pub content: Option<String>,

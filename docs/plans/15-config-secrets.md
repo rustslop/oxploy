@@ -10,7 +10,7 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| ENV-001 | Project, environment and service variables | DC | 🟡 | Resolver is sound: `core/crates/oxploy-domain/src/env.rs:625`. But values saved through the API never reach the container: REP-013 | P00.S09 |
+| ENV-001 | Project, environment and service variables | DC | ✅ | Live on Linux in `scripts/smoke.sh` at service level. Project and environment levels merge in `core/crates/oxploy-jobs/src/deploy.rs`, and are covered by code and tests only | — |
 | ENV-002 | References with cycle detection | D | ✅ | `${{project.X}}`, `${{environment.X}}`, `${{X}}` in the same file | — |
 | ENV-003 | Preview-only variables | DC | ✅ | `preview_env` column | — |
 | ENV-004 | Team and server level variables | C | ❌ | Coolify `SharedEnvironmentVariable`; no table | P15.S01 |
@@ -23,10 +23,10 @@
 | ENV-011 | Instance-wide variables and secrets with `[[NAME]]` interpolation | K | ❌ | `ref/komodo/docsite/docs/configuration/variables.md` | P15.S06 |
 | ENV-012 | Prefill variables from `.env.example` | T | ❌ | `ref/temps/crates/temps-presets/src/env_example.rs` | P15.S06 |
 | SEC-001 | Encryption at rest | DC | ✅ | AES-256-GCM: `core/crates/oxploy-api/src/crypto.rs`; 2FA, registry and DB passwords | — |
-| SEC-002 | Rotate the encryption key | O | ✅ | `oxploy migrate-secret`: `core/crates/oxploy-cli/src/main.rs:72` | — |
+| SEC-002 | Rotate the encryption key | O | ✅ | `oxploy migrate-secret`: `core/crates/oxploy-cli/src/main.rs:75` | — |
 | SEC-003 | Audit which secret fields are encrypted | O | 🟡 | Env values and some provider tokens need review | P15.S03 |
 | SEC-004 | Secret manager records | D | ✅ | `core/crates/oxploy-api/src/routers/vault_provider.rs:80`: create, list, test | — |
-| SEC-005 | List secret names | D | 🟡 | `GET /vault-providers/{id}/secrets`; some types return "not implemented" at `core/crates/oxploy-api/src/routers/vault_provider.rs:347` | P15.S04 |
+| SEC-005 | List secret names | D | 🟡 | `GET /vault-providers/{id}/secrets`; some types return "not implemented" at `core/crates/oxploy-api/src/routers/vault_provider.rs:349` | P15.S04 |
 | SEC-006 | Use manager secrets at deploy | DC | ❌ | Nothing resolves references: `core/crates/oxploy-domain/src/env.rs:44` | P15.S05 |
 | SEC-007 | HashiCorp Vault, Infisical, Doppler | DC | 🟡 | Records exist; Coolify `VaultService`, `InfisicalService`, `DopplerService` | P15.S04 |
 | SEC-008 | AWS, Azure, Scaleway, Phase | D | 🟡 | Types listed; test connection missing for some | P15.S04 |

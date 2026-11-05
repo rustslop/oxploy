@@ -130,11 +130,13 @@ def check_chain(features, steps, plans, report: Report) -> None:
                 report.error(f"{where}: {sid} is missing '{required}'")
         if (size := step["fields"].get("Size")) and size not in {"S", "M", "L", "XL"}:
             report.error(f"{where}: {sid} has bad size '{size}'")
-        for fid in re.findall(r"[A-Z]{2,4}-\d{3}", step["fields"].get("Features", "")):
+        listed = re.findall(r"[A-Z]{2,4}-\d{3}", step["fields"].get("Features", ""))
+        unfinished = any(features.get(f, {}).get("status") != "done" for f in listed)
+        for fid in listed:
             claimed[fid].add(sid)
             if fid not in features:
                 report.error(f"{where}: {sid} references unknown feature {fid}")
-            elif features[fid]["status"] == "done":
+            elif unfinished and features[fid]["status"] == "done":
                 report.warn(f"{where}: {sid} works on {fid}, already marked done")
 
     for fid, feat in features.items():

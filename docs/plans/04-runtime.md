@@ -4,7 +4,7 @@
 
 **Goal:** every setting a user saves actually reaches the running container, on Swarm and on plain Docker.
 
-**Why:** the database stores CPU and memory limits plus 11 Swarm settings, and the deploy never reads them. Limits are built empty: `limits: Some(Limit { ..Default::default() })` at `core/crates/oxploy-jobs/src/deploy.rs:2015`. Coolify also runs on plain Docker with no Swarm, which Oxploy cannot do at all.
+**Why:** the database stores CPU and memory limits plus 11 Swarm settings, and the deploy never reads them. Limits are built empty: `limits: Some(Limit { ..Default::default() })` at `core/crates/oxploy-jobs/src/deploy.rs:2037`. Coolify also runs on plain Docker with no Swarm, which Oxploy cannot do at all.
 
 **Done means:** `app_limits_applied` passes, and the same scenarios pass on both runtime targets.
 
@@ -12,18 +12,18 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| RUN-001 | Swarm service deploy | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1961`; live once the network exists, see [evidence](../status/evidence.md) | — |
-| RUN-002 | Zero-downtime updates on Swarm | D | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1983`; live, 40 of 40 requests succeeded during a redeploy | — |
-| RUN-003 | Replicas | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:2025` | — |
-| RUN-004 | Published ports | DC | ✅ | Endpoint spec from the port table: `core/crates/oxploy-jobs/src/deploy.rs:2032` | — |
-| RUN-005 | Mounts: volume, bind, file | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1643` | — |
-| RUN-006 | Attach to chosen networks | DC | ✅ | Network attachments passed at `core/crates/oxploy-jobs/src/deploy.rs:1969` | — |
-| RUN-007 | CPU and memory limits and reservations | DC | ❌ | Columns unused; empty `Limit` at `core/crates/oxploy-jobs/src/deploy.rs:2015` | P04.S01 |
+| RUN-001 | Swarm service deploy | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1983`; live once the network exists, see [evidence](../status/evidence.md) | — |
+| RUN-002 | Zero-downtime updates on Swarm | D | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:2005`; live, 40 of 40 requests succeeded during a redeploy | — |
+| RUN-003 | Replicas | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:2047` | — |
+| RUN-004 | Published ports | DC | ✅ | Endpoint spec from the port table: `core/crates/oxploy-jobs/src/deploy.rs:2054` | — |
+| RUN-005 | Mounts: volume, bind, file | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1645` | — |
+| RUN-006 | Attach to chosen networks | DC | ✅ | Network attachments passed at `core/crates/oxploy-jobs/src/deploy.rs:1991` | — |
+| RUN-007 | CPU and memory limits and reservations | DC | ❌ | Columns unused; empty `Limit` at `core/crates/oxploy-jobs/src/deploy.rs:2037` | P04.S01 |
 | RUN-008 | Swap, swappiness, cpuset, CPU shares | C | ❌ | Coolify `limits_*`; no columns | P04.S06 |
 | RUN-009 | Swarm health check | D | ❌ | `health_check_swarm` stored, never read | P04.S01 |
-| RUN-010 | Swarm restart policy | D | ❌ | `restart_policy_swarm` ignored; hardcoded at `core/crates/oxploy-jobs/src/deploy.rs:2010` | P04.S01 |
+| RUN-010 | Swarm restart policy | D | ❌ | `restart_policy_swarm` ignored; hardcoded at `core/crates/oxploy-jobs/src/deploy.rs:2032` | P04.S01 |
 | RUN-011 | Swarm placement constraints | DC | ❌ | `placement_swarm` stored, never read | P04.S01 |
-| RUN-012 | Swarm update config | D | ❌ | `update_config_swarm` ignored; hardcoded at `core/crates/oxploy-jobs/src/deploy.rs:1983` | P04.S01 |
+| RUN-012 | Swarm update config | D | ❌ | `update_config_swarm` ignored; hardcoded at `core/crates/oxploy-jobs/src/deploy.rs:2005` | P04.S01 |
 | RUN-013 | Swarm rollback config | D | ❌ | `rollback_config_swarm` stored, never read | P04.S01 |
 | RUN-014 | Swarm mode: replicated or global | D | ❌ | `mode_swarm` ignored | P04.S01 |
 | RUN-015 | Swarm service labels | D | ❌ | `labels_swarm` stored, never read | P04.S01 |
@@ -31,7 +31,7 @@
 | RUN-017 | Stop grace period | D | ❌ | `stop_grace_period_swarm` stored, never read | P04.S01 |
 | RUN-018 | Ulimits | D | ❌ | `ulimits_swarm` stored, never read | P04.S01 |
 | RUN-019 | Endpoint spec override | D | ❌ | `endpoint_spec_swarm` stored, never read | P04.S01 |
-| RUN-020 | Custom command and args | DC | 🟡 | `core/crates/oxploy-jobs/src/deploy.rs:1996` passes the whole string as one argument | P04.S02 |
+| RUN-020 | Custom command and args | DC | 🟡 | `core/crates/oxploy-jobs/src/deploy.rs:2018` passes the whole string as one argument | P04.S02 |
 | RUN-021 | HTTP health checks: path, port, method, code, timing | C | ❌ | Coolify `health_check_*`; nothing here | P04.S03 |
 | RUN-022 | Standalone Docker runtime, no Swarm | C | ❌ | Deploys always call `create_service` | P04.S04 |
 | RUN-023 | Zero-downtime updates on plain Docker | C | ❌ | Needs health checks and label-based routing | P04.S04 |
@@ -40,7 +40,7 @@
 | RUN-026 | Custom Docker run options | C | ❌ | Coolify `custom_docker_run_options` | P04.S06 |
 | RUN-027 | Custom labels | C | ❌ | Coolify `custom_labels` | P04.S06 |
 | RUN-028 | Network aliases | C | ❌ | Coolify `custom_network_aliases` | P04.S06 |
-| RUN-029 | GPU access | DC | 🟡 | Host setup at `core/crates/oxploy-api/src/routers/settings.rs:821`; per-app toggle missing | P04.S06 |
+| RUN-029 | GPU access | DC | 🟡 | Host setup at `core/crates/oxploy-api/src/routers/settings.rs:827`; per-app toggle missing | P04.S06 |
 | RUN-030 | Sysbox runtime | C | ❌ | Coolify `InstallSysbox` | P04.S06 |
 | RUN-031 | Stable container names | C | ❌ | Coolify `is_consistent_container_name_enabled` | P04.S06 |
 | RUN-032 | Live status reconciliation | C | ❌ | Status is written by deploy jobs only, so a crashed container still reads "running" | P04.S08 |

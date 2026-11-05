@@ -20,18 +20,18 @@
 | IAM-006 | Invitations | DC | ✅ | `POST /organizations/{id}/invitations`; tokens hashed at rest | — |
 | IAM-007 | Member roles and owner protection | DC | ✅ | `PATCH /organizations/{id}/members/{member_id}/role` | — |
 | IAM-008 | Permission checks on routes | DC | 🟡 | 510 `require_permission` calls; live: anonymous gets 401, and a member gets 403 on create. No test proves all routes are covered | P14.S01 |
-| IAM-009 | Resource-level member access | D | 🟡 | Written at `core/crates/oxploy-api/src/routers/organization.rs:542`. Live: a member with no project access read an app by id | P14.S01 |
-| IAM-010 | Custom roles | D | ✅ | `core/crates/oxploy-api/src/routers/custom_role.rs:240`; pending P00.S05 review | — |
+| IAM-009 | Resource-level member access | D | 🟡 | Written at `core/crates/oxploy-api/src/routers/organization.rs:547`. Live: a member with no project access read an app by id | P14.S01 |
+| IAM-010 | Custom roles | D | ✅ | `core/crates/oxploy-api/src/routers/custom_role.rs:243`; pending P00.S05 review | — |
 | IAM-011 | API keys with expiry | DC | ✅ | `core/crates/oxploy-api/src/routers/api_key.rs:25`; hashed, constant-time check | — |
 | IAM-012 | API token scopes | C | ❌ | Coolify abilities (`read`, `write`, `deploy`); keys here act as the full user | P14.S04 |
 | IAM-013 | Token expiry warning | C | ❌ | Coolify `ApiTokenExpirationWarningJob` | P14.S04 |
-| IAM-014 | OAuth: GitHub and Google | DC | ✅ | `core/crates/oxploy-api/src/routers/auth.rs:852` | — |
+| IAM-014 | OAuth: GitHub and Google | DC | ✅ | `core/crates/oxploy-api/src/routers/auth.rs:863` | — |
 | IAM-015 | OAuth: Azure, Authentik, Clerk, Zitadel, GitLab, Bitbucket, Discord, Infomaniak | C | ❌ | Coolify `OauthSetting`; only two providers here | P14.S05 |
-| IAM-016 | Generic OIDC SSO | DC | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:242`; secrets encrypted | — |
-| IAM-017 | SAML SSO | D | ❌ | Always stored empty: `core/crates/oxploy-api/src/routers/sso.rs:150`. No SAML flow exists | P14.S06 |
-| IAM-018 | Enforce SSO | D | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:574` | — |
-| IAM-019 | Trusted origins | D | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:643` | — |
-| IAM-020 | SCIM provisioning | D | 🟡 | `core/crates/oxploy-api/src/routers/scim.rs:49`; only Users; pending P00.S05 review | P14.S07 |
+| IAM-016 | Generic OIDC SSO | DC | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:244`; secrets encrypted | — |
+| IAM-017 | SAML SSO | D | ❌ | Always stored empty: `core/crates/oxploy-api/src/routers/sso.rs:152`. No SAML flow exists | P14.S06 |
+| IAM-018 | Enforce SSO | D | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:577` | — |
+| IAM-019 | Trusted origins | D | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:647` | — |
+| IAM-020 | SCIM provisioning | D | 🟡 | `core/crates/oxploy-api/src/routers/scim.rs:50`; only Users; pending P00.S05 review | P14.S07 |
 | IAM-021 | Passkeys | DC | ❌ | Table only: `core/crates/oxploy-infra/src/db/entities/passkey.rs` | P14.S08 |
 | IAM-022 | Account deletion | DC | ❌ | Dokploy `deleteAccount`, Coolify `DeleteUserAccount`; no route | P14.S03 |
 | IAM-023 | Ban a user and impersonate | D | ✅ | `core/crates/oxploy-api/src/routers/admin.rs:56` | — |
@@ -39,7 +39,7 @@
 | IAM-025 | Turn off the cloud-only gates | O | ❌ | 34 `cfg(feature = "cloud")` sites hide SCIM, SSO and more: `core/crates/oxploy-api/src/routers/mod.rs:12` | P14.S02 |
 | IAM-026 | Disable public registration | C | ❌ | Coolify `is_registration_enabled` | P14.S03 |
 | IAM-027 | Force password reset | C | ❌ | Coolify `ForcePasswordReset` | P14.S03 |
-| IAM-028 | Whitelabel | D | ❌ | In-memory stub, lost on restart: `core/crates/oxploy-api/src/routers/whitelabel.rs:88` | P14.S09 |
+| IAM-028 | Whitelabel | D | ❌ | In-memory stub, lost on restart: `core/crates/oxploy-api/src/routers/whitelabel.rs:89` | P14.S09 |
 | IAM-029 | API IP allow-list | C | ❌ | Coolify `allowed_ip_ranges` | P14.S04 |
 | IAM-030 | Team delete and cleanup | C | ❌ | Coolify `DeleteTeam`, `DeleteTeamData`; org delete is guarded but leaves resources | P14.S03 |
 | IAM-031 | Project and environment access tiers | C | ❌ | Coolify `AccessLevel`, `AccessScope` | P14.S01 |
@@ -48,7 +48,7 @@
 | IAM-034 | Service users with their own API keys | K | ❌ | `ref/komodo/client/core/rs/src/api/write/api_key.rs`, `ref/komodo/client/core/rs/src/api/write/user.rs` | P14.S10 |
 | IAM-035 | Step-up confirmation for destructive actions | PT | ❌ | `ref/pier/crates/pier-core/src/api/security.rs`, `ref/temps/crates/temps-auth` | P14.S11 |
 | IAM-036 | CLI login through the browser | PT | ❌ | `ref/pier/crates/pier-core/src/api/npm_web_login.rs`, `ref/temps/crates/temps-auth` | P14.S11 |
-| IAM-037 | First-run setup token | P | ❌ | A fresh panel makes the first signup an admin, with no token: `core/crates/oxploy-api/src/routers/auth.rs:206`. Pier: `ref/pier/crates/pier-core/src/auth/setup_token.rs` | P14.S11 |
+| IAM-037 | First-run setup token | P | ❌ | A fresh panel makes the first signup an admin, with no token: `core/crates/oxploy-api/src/routers/auth.rs:208`. Pier: `ref/pier/crates/pier-core/src/auth/setup_token.rs` | P14.S11 |
 
 ## Steps
 

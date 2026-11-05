@@ -6,10 +6,10 @@ This page is the index. It shows where things stand and what to do next. Details
 
 ## Where we stand
 
-**A clean install cannot deploy an app today.** This is the first thing to fix, and the fix is small: see [P00.S09](plans/00-repo-reset.md#p00s09--fix-the-showstoppers).
+**A clean install can now deploy an app on one server.** This was proven on a real Linux server with no manual steps. It is still not ready for real use.
 
-- **Solid:** about 120k lines of Rust, 2,487 passing tests, a working 43-page admin. With a few manual workarounds, the core path works live: deploy, zero-downtime redeploy, compose, Postgres, backup and restore, and notifications.
-- **Broken:** `oxploy setup` fails on a fresh host, deploys need a network that setup never creates, generated Traefik files are rejected, env vars never reach containers, Redis has no password, and apps assigned to a remote server deploy locally with no error.
+- **Solid:** about 120k lines of Rust, a large test suite, a 43-page admin. The core path works live with no workarounds: setup, deploy, domains, zero-downtime redeploy, Git builds, compose, env vars, Postgres, backup and restore, notifications, and database passwords.
+- **Broken:** apps assigned to a remote server deploy locally with no error, CPU and memory limits are never applied, a crash-looping container reports `done`, a member with no access can read an app by id, and the OpenAPI document is empty.
 - **Missing:** almost everything specific to Coolify, a durable job queue, a real OpenAPI document, and everything specific to the Rust projects.
 
 The full story, including what was and was not tested, is in [evidence](status/evidence.md).
@@ -23,14 +23,14 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 580 | 161 | 70 | 349 | 28% |
-| Dokploy | 296 | 160 | 64 | 72 | 54% |
-| Coolify | 329 | 111 | 55 | 163 | 34% |
-| Komodo | 79 | 26 | 5 | 48 | 33% |
-| Pier | 107 | 50 | 12 | 45 | 47% |
-| Temps | 128 | 29 | 9 | 90 | 23% |
-| Ployer | 38 | 18 | 7 | 13 | 47% |
-| Oxploy engineering (O) | 63 | 11 | 14 | 38 | 17% |
+| **All reference features** | 580 | 167 | 65 | 348 | 29% |
+| Dokploy | 296 | 166 | 59 | 71 | 56% |
+| Coolify | 329 | 117 | 49 | 163 | 36% |
+| Komodo | 79 | 27 | 4 | 48 | 34% |
+| Pier | 107 | 55 | 7 | 45 | 51% |
+| Temps | 128 | 34 | 4 | 90 | 27% |
+| Ployer | 38 | 20 | 5 | 13 | 53% |
+| Oxploy engineering (O) | 65 | 23 | 16 | 26 | 35% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -38,24 +38,24 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 | Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 9 | 20 | 1 | 2 | 17 | 5% | 24 | — |
+| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 9 | 21 | 13 | 3 | 5 | 62% | 16 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 5 | 10 | 3 | 3 | 4 | 30% | 28 | P00 |
 | P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 18 | 2 | 6 | 10 | 11% | 30 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 18 | 2 | 3 | 13 | 11% | 35 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 9 | 36 | 7 | 3 | 26 | 19% | 50 | P00, P01, P02, P03 |
-| P05 | [Applications and builds](plans/05-applications.md) | 15 | 68 | 27 | 9 | 32 | 40% | 66 | P00, P01, P02, P03, P04, P10 |
+| P05 | [Applications and builds](plans/05-applications.md) | 15 | 68 | 28 | 8 | 32 | 41% | 66 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 7 | 34 | 15 | 3 | 16 | 44% | 22 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 7 | 33 | 12 | 3 | 18 | 36% | 48 | P00, P01, P02, P03, P04, P09 |
 | P08 | [Backups and restore](plans/08-backups.md) | 6 | 24 | 8 | 4 | 12 | 33% | 23 | P00, P01, P02, P03, P07, P13 |
-| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 12 | 48 | 16 | 5 | 27 | 33% | 52 | P00, P01, P02, P03, P04, P11, P13 |
+| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 12 | 48 | 18 | 3 | 27 | 38% | 52 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 5 | 20 | 7 | 5 | 8 | 35% | 9 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 13 | 55 | 19 | 3 | 33 | 35% | 67 | P00, P01, P02, P03, P13 |
 | P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 7 | 23 | 8 | 1 | 14 | 35% | 29 | P00, P01, P02, P03, P13 |
-| P13 | [Notifications](plans/13-notifications.md) | 4 | 31 | 10 | 2 | 19 | 32% | 8 | P00, P01, P02 |
+| P13 | [Notifications](plans/13-notifications.md) | 4 | 31 | 11 | 1 | 19 | 35% | 8 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 11 | 37 | 15 | 3 | 19 | 41% | 44 | P00, P01, P13 |
-| P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 7 | 22 | 6 | 5 | 11 | 27% | 29 | P00, P01, P02, P03 |
+| P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 7 | 22 | 7 | 4 | 11 | 32% | 29 | P00, P01, P02, P03 |
 | P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 11 | 6 | 9 | 42% | 45 | P00, P01, P02, P03, P08, P14 |
-| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 11 | 22 | 3 | 16 | 3 | 14% | 32 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
+| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 11 | 23 | 3 | 17 | 3 | 13% | 32 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 8 | 10 | 0 | 2 | 8 | 0% | 30 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 671 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 663 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 
@@ -98,8 +98,7 @@ python3 scripts/check_plan.py --next
 
 | Do | Why |
 |---|---|
-| [P00.S09](plans/00-repo-reset.md#p00s09--fix-the-showstoppers) | Fix the bugs that stop a clean install. Comes before everything |
-| [P00](plans/00-repo-reset.md) | CI on, license settled, stubs honest, salvage review |
+| [P00](plans/00-repo-reset.md) | CI on, license settled, stubs honest, salvage review. The clean-install fixes (P00.S09) are done |
 | [P01](plans/01-test-harness.md) | Real Postgres in tests, and an E2E suite, so later work can be trusted |
 
 ### Milestone 2: A trustworthy engine

@@ -74,6 +74,7 @@ pub async fn list_redis(
 
 /// Request body for creating a Redis service.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRedisRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -131,7 +132,7 @@ pub async fn get_redis(
 ///
 /// J-4 fix (run 6): tear down the deployed engine container (named
 /// `{app_name}`) before deleting the row — a plain row delete leaked the
-/// running container on `dokploy-network`.
+/// running container on `oxploy-network`.
 #[instrument(skip_all)]
 pub async fn delete_redis(
     auth: AuthUser,
@@ -184,6 +185,7 @@ async fn deploy_redis_impl(
     let db_password =
         crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let redis_cmd = redis_server_command(&db_password, item.args.as_ref());
     env.insert("REDIS_PASSWORD".into(), db_password);
     if let Some(ref extra_env) = item.env {
         for line in extra_env.lines() {
@@ -198,7 +200,7 @@ async fn deploy_redis_impl(
     labels.insert("com.oxploy.serviceId".into(), id.to_owned());
 
     // databases-backups task 1/6: bind the persistent data volume, attach
-    // the shared dokploy-network (so app -> DB DNS resolves), and publish
+    // the shared oxploy-network (so app -> DB DNS resolves), and publish
     // the external port on the host when one is configured.
     let port_bindings: Vec<(u16, u16, &str)> = item
         .external_port
@@ -216,9 +218,9 @@ async fn deploy_redis_impl(
             labels.clone(),
             binds,
             port_bindings.clone(),
-            Some(oxploy_domain::compose::DOKPLOY_NETWORK),
+            Some(oxploy_domain::compose::OXPLOY_NETWORK),
             None,
-            vec![],
+            redis_cmd.clone(),
         )
         .await
     {
@@ -264,9 +266,9 @@ async fn deploy_redis_impl(
                     labels,
                     vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)],
                     port_bindings,
-                    Some(oxploy_domain::compose::DOKPLOY_NETWORK),
+                    Some(oxploy_domain::compose::OXPLOY_NETWORK),
                     None,
-                    vec![],
+                    redis_cmd.clone(),
                 )
                 .await?;
             oxploy_infra::db::services::infra::update_redis_status(
@@ -278,6 +280,18 @@ async fn deploy_redis_impl(
             Ok(Json(serde_json::json!({"status": "ok", "message": "Redis redeployed"})))
         }
     }
+}
+
+/// The command that makes Redis enforce its stored password.
+///
+/// The official image ignores `REDIS_PASSWORD`. With only that set, anyone on
+/// the network could read and write with no password. Stored extra args follow.
+fn redis_server_command(password: &str, args: Option<&serde_json::Value>) -> Vec<String> {
+    let mut cmd = vec!["redis-server".to_owned(), "--requirepass".to_owned(), password.to_owned()];
+    if let Some(serde_json::Value::Array(extra)) = args {
+        cmd.extend(extra.iter().filter_map(|v| v.as_str().map(str::to_owned)));
+    }
+    cmd
 }
 
 /// Stop a Redis service.
@@ -534,14 +548,19 @@ pub async fn change_password(
     // Redis: update requirepass via CONFIG SET, then persist. The password
     // is single-quote shell-escaped so no metacharacter can inject commands.
     let container = &existing.app_name;
-    let config_cmd = format!("CONFIG SET requirepass {}", super::sh_quote(&body.new_password));
-    let result =
-        state.docker.exec_in_container(container, "sh", &format!("redis-cli {config_cmd}")).await;
+    // The server enforces its password, so the change must authenticate with
+    // the current one. A restart gets the new one from the stored value.
+    let current =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &existing.database_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let config_cmd = format!(
+        "REDISCLI_AUTH={} redis-cli CONFIG SET requirepass {}",
+        super::sh_quote(&current),
+        super::sh_quote(&body.new_password)
+    );
+    let result = state.docker.exec_in_container(container, "sh", &config_cmd).await;
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {
-            // Also persist the config so it survives restart
-            let _ =
-                state.docker.exec_in_container(container, "sh", "redis-cli CONFIG REWRITE").await;
             tracing::info!(container, "redis password changed in running container");
         }
         Ok(exec_result) => {
@@ -712,6 +731,7 @@ pub async fn search(
 
 /// Request body for updating a Redis service.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateRedisRequest {
     /// Docker image to run.
     pub docker_image: Option<String>,
@@ -786,6 +806,25 @@ pub async fn update_redis(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Regression (P00.S09): only `REDIS_PASSWORD` was set, and the official
+    /// image ignores it. `redis-cli ping` answered `PONG` with no password.
+    #[test]
+    fn redis_command_enforces_the_password() {
+        assert_eq!(
+            redis_server_command("s3cret", None),
+            vec!["redis-server", "--requirepass", "s3cret"]
+        );
+    }
+
+    #[test]
+    fn redis_command_keeps_stored_extra_args() {
+        let args = serde_json::json!(["--appendonly", "yes"]);
+        assert_eq!(
+            redis_server_command("p", Some(&args)),
+            vec!["redis-server", "--requirepass", "p", "--appendonly", "yes"]
+        );
+    }
 
     // ---------- RedisResponse ----------
 

@@ -96,6 +96,7 @@ pub async fn list_notifications(
 
 /// Request body for creating a notification.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateNotificationRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -129,30 +130,95 @@ pub struct CreateNotificationRequest {
     pub service_id: Option<String>,
     // Per-event flags accepted at create time (notifications-git task 8 —
     // previously only settable via PATCH after creation).
-    #[serde(default)]
+    #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub app_deploy: bool,
-    #[serde(default)]
+    #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub app_build_error: bool,
-    #[serde(default)]
+    #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub database_backup: bool,
-    #[serde(default)]
+    #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub volume_backup: bool,
-    #[serde(default)]
+    #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub dokploy_restart: bool,
-    #[serde(default)]
+    #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub dokploy_backup: bool,
-    #[serde(default)]
+    #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub docker_cleanup: bool,
-    #[serde(default)]
+    #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub server_threshold: bool,
+}
+
+/// New channels get every event. A channel that silently receives nothing is a
+/// trap, and turning some off is one request away.
+const fn default_event_flag() -> bool {
+    true
+}
+
+/// Event choices when creating a channel. A field left out stays on.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventFlags {
+    /// Deploy succeeded.
+    pub app_deploy: Option<bool>,
+    /// Build failed.
+    pub app_build_error: Option<bool>,
+    /// Database backup finished.
+    pub database_backup: Option<bool>,
+    /// Volume backup finished.
+    pub volume_backup: Option<bool>,
+    /// Panel restarted.
+    pub dokploy_restart: Option<bool>,
+    /// Panel backup finished.
+    pub dokploy_backup: Option<bool>,
+    /// Docker cleanup finished.
+    pub docker_cleanup: Option<bool>,
+    /// Server threshold crossed.
+    pub server_threshold: Option<bool>,
+}
+
+/// Apply the event choices a channel was created with.
+async fn apply_event_flags(
+    state: &AppState,
+    notification: oxploy_infra::db::entities::notification::Model,
+    events: Option<EventFlags>,
+) -> Result<oxploy_infra::db::entities::notification::Model, ApiError> {
+    let Some(events) = events else {
+        return Ok(notification);
+    };
+    let mut active: oxploy_infra::db::entities::notification::ActiveModel = notification.into();
+    if let Some(v) = events.app_deploy {
+        active.app_deploy = sea_orm::Set(v);
+    }
+    if let Some(v) = events.app_build_error {
+        active.app_build_error = sea_orm::Set(v);
+    }
+    if let Some(v) = events.database_backup {
+        active.database_backup = sea_orm::Set(v);
+    }
+    if let Some(v) = events.volume_backup {
+        active.volume_backup = sea_orm::Set(v);
+    }
+    if let Some(v) = events.dokploy_restart {
+        active.dokploy_restart = sea_orm::Set(v);
+    }
+    if let Some(v) = events.dokploy_backup {
+        active.dokploy_backup = sea_orm::Set(v);
+    }
+    if let Some(v) = events.docker_cleanup {
+        active.docker_cleanup = sea_orm::Set(v);
+    }
+    if let Some(v) = events.server_threshold {
+        active.server_threshold = sea_orm::Set(v);
+    }
+    Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
 
 /// Parse a wire `notification_type` into its enum (J-21, run 6).
@@ -252,6 +318,7 @@ pub async fn get_notification(
 
 /// Request body for updating a notification.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateNotificationRequest {
     pub name: Option<String>,
     #[serde(default)]
@@ -344,230 +411,34 @@ pub async fn test_notification(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
 
-    run_test_notification(&state, notification, id).await
+    let notification_type = format!("{:?}", notification.notification_type).to_lowercase();
+    send_test_message(&state, &notification).await.map_err(ApiError::Upstream)?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "sent": true,
+        "message": "Test notification sent successfully",
+        "notification_id": id,
+        "notification_type": notification_type,
+    })))
 }
 
-/// Shared per-channel test dispatch — also driven by the test-all endpoint
-/// (notifications-git task 10 / master-plan B17).
+/// Send a test message through the same path real events use.
 #[instrument(skip_all)]
-async fn run_test_notification(
+async fn send_test_message(
     state: &AppState,
-    notification: oxploy_infra::db::entities::notification::Model,
-    id: String,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let notification_type_str = format!("{:?}", notification.notification_type).to_lowercase();
-
-    use oxploy_infra::db::entities::{
-        discord, email_notification, enums, gotify, ntfy, slack, telegram,
-    };
-    use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
-    let mut dispatcher = oxploy_notifications::dispatcher::NotificationDispatcher::new();
-    let message = NotificationMessage {
+    notification: &oxploy_infra::db::entities::notification::Model,
+) -> Result<(), String> {
+    let notification_type = format!("{:?}", notification.notification_type).to_lowercase();
+    let message = oxploy_notifications::types::NotificationMessage {
         title: "Test Notification".into(),
-        body: format!(
-            "This is a test notification from Oxploy for channel '{notification_type_str}'."
-        ),
+        body: format!("This is a test notification from Oxploy for channel '{notification_type}'."),
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
     };
-
-    let register_result: Result<(), String> = match notification.notification_type {
-        enums::NotificationType::Slack => {
-            let Some(fk) = notification.slack_id.as_deref() else {
-                return Ok(Json(
-                    serde_json::json!({"sent": false, "message": "Slack not linked", "notification_id": id, "notification_type": notification_type_str}),
-                ));
-            };
-            let slack: slack::Model = match slack::Entity::find_by_id(fk).one(&state.db).await {
-                Ok(Some(s)) => s,
-                Ok(None) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": "Slack config not found", "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-                Err(e) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-            };
-            dispatcher
-                .register_slack(&notification.name, &slack.webhook_url, None::<String>)
-                .map_err(|e| e.to_string())
-        }
-        enums::NotificationType::Discord => {
-            let Some(fk) = notification.discord_id.as_deref() else {
-                return Ok(Json(
-                    serde_json::json!({"sent": false, "message": "Discord not linked", "notification_id": id, "notification_type": notification_type_str}),
-                ));
-            };
-            let discord: discord::Model = match discord::Entity::find_by_id(fk).one(&state.db).await
-            {
-                Ok(Some(s)) => s,
-                Ok(None) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": "Discord config not found", "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-                Err(e) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-            };
-            dispatcher
-                .register_discord(&notification.name, &discord.webhook_url)
-                .map_err(|e| e.to_string())
-        }
-        enums::NotificationType::Telegram => {
-            let Some(fk) = notification.telegram_id.as_deref() else {
-                return Ok(Json(
-                    serde_json::json!({"sent": false, "message": "Telegram not linked", "notification_id": id, "notification_type": notification_type_str}),
-                ));
-            };
-            let tg: telegram::Model = match telegram::Entity::find_by_id(fk).one(&state.db).await {
-                Ok(Some(s)) => s,
-                Ok(None) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": "Telegram config not found", "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-                Err(e) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-            };
-            dispatcher
-                .register_telegram(&notification.name, &tg.bot_token, &tg.chat_id, None::<String>)
-                .map_err(|e| e.to_string())
-        }
-        enums::NotificationType::Gotify => {
-            let Some(fk) = notification.gotify_id.as_deref() else {
-                return Ok(Json(
-                    serde_json::json!({"sent": false, "message": "Gotify not linked", "notification_id": id, "notification_type": notification_type_str}),
-                ));
-            };
-            let gotify: gotify::Model = match gotify::Entity::find_by_id(fk).one(&state.db).await {
-                Ok(Some(s)) => s,
-                Ok(None) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": "Gotify config not found", "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-                Err(e) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-            };
-            dispatcher
-                .register_gotify(&notification.name, &gotify.server_url, &gotify.app_token, 5)
-                .map_err(|e| e.to_string())
-        }
-        enums::NotificationType::Ntfy => {
-            let Some(fk) = notification.ntfy_id.as_deref() else {
-                return Ok(Json(
-                    serde_json::json!({"sent": false, "message": "Ntfy not linked", "notification_id": id, "notification_type": notification_type_str}),
-                ));
-            };
-            let ntfy_model: ntfy::Model = match ntfy::Entity::find_by_id(fk).one(&state.db).await {
-                Ok(Some(s)) => s,
-                Ok(None) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": "Ntfy config not found", "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-                Err(e) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-            };
-            dispatcher
-                .register_ntfy(
-                    &notification.name,
-                    &ntfy_model.server_url,
-                    &ntfy_model.topic,
-                    ntfy_model.access_token.as_deref(),
-                    ntfy_model.priority,
-                )
-                .map_err(|e| e.to_string())
-        }
-        enums::NotificationType::Email => {
-            let Some(fk) = notification.email_id.as_deref() else {
-                return Ok(Json(
-                    serde_json::json!({"sent": false, "message": "Email not linked", "notification_id": id, "notification_type": notification_type_str}),
-                ));
-            };
-            let email: email_notification::Model = match email_notification::Entity::find_by_id(fk)
-                .one(&state.db)
-                .await
-            {
-                Ok(Some(s)) => s,
-                Ok(None) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": "Email config not found", "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-                Err(e) => {
-                    return Ok(Json(
-                        serde_json::json!({"sent": false, "message": e.to_string(), "notification_id": id, "notification_type": notification_type_str}),
-                    ));
-                }
-            };
-            let config = oxploy_notifications::channels::EmailConfig {
-                smtp_server: email.smtp_server,
-                smtp_port: super::valid_port(email.smtp_port)?,
-                username: email.username,
-                password: email.password,
-                from_address: email.from_address,
-                to_addresses: if let serde_json::Value::Array(arr) = &email.to_addresses {
-                    arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()
-                } else if let Some(s) = email.to_addresses.as_str() {
-                    s.split(',').map(|s| s.trim().to_string()).collect()
-                } else {
-                    vec![]
-                },
-            };
-            dispatcher.register_email(&notification.name, config).map_err(|e| e.to_string())
-        }
-        _ => Err(format!("Test not implemented for {notification_type_str}")),
-    };
-
-    if let Err(msg) = register_result {
-        Ok(Json(serde_json::json!({
-            "sent": false,
-            "message": msg,
-            "notification_id": id,
-            "notification_type": notification_type_str,
-        })))
-    } else {
-        let channel = match notification.notification_type {
-            enums::NotificationType::Slack => NotificationChannel::Slack,
-            enums::NotificationType::Discord => NotificationChannel::Discord,
-            enums::NotificationType::Telegram => NotificationChannel::Telegram,
-            enums::NotificationType::Gotify => NotificationChannel::Gotify,
-            enums::NotificationType::Ntfy => NotificationChannel::Ntfy,
-            enums::NotificationType::Email => NotificationChannel::Email,
-            _ => NotificationChannel::Webhook,
-        };
-        match dispatcher.send_to(channel, &notification.name, &message).await {
-            Ok(()) => Ok(Json(serde_json::json!({
-                "sent": true,
-                "message": "Test notification sent successfully",
-                "notification_id": id,
-                "notification_type": notification_type_str,
-            }))),
-            Err(e) => Ok(Json(serde_json::json!({
-                "sent": false,
-                "message": e.to_string(),
-                "notification_id": id,
-                "notification_type": notification_type_str,
-            }))),
-        }
-    }
+    oxploy_notifications::fanout::register_and_send(&state.db, notification, &message)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Send a test notification to every configured channel
@@ -588,11 +459,16 @@ pub async fn test_all_notifications(
         // Judge databases-backups round 14 (MEDIUM): never abort the sweep —
         // a failing channel becomes a `sent: false` result entry, and the
         // endpoint always returns the aggregate.
-        let value = match run_test_notification(&state, n, id.clone()).await {
-            Ok(outcome) => outcome.0,
+        let value = match send_test_message(&state, &n).await {
+            Ok(()) => serde_json::json!({
+                "sent": true,
+                "message": "Test notification sent successfully",
+                "notification_id": id,
+                "notification_type": notification_type_str,
+            }),
             Err(e) => serde_json::json!({
                 "sent": false,
-                "message": format!("test dispatch failed: {e:?}"),
+                "message": e,
                 "notification_id": id,
                 "notification_type": notification_type_str,
             }),
@@ -778,7 +654,12 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
 
 /// Request body for creating/updating a Slack notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct SlackChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -798,7 +679,12 @@ pub struct ChannelCreateResponse {
 
 /// Request body for creating/updating a Discord notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct DiscordChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -811,7 +697,12 @@ pub struct DiscordChannelRequest {
 
 /// Request body for creating/updating a Telegram notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct TelegramChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -826,7 +717,12 @@ pub struct TelegramChannelRequest {
 
 /// Request body for creating/updating an Email notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct EmailChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -847,7 +743,12 @@ pub struct EmailChannelRequest {
 
 /// Request body for creating/updating a Resend notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ResendChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -862,7 +763,12 @@ pub struct ResendChannelRequest {
 
 /// Request body for creating/updating a Gotify notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct GotifyChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -879,7 +785,12 @@ pub struct GotifyChannelRequest {
 
 /// Request body for creating/updating an Ntfy notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct NtfyChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -896,7 +807,12 @@ pub struct NtfyChannelRequest {
 
 /// Request body for creating/updating a Mattermost notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct MattermostChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -911,7 +827,12 @@ pub struct MattermostChannelRequest {
 
 /// Request body for creating/updating a Custom (webhook) notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CustomChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -924,7 +845,12 @@ pub struct CustomChannelRequest {
 
 /// Request body for creating/updating a Lark notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct LarkChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -935,7 +861,12 @@ pub struct LarkChannelRequest {
 
 /// Request body for creating/updating a Teams notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct TeamsChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -946,7 +877,12 @@ pub struct TeamsChannelRequest {
 
 /// Request body for creating/updating a Pushover notification channel.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct PushoverChannelRequest {
+    /// Which events this channel receives. All of them when not set.
+    #[garde(skip)]
+    #[serde(default)]
+    pub events: Option<EventFlags>,
     #[garde(length(min = 1, max = 100))]
     pub name: String,
     #[garde(length(min = 1))]
@@ -974,6 +910,7 @@ pub async fn create_slack(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -992,6 +929,7 @@ pub async fn create_slack(
         NotificationType::Slack,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: slack.slack_id,
@@ -1007,6 +945,7 @@ pub async fn create_discord(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -1028,6 +967,7 @@ pub async fn create_discord(
         NotificationType::Discord,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: discord.discord_id,
@@ -1043,6 +983,7 @@ pub async fn create_telegram(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -1065,6 +1006,7 @@ pub async fn create_telegram(
         NotificationType::Telegram,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: telegram.telegram_id,
@@ -1080,6 +1022,7 @@ pub async fn create_email(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let to_json = serde_json::Value::Array(
         body.to_addresses.iter().map(|a| serde_json::Value::String(a.clone())).collect(),
@@ -1108,6 +1051,7 @@ pub async fn create_email(
         NotificationType::Email,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: email.email_id,
@@ -1123,6 +1067,7 @@ pub async fn create_resend(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let to_json = serde_json::Value::Array(
         body.to_addresses.iter().map(|a| serde_json::Value::String(a.clone())).collect(),
@@ -1148,6 +1093,7 @@ pub async fn create_resend(
         NotificationType::Resend,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: resend.resend_id,
@@ -1163,6 +1109,7 @@ pub async fn create_gotify(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -1186,6 +1133,7 @@ pub async fn create_gotify(
         NotificationType::Gotify,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: gotify.gotify_id,
@@ -1201,6 +1149,7 @@ pub async fn create_ntfy(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -1224,6 +1173,7 @@ pub async fn create_ntfy(
         NotificationType::Ntfy,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: ntfy.ntfy_id,
@@ -1239,6 +1189,7 @@ pub async fn create_mattermost(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -1261,6 +1212,7 @@ pub async fn create_mattermost(
         NotificationType::Mattermost,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: mattermost.mattermost_id,
@@ -1276,6 +1228,7 @@ pub async fn create_custom(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -1297,6 +1250,7 @@ pub async fn create_custom(
         NotificationType::Custom,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: custom.custom_id,
@@ -1312,6 +1266,7 @@ pub async fn create_lark(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -1328,6 +1283,7 @@ pub async fn create_lark(
         NotificationType::Lark,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: lark.lark_id,
@@ -1343,6 +1299,7 @@ pub async fn create_teams(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -1360,6 +1317,7 @@ pub async fn create_teams(
         NotificationType::Teams,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: teams.teams_id,
@@ -1375,6 +1333,7 @@ pub async fn create_pushover(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
         &state.db,
@@ -1399,6 +1358,7 @@ pub async fn create_pushover(
         NotificationType::Pushover,
     )
     .await?;
+    let updated = apply_event_flags(&state, updated, body_events).await?;
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: pushover.pushover_id,
@@ -1799,7 +1759,7 @@ pub async fn test_slack(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to slack"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -1838,7 +1798,7 @@ pub async fn test_discord(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to discord"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -1882,7 +1842,7 @@ pub async fn test_telegram(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to telegram"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -1935,7 +1895,7 @@ pub async fn test_email(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to email"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -1976,7 +1936,7 @@ pub async fn test_resend(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to resend"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -2015,7 +1975,7 @@ pub async fn test_gotify(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to gotify"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -2060,7 +2020,7 @@ pub async fn test_ntfy(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to ntfy"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -2099,7 +2059,7 @@ pub async fn test_mattermost(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to mattermost"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -2146,7 +2106,7 @@ pub async fn test_custom(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to custom"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -2185,7 +2145,7 @@ pub async fn test_lark(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to lark"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -2224,7 +2184,7 @@ pub async fn test_teams(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to teams"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 
@@ -2270,7 +2230,7 @@ pub async fn test_pushover(
         Ok(()) => Ok(Json(
             serde_json::json!({"status": "ok", "message": "Test notification sent to pushover"}),
         )),
-        Err(e) => Ok(Json(serde_json::json!({"status": "error", "message": e.to_string()}))),
+        Err(e) => Err(ApiError::Upstream(e.to_string())),
     }
 }
 

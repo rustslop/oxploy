@@ -3,7 +3,7 @@
 //! Docker Compose file parsing, suffix randomization, and validation.
 //!
 //! Handles: parsing compose YAML, applying 8-hex-char suffix to
-//! services/volumes/networks/configs/secrets (preserving `dokploy-network`),
+//! services/volumes/networks/configs/secrets (preserving `oxploy-network`),
 //! and validating compose files.
 
 pub mod configs;
@@ -273,7 +273,7 @@ pub struct SecretDefinition {
 }
 
 /// The special network name that is never suffixed.
-pub const DOKPLOY_NETWORK: &str = "dokploy-network";
+pub const OXPLOY_NETWORK: &str = "oxploy-network";
 
 /// Parse a Docker Compose YAML string into a [`ComposeSpecification`].
 ///
@@ -310,14 +310,14 @@ pub fn apply_suffix(spec: &mut ComposeSpecification, suffix: &str) {
 
 #[cfg(test)]
 mod network_const_tests {
-    use super::DOKPLOY_NETWORK;
+    use super::OXPLOY_NETWORK;
 
     /// J-57 (run 6): every module now references the const instead of
     /// repeating the literal — this test is the single place that still pins
-    /// the concrete upstream value (`dokploy-network`, the shared Dokploy
+    /// the concrete upstream value (`oxploy-network`, the shared Dokploy
     /// overlay that compose randomization must never suffix).
     #[test]
     fn dokploy_network_const_pins_upstream_value() {
-        assert_eq!(DOKPLOY_NETWORK, "dokploy-network");
+        assert_eq!(OXPLOY_NETWORK, "oxploy-network");
     }
 }

@@ -16,6 +16,7 @@ const {
 	organizationsApi,
 	projectsApi,
 	applicationsApi,
+	parseEnvLines,
 	composeApi,
 	deploymentsApi,
 	serversApi,
@@ -341,6 +342,24 @@ describe("applicationsApi", () => {
 		expect(result).toEqual({ ok: true });
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/applications/app-1/deploy");
 		expect(mockFetch.mock.calls[0][1].method).toBe("POST");
+	});
+
+	it("parseEnvLines reads stored lines the way the server does", () => {
+		expect(parseEnvLines('A=1\n# note\n\nB=two words\nC="quoted value"\nD=x=y\nE=\nnot a pair')).toEqual({
+			A: "1",
+			B: "two words",
+			C: "quoted value",
+			D: "x=y",
+			E: "",
+		});
+		expect(parseEnvLines("")).toEqual({});
+	});
+
+	it("getEnvironment reads the application environment route", async () => {
+		mockFetch.mockReturnValue(okJson({ env: "A=1" }));
+
+		expect(await applicationsApi.getEnvironment("app-1")).toEqual({ env: "A=1" });
+		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/applications/app-1/environment");
 	});
 
 	it("saveEnvironment sends env_vars as nested object", async () => {

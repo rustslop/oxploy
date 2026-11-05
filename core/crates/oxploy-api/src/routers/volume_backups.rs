@@ -114,6 +114,7 @@ pub async fn list_volume_backups(
 
 /// Request body for creating a volume backup.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateVolumeBackupRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -513,13 +514,12 @@ mod tests {
     }
 
     #[test]
-    fn test_create_volume_backup_request_deserialize_extra_fields_ignored() {
+    fn test_create_volume_backup_request_deserialize_extra_fields_rejected() {
         let raw = r#"{
             "name":"b","volume_name":"v","prefix":"p","service_type":"s","app_name":"a",
             "cron_expression":"* * * * *","destination_id":"d","unexpected":123
         }"#;
-        let req: CreateVolumeBackupRequest = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.name, "b");
+        assert!(serde_json::from_str::<CreateVolumeBackupRequest>(raw).is_err());
     }
 
     #[test]

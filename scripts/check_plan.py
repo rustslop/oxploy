@@ -4,7 +4,9 @@
 The plan is only useful if nothing can silently fall through it, so this script
 enforces one unbroken chain:
 
-    upstream unit (Dokploy procedure / Coolify route, action, job, model)
+    reference unit (Dokploy procedure, Coolify route/action/job/model,
+                    Komodo API request, Pier route/module, Temps crate/route group,
+                    Ployer route/service)
         -> feature row (docs/plans/*.md)
         -> step (docs/plans/*.md)
         -> acceptance + verify lines on that step
@@ -34,7 +36,11 @@ COVERAGE = DOCS / "status" / "upstream-coverage.md"
 REF = ROOT / "ref"
 
 STATUS = {"✅": "done", "🟡": "partial", "❌": "todo"}
-SOURCES = {"D", "C", "DC", "O"}
+# Src is "O" (Oxploy engineering) or any combination of these reference projects.
+PROJECTS = {"D": "dokploy", "C": "coolify", "K": "komodo", "P": "pier", "T": "temps", "Y": "ployer"}
+SOURCE_RE = re.compile(r"^(O|[DCKPTY]+)$")
+# These plans come after the 1.0 release, so they stay out of the 1.0 effort number.
+AFTER_1_0 = {"P19", "P20", "P21", "P22", "P23", "P24", "P25", "P26"}
 FEATURE_ROW = re.compile(r"^\|\s*([A-Z]{2,4}-\d{3})\s*\|(.*)\|\s*$")
 STEP_HEAD = re.compile(r"^### (P\d{2}\.S\d{2}) — (.+)$")
 PLAN_HEAD = re.compile(r"^# (P\d{2}) — (.+)$")
@@ -98,8 +104,8 @@ def parse_plans(report: Report):
                 name, src, status, evidence, step = cells
                 if fid in features:
                     report.error(f"{rel}:{lineno}: duplicate feature {fid}")
-                if src not in SOURCES:
-                    report.error(f"{rel}:{lineno}: {fid} has bad source '{src}' (use {sorted(SOURCES)})")
+                if not SOURCE_RE.match(src):
+                    report.error(f"{rel}:{lineno}: {fid} has bad source '{src}' (use O, or letters from DCKPTY)")
                 if status not in STATUS:
                     report.error(f"{rel}:{lineno}: {fid} has bad status '{status}' (use ✅ 🟡 ❌)")
                 if not evidence:
@@ -276,6 +282,79 @@ def coolify_units() -> set[str]:
     return units
 
 
+def komodo_units() -> set[str]:
+    """Each API request type, as komodo:<execute|write|read>:<module>.<Request>."""
+    root = REF / "komodo" / "client" / "core" / "rs" / "src" / "api"
+    units = set()
+    marker = re.compile(r"Komodo(?:Execute|Write|Read)Request\)\]\s*(?:#\[[^\n]*\]\s*|///[^\n]*\s*)*pub struct ([A-Z]\w+)")
+    for kind in ("execute", "write", "read"):
+        for path in sorted((root / kind).glob("*.rs")):
+            if path.stem in {"mod", "openapi"}:
+                continue
+            for name in marker.findall(path.read_text(errors="ignore")):
+                units.add(f"komodo:{kind}:{path.stem}.{name}")
+    return units
+
+
+def pier_units() -> set[str]:
+    """Each HTTP route, as pier:api:<path>, and each subsystem folder, as pier:mod:<name>."""
+    root = REF / "pier" / "crates" / "pier-core" / "src"
+    units = set()
+    route = re.compile(r"\.route\(\s*\"([^\"]+)\"")
+    for name, prefix in (("mod.rs", ""), ("npm.rs", "/registry/npm"), ("npm_web_login.rs", "/registry/npm")):
+        for uri in route.findall((root / "api" / name).read_text(errors="ignore")):
+            units.add("pier:api:" + prefix + re.sub(r"^/api(/v1)?", "", uri))
+    for child in sorted(root.iterdir()):
+        if child.is_dir() and child.name not in {"api", "db", "ui"}:
+            units.add(f"pier:mod:{child.name}")
+    for name in ("pier-agent", "pier-net-helper"):
+        units.add(f"pier:mod:{name}")
+    return units
+
+
+def temps_units() -> set[str]:
+    """Each crate, as temps:crate:<name>, and each API path group, as temps:api:<crate>:<group>."""
+    root = REF / "temps" / "crates"
+    units = set()
+    path_attr = re.compile(r"#\[utoipa::path\(.*?path\s*=\s*\"([^\"]+)\"", re.S)
+    for crate in sorted(root.iterdir()):
+        if not (crate / "src").is_dir():
+            continue
+        units.add(f"temps:crate:{crate.name}")
+        for path in (crate / "src").rglob("*.rs"):
+            for uri in path_attr.findall(path.read_text(errors="ignore")):
+                parts = [p for p in uri.split("/") if p and not p.startswith("{") and p not in {"api", "v1"}]
+                units.add(f"temps:api:{crate.name}:{parts[0] if parts else 'root'}")
+    return units
+
+
+def ployer_units() -> set[str]:
+    """Each HTTP route, as ployer:api:<path>, and each background service, as ployer:service:<name>."""
+    root = REF / "ployer" / "crates" / "ployer-api" / "src"
+    units = set()
+    route = re.compile(r"\.route\(\s*\"([^\"]+)\"")
+    nest = re.compile(r"\.nest\(\s*\"([^\"]+)\"\s*,\s*(\w+)::(\w+)\(\)")
+    mod_src = (root / "routes" / "mod.rs").read_text(errors="ignore")
+    for uri in route.findall(mod_src):
+        units.add(f"ployer:api:{uri}")
+    for prefix, module, func in nest.findall(mod_src):
+        src = (root / "routes" / f"{module}.rs").read_text(errors="ignore")
+        # A module may define several routers. Read only the function that was nested.
+        match = re.search(rf"pub fn {func}\(.*?\n}}", src, re.S)
+        for uri in route.findall(match.group(0) if match else src):
+            units.add(f"ployer:api:{prefix}{'' if uri == '/' else uri}")
+    merge = re.compile(r"\.merge\(\s*(\w+)::(\w+)\(\)")
+    for module, func in merge.findall(mod_src):
+        src = (root / "routes" / f"{module}.rs").read_text(errors="ignore")
+        match = re.search(rf"pub fn {func}\(.*?\n}}", src, re.S)
+        for uri in route.findall(match.group(0) if match else src):
+            units.add(f"ployer:api:{uri}")
+    for path in sorted((root / "services").glob("*.rs")):
+        if path.stem != "mod":
+            units.add(f"ployer:service:{path.stem}")
+    return units
+
+
 def parse_coverage(report: Report):
     """Coverage rows: | units (space separated, `*` allowed as a suffix) | features or N/A: reason |"""
     mapping: list[tuple[list[str], str]] = []
@@ -301,12 +380,15 @@ def expand(pattern: str, universe: set[str]) -> set[str]:
 
 
 def check_coverage(features, report: Report, show_gaps: bool):
-    if not (REF / "dokploy").is_dir() or not (REF / "coolify").is_dir():
-        report.warn("ref/ not cloned: skipped upstream coverage (run scripts/sync_refs.sh)")
+    missing = [name for name in PROJECTS.values() if not (REF / name).is_dir()]
+    if missing:
+        report.warn(f"ref/ is missing {', '.join(missing)}: skipped reference coverage (run scripts/sync_refs.sh)")
         return None
-    universe = dokploy_units() | coolify_units()
+    universe = (dokploy_units() | coolify_units() | komodo_units() | pier_units()
+                | temps_units() | ployer_units())
     mapping = parse_coverage(report)
     covered: set[str] = set()
+    mapped_features: dict[str, set[str]] = defaultdict(set)
     na = 0
     for units, target in mapping:
         fids = re.findall(r"[A-Z]{2,4}-\d{3}", target)
@@ -325,6 +407,8 @@ def check_coverage(features, report: Report, show_gaps: bool):
             covered |= hit
             if is_na:
                 na += len(hit)
+            for unit in hit:
+                mapped_features[unit.split(":", 1)[0]].update(fids)
     gaps = sorted(universe - covered)
     for gap in gaps[:40] if not show_gaps else []:
         report.error(f"upstream unit not mapped: {gap}")
@@ -332,9 +416,9 @@ def check_coverage(features, report: Report, show_gaps: bool):
         report.error(f"... and {len(gaps) - 40} more unmapped upstream units (use --gaps)")
     if show_gaps:
         print("\n".join(gaps))
+    counts = {name: sum(u.startswith(f"{name}:") for u in universe) for name in PROJECTS.values()}
     return {"total": len(universe), "covered": len(universe) - len(gaps), "na": na,
-            "dokploy": sum(u.startswith("dokploy:") for u in universe),
-            "coolify": sum(u.startswith("coolify:") for u in universe)}
+            "counts": counts, "mapped": mapped_features}
 
 
 # ---- scoreboard -----------------------------------------------------------
@@ -393,24 +477,35 @@ def scoreboard(features, steps, plans, coverage) -> str:
     lines = [BEGIN, "<!-- Generated by scripts/check_plan.py --write. Do not edit by hand. -->", ""]
     lines += ["### By source", "", "| Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |", "|---|---:|---:|---:|---:|---:|"]
     all_rows = list(features.values())
-    upstream = [f for f in all_rows if f["src"] != "O"]
-    lines.append(row("**All upstream features**", upstream))
-    lines.append(row("Dokploy (D + DC)", [f for f in all_rows if f["src"] in {"D", "DC"}]))
-    lines.append(row("Coolify (C + DC)", [f for f in all_rows if f["src"] in {"C", "DC"}]))
+    mapped = coverage["mapped"] if coverage else {}
+
+    def in_project(fid, letter):
+        return letter in features[fid]["src"] or fid in mapped.get(PROJECTS[letter], set())
+
+    reference = [f for fid, f in features.items() if f["src"] != "O" or any(in_project(fid, l) for l in PROJECTS)]
+    lines.append(row("**All reference features**", reference))
+    for letter, label in (("D", "Dokploy"), ("C", "Coolify"), ("K", "Komodo"), ("P", "Pier"), ("T", "Temps"), ("Y", "Ployer")):
+        lines.append(row(label, [f for fid, f in features.items() if in_project(fid, letter)]))
     lines.append(row("Oxploy engineering (O)", [f for f in all_rows if f["src"] == "O"]))
+    lines += ["", "A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects."]
     lines += ["", "### By sub-plan", "", "| Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |", "|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     total_days = 0
+    later_days = 0
     for pid in sorted(plans):
         plan = plans[pid]
         c = Counter(features[f]["status"] for f in plan["features"])
         total = len(plan["features"])
         deps = ", ".join(sorted(plan["deps"])) or "—"
         days = sum(SIZE_DAYS.get(steps[sid]["fields"].get("Size"), 0) for sid in plan["steps"] if not step_done(sid, steps, features))
-        total_days += days if pid != "P19" else 0
+        if pid in AFTER_1_0:
+            later_days += days
+        else:
+            total_days += days
         lines.append(f"| {pid} | [{plan['title']}](plans/{plan['file']}) | {len(plan['steps'])} | {total} | {c['done']} | {c['partial']} | {c['todo']} | {pct(c['done'], total)} | {days} | {deps} |")
     if coverage:
-        lines += ["", f"Upstream units mapped: **{coverage['covered']} of {coverage['total']}** ({coverage['dokploy']} Dokploy procedures, {coverage['coolify']} Coolify routes groups, actions, jobs and models). {coverage['na']} are marked N/A with a written reason."]
-    lines += ["", f"**Rough effort to 1.0, excluding P19: {total_days} engineer-days** (S=1, M=3, L=8, XL=15). Treat this as scale, not a schedule."]
+        n = coverage["counts"]
+        lines += ["", f"Reference units mapped: **{coverage['covered']} of {coverage['total']}** ({n['dokploy']} Dokploy procedures; {n['coolify']} Coolify route groups, actions, jobs and models; {n['komodo']} Komodo API requests; {n['pier']} Pier routes and modules; {n['temps']} Temps crates and route groups; {n['ployer']} Ployer routes and services). {coverage['na']} are marked N/A with a written reason."]
+    lines += ["", f"**Rough effort to 1.0: {total_days} engineer-days. After 1.0 (P19 to P26): {later_days} engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule."]
     lines += ["", END]
     return "\n".join(lines)
 
@@ -418,7 +513,7 @@ def scoreboard(features, steps, plans, coverage) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true", help="regenerate the scoreboard in docs/README.md")
-    parser.add_argument("--gaps", action="store_true", help="print unmapped upstream units")
+    parser.add_argument("--gaps", action="store_true", help="print unmapped reference units")
     parser.add_argument("--next", action="store_true", help="print the steps that are ready to start")
     args = parser.parse_args()
 

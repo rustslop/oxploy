@@ -20,6 +20,8 @@
 | ENV-008 | Hide values from logs | C | ❌ | No redaction found in deploy logs | P15.S03 |
 | ENV-009 | Sort and show or hide secrets | C | ❌ | Coolify `is_env_sorting_enabled` | P15.S02 |
 | ENV-010 | `.env` file written for builds | DC | ✅ | `create_env_file`: `core/crates/oxploy-jobs/src/build.rs:98` | — |
+| ENV-011 | Instance-wide variables and secrets with `[[NAME]]` interpolation | K | ❌ | `ref/komodo/docsite/docs/configuration/variables.md` | P15.S06 |
+| ENV-012 | Prefill variables from `.env.example` | T | ❌ | `ref/temps/crates/temps-presets/src/env_example.rs` | P15.S06 |
 | SEC-001 | Encryption at rest | DC | ✅ | AES-256-GCM: `core/crates/oxploy-api/src/crypto.rs`; 2FA, registry and DB passwords | — |
 | SEC-002 | Rotate the encryption key | O | ✅ | `oxploy migrate-secret`: `core/crates/oxploy-cli/src/main.rs:72` | — |
 | SEC-003 | Audit which secret fields are encrypted | O | 🟡 | Env values and some provider tokens need review | P15.S03 |
@@ -29,6 +31,7 @@
 | SEC-007 | HashiCorp Vault, Infisical, Doppler | DC | 🟡 | Records exist; Coolify `VaultService`, `InfisicalService`, `DopplerService` | P15.S04 |
 | SEC-008 | AWS, Azure, Scaleway, Phase | D | 🟡 | Types listed; test connection missing for some | P15.S04 |
 | SEC-009 | Link and import per resource | C | ❌ | Coolify `SecretManagerLink`, `/{resource_type}/{uuid}/secret-manager/*` | P15.S05 |
+| SEC-010 | Recover encrypted data after a changed master key | P | ❌ | `ref/pier/crates/pier-core/src/crypto_recovery.rs` | P15.S07 |
 
 ## Steps
 
@@ -75,3 +78,19 @@
 - **Acceptance:** A secret from a fake Vault reaches a container. A missing secret fails the deploy and the old version keeps serving. The value never appears in the database or the logs.
 - **Verify:** `just e2e vault_secret_deploy`
 - **Size:** M
+
+### P15.S06 — Global variables and prefill
+- **Features:** ENV-011, ENV-012
+- **Depends on:** P15.S02
+- **Do:** Add instance-level variables, marked secret or not, that are interpolated at deploy into env and compose files. An unknown name fails the deploy, and never deploys an empty value. Secret values are redacted from logs. Prefill names from a repository's `.env.example`.
+- **Acceptance:** An interpolated value reaches the container. An unknown name fails with a clear message. The secret never appears in deploy logs.
+- **Verify:** `just e2e global_variables`
+- **Size:** M
+
+### P15.S07 — Master key recovery
+- **Features:** SEC-010
+- **Depends on:** P15.S03
+- **Do:** Add a CLI command that takes older keys, tries each against encrypted rows, re-encrypts what it can with the current key, and reports what it could not. It never runs automatically or stores the old keys.
+- **Acceptance:** Rows encrypted with an old key become readable. Rows no key can open are listed and left unchanged.
+- **Verify:** `cargo test -p oxploy-cli key_recovery`
+- **Size:** S

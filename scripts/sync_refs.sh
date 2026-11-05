@@ -3,7 +3,7 @@
 #
 #   scripts/sync_refs.sh            clone each project at the commit pinned in docs/references.md
 #   scripts/sync_refs.sh --latest   update each project to the tip of its default branch
-#   ONLY="dokploy coolify" scripts/sync_refs.sh   limit to some projects (CI needs only these two)
+#   ONLY="dokploy coolify" scripts/sync_refs.sh   limit to some projects (the plan check needs all six)
 #
 # Reference code is read, never run. Nothing here executes code from those repos.
 set -eu

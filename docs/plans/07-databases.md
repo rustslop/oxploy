@@ -36,6 +36,13 @@
 | DBS-024 | Clone a database | C | ❌ | Coolify `/databases/{uuid}/clone` | P05.S09 |
 | DBS-025 | Flush | C | ❌ | Coolify `FlushDatabase` for Redis-family engines | P07.S04 |
 | DBS-026 | Health status | C | ❌ | No health check on DB services | P07.S01 |
+| DBS-027 | Valkey | P | ❌ | `ref/pier/templates/databases/valkey.toml` | P07.S06 |
+| DBS-028 | Cassandra and ScyllaDB | P | ❌ | `ref/pier/templates/databases/cassandra.toml`, `ref/pier/templates/databases/scylladb.toml` | P07.S06 |
+| DBS-029 | PostGIS and TimescaleDB | P | ❌ | `ref/pier/templates/databases/postgis.toml`, `ref/pier/templates/databases/timescaledb.toml` | P07.S06 |
+| DBS-030 | Logical databases and users: create, privileges, per-database restore | P | ❌ | `ref/pier/crates/pier-core/src/api/databases.rs` | P07.S07 |
+| DBS-031 | Major version upgrade and data-directory repair | PT | ❌ | `ref/pier/crates/pier-core/src/api/pgdata_repair.rs`, `ref/temps/crates/temps-providers/src/postgres_upgrade_service.rs` | P07.S07 |
+| DBS-033 | S3-compatible storage as a managed service | T | ❌ | `ref/temps/crates/temps-providers-s3` | P07.S06 |
+| DBS-034 | Query statistics | T | ❌ | `ref/temps/crates/temps-providers/src/pg_stat_statements.rs` | P07.S07 |
 
 ## Steps
 
@@ -83,3 +90,19 @@
 - **Acceptance:** A dump from one database imports into a new one and the row counts match.
 - **Verify:** `just e2e db_import`
 - **Size:** M
+
+### P07.S06 — More engines
+- **Features:** DBS-027, DBS-028, DBS-029, DBS-033
+- **Depends on:** P07.S02
+- **Do:** Add each as an engine description on the shared code path from P07.S02, so no new router is needed. Pier's templates are AGPL, so write these from each image's own documentation.
+- **Acceptance:** Each engine starts with enforced credentials, keeps its data across a rebuild, and backs up and restores.
+- **Verify:** `just e2e db_engines_extra`
+- **Size:** L
+
+### P07.S07 — Database administration
+- **Features:** DBS-030, DBS-031, DBS-034
+- **Depends on:** P07.S01
+- **Do:** Add create, list and drop for logical databases and users, with privileges and a per-database restore upload, for Postgres and MySQL-family engines. Add a Postgres major upgrade with a forced backup first. Detect a data-directory mismatch and offer repair. Show top queries from `pg_stat_statements` when enabled.
+- **Acceptance:** A new user can only reach its own database. An upgrade from 15 to 16 keeps data, and a failed upgrade restores the backup. The stats page lists a test query.
+- **Verify:** `just e2e db_admin db_major_upgrade`
+- **Size:** L

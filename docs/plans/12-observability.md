@@ -32,6 +32,7 @@
 | OBS-020 | Overview: services, backups, domains | D | 🟡 | One `GET /overview`; upstream has three focused procedures | P12.S03 |
 | OBS-021 | Scheduled tasks on containers or hosts | DC | ✅ | `core/crates/oxploy-api/src/routers/schedule.rs:322` | — |
 | OBS-022 | Schedule run history | DC | ❌ | Coolify `ScheduledTaskExecution`; runs leave no history | P12.S03 |
+| OBS-023 | Per-app health monitor with history and auto-restart | TY | ❌ | `ref/ployer/crates/ployer-api/src/services/app_health_monitor.rs`, `ref/temps/crates/temps-runtime-health` | P12.S07 |
 
 ## Steps
 
@@ -87,3 +88,11 @@
 - **Acceptance:** Generated traffic shows correct rollups. Raw IPs are not stored in the default mode. Retention prunes old rows.
 - **Verify:** `cargo test -p oxploy-monitoring traffic_`
 - **Size:** L
+
+### P12.S07 — Application health monitor
+- **Features:** OBS-023
+- **Depends on:** P03.S02
+- **Do:** Poll each app's health endpoint from the panel. Store results with a retention limit. After a configurable number of failures, restart the app and raise an alert, with a limit so it cannot restart forever.
+- **Acceptance:** A failing app restarts once per policy, then stops and alerts at the limit. Results are listed through the API.
+- **Verify:** `just e2e app_health_monitor`
+- **Size:** M

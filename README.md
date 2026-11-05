@@ -1,6 +1,6 @@
 # Oxploy
 
-A self-hosted deployment platform in Rust: every feature of [Dokploy](https://dokploy.com) and [Coolify](https://coolify.io), in one binary, with a deliberately simple frontend.
+A self-hosted deployment platform in Rust: every feature of [Dokploy](https://dokploy.com) and [Coolify](https://coolify.io), then the features of [Komodo](https://komo.do), [Pier](https://pier.team), [Temps](https://temps.sh) and [Ployer](https://github.com/nusendra/ployer), in one binary, with a deliberately simple frontend.
 
 > **Status: not ready for use.** A clean install cannot deploy an app yet. Start with the [master plan](docs/README.md), which shows exactly what works, what does not, and what comes next.
 

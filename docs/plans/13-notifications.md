@@ -36,6 +36,11 @@
 | NTF-024 | Native formats for Mattermost, Lark, Teams | D | 🟡 | Check each against its current payload format | P13.S03 |
 | NTF-025 | Receive alerts from the monitoring agent | D | ✅ | `POST /notifications/receiver/threshold`, token-gated | — |
 | NTF-026 | Telegram topics per event | C | ❌ | Coolify per-event thread ids | P13.S03 |
+| NTF-027 | Event: newer image available | K | ❌ | `ref/komodo/client/core/rs/src/entities/alert.rs` | P13.S04 |
+| NTF-028 | Events: Swarm unhealthy, version mismatch | K | ❌ | `ref/komodo/client/core/rs/src/entities/alert.rs` | P13.S04 |
+| NTF-029 | Alert history: list, inspect, close | KP | ❌ | `ref/komodo/client/core/rs/src/api/read/alert.rs`, `ref/pier/crates/pier-core/src/api/alerts.rs` | P13.S04 |
+| NTF-030 | Weekly digest | T | ❌ | `ref/temps/crates/temps-notifications` | P13.S04 |
+| NTF-031 | Route events to channels, with a coverage report | T | ❌ | `ref/temps/crates/temps-notifications` | P13.S04 |
 
 ## Steps
 
@@ -66,3 +71,11 @@
 - **Acceptance:** Snapshot tests match documented payloads. A message reaches the configured thread in a fake Telegram server.
 - **Verify:** `cargo test -p oxploy-notifications channels`
 - **Size:** S
+
+### P13.S04 — Alert history, digests and routing
+- **Features:** NTF-027, NTF-028, NTF-029, NTF-030, NTF-031
+- **Depends on:** P13.S02
+- **Do:** Store every alert with state and resolution. Add close. Add the new events to the catalog. Add a weekly digest job. Add a report listing events that reach no channel.
+- **Acceptance:** An alert appears in history and can be closed. The digest reaches a test channel on schedule. The report lists an unrouted event.
+- **Verify:** `cargo test -p oxploy-notifications alert_history`
+- **Size:** M

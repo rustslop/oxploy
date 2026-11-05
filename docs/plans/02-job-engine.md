@@ -28,6 +28,8 @@
 | JOB-014 | Cron scheduler for schedules and backups | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:106` | — |
 | JOB-015 | Missed-run detection and recovery | C | ❌ | Coolify `ScheduledJobManager` and `ScheduledJobRecovered`; a cron missed during downtime is lost | P02.S07 |
 | JOB-016 | Remove the unused `apalis` dependency | O | ❌ | `core/crates/oxploy-jobs/Cargo.toml:17` and stale comments in `core/crates/oxploy-jobs/src/job.rs:1` | P02.S01 |
+| JOB-017 | Task history: list, inspect and cancel every long task | KPT | ❌ | Komodo records an update per action: `ref/komodo/client/core/rs/src/api/read/update.rs`. Pier: `ref/pier/crates/pier-core/src/api/tasks.rs`. Temps: `ref/temps/crates/temps-projects` | P02.S08 |
+| JOB-018 | Reusable task templates | P | ❌ | `ref/pier/crates/pier-core/src/api/tasks.rs` | P02.S08 |
 
 ## Steps
 
@@ -90,3 +92,11 @@
 - **Acceptance:** With the server off across a backup's cron time, the backup runs once on boot.
 - **Verify:** `just e2e cron_catchup`
 - **Size:** S
+
+### P02.S08 — Task history
+- **Features:** JOB-017, JOB-018
+- **Depends on:** P02.S03
+- **Do:** Build on the `job` table. Record who started each task, its target, duration and result. Add list, inspect and cancel routes. Add saved task templates that create a job when run.
+- **Acceptance:** Every long action appears in the history with its actor and outcome. A cancelled task ends as `cancelled`. A template runs on demand.
+- **Verify:** `just e2e task_history`
+- **Size:** M

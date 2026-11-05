@@ -39,7 +39,7 @@
 - **Features:** REP-001
 - **Depends on:** P00.S09
 - **Files:** `.github/workflows/ci.yml.bak`
-- **Do:** Restore the workflow as `ci.yml`. Run on push and PR to `master`. Jobs: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, admin `check`, `test` and `build`, `cargo deny`, `cargo audit`, and `python3 scripts/check_plan.py`, with `ONLY="dokploy coolify" scripts/sync_refs.sh` first so upstream coverage is checked. Cache cargo. Fix or explicitly quarantine anything that fails on day one, with a tracking issue per quarantine.
+- **Do:** Restore the workflow as `ci.yml`. Run on push and PR to `master`. Jobs: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, admin `check`, `test` and `build`, `cargo deny`, `cargo audit`, and `python3 scripts/check_plan.py`, with `scripts/sync_refs.sh` first so reference coverage is checked. Cache `ref/` between runs, because Temps is large. Cache cargo. Fix or explicitly quarantine anything that fails on day one, with a tracking issue per quarantine.
 - **Acceptance:** A PR with a formatting error, a failing test, or a broken plan link fails CI. A clean PR passes.
 - **Verify:** Open a throwaway PR for each failure type and confirm red, then green.
 - **Size:** M

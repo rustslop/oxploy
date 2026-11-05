@@ -33,6 +33,9 @@
 | PLT-021 | Config truth: documented env vars only | O | 🟡 | `oxploy config` prints live values; full reference is not written | P16.S03 |
 | PLT-022 | Rate limits on API | DC | ✅ | `core/crates/oxploy-api/src/routers/mod.rs:100` | — |
 | PLT-023 | Body size limits | O | ✅ | Set per route group in `core/crates/oxploy-api/src/routers/mod.rs` | — |
+| PLT-024 | Everyday CLI: list, deploy, logs, exec, ssh | KT | ❌ | The CLI only has admin commands today: `core/crates/oxploy-cli/src/main.rs`. See `ref/komodo/bin/cli/src/command`, `ref/temps/crates/temps-cli` | P16.S07 |
+| PLT-025 | Generated TypeScript and Rust API clients | KT | ❌ | `ref/komodo/client`, `ref/temps/packages/api` | P16.S07 |
+| PLT-026 | Stable, Beta and Experimental labels in the API, CLI and UI | T | ❌ | `ref/temps/crates/temps-core/src/feature_maturity.rs` | P16.S08 |
 
 ## Steps
 
@@ -88,3 +91,19 @@
 - **Acceptance:** An MCP client lists and calls tools. A `read` token cannot call a write tool. With the toggle off, write tools are absent.
 - **Verify:** `cargo test -p oxploy-api mcp_`
 - **Size:** M
+
+### P16.S07 — Everyday CLI and clients
+- **Features:** PLT-024, PLT-025
+- **Depends on:** P16.S01
+- **Do:** Generate clients from the OpenAPI document. Build CLI commands on the Rust client, with `--json` on every command: login, list, deploy, logs, exec and ssh.
+- **Acceptance:** Each command works in the E2E suite against a real panel. A client is regenerated in CI, and a route change that breaks it fails the build.
+- **Verify:** `just e2e cli_everyday`
+- **Size:** L
+
+### P16.S08 — Feature maturity labels
+- **Features:** PLT-026
+- **Depends on:** P16.S01
+- **Do:** Add one registry that labels each feature Stable, Beta or Experimental, with a reason. Expose it through the API and CLI. Add a test that a feature marked Stable has a scenario in the E2E suite.
+- **Acceptance:** A Stable feature with no scenario fails the test. The API lists each label and its reason.
+- **Verify:** `cargo test -p oxploy-api feature_maturity`
+- **Size:** S

@@ -12,15 +12,17 @@ These are yours to make. Work proceeds on the default until you say otherwise.
 | **O-2** | Build Stripe billing and license keys? | **No.** Delete the stubs at 1.0 | They only matter for a hosted service or for selling features. Both upstreams built them for their own businesses | P19.S01 |
 | **O-3** | Build canvas views and traffic charts? | **No, not for 1.0.** The data arrives in P12 | They conflict with your dead-simple frontend instruction | P19.S02 |
 | **O-4** | Run GitHub Actions runners? | **No, not for 1.0** | Running untrusted CI on deploy hosts is a security decision of its own | P19.S03 |
-| **O-5** | Add config-as-code and automation, Komodo style? | **Decide after 1.0** | Neither Dokploy nor Coolify has it, so it is not part of parity | P19.S06 |
+| **O-6** | Should Temps' non-deployment products ship in 1.0? | **No.** They follow 1.0, in P23 to P26 | Analytics, session replay, error tracking, email, sandboxes and an AI gateway are each a product. Temps labels many of them Beta or Experimental itself. Putting them in 1.0 would delay a platform that does not yet deploy | P23, P24, P25, P26 |
+| **O-7** | Where do analytics, traces and logs live? | **Postgres first**, with partitioned tables and a size cap | High-volume events may outgrow Postgres. Temps uses ClickHouse. A second store breaks the simple install, so measure before adding one | P23.S01 |
+| **O-8** | How do edge rules run on the request path? | **Forward-auth hook** on Traefik and Caddy | Temps runs its own proxy. Writing one replaces D-08. A hook adds latency per request, so measure it first | P25.S01 |
 
 ## Locked decisions
 
 ### D-01: `master` is the base
 `master` has the later fixes and security work. The 4 commits on `implementation` and 2 local stashes go through a reviewed salvage list. **Why:** the branches diverged in May, and merging blind would undo September's fixes. See P00.S07.
 
-### D-02: Scope is Dokploy plus Coolify, with no paid tiers
-The product is the union of both feature sets, in one Rust binary, with every feature available to everyone. This is no longer a 1:1 port. Coverage is measured by [upstream-coverage.md](status/upstream-coverage.md). **Why:** this is the goal you set. Paid gates exist upstream to fund those companies, and nothing here needs them.
+### D-02: Scope is all six reference projects, with no paid tiers
+The product is the union of the Dokploy, Coolify, Komodo, Pier, Temps and Ployer feature sets, in one Rust binary, with every feature available to everyone. This is no longer a 1:1 port. 1.0 is Dokploy, Coolify, and the deployment features of the Rust projects. Larger additions follow 1.0 in P20 to P26. Coverage is measured by [the coverage map](status/upstream-coverage.md). **Why:** this is the goal you set. Paid gates exist upstream to fund those companies, and nothing here needs them.
 
 ### D-03: The frontend stays dead simple
 Keep the existing Svelte SPA. Drop the 1:1 Dokploy visual parity rule and its screenshot gate. New features get one table and one form from shared components, with no new dependencies. **Why:** it builds and works today, so rewriting it would waste time. The parity rule was the reason it grew so large. HTMX (Pier) was considered, and rejected: a rewrite buys nothing right now. Rules are in [P17](plans/17-frontend.md).
@@ -66,6 +68,9 @@ Migrations only move forward. Rollback means restoring the pre-update backup. **
 
 ### D-17: REST API, generated OpenAPI
 `/api/v1` REST with JSON, RFC 9457 errors, and an OpenAPI document generated from the code. We do not copy the Dokploy or Coolify API shapes. **Why:** the document drives the admin's types, and the importers in P18 handle migration from those APIs.
+
+### D-19: Build Komodo-style automation after 1.0
+Procedures, scripted actions and Git-based resource sync are in scope, in P20. They need a stable resource model, which 1.0 provides. **Why:** you asked for the Rust projects' features. Neither Dokploy nor Coolify has these, so they should not delay parity.
 
 ### D-18: Keep the Rust stack
 Axum, SeaORM, bollard, git2 (plus the `git` CLI for LFS), russh, tokio-cron-scheduler. Remove only `apalis`. Update the toolchain each quarter. **Why:** all are in use and working, and changing them buys no feature.

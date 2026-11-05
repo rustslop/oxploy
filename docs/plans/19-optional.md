@@ -1,8 +1,8 @@
 # P19 — Optional, decision-gated work
 
-**Depends on:** P00, P01, P02, P03, P04, P05, P09, P11, P12, P14, P16, P17, P18
+**Depends on:** P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18
 
-**Goal:** a place for things that upstream has, or that other Rust projects do well, but that should not block 1.0.
+**Goal:** a place for upstream features that should not block 1.0, and that only make sense with a separate decision. Features from the Rust references now have their own plans: [P20](20-automation.md) to [P26](26-ai-sandboxes.md).
 
 **Rule:** nothing here starts without a yes on the matching [open decision](../decisions.md#open-decisions). Upstream features here still count on the scoreboard as ❌, so the numbers stay honest.
 
@@ -14,23 +14,17 @@
 |---|---|---|---|---|---|
 | OPT-001 | Stripe billing | DC | ❌ | Stubs: `core/crates/oxploy-api/src/routers/billing.rs:149`. Only useful for a hosted service | P19.S01 |
 | OPT-002 | License keys | D | ❌ | Stub: `core/crates/oxploy-api/src/routers/license.rs:194`. Pointless unless features are sold | P19.S01 |
-| OPT-003 | Canvas views of projects and servers | C | ❌ | Coolify `Dashboard/Canvas`, `ProjectCanvas`. Conflicts with the simple frontend | P19.S02 |
+| OPT-003 | Canvas views of projects and servers | CP | ❌ | Coolify `Dashboard/Canvas`, `ProjectCanvas`. Conflicts with the simple frontend | P19.S02 |
 | OPT-004 | Traffic and fleet charts | C | ❌ | Coolify `Dashboard/TrafficAnalytics`. Data arrives in P12 | P19.S02 |
 | OPT-005 | GitHub Actions runners | C | ❌ | Coolify `ProvisionGithubRunnerJob`, `GithubRunnerConfig` | P19.S03 |
-| OPT-006 | Translations | C | ❌ | Coolify `lang/`. English only until the UI settles | P19.S04 |
+| OPT-006 | Translations | CP | ❌ | Coolify `lang/`, Pier `ref/pier/crates/pier-core/locales`. English only until the UI settles | P19.S04 |
 | OPT-007 | Cloud-only limits and subscription checks | DC | ❌ | Coolify `ServerLimitCheckJob`, `Subscription*` jobs; Dokploy `canCreateMoreServers` | P19.S01 |
 
-### Ideas from Rust references, not in either upstream
+### Not built by any reference
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| OPT-010 | Database browser and SQL runner | O | ❌ | Pier `db-browser`. Idea only: AGPL | P19.S05 |
-| OPT-011 | Git-based config sync (resources as TOML) | O | ❌ | Komodo Resource Sync. Idea only: GPL | P19.S06 |
-| OPT-012 | Procedures and scripted actions | O | ❌ | Komodo Actions, Procedures. Idea only: GPL | P19.S06 |
-| OPT-013 | Private npm registry | O | ❌ | Pier. Idea only: AGPL. Probably out of scope | P19.S07 |
-| OPT-014 | WireGuard mesh between servers | O | ❌ | Pier `network/wireguard.rs`. Idea only: AGPL | P19.S07 |
-| OPT-015 | Error tracking, analytics, sandboxes | O | ❌ | Temps. Permissive, but a different product | P19.S07 |
-| OPT-016 | Kubernetes target | O | ❌ | Komodo roadmap lists it as undecided | P19.S07 |
+| OPT-016 | Kubernetes target | O | ❌ | Komodo's roadmap lists it as undecided: `ref/komodo/roadmap.md`. Temps only imports from Kubernetes (DEV-009). See [D-07](../decisions.md#locked-decisions) | P19.S07 |
 
 ## Steps
 
@@ -67,26 +61,10 @@
 - **Verify:** `cd admin && bun run test i18n`
 - **Size:** M
 
-### P19.S05 — Database browser
-- **Features:** OPT-010
-- **Depends on:** P14.S04, P07.S02
-- **Do:** Read-only by default; writes need an explicit permission and appear in the audit log. Built from scratch, because Pier's code is AGPL.
-- **Acceptance:** Browse a table and run a query. A read-only role cannot write.
-- **Verify:** `just e2e db_browser`
-- **Size:** L
-
-### P19.S06 — Config as code and automation
-- **Features:** OPT-011, OPT-012
-- **Depends on:** P16.S01
-- **Do:** Decide after 1.0 under [O-5](../decisions.md#open-decisions). Design from Komodo's public docs only, because its code is GPL.
-- **Acceptance:** Sync applies a repo's TOML to resources with a preview step.
-- **Verify:** `just e2e config_sync`
-- **Size:** XL
-
 ### P19.S07 — Parking lot
-- **Features:** OPT-013, OPT-014, OPT-015, OPT-016
+- **Features:** OPT-016
 - **Depends on:** P18.S07
-- **Do:** Hold until after 1.0. Each needs a separate decision, and most are different products. Delete rows that nobody asks for within a year.
-- **Acceptance:** Each row has a recorded yes or no after 1.0.
+- **Do:** Hold until after 1.0, then decide. Delete this row if nobody asks for it within a year.
+- **Acceptance:** The row has a recorded yes or no after 1.0.
 - **Verify:** Review this table after the 1.0 release.
 - **Size:** S

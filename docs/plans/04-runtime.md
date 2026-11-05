@@ -47,6 +47,7 @@
 | RUN-033 | Restart-loop detection | C | ❌ | Coolify `RestartCountTracker` and `max_restart_count` | P04.S08 |
 | RUN-034 | Mark running manually | D | ✅ | `POST /applications/{id}/mark-running` | — |
 | RUN-035 | Deployment success means the container is running | DC | ❌ | Live: a container that exits at once still reports `done` with replicas `0/1` | P04.S03 |
+| RUN-036 | Pause and unpause containers and stacks | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/deployment.rs`, `ref/komodo/client/core/rs/src/api/execute/stack.rs`. `unpause` only appears in a watcher today: `core/crates/oxploy-monitoring/src/container_watcher.rs` | P04.S09 |
 
 ## Steps
 
@@ -121,3 +122,11 @@
 - **Acceptance:** `docker kill` on an app's container flips its status within 60 seconds. A crash-looping app stops and sends one notification.
 - **Verify:** `just e2e status_reconcile restart_loop`
 - **Size:** M
+
+### P04.S09 — Pause and unpause
+- **Features:** RUN-036
+- **Depends on:** P04.S04
+- **Do:** Add pause and unpause for apps, compose stacks and single containers on Standalone. On Swarm, return `422` with a clear message, because Swarm has no paused service state.
+- **Acceptance:** A paused app stops answering and resumes when unpaused. Status shows `paused`. A Swarm app gets `422`.
+- **Verify:** `just e2e pause_unpause`
+- **Size:** S

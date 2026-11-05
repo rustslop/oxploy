@@ -108,6 +108,17 @@ Be aware of these limits when reading the scoreboard:
 - **Sizes are estimates.** No plan survives contact with real code fully intact. Expect to add rows as work reveals things. The checker keeps new rows honest, but it cannot prove a plan is complete.
 - **Licensing notes are not legal advice.**
 
+## How the Rust project features were found
+
+Features from Komodo, Pier, Temps and Ployer were added after the first audit. They came from their READMEs, docs and API definitions:
+
+- **Komodo:** every API request type, plus its docs site.
+- **Pier:** every HTTP route and subsystem folder, plus its README.
+- **Temps:** every crate and API path group, plus its docs and feature maturity registry.
+- **Ployer:** every HTTP route and background service, plus its README and docs.
+
+**Limits:** none of these projects was run, as the repo rules require. So a row says what the project declares, not that it works. Temps' own docs label much of this Beta or Experimental. A Temps crate is one coarse unit, and a single row can stand for a lot of work, so the sizes for P23 to P26 are the least reliable in the plan.
+
 ## Old state of the repo
 
 The old docs said "81/81 audit items resolved", "complete Dokploy feature parity", and "local and SSH-remote deploy working". Bugs 1 to 6 above contradict those claims. The old docs are still in git history, if needed: `git log -- docs/master-plan.md`.

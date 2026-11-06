@@ -1,8 +1,54 @@
-# cargo-deny configuration. Checked by `cargo deny check licenses` (P00.S02,
-# REP-002). Every identifier below was chosen by examining what the dependency
+# cargo-deny configuration. Checked by `cargo deny check` in CI (P00.S01,
+# REP-001), which runs every check: advisories, bans, licenses and sources.
+# Every identifier below was chosen by examining what the dependency
 # tree actually carries; anything not listed is rejected. Copyleft licenses are
 # intentionally absent: r-efi's "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
 # resolves through MIT, so LGPL never needs an entry.
+
+[advisories]
+# Mirrors core/.cargo/audit.toml (read by `cargo audit`), where each entry
+# carries the full reason. Summary: the AWS SDK (h2 0.3, rustls 0.21,
+# rustls-webpki 0.101, crypto-bigint 0.4/0.5), phonenumber's quick-xml 0.38
+# and utoipa-swagger-ui's build-time zip 3 have no Rust-1.88-compatible fixed
+# version; rsa (RUSTSEC-2023-0071) has no fixed release at all. Revisit with
+# P00.S08's toolchain bump.
+#
+# Vulnerabilities (real CVEs) stay denied: every entry below carries a written
+# reason. cargo-deny 0.20 hard-denies unmaintained and unsound advisories with
+# no severity knob (only `yanked` is configurable), so the warning-class
+# advisories — the same ones `cargo audit` reports as allowed warnings — are
+# ignored individually below, each with its reason, instead of failing CI on
+# working code no fixed version replaces.
+yanked = "warn"
+ignore = [
+    # Warning-class advisories (cargo-audit reports the same as allowed
+    # warnings). cargo-deny 0.20 hard-denies unmaintained/unsound, so they are
+    # ignored here individually, each with its reason.
+    { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar is unmaintained but is testcontainers 0.27.3's tar layer, a test-only dependency of oxploy-test-support; its vulnerability advisory RUSTSEC-2026-0145 was fixed by updating to 0.6.4" },
+    { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill is unmaintained (folded into core long ago); transitive via heapless <- postcard <- phonenumber's build script, no fixed release exists" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils is unmaintained; transitive via aws-smithy-http 0.62.6 in the AWS SDK, which is frozen at its latest Rust-1.88-compatible set. Revisit with P00.S08" },
+    { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 is unmaintained; transitive via sea-bae <- sea-orm-macros <- sea-orm, our ORM. Clears when sea-orm replaces it" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained; it is serde_yaml's backend and serde_yaml 0.9 is itself deprecated. Oxploy-api uses it directly; replacing it is a code change tracked as a follow-up" },
+    { id = "RUSTSEC-2026-0190", reason = "anyhow unsoundness is confined to Error::downcast_mut after adding context; no downcast_mut call exists anywhere in core/crates (verified by grep)" },
+    { id = "RUSTSEC-2026-0183", reason = "git2 Remote::list() UB; oxploy's only git2 usage (oxploy-infra/src/git/operations.rs) never calls it (verified by grep)" },
+    { id = "RUSTSEC-2026-0184", reason = "git2 blame-hunk Signature UB; oxploy never uses git2's blame API (verified by grep)" },
+    # Vulnerability-class advisories: no fixed version reachable on Rust 1.88.
+    { id = "RUSTSEC-2026-0258", reason = "h2 0.3.27 pinned by aws-smithy-http-client; no Rust-1.88-compatible AWS SDK release drops it. Revisit with P00.S08" },
+    { id = "RUSTSEC-2026-0346", reason = "rustls 0.21.12 pinned by aws-smithy-http-client; our own rustls 0.23.46 copy is fixed. Revisit with P00.S08" },
+    { id = "RUSTSEC-2026-0349", reason = "rustls 0.21.12 pinned by aws-smithy-http-client. Revisit with P00.S08" },
+    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.101.7 comes with rustls 0.21 via the AWS SDK; rustls-webpki 0.103.16 copy is fixed. Revisit with P00.S08" },
+    { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.101.7 via the AWS SDK. Revisit with P00.S08" },
+    { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.101.7 via the AWS SDK. Revisit with P00.S08" },
+    { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.101.7 via the AWS SDK. Revisit with P00.S08" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.4.9/0.5.5 via aws-sigv4 and 0.7.0-rc.28 pinned by crypto-primes pre-release; no in-range fix on Rust 1.88. Revisit with P00.S08" },
+    { id = "RUSTSEC-2023-0071", reason = "rsa has no fixed release upstream; we only sign with our own keys, never decrypt attacker ciphertext" },
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 required by phonenumber 0.3.10 (garde); fix is 0.41, semver-incompatible. Follow-up tracked in P00" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38 required by phonenumber 0.3.10 (garde); fix is 0.41, semver-incompatible. Follow-up tracked in P00" },
+    { id = "RUSTSEC-2026-0367", reason = "zip 3 is utoipa-swagger-ui's build dep embedding bundled assets; extract() is never called on attacker input" },
+    { id = "RUSTSEC-2026-0368", reason = "zip 3 is utoipa-swagger-ui's build dep embedding bundled assets; extract() is never called on attacker input" },
+    { id = "RUSTSEC-2026-0369", reason = "zip 3 is utoipa-swagger-ui's build dep embedding bundled assets; extract() is never called on attacker input" },
+    { id = "RUSTSEC-2026-0429", reason = "zip 3 is utoipa-swagger-ui's build dep embedding bundled assets; extract() is never called on attacker input" },
+]
 
 [licenses]
 allow = [

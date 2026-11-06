@@ -1,0 +1,62 @@
+# cargo-audit configuration. `cargo audit` runs from core/ in CI (P00.S01,
+# REP-001) and reads this file. Keep this list in sync with the [advisories]
+# section in core/deny.toml: every entry here has a mirrored entry there.
+# cargo-audit only accepts bare advisory IDs here, so the written reasons live
+# in these comments and in deny.toml's ignore entries.
+#
+# Nothing here is silent: each reason says who pins the crate and what the
+# path back is. Unsound, unmaintained and yanked warnings stay visible as
+# warnings and do not fail the audit, matching cargo-audit's default posture.
+
+[advisories]
+ignore = [
+    # h2 0.3.27 (RUSTSEC-2026-0258, unbounded empty DATA frames DoS), rustls
+    # 0.21.12 (RUSTSEC-2026-0346 Debug impls expose secrets, RUSTSEC-2026-0349
+    # downgrade to classical key exchange) and rustls-webpki 0.101.7
+    # (RUSTSEC-2026-0382/-0098/-0099/-0104, certificate-verification flaws) are
+    # pinned by aws-smithy-http-client 1.1.9 behind aws-config 1.8.13, a direct
+    # dependency of oxploy-infra. The AWS SDK family is already at its latest
+    # Rust-1.88-compatible set (`cargo update -p aws-config ...` locks 0
+    # packages, and a coordinated bump to aws-config 1.13.0 fails to resolve
+    # on this toolchain); the fixed copies of h2 0.4.20, rustls 0.23.46 and
+    # rustls-webpki 0.103.16 we also depend on are already in the lock. These
+    # IDs leave this list when P00.S08 lifts the toolchain and `cargo update`
+    # refreshes the AWS SDK.
+    "RUSTSEC-2026-0258",
+    "RUSTSEC-2026-0346",
+    "RUSTSEC-2026-0349",
+    "RUSTSEC-2026-0382",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0104",
+    # crypto-bigint (RUSTSEC-2026-0387, timing variability in constant-time
+    # ops): 0.4.9 and 0.5.5 come from aws-sigv4, and 0.7.0-rc.28 is pinned by
+    # crypto-primes 0.7.0-pre.9 -> rsa 0.10.0-rc.16 inside russh's
+    # internal-russh-forked-ssh-key. No copy has an in-range fixed version on
+    # Rust 1.88. The affected operations run on keys we generate, not on
+    # attacker-controlled input. Revisit with P00.S08.
+    "RUSTSEC-2026-0387",
+    # rsa (RUSTSEC-2023-0071, Marvin timing attack): the advisory itself says
+    # "No fixed upgrade is available", so no cargo update can ever clear it.
+    # Both copies (jsonwebtoken 10.4.0 via octocrab, and russh's forked
+    # ssh-key) only sign with our own keys and never decrypt attacker
+    # controlled RSA ciphertext, which is what the attack requires.
+    "RUSTSEC-2023-0071",
+    # quick-xml 0.38.4 (RUSTSEC-2026-0194 quadratic runtime, RUSTSEC-2026-0195
+    # namespace allocation DoS) is required by phonenumber 0.3.10, itself
+    # pinned by garde 0.22.1, a direct dependency of oxploy-api. The fix is
+    # quick-xml 0.41, semver-incompatible with phonenumber's requirement.
+    # Oxploy feeds it phone-number-sized admin input, never unbounded XML.
+    # Tracked as a follow-up until garde/phonenumber move.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+    # zip 3.0.0 (RUSTSEC-2026-0367/-0368/-0369/-0429, symlink/SUID/abort
+    # issues in ZipArchive::extract) is a build-time dependency of
+    # utoipa-swagger-ui 9.0.2, used once at compile time to embed the bundled
+    # Swagger UI assets. No attacker-controlled archive is ever extracted.
+    # The fix (zip 9) needs a utoipa-swagger-ui major bump; follow-up.
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0369",
+    "RUSTSEC-2026-0429",
+]

@@ -231,7 +231,8 @@ pub async fn preview_deploy(
     // Spawn the real preview deployment in the background: the PR branch is
     // cloned, built with the application's build pipeline, and served as the
     // `oxploy-{subdomain}` Swarm service behind a preview Traefik router
-    // (apps-builds task 2 — replaces the former nginx:alpine placeholder).
+    // (apps-builds task 2 — this route used to serve a bare nginx:alpine
+    // image before that landed).
     let preview_id = preview.preview_deployment_id.clone();
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,

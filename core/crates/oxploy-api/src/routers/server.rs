@@ -269,9 +269,12 @@ pub async fn count(
 
 /// Validate server configuration (SSH + Docker connectivity).
 ///
-/// For local server: checks Docker daemon directly.
-/// For remote servers: checks TCP reachability on SSH port and Docker daemon
-/// via the configured Docker host (if SSH-tunneled).
+/// For the local server: checks the local Docker daemon directly.
+/// For remote servers: checks TCP reachability on the SSH port. The remote
+/// Docker daemon cannot be reached from this API yet — that needs the
+/// per-server context P03 builds — so `docker` is reported as `null`
+/// (unchecked), never as the local daemon's ping, and a remote server is
+/// therefore never reported `valid` from a local check.
 #[instrument(skip_all)]
 pub async fn validate(
     auth: AuthUser,
@@ -284,19 +287,26 @@ pub async fn validate(
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
     let is_local = server.server_id == "local";
-    let ssh_ok = if is_local {
-        true
-    } else {
-        let addr = format!("{}:{}", server.ip_address, server.port);
-        tokio::net::TcpStream::connect(&addr).await.is_ok()
-    };
 
-    let docker_ok = state.docker.ping().await.is_ok();
+    if is_local {
+        let docker_ok = state.docker.ping().await.is_ok();
+        return Ok(Json(serde_json::json!({
+            "ssh": true,
+            "docker": docker_ok,
+            "valid": docker_ok
+        })));
+    }
+
+    let addr = format!("{}:{}", server.ip_address, server.port);
+    let ssh_ok = tokio::net::TcpStream::connect(&addr).await.is_ok();
 
     Ok(Json(serde_json::json!({
         "ssh": ssh_ok,
-        "docker": docker_ok,
-        "valid": ssh_ok && docker_ok
+        "docker": serde_json::Value::Null,
+        "valid": false,
+        "message": format!(
+            "SSH to {addr} was checked; remote Docker cannot be verified from here until P03 lands"
+        )
     })))
 }
 

@@ -897,7 +897,8 @@ pub struct UpdateTraefikPortsRequest {
     pub ports: Vec<u32>,
 }
 
-/// Update the Traefik exposed ports (DIV-22 — was a no-op stub).
+/// Update the Traefik exposed ports (DIV-22 — this used to silently do
+/// nothing).
 ///
 /// Persists the host-side entry ports to `{data_dir}/traefik/ports.env`
 /// (0600, atomic — same contract as traefik.env) and, when the managed

@@ -456,55 +456,22 @@ pub async fn list_repositories(
     })))
 }
 
-/// GitHub token refresh response.
-#[derive(Debug, Serialize)]
-pub struct GithubTokenRefreshResponse {
-    pub status: String,
-    pub message: String,
-}
-
 /// Refresh a GitHub installation token.
 ///
-/// Requires the provider to have a refresh_token stored. If the provider
-/// does not have OAuth credentials configured, returns an error.
+/// Refreshing needs the OAuth flow against GitHub's API, and the provider
+/// sub-tables (refresh_token, access_token, …) are not wired to the
+/// git_provider entity yet (P10). Answering `acknowledged` while refreshing
+/// nothing would be a fake success, so this says `501` until then.
 #[instrument(skip_all)]
 pub async fn refresh_github_token(
     auth: AuthUser,
-    State(state): State<AppState>,
-) -> Result<Json<GithubTokenRefreshResponse>, ApiError> {
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
-    // List all GitHub providers to check for OAuth configuration
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
 
-    let github_providers: Vec<_> = providers
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
-        })
-        .collect();
-
-    if github_providers.is_empty() {
-        return Err(ApiError::NotFound("No GitHub providers configured".to_string()));
-    }
-
-    // Full token refresh requires the OAuth flow with GitHub's API.
-    // The provider sub-tables (storing refresh_token, access_token, etc.)
-    // need to be wired to the git_provider entity. For now, we acknowledge
-    // the request and log which providers exist.
-    let provider_names: Vec<String> = github_providers.iter().map(|p| p.name.clone()).collect();
-
-    tracing::info!(
-        providers = ?provider_names,
-        "GitHub token refresh requested"
-    );
-
-    Ok(Json(GithubTokenRefreshResponse {
-        status: "acknowledged".to_string(),
-        message: format!(
-            "Token refresh acknowledged for {} GitHub provider(s). Full OAuth token refresh requires provider sub-table wiring.",
-            github_providers.len()
-        ),
-    }))
+    Err(ApiError::NotImplemented(
+        "GitHub token refresh is not implemented: the OAuth refresh flow lands with the provider work (P10)".into(),
+    ))
 }
 
 #[cfg(test)]
@@ -592,28 +559,5 @@ mod tests {
             serde_json::from_str(json).expect("deserialize empty-payload GithubWebhookRequest");
         assert_eq!(req.event, "delete");
         assert!(req.payload.as_object().expect("payload is object").is_empty());
-    }
-
-    // -----------------------------------------------------------------------
-    // GithubTokenRefreshResponse (Serialize only)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn github_token_refresh_response_serialize() {
-        let resp = GithubTokenRefreshResponse {
-            status: "acknowledged".to_string(),
-            message: "Token refresh acknowledged for 1 GitHub provider(s).".to_string(),
-        };
-        let val = serde_json::to_value(&resp).expect("serialize GithubTokenRefreshResponse");
-        assert_eq!(val["status"], "acknowledged");
-        assert_eq!(val["message"], "Token refresh acknowledged for 1 GitHub provider(s).");
-    }
-
-    #[test]
-    fn github_token_refresh_response_serialize_empty() {
-        let resp = GithubTokenRefreshResponse { status: String::new(), message: String::new() };
-        let val = serde_json::to_value(&resp).expect("serialize empty GithubTokenRefreshResponse");
-        assert_eq!(val["status"], "");
-        assert_eq!(val["message"], "");
     }
 }

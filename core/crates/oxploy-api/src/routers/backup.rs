@@ -1400,144 +1400,26 @@ pub async fn list_backup_files(
 }
 
 // ---------------------------------------------------------------------------
-// Restore with logs (stub — WebSocket log streaming is the real implementation)
+// Restore with logs
 // ---------------------------------------------------------------------------
-
-/// Request body for a restore-with-logs operation.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RestoreWithLogsRequest {
-    /// The specific backup file (S3 key) to restore.
-    pub backup_file: String,
-    /// Database type override (postgres, mysql, mariadb, mongo, libsql, web-server).
-    pub database_type: Option<String>,
-    /// Backup type (database or compose).
-    pub backup_type: Option<String>,
-    /// ID of the database/compose service to restore into.
-    pub database_id: Option<String>,
-}
-
-/// Response for a restore-with-logs operation.
-#[derive(Debug, Serialize)]
-pub struct RestoreWithLogsResponse {
-    /// Whether the restore job was accepted.
-    pub ok: bool,
-    /// The backup ID being restored.
-    pub backup_id: String,
-    /// Human-readable status message.
-    pub message: String,
-}
 
 /// POST /api/v1/backups/{id}/restore-with-logs
 ///
-/// Restore a backup with log streaming. This endpoint spawns a restore job
-/// in the background. For real-time log streaming, clients should use the
-/// WebSocket `/ws/listen-deployment/{deployment_id}` endpoint.
-///
-/// The restore is dispatched based on the `database_type` and `backup_type`
-/// fields in the request body.
-#[instrument(skip(auth, state))]
+/// Intended contract: restore a backup while streaming the restore logs to
+/// the client over the WebSocket used for deployments. The log-streaming
+/// part is not built (P08.S01), and `POST /backups/{id}/restore` already
+/// performs the same restore, so this answers `501` rather than claiming a
+/// log-streaming restore that does not exist.
+#[instrument(skip_all)]
 pub async fn restore_with_logs(
     auth: AuthUser,
-    State(state): State<AppState>,
-    Path(backup_id): Path<String>,
-    Json(body): Json<RestoreWithLogsRequest>,
-) -> Result<Json<RestoreWithLogsResponse>, ApiError> {
+    State(_state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
 
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
-
-    let destination =
-        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
-            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
-        })?;
-
-    // Resolve database type from request or backup record for the message.
-    let database_type = body.database_type.clone().unwrap_or_else(|| {
-        serde_json::to_value(backup.database_type)
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_else(|| "unknown".to_owned())
-    });
-
-    // Resolve database credentials.
-    let (restore_type, database_user, database_password) =
-        resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
-
-    let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
-
-    let db = state.db.clone();
-    let enc_key = state.encryption_key.clone();
-
-    let job = oxploy_jobs::job::RestoreJob {
-        backup_id: backup.backup_id.clone(),
-        destination_id: backup.destination_id.clone(),
-        app_name: backup.app_name.clone(),
-        database_type: restore_type,
-        service_name,
-        database: backup.database.clone(),
-        prefix: backup.prefix.clone(),
-        s3_key: body.backup_file.clone(),
-        server_id: None,
-        log_path: None,
-        database_user,
-        database_password,
-    };
-
-    let backup_id_clone = backup.backup_id.clone();
-    tokio::spawn(async move {
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
-
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
-                return;
-            }
-        };
-        let secret_key = match crypto::decrypt_value(
-            enc_key.as_deref(),
-            &destination.secret_access_key,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
-                return;
-            }
-        };
-
-        let s3 = oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await;
-
-        match s3 {
-            Ok(s3) => {
-                if let Err(e) = oxploy_jobs::restore::run_restore(&db, &s3, job).await {
-                    tracing::error!(backup_id = %backup_id_clone, error = %e, "restore with logs job failed");
-                }
-            }
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for restore with logs");
-            }
-        }
-    });
-
-    Ok(Json(RestoreWithLogsResponse {
-        ok: true,
-        backup_id: backup.backup_id,
-        message: format!("restore job started for {database_type}"),
-    }))
+    Err(ApiError::NotImplemented(
+        "restore-with-logs is not implemented: use POST /backups/{id}/restore until log streaming lands (P08.S01)".into(),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2592,127 +2474,6 @@ mod tests {
     }
 
     // =========================================================================
-    // RestoreWithLogsRequest (Deserialize)
-    // =========================================================================
-
-    #[test]
-    fn restore_with_logs_request_deserialize_all_fields() {
-        let json = r#"{
-            "backup_file": "backups/app/20250101.dump",
-            "database_type": "postgres",
-            "backup_type": "database",
-            "database_id": "pg_001"
-        }"#;
-        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.backup_file, "backups/app/20250101.dump");
-        assert_eq!(req.database_type.as_deref(), Some("postgres"));
-        assert_eq!(req.backup_type.as_deref(), Some("database"));
-        assert_eq!(req.database_id.as_deref(), Some("pg_001"));
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_minimal() {
-        let json = r#"{"backup_file": "backups/app/dump.sql"}"#;
-        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.backup_file, "backups/app/dump.sql");
-        assert!(req.database_type.is_none());
-        assert!(req.backup_type.is_none());
-        assert!(req.database_id.is_none());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_optional_null() {
-        let json = r#"{
-            "backup_file": "f.dump",
-            "database_type": null,
-            "backup_type": null,
-            "database_id": null
-        }"#;
-        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.backup_file, "f.dump");
-        assert!(req.database_type.is_none());
-        assert!(req.backup_type.is_none());
-        assert!(req.database_id.is_none());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_missing_backup_file_fails() {
-        let json = r#"{"database_type": "postgres"}"#;
-        let result = serde_json::from_str::<RestoreWithLogsRequest>(json);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_empty_json_fails() {
-        let result = serde_json::from_str::<RestoreWithLogsRequest>("{}");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_invalid_json_fails() {
-        let result = serde_json::from_str::<RestoreWithLogsRequest>("not json");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_extra_fields_rejected() {
-        let json = r#"{"backup_file": "f.dump", "unknown_field": 123}"#;
-        assert!(serde_json::from_str::<RestoreWithLogsRequest>(json).is_err());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_empty_backup_file() {
-        let json = r#"{"backup_file": ""}"#;
-        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.backup_file, "");
-    }
-
-    // =========================================================================
-    // RestoreWithLogsResponse (Serialize)
-    // =========================================================================
-
-    #[test]
-    fn restore_with_logs_response_serialize_success() {
-        let resp = RestoreWithLogsResponse {
-            ok: true,
-            backup_id: "bk_001".to_string(),
-            message: "restore job started for postgres".to_string(),
-        };
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json["ok"], true);
-        assert_eq!(json["backup_id"], "bk_001");
-        assert_eq!(json["message"], "restore job started for postgres");
-    }
-
-    #[test]
-    fn restore_with_logs_response_serialize_only_has_three_fields() {
-        let resp = RestoreWithLogsResponse {
-            ok: false,
-            backup_id: "bk_002".to_string(),
-            message: "failed".to_string(),
-        };
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 3);
-        assert!(json.get("ok").is_some());
-        assert!(json.get("backup_id").is_some());
-        assert!(json.get("message").is_some());
-    }
-
-    #[test]
-    fn restore_with_logs_response_serialize_roundtrip() {
-        let resp = RestoreWithLogsResponse {
-            ok: true,
-            backup_id: "bk_rt".to_string(),
-            message: "restore job started for mongo".to_string(),
-        };
-        let serialized = serde_json::to_string(&resp).unwrap();
-        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(deserialized["ok"], true);
-        assert_eq!(deserialized["backup_id"], "bk_rt");
-        assert_eq!(deserialized["message"], "restore job started for mongo");
-    }
-
-    // =========================================================================
     // Cross-cutting edge cases
     // =========================================================================
 
@@ -2721,7 +2482,6 @@ mod tests {
         assert!(serde_json::from_str::<CreateBackupRequest>("null").is_err());
         assert!(serde_json::from_str::<RestoreBackupRequest>("null").is_err());
         assert!(serde_json::from_str::<ListBackupFilesParams>("null").is_err());
-        assert!(serde_json::from_str::<RestoreWithLogsRequest>("null").is_err());
     }
 
     #[test]
@@ -2729,7 +2489,6 @@ mod tests {
         assert!(serde_json::from_str::<CreateBackupRequest>("[]").is_err());
         assert!(serde_json::from_str::<RestoreBackupRequest>("[]").is_err());
         assert!(serde_json::from_str::<ListBackupFilesParams>("[]").is_err());
-        assert!(serde_json::from_str::<RestoreWithLogsRequest>("[]").is_err());
     }
 
     #[test]
@@ -2774,14 +2533,6 @@ mod tests {
         let list_resp =
             serde_json::to_value(ListBackupFilesResponse { files: vec![], total: 0 }).unwrap();
         assert!(list_resp.is_object());
-
-        let restore_logs = serde_json::to_value(RestoreWithLogsResponse {
-            ok: true,
-            backup_id: "1".into(),
-            message: "m".into(),
-        })
-        .unwrap();
-        assert!(restore_logs.is_object());
     }
 
     // =========================================================================

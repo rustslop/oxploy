@@ -94,8 +94,8 @@ Found by reading the code, and not exercised live:
 |---|---|
 | Long work runs as `tokio::spawn` in 18 router sites, so a restart loses it | `core/crates/oxploy-api/src/routers/application.rs:638` |
 | `apalis` is listed as the queue, and no code uses it | `core/crates/oxploy-jobs/Cargo.toml:17` |
-| Whitelabel and license use in-memory stubs | `core/crates/oxploy-api/src/routers/whitelabel.rs:89`, `core/crates/oxploy-api/src/routers/license.rs:195` |
-| Stripe routes are stubs | `core/crates/oxploy-api/src/routers/billing.rs:150` |
+| Whitelabel settings live in memory only; the license store was deleted and activation answers 501 | `core/crates/oxploy-api/src/routers/whitelabel.rs:89`, `core/crates/oxploy-api/src/routers/license.rs:144` |
+| Stripe routes answered fake success; every one now answers 501 | `core/crates/oxploy-api/src/routers/billing.rs:22` |
 | Railpack, Heroku and Paketo are error stubs | `core/crates/oxploy-jobs/src/build.rs:553` |
 | Caddy is only used during setup | `core/crates/oxploy-cli/src/setup.rs:23` |
 | Rollback rows are never created by deploys | `core/crates/oxploy-api/src/routers/rollbacks.rs:70` |

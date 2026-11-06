@@ -9,7 +9,7 @@
 mod audit;
 
 #[cfg(feature = "cloud")]
-pub use audit::AuditLogLayer;
+pub use audit::audit_middleware_with_state;
 
 #[cfg(feature = "cloud")]
 pub mod tracing;

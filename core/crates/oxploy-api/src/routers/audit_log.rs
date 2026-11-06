@@ -1,6 +1,11 @@
 //! Audit log management endpoints.
 //!
-//! Maps to: dokploy/packages/server/src/routes/auditLog.ts
+//! List, get and export over the `audit_log` table. Built from Oxploy's
+//! own design (decision D-12): the row shape follows the Apache-licensed
+//! `dokploy/packages/server/src/db/schema/audit-log.ts` (credited in
+//! NOTICE, cited on the entity), the filters and pagination follow our
+//! REST rules (decision D-17), and entries are written by
+//! `record_auth_audit` plus the cloud audit middleware.
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 

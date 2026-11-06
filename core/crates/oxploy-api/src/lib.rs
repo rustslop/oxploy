@@ -88,7 +88,10 @@ pub fn app(state: state::AppState) -> axum::Router {
 
     // Conditionally apply the audit-log layer for enterprise (cloud) builds.
     #[cfg(feature = "cloud")]
-    let api = api.layer(middleware::AuditLogLayer);
+    let api = api.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        middleware::audit_middleware_with_state,
+    ));
 
     let ws = routers::build_ws_router(state.clone());
     let admin_dir = state.config.admin_dir.clone();

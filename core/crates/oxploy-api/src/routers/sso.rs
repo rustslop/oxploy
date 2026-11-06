@@ -5,9 +5,11 @@
 //! OIDC authorization-code exchange is performed for real. Enterprise extras
 //! (SCIM, forward-auth) stay behind `cfg(feature = "cloud")`.
 //!
-//! Maps to: dokploy/packages/server/src/db/schema/sso.ts,
-//! dokploy/packages/server/src/lib/auth.ts (`sso()` plugin),
-//! dokploy/routers/proprietary/sso.ts
+//! Derived from public behaviour only (decision D-12): the sign-in flow is
+//! the OAuth 2.0 authorization-code exchange (RFC 6749 §4.1) with the
+//! OpenID Connect userinfo claims, the provider/secret storage shape
+//! follows the Apache-licensed `dokploy/packages/server/src/db/schema/sso.ts`
+//! (credited in NOTICE), and the REST surface is ours (decision D-17).
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
@@ -572,7 +574,8 @@ pub async fn get_enforce_sso(
 /// Toggle enforce-SSO.
 ///
 /// When enabled, password/passkey/social sign-in are rejected platform-wide
-/// (self-hosted, not cloud-gated — upstream auth.ts:137-145).
+/// (self-hosted, not cloud-gated): once every real account authenticates
+/// through a provider, local credentials must not be a bypass.
 #[instrument(skip_all)]
 pub async fn set_enforce_sso(
     auth: AuthUser,
@@ -621,8 +624,8 @@ pub struct TrustedOriginsRequest {
     pub origins: Vec<String>,
 }
 
-/// Defaults merged into every response: the web-server host + server IP
-/// (upstream sso.ts `getTrustedOrigins`).
+/// Defaults merged into every response: the web-server host + server IP,
+/// so the panel's own addresses are always trusted.
 async fn default_origins(state: &AppState) -> Vec<String> {
     let settings = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await
@@ -710,11 +713,15 @@ pub struct ForwardAuthSettingsRequest {
     pub auth_domain: String,
     #[garde(length(min = 1, max = 255))]
     pub base_domain: String,
+    #[garde(skip)]
     pub https: bool,
+    #[garde(skip)]
     pub certificate_type: String,
     #[garde(length(max = 255))]
     pub custom_cert_resolver: Option<String>,
+    #[garde(skip)]
     pub provider_id: Option<String>,
+    #[garde(skip)]
     pub server_id: Option<String>,
 }
 

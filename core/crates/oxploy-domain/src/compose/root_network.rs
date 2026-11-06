@@ -9,7 +9,7 @@ use crate::compose::{ComposeSpecification, NetworkDefinition, OXPLOY_NETWORK};
 /// Add the oxploy-network to all services and root networks.
 /// Used when injecting the shared proxy network for Traefik routing.
 /// Maps to: dokploy addDokployNetworkToRoot + addDokployNetworkToService
-pub fn add_dokploy_network(spec: &mut ComposeSpecification) {
+pub fn add_default_network(spec: &mut ComposeSpecification) {
     // Add to root networks if not present
     let networks = spec.networks.get_or_insert_with(Default::default);
     if !networks.contains_key(OXPLOY_NETWORK) {
@@ -97,14 +97,14 @@ mod tests {
     use crate::compose::parse_compose;
 
     #[test]
-    fn add_dokploy_network_to_empty_spec() {
+    fn add_default_network_to_empty_spec() {
         let yaml = r#"
 services:
   app:
     image: nginx
 "#;
         let mut spec = parse_compose(yaml).unwrap();
-        add_dokploy_network(&mut spec);
+        add_default_network(&mut spec);
 
         // Root networks should have oxploy-network
         let nets = spec.networks.as_ref().unwrap();
@@ -123,7 +123,7 @@ services:
     }
 
     #[test]
-    fn add_dokploy_network_to_existing_networks() {
+    fn add_default_network_to_existing_networks() {
         let yaml = r#"
 services:
   app:
@@ -134,7 +134,7 @@ networks:
   frontend:
 "#;
         let mut spec = parse_compose(yaml).unwrap();
-        add_dokploy_network(&mut spec);
+        add_default_network(&mut spec);
 
         let nets = spec.networks.as_ref().unwrap();
         assert!(nets.contains_key("frontend"));
@@ -150,7 +150,7 @@ networks:
     }
 
     #[test]
-    fn add_dokploy_network_idempotent() {
+    fn add_default_network_idempotent() {
         let yaml = r#"
 services:
   app:
@@ -162,7 +162,7 @@ networks:
     external: true
 "#;
         let mut spec = parse_compose(yaml).unwrap();
-        add_dokploy_network(&mut spec);
+        add_default_network(&mut spec);
 
         let nets = spec.networks.as_ref().unwrap();
         assert_eq!(nets.len(), 1); // not duplicated

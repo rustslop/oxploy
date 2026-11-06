@@ -615,7 +615,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/settings/traefik-ports",
             get(settings::get_traefik_ports).post(settings::update_traefik_ports),
         )
-        .route("/settings/version", get(settings::get_dokploy_version))
+        .route("/settings/version", get(settings::get_oxploy_version))
         .route("/settings/update-data", post(settings::get_update_data))
         .route("/settings/update-server", post(settings::update_server))
         // J-37 probe exemption (reasoned): GET-only, performs a single DB

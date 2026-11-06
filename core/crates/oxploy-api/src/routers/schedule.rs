@@ -106,8 +106,8 @@ fn validate_schedule_cron(expression: &str) -> Result<(), ApiError> {
 
 /// Map a request `schedule_type` string to the entity enum. Strict
 /// (fixarea-H): unknown values are rejected with a 422 instead of silently
-/// coercing to an Application schedule. The wire spelling of DokployServer
-/// ("dokployserver", emitted by the GET serializer) is accepted too so a
+/// coercing to an Application schedule. The wire spelling of LocalServer
+/// ("localserver", emitted by the GET serializer) is accepted too so a
 /// fetched schedule can be re-posted losslessly.
 fn map_schedule_type(
     value: &str,
@@ -117,12 +117,12 @@ fn map_schedule_type(
         "application" => Ok(ScheduleType::Application),
         "compose" => Ok(ScheduleType::Compose),
         "server" => Ok(ScheduleType::Server),
-        "dokploy-server" | "dokployserver" => Ok(ScheduleType::DokployServer),
+        "local-server" | "localserver" => Ok(ScheduleType::LocalServer),
         other => Err(ApiError::Validation {
             fields: std::iter::once((
                 "schedule_type".to_owned(),
                 vec![format!(
-                    "unknown schedule type '{other}' (expected one of application, compose, server, dokploy-server)"
+                    "unknown schedule type '{other}' (expected one of application, compose, server, local-server)"
                 )],
             )).into_iter()
             .collect(),
@@ -162,7 +162,7 @@ pub async fn create_schedule(
             ScheduleType::Compose => {
                 core_svc::find_compose_by_id(&state.db, &body.service_id).await?.is_some()
             }
-            ScheduleType::Server | ScheduleType::DokployServer => {
+            ScheduleType::Server | ScheduleType::LocalServer => {
                 core_svc::find_server_by_id(&state.db, &body.service_id).await?.is_some()
             }
         };
@@ -376,7 +376,7 @@ pub async fn run_schedule_manually(
                 "schedule has no applicationId or composeId to run".into(),
             ))
         }
-        ScheduleType::Server | ScheduleType::DokployServer => {
+        ScheduleType::Server | ScheduleType::LocalServer => {
             Err(ApiError::Unavailable(
                 "manual run for command schedules is executed by the cron scheduler dispatch path and is not exposed to the API yet".into(),
             ))
@@ -707,15 +707,15 @@ mod tests {
     #[test]
     fn schedule_type_wire_spellings_accepted_and_unknown_rejected() {
         use oxploy_infra::db::entities::enums::ScheduleType;
-        // The GET serializer emits debug-lowercase ("dokployserver"); the
+        // The GET serializer emits debug-lowercase ("localserver"); the
         // create handler must accept both spellings and reject unknowns
         // instead of silently coercing to Application.
         for (input, expected) in [
             ("application", ScheduleType::Application),
             ("compose", ScheduleType::Compose),
             ("server", ScheduleType::Server),
-            ("dokploy-server", ScheduleType::DokployServer),
-            ("dokployserver", ScheduleType::DokployServer),
+            ("local-server", ScheduleType::LocalServer),
+            ("localserver", ScheduleType::LocalServer),
         ] {
             let parsed = map_schedule_type(input).expect("known spelling must parse");
             assert_eq!(parsed, expected, "input {input}");

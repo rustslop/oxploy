@@ -504,7 +504,7 @@ async fn dispatch_scheduled_job(
             )
             .await?;
         }
-        ScheduleType::DokployServer => {
+        ScheduleType::LocalServer => {
             dispatch_local_command(&ctx.schedule_id, &ctx.command).await?;
         }
     }
@@ -943,7 +943,7 @@ mod tests {
         let _ = ScheduleType::Application;
         let _ = ScheduleType::Compose;
         let _ = ScheduleType::Server;
-        let _ = ScheduleType::DokployServer;
+        let _ = ScheduleType::LocalServer;
     }
 
     #[test]

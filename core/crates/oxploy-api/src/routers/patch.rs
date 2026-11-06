@@ -272,7 +272,7 @@ pub async fn apply_single_patch(
         ));
     };
 
-    // Containment (DokployPath pattern): the patch file path is
+    // Containment (OxployPath pattern): the patch file path is
     // attacker-controlled (patch record content) and is used for arbitrary
     // file writes/deletes — resolve it through OxployPath so anything
     // escaping the repo root (`..`, absolute, null bytes) is rejected.

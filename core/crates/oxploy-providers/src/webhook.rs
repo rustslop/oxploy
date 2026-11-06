@@ -114,8 +114,8 @@ pub const SKIP_CI_KEYWORDS: [&str; 7] = [
     "[no ci]",
     "[skip actions]",
     "[actions skip]",
-    "[skip dokploy]",
-    "[dokploy skip]",
+    "[skip oxploy]",
+    "[oxploy skip]",
 ];
 
 /// Returns `true` when a commit message requests the deploy to be skipped.
@@ -329,8 +329,8 @@ mod tests {
     fn skip_keywords_detected_case_insensitive() {
         assert!(has_skip_keyword("feat: thing [skip ci]"));
         assert!(has_skip_keyword("mixing [CI SKIP] case"));
-        assert!(has_skip_keyword("[skip dokploy]"));
-        assert!(has_skip_keyword("no deploy please\n[dokploy skip]"));
+        assert!(has_skip_keyword("[skip oxploy]"));
+        assert!(has_skip_keyword("no deploy please\n[oxploy skip]"));
         assert!(!has_skip_keyword("normal commit"));
         assert!(!has_skip_keyword(""));
     }

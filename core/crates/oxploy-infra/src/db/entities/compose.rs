@@ -66,7 +66,7 @@ pub struct Model {
     #[sea_orm(column_name = "serverId")]
     pub server_id: Option<String>,
     /// Per-service network attach config (upstream `serviceNetworks`:
-    /// `[{ serviceName, networkIds, detachDokployNetwork }]`).
+    /// `[{ serviceName, networkIds, detachDefaultNetwork }]`).
     #[sea_orm(column_name = "serviceNetworks")]
     pub service_networks: Option<Json>,
     /// Icon shown in the UI (upstream 0176).

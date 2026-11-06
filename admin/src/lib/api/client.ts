@@ -1144,8 +1144,8 @@ export interface Notification {
 	app_build_error: boolean;
 	database_backup: boolean;
 	volume_backup: boolean;
-	dokploy_restart: boolean;
-	dokploy_backup: boolean;
+	server_restart: boolean;
+	server_backup: boolean;
 	docker_cleanup: boolean;
 	server_threshold: boolean;
 	created_at: string;
@@ -1156,8 +1156,8 @@ export interface NotificationEventFlags {
 	app_build_error: boolean;
 	database_backup: boolean;
 	volume_backup: boolean;
-	dokploy_restart: boolean;
-	dokploy_backup: boolean;
+	server_restart: boolean;
+	server_backup: boolean;
 	docker_cleanup: boolean;
 	server_threshold: boolean;
 }

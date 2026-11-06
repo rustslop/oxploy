@@ -290,8 +290,8 @@ pub enum ScheduleType {
     Compose,
     /// Remote server schedule.
     Server,
-    /// Dokploy server schedule.
-    DokployServer,
+    /// Local-server (control plane) schedule.
+    LocalServer,
 }
 
 // ---------------------------------------------------------------------------

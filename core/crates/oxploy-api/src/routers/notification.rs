@@ -47,8 +47,8 @@ pub struct NotificationResponse {
     pub app_build_error: bool,
     pub database_backup: bool,
     pub volume_backup: bool,
-    pub dokploy_restart: bool,
-    pub dokploy_backup: bool,
+    pub server_restart: bool,
+    pub server_backup: bool,
     pub docker_cleanup: bool,
     pub server_threshold: bool,
     pub created_at: String,
@@ -67,8 +67,8 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             app_build_error: m.app_build_error,
             database_backup: m.database_backup,
             volume_backup: m.volume_backup,
-            dokploy_restart: m.dokploy_restart,
-            dokploy_backup: m.dokploy_backup,
+            server_restart: m.server_restart,
+            server_backup: m.server_backup,
             docker_cleanup: m.docker_cleanup,
             server_threshold: m.server_threshold,
             created_at: m.created_at.clone(),
@@ -144,10 +144,10 @@ pub struct CreateNotificationRequest {
     pub volume_backup: bool,
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
-    pub dokploy_restart: bool,
+    pub server_restart: bool,
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
-    pub dokploy_backup: bool,
+    pub server_backup: bool,
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub docker_cleanup: bool,
@@ -175,9 +175,9 @@ pub struct EventFlags {
     /// Volume backup finished.
     pub volume_backup: Option<bool>,
     /// Panel restarted.
-    pub dokploy_restart: Option<bool>,
+    pub server_restart: Option<bool>,
     /// Panel backup finished.
-    pub dokploy_backup: Option<bool>,
+    pub server_backup: Option<bool>,
     /// Docker cleanup finished.
     pub docker_cleanup: Option<bool>,
     /// Server threshold crossed.
@@ -206,11 +206,11 @@ async fn apply_event_flags(
     if let Some(v) = events.volume_backup {
         active.volume_backup = sea_orm::Set(v);
     }
-    if let Some(v) = events.dokploy_restart {
-        active.dokploy_restart = sea_orm::Set(v);
+    if let Some(v) = events.server_restart {
+        active.server_restart = sea_orm::Set(v);
     }
-    if let Some(v) = events.dokploy_backup {
-        active.dokploy_backup = sea_orm::Set(v);
+    if let Some(v) = events.server_backup {
+        active.server_backup = sea_orm::Set(v);
     }
     if let Some(v) = events.docker_cleanup {
         active.docker_cleanup = sea_orm::Set(v);
@@ -273,8 +273,8 @@ pub async fn create_notification(
             app_build_error: Set(body.app_build_error),
             database_backup: Set(body.database_backup),
             volume_backup: Set(body.volume_backup),
-            dokploy_restart: Set(body.dokploy_restart),
-            dokploy_backup: Set(body.dokploy_backup),
+            server_restart: Set(body.server_restart),
+            server_backup: Set(body.server_backup),
             docker_cleanup: Set(body.docker_cleanup),
             server_threshold: Set(body.server_threshold),
             notification_type: Set(notification_type),
@@ -327,8 +327,8 @@ pub struct UpdateNotificationRequest {
     pub app_build_error: Option<bool>,
     pub database_backup: Option<bool>,
     pub volume_backup: Option<bool>,
-    pub dokploy_restart: Option<bool>,
-    pub dokploy_backup: Option<bool>,
+    pub server_restart: Option<bool>,
+    pub server_backup: Option<bool>,
     pub docker_cleanup: Option<bool>,
     pub server_threshold: Option<bool>,
 }
@@ -365,11 +365,11 @@ pub async fn update_notification(
     if let Some(volume_backup) = body.volume_backup {
         active.volume_backup = Set(volume_backup);
     }
-    if let Some(dokploy_restart) = body.dokploy_restart {
-        active.dokploy_restart = Set(dokploy_restart);
+    if let Some(server_restart) = body.server_restart {
+        active.server_restart = Set(server_restart);
     }
-    if let Some(dokploy_backup) = body.dokploy_backup {
-        active.dokploy_backup = Set(dokploy_backup);
+    if let Some(server_backup) = body.server_backup {
+        active.server_backup = Set(server_backup);
     }
     if let Some(docker_cleanup) = body.docker_cleanup {
         active.docker_cleanup = Set(docker_cleanup);
@@ -641,7 +641,7 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
         "events": [
             "app_build_error", "database_backup", "volume_backup",
             "server_threshold", "docker_cleanup", "build_success",
-            "dokploy_backup", "dokploy_restart"
+            "server_backup", "server_restart"
         ]
     })))
 }
@@ -2286,8 +2286,8 @@ mod tests {
             app_build_error: true,
             database_backup: false,
             volume_backup: true,
-            dokploy_restart: false,
-            dokploy_backup: false,
+            server_restart: false,
+            server_backup: false,
             docker_cleanup: true,
             server_threshold: false,
             created_at: "2025-06-15T10:00:00Z".into(),
@@ -2306,8 +2306,8 @@ mod tests {
         assert_eq!(json["volume_backup"], serde_json::Value::Bool(true));
         assert_eq!(json["docker_cleanup"], serde_json::Value::Bool(true));
         assert_eq!(json["database_backup"], serde_json::Value::Bool(false));
-        assert_eq!(json["dokploy_restart"], serde_json::Value::Bool(false));
-        assert_eq!(json["dokploy_backup"], serde_json::Value::Bool(false));
+        assert_eq!(json["server_restart"], serde_json::Value::Bool(false));
+        assert_eq!(json["server_backup"], serde_json::Value::Bool(false));
         assert_eq!(json["server_threshold"], serde_json::Value::Bool(false));
         assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
         assert_eq!(json["updated_at"], "2025-06-15T12:00:00Z");
@@ -2325,8 +2325,8 @@ mod tests {
             app_build_error: false,
             database_backup: false,
             volume_backup: false,
-            dokploy_restart: false,
-            dokploy_backup: false,
+            server_restart: false,
+            server_backup: false,
             docker_cleanup: false,
             server_threshold: false,
             created_at: "2025-01-01T00:00:00Z".into(),
@@ -2341,8 +2341,8 @@ mod tests {
             "app_build_error",
             "database_backup",
             "volume_backup",
-            "dokploy_restart",
-            "dokploy_backup",
+            "server_restart",
+            "server_backup",
             "docker_cleanup",
             "server_threshold",
         ] {
@@ -2452,8 +2452,8 @@ mod tests {
         assert!(req.app_build_error.is_none());
         assert!(req.database_backup.is_none());
         assert!(req.volume_backup.is_none());
-        assert!(req.dokploy_restart.is_none());
-        assert!(req.dokploy_backup.is_none());
+        assert!(req.server_restart.is_none());
+        assert!(req.server_backup.is_none());
         assert!(req.docker_cleanup.is_none());
         assert!(req.server_threshold.is_none());
     }
@@ -2479,8 +2479,8 @@ mod tests {
             "app_build_error":true,
             "database_backup":false,
             "volume_backup":false,
-            "dokploy_restart":true,
-            "dokploy_backup":true,
+            "server_restart":true,
+            "server_backup":true,
             "docker_cleanup":false,
             "server_threshold":true
         }"#;
@@ -2492,8 +2492,8 @@ mod tests {
         assert_eq!(req.app_build_error, Some(true));
         assert_eq!(req.database_backup, Some(false));
         assert_eq!(req.volume_backup, Some(false));
-        assert_eq!(req.dokploy_restart, Some(true));
-        assert_eq!(req.dokploy_backup, Some(true));
+        assert_eq!(req.server_restart, Some(true));
+        assert_eq!(req.server_backup, Some(true));
         assert_eq!(req.docker_cleanup, Some(false));
         assert_eq!(req.server_threshold, Some(true));
     }

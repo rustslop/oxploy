@@ -449,7 +449,7 @@ pub async fn create_application(
         build_server_id: Set(None),
         build_registry_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
 
     model.insert(db).await
@@ -974,7 +974,7 @@ fn schedule_target_columns(
     match schedule_type {
         ScheduleType::Application => (Some(service_id), None, None),
         ScheduleType::Compose => (None, Some(service_id), None),
-        ScheduleType::Server | ScheduleType::DokployServer => (None, None, Some(service_id)),
+        ScheduleType::Server | ScheduleType::LocalServer => (None, None, Some(service_id)),
     }
 }
 
@@ -1837,7 +1837,7 @@ mod unit_tests {
         assert_eq!((app, compose, server.as_deref()), (None, None, Some("srv_3")));
 
         let (app, compose, server) =
-            schedule_target_columns(ScheduleType::DokployServer, "srv_4".into());
+            schedule_target_columns(ScheduleType::LocalServer, "srv_4".into());
         assert_eq!((app, compose, server.as_deref()), (None, None, Some("srv_4")));
     }
 

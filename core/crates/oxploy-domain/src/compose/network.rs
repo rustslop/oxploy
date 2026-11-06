@@ -115,7 +115,7 @@ mod tests {
     use crate::compose::parse_compose;
 
     #[test]
-    fn root_network_keys_get_suffixed_except_dokploy() {
+    fn root_network_keys_get_suffixed_except_default_network() {
         let yaml = r#"
 networks:
   frontend:
@@ -237,7 +237,7 @@ networks:
     }
 
     #[test]
-    fn dokploy_network_alone_unchanged() {
+    fn default_network_alone_unchanged() {
         let yaml = r#"
 networks:
   oxploy-network:

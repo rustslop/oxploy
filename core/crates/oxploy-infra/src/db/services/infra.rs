@@ -488,8 +488,8 @@ pub async fn create_notification(
         app_build_error: Set(true),
         database_backup: Set(true),
         volume_backup: Set(true),
-        dokploy_restart: Set(true),
-        dokploy_backup: Set(true),
+        server_restart: Set(true),
+        server_backup: Set(true),
         docker_cleanup: Set(true),
         server_threshold: Set(true),
         notification_type: Set(notification_type),
@@ -1170,7 +1170,7 @@ pub async fn create_postgres(
         environment_id: Set(environment_id),
         server_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1289,7 +1289,7 @@ pub async fn create_mysql(
         environment_id: Set(environment_id),
         server_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1408,7 +1408,7 @@ pub async fn create_mariadb(
         environment_id: Set(environment_id),
         server_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1524,7 +1524,7 @@ pub async fn create_mongo(
         environment_id: Set(environment_id),
         server_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1637,7 +1637,7 @@ pub async fn create_redis(
         environment_id: Set(environment_id),
         server_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1755,7 +1755,7 @@ pub async fn create_libsql(
         environment_id: Set(environment_id),
         server_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
         description: Set(None),
     };
     model.insert(db).await

@@ -419,7 +419,7 @@ pub async fn create_test_db_core() -> sea_orm::DatabaseConnection {
             "buildServerId" TEXT,
             "buildRegistryId" TEXT,
             "networkIds"    TEXT,
-            "detachDokployNetwork" INTEGER NOT NULL DEFAULT 0
+            "detachDefaultNetwork" INTEGER NOT NULL DEFAULT 0
         )
         "#
         .into(),
@@ -635,8 +635,8 @@ pub async fn create_test_db_infra() -> sea_orm::DatabaseConnection {
             "app_build_error" INTEGER NOT NULL DEFAULT 0,
             "database_backup" INTEGER NOT NULL DEFAULT 0,
             "volume_backup"  INTEGER NOT NULL DEFAULT 0,
-            "dokploy_restart" INTEGER NOT NULL DEFAULT 0,
-            "dokploy_backup" INTEGER NOT NULL DEFAULT 0,
+            "server_restart" INTEGER NOT NULL DEFAULT 0,
+            "server_backup" INTEGER NOT NULL DEFAULT 0,
             "docker_cleanup" INTEGER NOT NULL DEFAULT 0,
             "server_threshold" INTEGER NOT NULL DEFAULT 0,
             "notification_type" TEXT NOT NULL,

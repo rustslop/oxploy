@@ -51,7 +51,7 @@ const ENUMS: &[(&str, &[&str])] = &[
     ("patch_type", &["create", "update", "delete"]),
     ("server_status", &["active", "inactive"]),
     ("server_type", &["deploy", "build"]),
-    ("schedule_type", &["application", "compose", "server", "dokploy-server"]),
+    ("schedule_type", &["application", "compose", "server", "local-server"]),
     ("shell_type", &["bash", "sh"]),
     ("registry_type", &["selfHosted", "cloud"]),
 ];

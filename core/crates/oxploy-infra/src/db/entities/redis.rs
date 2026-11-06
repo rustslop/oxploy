@@ -49,8 +49,8 @@ pub struct Model {
     #[sea_orm(column_name = "networkIds")]
     pub network_ids: Option<Json>,
     /// Skip the default `oxploy-network` attachment.
-    #[sea_orm(column_name = "detachDokployNetwork")]
-    pub detach_dokploy_network: bool,
+    #[sea_orm(column_name = "detachDefaultNetwork")]
+    pub detach_default_network: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

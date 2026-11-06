@@ -101,7 +101,7 @@ Found by reading the code, and not exercised live:
 | Rollback rows are never created by deploys | `core/crates/oxploy-api/src/routers/rollbacks.rs:70` |
 | Vault providers can be stored, but nothing reads secrets at deploy | `core/crates/oxploy-domain/src/env.rs:44` |
 | `remote_servers_only` is stored and never enforced | `core/crates/oxploy-infra/src/db/services/infra.rs:1093` |
-| CI is disabled | `.github/workflows/ci.yml.bak` |
+| CI was disabled (the workflow file sat renamed with a `.bak` suffix) | Restored as `.github/workflows/ci.yml` in P00.S01; see REP-001 for what is and is not yet proven |
 | There is no LICENSE file | `core/Cargo.toml:23` |
 
 ## How the status of each feature was decided

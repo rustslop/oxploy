@@ -57,4 +57,4 @@ Read the [engineering rules](docs/engineering.md). Work comes from the [master p
 
 ## License
 
-Not settled yet. See [decision O-1](docs/decisions.md#open-decisions).
+[Apache-2.0](LICENSE). Parts of this software are translated from [Dokploy](https://github.com/Dokploy/dokploy); see [NOTICE](NOTICE).

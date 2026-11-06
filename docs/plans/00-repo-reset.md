@@ -13,7 +13,7 @@
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
 | REP-001 | CI runs fmt, clippy, tests and the plan check | O | ❌ | Workflow is disabled: `.github/workflows/ci.yml.bak` | P00.S01 |
-| REP-002 | LICENSE and NOTICE files exist | O | ❌ | `core/Cargo.toml:23` declares `MIT OR Apache-2.0`, but the repo has no LICENSE or NOTICE | P00.S02 |
+| REP-002 | LICENSE and NOTICE files exist | O | ✅ | `LICENSE` (canonical Apache-2.0 text, md5 `3b83ef96387f14655fc854ddc3c6bd57`) and a `NOTICE` crediting Dokploy Technology, Inc. at the repo root. `core/Cargo.toml` declares `Apache-2.0`; `cargo metadata --no-deps` shows all 14 crates inheriting it. `core/deny.toml` allow list passes `cd core && cargo deny check licenses` with no warnings | — |
 | REP-003 | No tracked junk | O | ❌ | `core-backup/`, `admin/playwright-report/`, `admin/test-results/`, `test-results/`, `admin/__visual_parity__/` are tracked | P00.S03 |
 | REP-004 | No Dokploy names at runtime | O | 🟡 | The network name is fixed: `core/crates/oxploy-domain/src/compose/mod.rs` now has `OXPLOY_NETWORK`. `DokployPath`, `detach_dokploy_network` and other names remain | P00.S04 |
 | REP-005 | Clean-room review of code that cites Dokploy `/proprietary` | O | ❌ | `core/crates/oxploy-api/src/routers/scim.rs:8` says it maps to a proprietary file; 168 files carry `Maps to:` comments | P00.S05 |

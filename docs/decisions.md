@@ -8,7 +8,7 @@ These are yours to make. Work proceeds on the default until you say otherwise.
 
 | ID | Question | Default | Why it matters | Affects |
 |---|---|---|---|---|
-| **O-1** | Which license? | **Apache-2.0 only** | `Cargo.toml` says `MIT OR Apache-2.0`, but there is no LICENSE file. Much of the code was translated from Apache-2.0 Dokploy files, and that does not sit cleanly with also offering MIT | P00.S02 |
+| **O-1** | Which license? | **Apache-2.0 only** | P00.S02 applied the default: `LICENSE` and `NOTICE` exist and `core/Cargo.toml` declares `Apache-2.0`. Much of the code was translated from Apache-2.0 Dokploy files, and that does not sit cleanly with also offering MIT | P00.S02 |
 | **O-2** | Build Stripe billing and license keys? | **No.** Delete the stubs at 1.0 | They only matter for a hosted service or for selling features. Both upstreams built them for their own businesses | P19.S01 |
 | **O-3** | Build canvas views and traffic charts? | **No, not for 1.0.** The data arrives in P12 | They conflict with your dead-simple frontend instruction | P19.S02 |
 | **O-4** | Run GitHub Actions runners? | **No, not for 1.0** | Running untrusted CI on deploy hosts is a security decision of its own | P19.S03 |

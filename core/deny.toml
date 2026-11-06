@@ -1,0 +1,30 @@
+# cargo-deny configuration. Checked by `cargo deny check licenses` (P00.S02,
+# REP-002). Every identifier below was chosen by examining what the dependency
+# tree actually carries; anything not listed is rejected. Copyleft licenses are
+# intentionally absent: r-efi's "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
+# resolves through MIT, so LGPL never needs an entry.
+
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+# BSD-1-Clause: fiat-crypto only (RustCrypto).
+# BSL-1.0 (Boost): ryu, wasite, whoami.
+# CDLA-Permissive-2.0: webpki-roots ships Mozilla's CA bundle as data.
+# MIT-0: attribution-free MIT variant (aws-lc-sys, constant_time_eq, dunce).
+# Unicode-3.0: Unicode data and terms (ICU4X crates).
+# MPL-2.0 and OpenSSL are absent on purpose: nothing in the tree carries them
+# today, and cargo-deny warns about unused allowances. Add them back, with a
+# reason, when a crate actually brings that license in.

@@ -58,7 +58,9 @@ tokio = { workspace = true }
 
 [features]
 default = []
-cloud = []
+# Enables the enterprise endpoints compiled behind `cfg(feature = "cloud")`.
+# Forwards to oxploy-infra so its cloud-gated modules (e.g. `gpu`) resolve.
+cloud = ["oxploy-infra/cloud"]
 
 [lints]
 workspace = true

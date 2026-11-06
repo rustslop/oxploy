@@ -99,7 +99,8 @@ pub async fn audit_middleware_with_state(
     let (user_id, user_email, user_role) = match &maybe_auth {
         Some(auth) => {
             let role = match auth.member_role() {
-                oxploy_auth::MemberRole::Owner => "admin",
+                oxploy_auth::MemberRole::Owner => "owner",
+                oxploy_auth::MemberRole::Admin => "admin",
                 oxploy_auth::MemberRole::Member => "member",
             };
             (
@@ -143,29 +144,12 @@ pub async fn audit_middleware_with_state(
 }
 
 // ---------------------------------------------------------------------------
-// AuditLogLayer (tower Layer wrapper)
+// Wiring
 // ---------------------------------------------------------------------------
 
-/// Tower layer that wraps the audit middleware.
-///
-/// Use this when composing layers on a router:
-///
-/// ```ignore
-/// use oxploy_api::middleware::AuditLogLayer;
-///
-/// let api_router = Router::new()
-///     .route("/applications", get(list).post(create))
-///     .layer(AuditLogLayer);
-/// ```
-pub struct AuditLogLayer;
-
-impl<S> tower::Layer<S> for AuditLogLayer {
-    type Service = axum::middleware::FromFnLayer<S, AppState, audit_middleware_with_state>;
-
-    fn layer(&self, inner: S) -> Self::Service {
-        axum::middleware::from_fn_with_state(inner, audit_middleware_with_state)
-    }
-}
+// Apply the middleware with `axum::middleware::from_fn_with_state(state,
+// audit::audit_middleware_with_state)`; spelling the resulting layer type by
+// hand does not compile, so there is no wrapper here.
 
 // ---------------------------------------------------------------------------
 // Helpers

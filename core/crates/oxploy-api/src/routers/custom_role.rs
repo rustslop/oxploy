@@ -1,10 +1,13 @@
 //! Custom role management endpoints.
 //!
-//! Maps to: dokploy/packages/server/src/routes/custom-role.ts
-//!
-//! Provides CRUD operations for organization-level custom roles with
-//! granular RBAC permissions. Custom roles allow admins to define
-//! permission sets beyond the built-in Owner/Admin/Member roles.
+//! Organization-level custom roles with granular RBAC permissions, letting
+//! admins define permission sets beyond the built-in Owner/Admin/Member
+//! roles. Built from Oxploy's own design (decision D-12): the permission
+//! vocabulary is [`oxploy_domain::permissions`] (`"resource_type:action"`
+//! strings over our own `ResourceType`/`Action` enums), storage is our own
+//! `custom_role` table (migration `m20250907_000005`), and the REST
+//! surface follows our API rules (decision D-17), not any upstream API
+//! shape.
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 

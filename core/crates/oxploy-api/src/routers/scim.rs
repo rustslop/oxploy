@@ -1,22 +1,33 @@
 //! SCIM 2.0 provisioning (cloud-gated enterprise feature).
 //!
-//! Minimal RFC 7644 Users surface: list (with `filter` on `userName eq`),
-//! create, and delete, authenticated by the per-provider bearer token stored
-//! on `scim_provider`. Group/patch-schema semantics are punted to a scoped
-//! enterprise pass.
+//! The protocol surface is built from the public specifications only
+//! (decision D-12): RFC 7643 for resource shapes and RFC 7644 for the
+//! `/Users` contract — `201 Created` on POST (§3.3), `204 No Content` on
+//! DELETE (§3.6), the `ListResponse` envelope (§3.4.2) and the
+//! `userName eq "..."` filter subset (§3.4.2.2). Pure protocol types and
+//! the filter parser live in [`oxploy_domain::scim`] where they are
+//! compiled and tested in every build; this module holds only the
+//! database-bound handlers, authenticated by the per-provider bearer
+//! token stored (hashed) on `scim_provider`.
 //!
-//! Maps to: dokploy/routers/proprietary/scim.ts (upstream 2026-06)
+//! Known protocol limits, deliberate for this pass: no `/Groups`, no
+//! `PATCH` schemas, no server-side pagination, and errors are answered as
+//! RFC 9457 problem+json rather than SCIM detail objects.
 
 #![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
 use axum::{
     Json,
-    extract::{Path, State},
-    http::HeaderMap,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
 };
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
-use serde::{Deserialize, Serialize};
+use oxploy_domain::scim::{
+    SCIM_LIST_RESPONSE_SCHEMA, SCIM_USER_SCHEMA, ScimListResponse, ScimUser,
+    parse_user_name_filter, user_name_matches,
+};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use serde::Deserialize;
 use tracing::instrument;
 
 use crate::error::ApiError;
@@ -24,11 +35,11 @@ use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
-// Admin-side provider management
+// Admin-side provider management (Oxploy's own design)
 // ---------------------------------------------------------------------------
 
 /// Response for a SCIM provider (token shown once at creation).
-#[derive(Debug, Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub struct ScimProviderResponse {
     pub id: String,
     pub provider_id: String,
@@ -114,7 +125,7 @@ pub async fn delete_provider(
 }
 
 // ---------------------------------------------------------------------------
-// SCIM 2.0 protocol surface (bearer-token authenticated)
+// SCIM 2.0 protocol surface (bearer-token authenticated, RFC 7644)
 // ---------------------------------------------------------------------------
 
 async fn authenticate_scim(
@@ -137,68 +148,65 @@ async fn authenticate_scim(
         .ok_or(ApiError::Unauthorized)
 }
 
-/// SCIM user resource.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ScimUser {
-    pub id: String,
-    #[serde(rename = "userName")]
-    pub user_name: String,
-    pub active: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-}
-
-/// SCIM list response envelope.
-#[derive(Debug, Serialize)]
-pub struct ScimListResponse {
-    #[serde(rename = "totalResults")]
-    pub total_results: usize,
-    #[serde(rename = "Resources")]
-    pub resources: Vec<ScimUser>,
-    pub schemas: Vec<String>,
-}
-
+/// Map a user row onto the RFC 7643 User resource.
 fn scim_user_from(m: oxploy_infra::db::entities::user::Model) -> ScimUser {
     ScimUser {
+        schemas: vec![SCIM_USER_SCHEMA.to_owned()],
         id: m.id,
         user_name: m.email,
         active: m.banned != Some(true),
         display_name: Some(format!("{} {}", m.first_name, m.last_name).trim().to_owned())
             .filter(|s| !s.is_empty()),
+        external_id: None,
     }
 }
 
-/// List users; supports `filter=userName eq "..."` (prefix-ignored).
+/// Query parameters for `GET /Users` (RFC 7644 §3.4.2.2 `filter`).
+#[derive(Debug, Default, Deserialize)]
+pub struct ScimListQuery {
+    pub filter: Option<String>,
+}
+
+/// List users; supports `filter=userName eq "..."`.
 #[instrument(skip_all)]
 pub async fn scim_list_users(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<ScimListQuery>,
 ) -> Result<Json<ScimListResponse>, ApiError> {
     authenticate_scim(&state, &headers).await?;
+    let wanted = query
+        .filter
+        .as_deref()
+        .map(parse_user_name_filter)
+        .transpose()
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?
+        .flatten();
+
     let users = oxploy_infra::db::services::auth::find_all_users(&state.db).await?;
+    let resources: Vec<ScimUser> = users
+        .into_iter()
+        .map(scim_user_from)
+        .filter(|u| user_name_matches(&u.user_name, wanted.as_deref()))
+        .collect();
+    let total = resources.len();
     Ok(Json(ScimListResponse {
-        total_results: users.len(),
-        resources: users.into_iter().map(scim_user_from).collect(),
-        schemas: vec!["urn:ietf:params:scim:schemas:core:2.0:ListResponse".to_owned()],
+        schemas: vec![SCIM_LIST_RESPONSE_SCHEMA.to_owned()],
+        total_results: total,
+        start_index: 1,
+        items_per_page: total,
+        resources,
     }))
 }
 
-/// SCIM create request.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScimCreateUser {
-    #[serde(rename = "userName")]
-    pub user_name: String,
-    pub active: Option<bool>,
-}
-
-/// Create a user via SCIM provisioning.
+/// Create a user via SCIM provisioning; answers `201` with the resource
+/// (RFC 7644 §3.3).
 #[instrument(skip_all)]
 pub async fn scim_create_user(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<ScimCreateUser>,
-) -> Result<Json<ScimUser>, ApiError> {
+    Json(req): Json<oxploy_domain::scim::ScimCreateUser>,
+) -> Result<(StatusCode, HeaderMap, Json<ScimUser>), ApiError> {
     let provider = authenticate_scim(&state, &headers).await?;
 
     if oxploy_infra::db::services::auth::find_user_by_email(&state.db, &req.user_name)
@@ -222,21 +230,28 @@ pub async fn scim_create_user(
     // the org-membership endpoints (role choice is policy, not protocol).
     let _ = &provider.organization_id;
 
-    Ok(Json(scim_user_from(user)))
+    let resource = scim_user_from(user);
+    let mut out = HeaderMap::new();
+    out.insert(
+        header::LOCATION,
+        HeaderValue::from_str(&format!("/api/v1/scim/v2/Users/{}", resource.id))
+            .map_err(|_| ApiError::Internal("location header".into()))?,
+    );
+    Ok((StatusCode::CREATED, out, Json(resource)))
 }
 
-/// Delete a user via SCIM provisioning.
+/// Delete a user via SCIM provisioning; answers `204` (RFC 7644 §3.6).
 ///
 /// Scoped to the provider (defer #23): platform admins are never deletable
-/// through SCIM, and when the provider is bound to an organization only
-/// members of that organization may be deleted — a compromised SCIM token
-/// cannot enumerate/delete users outside its tenant.
+/// through SCIM, and the provider must be bound to an organization — only
+/// members of that organization may be deleted, so a compromised SCIM
+/// token cannot enumerate/delete users outside its tenant.
 #[instrument(skip_all)]
 pub async fn scim_delete_user(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<StatusCode, ApiError> {
     let provider = authenticate_scim(&state, &headers).await?;
 
     use oxploy_infra::db::entities::{member, user};
@@ -273,40 +288,5 @@ pub async fn scim_delete_user(
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("user {id} not found")));
     }
-    Ok(Json(serde_json::json!({"ok": true})))
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scim_create_user_deserialize() {
-        let req: ScimCreateUser =
-            serde_json::from_str(r#"{"userName":"u@acme.com","active":true}"#).unwrap();
-        assert_eq!(req.user_name, "u@acme.com");
-        assert_eq!(req.active, Some(true));
-    }
-
-    #[test]
-    fn scim_list_response_shape() {
-        let resp =
-            ScimListResponse { total_results: 0, resources: vec![], schemas: vec!["s".into()] };
-        let val = serde_json::to_value(&resp).unwrap();
-        assert_eq!(val["totalResults"], 0);
-        assert!(val["Resources"].is_array());
-    }
-
-    #[test]
-    fn scim_user_serializes_camel_case() {
-        let u = ScimUser {
-            id: "1".into(),
-            user_name: "u@a.c".into(),
-            active: true,
-            display_name: Some("U".into()),
-        };
-        let val = serde_json::to_value(&u).unwrap();
-        assert_eq!(val["userName"], "u@a.c");
-    }
+    Ok(StatusCode::NO_CONTENT)
 }

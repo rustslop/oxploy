@@ -98,7 +98,7 @@ pub async fn gpu_info() -> Result<GpuInfo, InfraError> {
     let driver_version = parse_single_line(&driver_output.stdout);
 
     // Query CUDA version
-    let cuda_output = tokio::process::Command::new("nvidia-smi")
+    let _cuda_output = tokio::process::Command::new("nvidia-smi")
         .arg("--query-gpu=driver_version")
         .arg("--format=csv,noheader")
         .output()
@@ -123,7 +123,7 @@ pub async fn gpu_info() -> Result<GpuInfo, InfraError> {
         .output()
         .await?;
     // count query returns one line per GPU, so the number of lines is the count
-    let gpu_count = count_output.stdout.lines().count() as u32;
+    let gpu_count = String::from_utf8_lossy(&count_output.stdout).lines().count() as u32;
 
     Ok(GpuInfo {
         model_name,

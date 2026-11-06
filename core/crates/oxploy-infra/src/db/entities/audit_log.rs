@@ -1,4 +1,4 @@
-//! Maps to: dokploy/packages/server/src/db/schema/AuditLog.ts
+//! Maps to: dokploy/packages/server/src/db/schema/audit-log.ts (Apache-2.0)
 
 #![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
 

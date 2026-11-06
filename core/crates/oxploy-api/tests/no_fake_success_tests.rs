@@ -1,0 +1,316 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! P00.S06 — no endpoint returns fake success (REP-006, decision D-13).
+//!
+//! Unimplemented work answers `501` problem+json with a clear message, a
+//! remote server is never reported valid from a local Docker ping, an
+//! accepted filter is actually applied, and a source scan keeps stub
+//! markers out of the routers unless they are explicitly allow-listed.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::response::IntoResponse;
+use oxploy_api::error::ApiError;
+use oxploy_api::routers;
+use oxploy_api::state::AppState;
+use oxploy_test_support::db::create_test_db_core;
+use sea_orm::{ActiveModelTrait, Set};
+use serde_json::{Value, json};
+
+const AUTH_TOKEN: &str = "test-session-token-for-no-fake-success-tests";
+
+async fn setup_auth(db: &sea_orm::DatabaseConnection) {
+    use chrono::Utc;
+    use oxploy_auth::hash_session_token;
+
+    let now = Utc::now().naive_utc();
+    let user_id = "test-admin-user-id";
+    let user = oxploy_infra::db::entities::user::ActiveModel {
+        id: Set(user_id.to_string()),
+        first_name: Set("Admin".to_string()),
+        last_name: Set("Test".to_string()),
+        is_registered: Set(true),
+        expiration_date: Set("2099-12-31".to_string()),
+        created_at_text: Set(now.to_string()),
+        created_at_ts: Set(now),
+        two_factor_enabled: Set(None),
+        email: Set("admin@test.com".to_string()),
+        email_verified: Set(true),
+        image: Set(None),
+        banned: Set(None),
+        ban_reason: Set(None),
+        ban_expires: Set(None),
+        updated_at: Set(now),
+        role: Set("admin".to_string()),
+        enable_paid_features: Set(false),
+        allow_impersonation: Set(false),
+        enable_enterprise_features: Set(false),
+        license_key: Set(None),
+        is_valid_enterprise_license: Set(false),
+        stripe_customer_id: Set(None),
+        stripe_subscription_id: Set(None),
+        servers_quantity: Set(0),
+        send_invoice_notifications: Set(false),
+        is_enterprise_cloud: Set(false),
+        trusted_origins: Set(None),
+        bookmarked_templates: Set(None),
+        onboarding_completed_at: Set(None),
+    };
+    user.insert(db).await.unwrap();
+    let session = oxploy_infra::db::entities::session::ActiveModel {
+        id: Set("test-session-id".to_string()),
+        user_id: Set(user_id.to_string()),
+        token: Set(hash_session_token(AUTH_TOKEN)),
+        expires_at: Set(now + chrono::TimeDelta::try_days(1).unwrap()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ip_address: Set(None),
+        user_agent: Set(None),
+        impersonated_by: Set(None),
+        active_organization_id: Set(None),
+        is_revoked: Set(false),
+        last_active_at: Set(Some(now)),
+    };
+    session.insert(db).await.unwrap();
+}
+
+async fn state() -> AppState {
+    let db = create_test_db_core().await;
+    setup_auth(&db).await;
+    AppState::new_test(db)
+}
+
+/// Send a body-less request through the API router, with auth.
+async fn call(state: &AppState, method: &str, uri: &str) -> (StatusCode, Value) {
+    send(state, method, uri, None).await
+}
+
+/// Send a JSON request through the API router, with auth.
+async fn call_json(state: &AppState, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    send(state, method, uri, Some(body)).await
+}
+
+async fn send(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let app = routers::build_api_v1(state).with_state(state.clone());
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", format!("__Host-oxploy_session={AUTH_TOKEN}"));
+    if body.is_some() {
+        req = req.header("content-type", "application/json");
+    }
+    let req = req.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1_000_000).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn new_organization(state: &AppState) -> String {
+    let (status, org) = call_json(
+        state,
+        "POST",
+        "/organizations",
+        json!({"name": "org", "owner_id": "test-admin-user-id"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{org}");
+    org["id"].as_str().unwrap().to_owned()
+}
+
+/// `ApiError::NotImplemented` answers 501 problem+json with a clear detail.
+#[tokio::test]
+async fn no_fake_success_not_implemented_is_501_problem_json() {
+    let resp =
+        ApiError::NotImplemented("restore-with-logs is not implemented".into()).into_response();
+    assert_eq!(resp.status(), StatusCode::NOT_IMPLEMENTED);
+    let ct = resp.headers()["content-type"].to_str().unwrap().to_owned();
+    assert!(ct.starts_with("application/problem+json"), "content type: {ct}");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1_000_000).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["status"], json!(501));
+    assert_eq!(body["title"], "Not Implemented");
+    assert_eq!(body["detail"], "restore-with-logs is not implemented");
+}
+
+/// `restore-with-logs` promised log streaming it never had; the plain
+/// `/restore` endpoint performs the same restore. It must say 501, not `ok`.
+#[tokio::test]
+async fn no_fake_success_restore_with_logs_returns_501() {
+    let state = state().await;
+    let (status, body) = call(&state, "POST", "/backups/any-id/restore-with-logs").await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
+}
+
+/// `drop-deployment` accepted a build path it stored but never used, and
+/// answered success. It must say 501 until the real feature exists.
+#[tokio::test]
+async fn no_fake_success_drop_deployment_returns_501() {
+    let state = state().await;
+    let (status, body) = call(&state, "POST", "/applications/any-id/drop-deployment").await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
+}
+
+/// The GitHub token refresh acknowledged the request while refreshing
+/// nothing. It must say 501 until the OAuth refresh is wired (P10).
+#[tokio::test]
+async fn no_fake_success_github_refresh_token_returns_501() {
+    let state = state().await;
+    let (status, body) = call(&state, "POST", "/github/refresh-token").await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
+}
+
+/// `validate` used the LOCAL Docker daemon's ping as the remote server's
+/// Docker check, so a remote server came back `valid: true` from a local
+/// ping. It must never claim the remote Docker leg.
+#[tokio::test]
+async fn no_fake_success_remote_server_validate_never_valid_from_local_ping() {
+    let state = state().await;
+
+    // A live TCP listener proves the SSH leg genuinely passes; the Docker
+    // leg must still not be claimed from the local daemon.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live_port = listener.local_addr().unwrap().port();
+
+    let org = new_organization(&state).await;
+    insert_server(&state, "srv-remote", "127.0.0.1", i32::from(live_port), &org).await;
+
+    let (status, body) = call(&state, "POST", "/servers/srv-remote/validate").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ssh"], json!(true), "the SSH check itself must still run: {body}");
+    assert!(
+        body["docker"].is_null(),
+        "a remote server's Docker must never be reported from the local daemon: {body}"
+    );
+    assert_eq!(
+        body["valid"],
+        json!(false),
+        "a remote server can never be fully valid until remote Docker checks land: {body}"
+    );
+
+    // An unreachable SSH port is reported as such — still never valid.
+    insert_server(&state, "srv-dead", "127.0.0.1", 1, &org).await;
+    let (status, body) = call(&state, "POST", "/servers/srv-dead/validate").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ssh"], json!(false), "{body}");
+    assert_eq!(body["valid"], json!(false), "{body}");
+}
+
+// The compose `project_id` filter (it used to be silently ignored) cannot be
+// proven on this harness: the compose entity's `watch_paths:
+// Option<Vec<String>>` column is a sea-query Array type, which panics on
+// bind and fails row decode on SQLite even when NULL — see the same note in
+// api_project_tests.rs. Compose rows can neither be inserted nor read here.
+// The filter's runtime proof follows P01.S01, which moves these tests to
+// real Postgres.
+
+/// Router source must carry no `stub` / `placeholder` / `for now` markers
+/// beyond the explicit allow-list below. The allow-list must shrink: a file
+/// matching fewer lines than allowed is as much a failure as an unlisted
+/// match, so entries are deleted as the code gets honest.
+#[test]
+fn no_fake_success_router_source_has_no_untracked_stub_markers() {
+    const TRACKED: [&str; 3] = ["stub", "placeholder", "for now"];
+
+    /// Explicit allow-list: (path under `src/routers`, allowed matching lines).
+    const ALLOWED: &[(&str, usize)] = &[];
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/routers");
+    let mut problems: Vec<String> = Vec::new();
+    let mut matched: Vec<(String, usize)> = Vec::new();
+
+    let mut files = Vec::new();
+    collect_rs_files(&root, &mut files);
+    files.sort();
+    for path in files {
+        let rel = path.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let matching_lines: Vec<&str> = text
+            .lines()
+            .filter(|line| {
+                let lower = line.to_lowercase();
+                TRACKED.iter().any(|word| lower.contains(word))
+            })
+            .collect();
+        let hits = matching_lines.len();
+        if hits > 0 {
+            match ALLOWED.iter().find(|(f, _)| *f == rel) {
+                Some((_, allowed_hits)) if hits == *allowed_hits => {}
+                Some((_, allowed_hits)) => problems.push(format!(
+                    "{rel}: {hits} matching lines, allow-list says {allowed_hits} — shrink the allow-list"
+                )),
+                None => problems.push(format!(
+                    "{rel}: {hits} matching lines, none allow-listed:\n{}",
+                    matching_lines
+                        .iter()
+                        .map(|l| format!("  {l}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )),
+            }
+            matched.push((rel, hits));
+        }
+    }
+
+    for (file, _) in ALLOWED {
+        if !matched.iter().any(|(f, _)| f == file) {
+            problems.push(format!("{file}: stale allow-list entry — delete it"));
+        }
+    }
+
+    assert!(
+        problems.is_empty(),
+        "stub markers in router source (tracked words: {TRACKED:?}):\n{}",
+        problems.join("\n")
+    );
+}
+
+fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read dir {}: {e}", dir.display()));
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &str) {
+    use oxploy_infra::db::entities::{enums, server};
+    let now = chrono::Utc::now().naive_utc().to_string();
+    let srv = server::ActiveModel {
+        server_id: Set(id.to_string()),
+        name: Set(format!("server {id}")),
+        description: Set(None),
+        ip_address: Set(ip.to_string()),
+        port: Set(port),
+        username: Set("root".to_string()),
+        app_name: Set(format!("oxploy-{id}")),
+        enable_docker_cleanup: Set(false),
+        created_at: Set(now.clone()),
+        organization_id: Set(org.to_string()),
+        updated_at: Set(now),
+        server_status: Set(enums::ServerStatus::Active),
+        server_type: Set(enums::ServerTypeEnum::Deploy),
+        command: Set(String::new()),
+        ssh_key_id: Set(None),
+        metrics_config: Set(serde_json::json!({})),
+        builds_concurrency: Set(1),
+    };
+    srv.insert(&state.db).await.unwrap();
+}

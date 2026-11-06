@@ -78,15 +78,8 @@ pub struct UpdateWhitelabelRequest {
     pub custom_head_html: Option<String>,
 }
 
-/// Response after uploading a logo.
-#[derive(Debug, Serialize)]
-pub struct LogoUploadResponse {
-    pub logo_url: String,
-    pub message: String,
-}
-
 // ---------------------------------------------------------------------------
-// In-memory stub state
+// In-memory settings state (not persisted across restarts)
 // ---------------------------------------------------------------------------
 
 use std::sync::LazyLock;
@@ -154,32 +147,19 @@ pub async fn update_whitelabel(
 
 /// Upload a custom logo.
 ///
-/// Accepts a multipart form with a `logo` field containing an image file
-/// (PNG, SVG, or ICO). The file is stored in the data directory and the
-/// URL is returned.
-///
-/// Stub implementation: returns a placeholder URL.
+/// Intended contract: accept a multipart form with a `logo` field containing
+/// an image file (PNG, SVG, or ICO), store the file in the data directory
+/// and return its public URL. File storage is not built yet, so answering
+/// with a URL that was never stored would be a fake success — this says
+/// `501` instead.
 #[instrument(skip_all)]
 pub async fn upload_logo(
     auth: AuthUser,
     State(_state): State<AppState>,
-) -> Result<Json<LogoUploadResponse>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    // Stub: in production, this would:
-    // 1. Accept a multipart upload
-    // 2. Validate the file type and size
-    // 3. Store the file in the data directory or object storage
-    // 4. Return the public URL
-
-    let logo_url = "/assets/whitelabel/logo.svg".to_string();
-
-    let mut store = WHITELABEL_STORE.write().await;
-    store.logo_url = Some(logo_url.clone());
-    store.configured = true;
-
-    Ok(Json(LogoUploadResponse {
-        logo_url,
-        message: "Logo uploaded (stub -- file storage not yet implemented)".into(),
-    }))
+    Err(ApiError::NotImplemented(
+        "Whitelabel logo upload is not implemented: no file storage behind it yet".into(),
+    ))
 }

@@ -39,6 +39,9 @@ pub enum ApiError {
     Upstream(String),
     /// 503 Service Unavailable.
     Unavailable(String),
+    /// 501 Not Implemented — the endpoint exists but the work behind it is
+    /// not built yet. Never answer a request like this with a success body.
+    NotImplemented(String),
 }
 
 /// RFC 9457 Problem JSON.
@@ -94,6 +97,9 @@ impl IntoResponse for ApiError {
                 d.as_str(),
                 "SERVICE_UNAVAILABLE",
             ),
+            ApiError::NotImplemented(d) => {
+                (StatusCode::NOT_IMPLEMENTED, "Not Implemented", d.as_str(), "NOT_IMPLEMENTED")
+            }
         };
 
         let problem = ProblemJson {

@@ -1628,124 +1628,25 @@ pub async fn read_app_monitoring(
     Ok(Json(serde_json::to_value(&samples).unwrap_or(serde_json::json!([]))))
 }
 
-/// Drop-deployment: set source to Docker and trigger deploy.
+/// Drop-deployment: deploy a pre-built Docker image without source code.
 ///
-/// Used to deploy a pre-built Docker image without source code.
-/// Updates the application source type to Docker, optionally sets a drop build path,
-/// then triggers a normal deployment.
+/// Intended contract (upstream "drop deployment"): the client uploads a
+/// build artifact and it is deployed. What exists instead took a server-side
+/// build path, stored it on the application and never used it, then ran an
+/// ordinary Docker-image deploy — an honest endpoint cannot accept that
+/// input, so this answers `501` until the real upload-based flow is built
+/// (P02). Deploying an application whose source is already a Docker image
+/// works through the normal deploy endpoint.
 #[instrument(skip_all)]
 pub async fn drop_deployment(
     auth: AuthUser,
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<DropDeploymentRequest>,
+    State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
-    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let mut active: oxploy_infra::db::entities::application::ActiveModel = app.clone().into();
-    active.source_type = Set(SourceType::Docker);
-    if let Some(ref path) = body.drop_build_path {
-        active.drop_build_path = Set(Some(path.clone()));
-    }
-    let app = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-
-    // Create a deployment record and spawn the deploy job
-    let deployment = oxploy_infra::db::services::core::create_deployment(
-        &state.db,
-        format!("drop-deploy-{}", app.app_name),
-        format!("{}/deployments/{id}/log", state.config.data_dir.trim_end_matches('/')),
-        Some(id.clone()),
-        None,
-    )
-    .await?;
-
-    let job = oxploy_jobs::job::DeployJob {
-        deployment_id: deployment.deployment_id.clone(),
-        application_id: app.application_id.clone(),
-        environment_id: app.environment_id.clone(),
-        build_type: app.build_type.into(),
-        source_type: "docker".to_string(),
-        docker_image: app.docker_image.clone(),
-        registry_url: app.registry_url.clone(),
-        registry_id: app.registry_id.clone(),
-        repository: None,
-        owner: None,
-        branch: None,
-        build_path: None,
-        dockerfile: None,
-        docker_build_stage: None,
-        build_args: None,
-        build_secrets: None,
-        command: app.command.clone(),
-        args: app.args.as_ref().map(|v| v.to_string()),
-        replicas: app.replicas,
-        enable_submodules: false,
-        clean_cache: None,
-        app_name: app.app_name.clone(),
-        server_id: app.server_id.clone(),
-        internal_port: None,
-        is_preview: false,
-        preview_deployment_id: None,
-        log_path: deployment.log_path.clone(),
-        ssh_key_path: None,
-        git_token: None,
-        gitea_url: None,
-        data_dir: state.config.data_dir.clone(),
-    };
-
-    let db = state.db.clone();
-    let docker = state.docker.clone();
-    let event_bus = state.event_bus.clone();
-    let deployment_id = deployment.deployment_id.clone();
-    let app_name = app.app_name.clone();
-    tokio::spawn(async move {
-        event_bus.broadcast(format!(
-            "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
-        )).await;
-
-        match Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job)).await {
-            Ok(_result) => {
-                tracing::info!(deployment_id = %deployment_id, "drop deploy completed");
-                event_bus.broadcast(format!(
-                    "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
-                )).await;
-            }
-            Err(e) => {
-                tracing::error!(deployment_id = %deployment_id, error = %e, "drop deploy failed");
-                if let Err(status_err) = oxploy_infra::db::services::core::update_deployment_status(
-                    &db,
-                    &deployment_id,
-                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                )
-                .await
-                {
-                    tracing::error!(
-                        deployment_id = %deployment_id,
-                        error = %status_err,
-                        "failed to mark deployment as Error — deployment may be stuck as Running"
-                    );
-                }
-                event_bus.broadcast(format!(
-                    "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\",\"error\":\"{e}\"}}"
-                )).await;
-            }
-        }
-    });
-
-    Ok(Json(serde_json::json!({
-        "deploymentId": deployment.deployment_id,
-        "status": "running"
-    })))
-}
-
-/// Request body for drop deployment.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DropDeploymentRequest {
-    pub drop_build_path: Option<String>,
+    Err(ApiError::NotImplemented(
+        "drop-deployment is not implemented: it must accept an uploaded build artifact, not a server-side path (P02)".into(),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2630,31 +2531,6 @@ mod tests {
         let json = r#"{}"#;
         let result: Result<UpdateTraefikConfigRequest, _> = serde_json::from_str(json);
         assert!(result.is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // DropDeploymentRequest (Deserialize)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_drop_deployment_request_with_path() {
-        let json = r#"{"drop_build_path": "/data/builds"}"#;
-        let req: DropDeploymentRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.drop_build_path, Some("/data/builds".to_string()));
-    }
-
-    #[test]
-    fn test_drop_deployment_request_empty_body() {
-        let json = r#"{}"#;
-        let req: DropDeploymentRequest = serde_json::from_str(json).unwrap();
-        assert!(req.drop_build_path.is_none());
-    }
-
-    #[test]
-    fn test_drop_deployment_request_null_path() {
-        let json = r#"{"drop_build_path": null}"#;
-        let req: DropDeploymentRequest = serde_json::from_str(json).unwrap();
-        assert!(req.drop_build_path.is_none());
     }
 
     // -----------------------------------------------------------------------

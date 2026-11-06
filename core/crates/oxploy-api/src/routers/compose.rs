@@ -1183,9 +1183,16 @@ pub async fn search(
         });
     }
 
-    // Filter by project_id (via environment lookup would be needed; for now skip if not matching)
+    // Filter by project_id: a compose belongs to a project through its
+    // environment, so resolve the project's environments and keep only the
+    // composes parented to one of them. A compose whose environment no
+    // longer resolves is excluded.
     if let Some(ref project_id) = params.project_id {
-        let _ = project_id; // Environment→project resolution requires a join; filter is best-effort
+        let envs =
+            oxploy_infra::db::services::core::find_environments_by_project(&state.db, project_id)
+                .await?;
+        let env_ids: Vec<String> = envs.into_iter().map(|e| e.environment_id).collect();
+        items.retain(|c| env_ids.contains(&c.environment_id));
     }
 
     // Filter by environment_id

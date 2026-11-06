@@ -23,6 +23,7 @@ Thumbs.db
 .playwright-mcp
 playwright-report/
 test-results/
+__visual_parity__/
 
 # Env
 .env

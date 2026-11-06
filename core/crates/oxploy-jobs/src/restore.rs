@@ -942,9 +942,9 @@ mod tests {
         let job = WebServerRestoreJob {
             backup_id: "bak_ws1".to_string(),
             destination_id: "dest_1".to_string(),
-            app_name: "dokploy".to_string(),
+            app_name: "oxploy".to_string(),
             prefix: String::new(),
-            s3_key: "backups/dokploy/web-server/20250101.tar".to_string(),
+            s3_key: "backups/oxploy/web-server/20250101.tar".to_string(),
             data_dir: "/var/lib/oxploy".to_string(),
             server_id: None,
         };
@@ -958,7 +958,7 @@ mod tests {
     fn webserver_restore_result_serialization() {
         let result = WebServerRestoreResult {
             backup_id: "bak_ws1".to_string(),
-            s3_key: "backups/dokploy/web-server/20250101.tar".to_string(),
+            s3_key: "backups/oxploy/web-server/20250101.tar".to_string(),
             bytes_restored: 8192,
         };
         let json = serde_json::to_value(&result).expect("serialize");

@@ -64,7 +64,7 @@ pub struct ResolvedServiceNetwork {
     /// Docker network names to attach.
     pub network_names: Vec<String>,
     /// Remove oxploy-network / default from the service when true.
-    pub detach_dokploy_network: bool,
+    pub detach_default_network: bool,
 }
 
 /// Options controlling domain-label injection.
@@ -455,7 +455,7 @@ fn remove_network_from_service(networks: &mut Option<serde_yaml::Value>, network
 }
 
 /// Remove the oxploy-network Traefik label from a service.
-fn remove_dokploy_network_label(labels: &mut Option<serde_yaml::Value>) {
+fn remove_default_network_label(labels: &mut Option<serde_yaml::Value>) {
     if let Some(serde_yaml::Value::Sequence(seq)) = labels {
         seq.retain(|v| {
             !matches!(
@@ -616,13 +616,13 @@ pub fn add_domains_to_compose(
         for name in &config.network_names {
             add_network_to_service(&mut service.networks, name);
         }
-        if config.detach_dokploy_network {
+        if config.detach_default_network {
             remove_network_from_service(
                 &mut service.networks,
                 oxploy_domain::compose::OXPLOY_NETWORK,
             );
             remove_network_from_service(&mut service.networks, "default");
-            remove_dokploy_network_label(&mut service.labels);
+            remove_default_network_label(&mut service.labels);
         }
     }
 
@@ -972,7 +972,7 @@ mod tests {
         o.service_networks = vec![ResolvedServiceNetwork {
             service_name: "web".to_owned(),
             network_names: vec!["extra-net".to_owned()],
-            detach_dokploy_network: true,
+            detach_default_network: true,
         }];
         add_domains_to_compose(&mut spec, "myapp", &[], &o).unwrap();
         let svc = spec.services.as_ref().unwrap().get("web").unwrap();

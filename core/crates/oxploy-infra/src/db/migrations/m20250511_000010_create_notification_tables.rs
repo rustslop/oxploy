@@ -217,13 +217,13 @@ impl MigrationTrait for Migration {
                             .default(false),
                     )
                     .col(
-                        ColumnDef::new(Notification::DokployRestart)
+                        ColumnDef::new(Notification::ServerRestart)
                             .boolean()
                             .not_null()
                             .default(false),
                     )
                     .col(
-                        ColumnDef::new(Notification::DokployBackup)
+                        ColumnDef::new(Notification::ServerBackup)
                             .boolean()
                             .not_null()
                             .default(false),
@@ -395,8 +395,8 @@ enum Notification {
     AppBuildError,
     DatabaseBackup,
     VolumeBackup,
-    DokployRestart,
-    DokployBackup,
+    ServerRestart,
+    ServerBackup,
     DockerCleanup,
     ServerThreshold,
     NotificationType,

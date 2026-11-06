@@ -566,8 +566,8 @@ pub enum ScheduleType {
     Compose,
     #[sea_orm(string_value = "server")]
     Server,
-    #[sea_orm(string_value = "dokploy-server")]
-    DokployServer,
+    #[sea_orm(string_value = "local-server")]
+    LocalServer,
 }
 
 /// Shell type enum.

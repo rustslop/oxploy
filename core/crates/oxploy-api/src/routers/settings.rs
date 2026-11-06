@@ -732,7 +732,7 @@ pub async fn get_enterprise_status(
 
 /// Get the current Oxploy version.
 #[instrument(skip_all)]
-pub async fn get_dokploy_version(
+pub async fn get_oxploy_version(
     auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {

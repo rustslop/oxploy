@@ -314,10 +314,11 @@ mod network_const_tests {
 
     /// J-57 (run 6): every module now references the const instead of
     /// repeating the literal — this test is the single place that still pins
-    /// the concrete upstream value (`oxploy-network`, the shared Dokploy
-    /// overlay that compose randomization must never suffix).
+    /// the concrete value (`oxploy-network`, our name for the shared proxy
+    /// overlay that upstream Dokploy calls `dokploy-network`) that compose
+    /// randomization must never suffix.
     #[test]
-    fn dokploy_network_const_pins_upstream_value() {
+    fn oxploy_network_const_pins_value() {
         assert_eq!(OXPLOY_NETWORK, "oxploy-network");
     }
 }

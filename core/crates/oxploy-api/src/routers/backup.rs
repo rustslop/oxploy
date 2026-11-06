@@ -2819,9 +2819,9 @@ mod tests {
 
     #[test]
     fn webserver_restore_request_deserialize_full() {
-        let raw = r#"{"s3_key":"backups/dokploy/web-server/20250101.tar"}"#;
+        let raw = r#"{"s3_key":"backups/oxploy/web-server/20250101.tar"}"#;
         let req: WebServerRestoreRequest = serde_json::from_str(raw).unwrap();
-        assert_eq!(req.s3_key.as_deref(), Some("backups/dokploy/web-server/20250101.tar"));
+        assert_eq!(req.s3_key.as_deref(), Some("backups/oxploy/web-server/20250101.tar"));
     }
 
     #[test]

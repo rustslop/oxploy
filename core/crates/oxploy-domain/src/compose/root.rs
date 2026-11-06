@@ -90,7 +90,7 @@ networks:
     }
 
     #[test]
-    fn randomize_compose_preserves_dokploy_network() {
+    fn randomize_compose_preserves_default_network() {
         let yaml = r#"
 services:
   web:

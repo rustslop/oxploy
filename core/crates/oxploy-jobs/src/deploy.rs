@@ -1041,8 +1041,8 @@ async fn resolve_service_networks(
         resolved.push(crate::compose_builder::ResolvedServiceNetwork {
             service_name: service_name.to_owned(),
             network_names: names,
-            detach_dokploy_network: entry
-                .get("detachDokployNetwork")
+            detach_default_network: entry
+                .get("detachDefaultNetwork")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
         });
@@ -2888,7 +2888,7 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_network_attachments_defaults_to_dokploy_network_with_alias() {
+    fn test_resolve_network_attachments_defaults_to_oxploy_network_with_alias() {
         let attachments = resolve_network_attachments(&None, "my-app");
         assert_eq!(attachments.len(), 1);
         assert_eq!(attachments[0].target.as_deref(), Some(oxploy_domain::compose::OXPLOY_NETWORK));

@@ -36,3 +36,5 @@ __visual_parity__/
 
 # Reference projects (scripts/sync_refs.sh)
 ref/
+
+.kache.toml*

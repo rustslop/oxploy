@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [master]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -14,6 +18,7 @@ jobs:
   check:
     name: fmt + clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -53,10 +58,13 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # ubuntu-latest ships a running Docker daemon, so tests that talk to
+      # /var/run/docker.sock run unmodified here.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -84,9 +92,45 @@ jobs:
         working-directory: core
         run: cargo test --workspace
 
+  admin:
+    name: admin check + test + build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('admin/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        working-directory: admin
+        run: bun install --frozen-lockfile
+
+      - name: Type-check (svelte-check)
+        working-directory: admin
+        run: bun run check
+
+      - name: Unit tests (vitest)
+        working-directory: admin
+        run: bun run test
+
+      - name: Build (vite)
+        working-directory: admin
+        run: bun run build
+
   lint:
     name: deny + audit
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -96,11 +140,10 @@ jobs:
         with:
           toolchain: "1.88"
 
-      - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
-
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+      - name: Install cargo-deny and cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -112,18 +155,37 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-registry-
 
-      - name: Cache cargo target
-        uses: actions/cache@v4
-        with:
-          path: core/target
-          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-target-
-
-      - name: Check advisories, bans, licenses, sources
+      - name: Check bans, licenses, sources (core/deny.toml)
         working-directory: core
         run: cargo deny check
 
-      - name: Audit dependencies
+      - name: Audit dependencies for advisories (RustSec DB)
         working-directory: core
         run: cargo audit
+
+  plan:
+    name: plan check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ref/ is large (Temps especially). sync_refs.sh clones blobless, so the
+      # cache stays a few hundred MB, well under the 10 GB actions/cache limit.
+      # The key changes whenever the pinned commits in scripts/sync_refs.sh
+      # change; a stale restore is still correct because sync re-checks out the
+      # pins. The cache saves after a successful sync.
+      - name: Cache reference repos (ref/)
+        uses: actions/cache@v4
+        with:
+          path: ref
+          key: refs-${{ hashFiles('scripts/sync_refs.sh') }}
+          restore-keys: |
+            refs-
+
+      - name: Sync reference repos to their pinned commits
+        run: scripts/sync_refs.sh
+
+      - name: Validate plan docs (chain, links, reference coverage)
+        run: python3 scripts/check_plan.py

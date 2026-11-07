@@ -14,6 +14,7 @@ pub mod monitoring;
 pub mod restore;
 pub mod scheduler;
 pub mod secrets;
+pub mod timezone;
 
 /// Fire-and-forget notification fan-out for job completion events
 /// (notifications-git task 1).

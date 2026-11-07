@@ -38,6 +38,9 @@ pub struct Model {
     pub builds_concurrency: i32,
     /// Traefik dashboard enabled — persisted by POST /settings/toggle-dashboard.
     pub traefik_dashboard: bool,
+    /// Instance timezone (IANA name) used by cron and display (PLT-019).
+    /// NULL means UTC.
+    pub instance_timezone: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

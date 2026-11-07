@@ -160,6 +160,8 @@ figment = { version = "0.10", features = ["env", "toml"] }
 
 # Cron
 tokio-cron-scheduler = "0.15"
+croner = "3"
+chrono-tz = "0.10"
 
 # System info
 sysinfo = "0.33"

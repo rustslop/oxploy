@@ -7,6 +7,7 @@
 use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;
 
+mod config_reference;
 mod migrate_secret;
 mod serve;
 mod setup;
@@ -67,8 +68,14 @@ enum Commands {
         advertise_addr: Option<String>,
     },
     /// Show the live configuration resolved from environment/flags, plus the
-    /// full supported environment-variable surface.
-    Config,
+    /// full supported environment-variable surface. `--markdown` prints the
+    /// generated reference committed as docs/configuration.md.
+    Config {
+        /// Print the generated Markdown configuration reference instead of
+        /// the live report (regenerates docs/configuration.md).
+        #[arg(long)]
+        markdown: bool,
+    },
     /// Re-encrypt all `enc:` secrets at rest after an OXPLOY_DATA_KEY
     /// rotation (equivalent of upstream migrate-auth-secret.ts). Run BEFORE
     /// restarting with the new key.
@@ -211,8 +218,12 @@ async fn main() -> anyhow::Result<()> {
         Commands::Setup { proxy, data_dir, database_url, advertise_addr } => {
             setup::run(&proxy, &data_dir, database_url.as_deref(), advertise_addr.as_deref()).await
         }
-        Commands::Config => {
-            print!("{}", live_config_report());
+        Commands::Config { markdown } => {
+            if markdown {
+                print!("{}", config_reference::generate());
+            } else {
+                print!("{}", live_config_report());
+            }
             Ok(())
         }
         Commands::ResetPassword { email, database_url } => {
@@ -435,6 +446,12 @@ fn live_config_report() -> String {
     let _ = writeln!(
         out,
         "Not implemented (upstream-only): PORT (use OXPLOY_HOST), BETTER_AUTH_SECRET (use OXPLOY_SECRET)."
+    );
+    let _ = writeln!(
+        out,
+        "Full generated reference (flags, env vars, defaults): {} — regenerate with `oxploy config \
+         --markdown`.",
+        config_reference::COMMITTED_REFERENCE
     );
     out
 }
@@ -662,7 +679,9 @@ async fn check_migrations(database_url: &str) -> anyhow::Result<()> {
 
     let db = Database::connect(database_url).await?;
 
-    // Verify by checking whether the migration count matches expectations.
+    // Verify by checking whether the migration count matches the real
+    // Migrator list (a hardcoded count here used to rot: doctor reported
+    // "22/13 migrations applied" on a fully migrated database).
     let result = db
         .query_one(Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
@@ -672,14 +691,21 @@ async fn check_migrations(database_url: &str) -> anyhow::Result<()> {
 
     if let Some(row) = result {
         let count: i64 = row.try_get_by("cnt")?;
-        let expected = 13; // total migrations in Migrator::migrations()
-        if count == expected {
+        let expected = expected_migration_count();
+        if usize::try_from(count).is_ok_and(|c| c == expected) {
             return Ok(());
         }
-        anyhow::bail!("{count}/{expected} migrations applied");
+        anyhow::bail!("{count}/{expected} migrations applied")
     }
 
     anyhow::bail!("schema_migrations table not found -- run 'oxploy migrate'")
+}
+
+/// The migration count `doctor` expects: the real length of the Migrator
+/// list, so adding a migration can never make the check stale again.
+fn expected_migration_count() -> usize {
+    use oxploy_infra::db::migrations::MigratorTrait;
+    oxploy_infra::db::migrations::Migrator::migrations().len()
 }
 
 fn check_docker_socket() -> anyhow::Result<()> {
@@ -921,9 +947,33 @@ mod tests {
     fn parse_config_subcommand() {
         let cli = Cli::try_parse_from(["oxploy", "config"]);
         match cli.expect("should parse") {
-            Cli { command: Commands::Config } => {}
+            Cli { command: Commands::Config { markdown } } => {
+                assert!(!markdown, "plain config prints the live report");
+            }
             _ => panic!("expected Config command"),
         }
+    }
+
+    #[test]
+    fn parse_config_markdown_subcommand() {
+        let cli = Cli::try_parse_from(["oxploy", "config", "--markdown"]);
+        match cli.expect("should parse") {
+            Cli { command: Commands::Config { markdown } } => {
+                assert!(markdown, "--markdown prints the generated reference");
+            }
+            _ => panic!("expected Config command"),
+        }
+    }
+
+    #[test]
+    fn doctor_expects_the_real_migration_count() {
+        // The count used to be hardcoded and rotted behind the Migrator list
+        // (doctor failed on fully migrated databases).
+        use oxploy_infra::db::migrations::MigratorTrait;
+        assert_eq!(
+            expected_migration_count(),
+            oxploy_infra::db::migrations::Migrator::migrations().len(),
+        );
     }
 
     #[test]

@@ -449,6 +449,88 @@ async fn ai_no_enabled_provider_sends_nothing() {
     assert_eq!(fake.recorded().await.len(), 0, "requests were sent without an enabled provider");
 }
 
+/// Audit (final): the enabled gate must also hold when the caller names the
+/// provider explicitly. `analyze-logs` and `suggest-variants` accept an
+/// `ai_id`; a DISABLED provider's stored key must not be used to send
+/// logs/prompts to its endpoint — upstream `analyzeLogs` throws
+/// "AI provider is not enabled" for exactly this case, and the enabled list
+/// is "exactly the set AI features may use". Model listing and connection
+/// testing stay open to disabled providers: they are the admin's
+/// verify-before-enable tools and send no user data.
+#[tokio::test]
+async fn ai_disabled_provider_rejects_explicit_ai_id() {
+    let state = ai_state().await;
+    let fake = FakeOpenAi::start().await;
+    let org = new_organization(&state, "Gated Org").await;
+
+    // A configured but disabled provider (off, as created).
+    let (status, created) = call_json(
+        &state,
+        "POST",
+        "/ai",
+        json!({
+            "name": "Disabled",
+            "api_url": fake.base_url(),
+            "api_key": "sk-gated",
+            "model": "fake-model",
+            "organization_id": org
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["is_enabled"], json!(false), "{created}");
+    let ai_id = created["id"].as_str().unwrap().to_owned();
+
+    // Naming it explicitly must not bypass the gate: both features refuse
+    // with the upstream message…
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/ai/analyze-logs",
+        json!({"logs": "secret build logs", "ai_id": ai_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("not enabled"), "wrong error: {body}");
+
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/ai/suggest-variants",
+        json!({"prompt": "a wiki", "ai_id": ai_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("not enabled"), "wrong error: {body}");
+
+    // …and nothing left the machine with the disabled provider's key.
+    assert_eq!(fake.recorded().await.len(), 0, "a disabled provider was contacted");
+
+    // Enabling it opens the same explicit path — proving the rejection was
+    // about the enabled flag, not about passing an ai_id at all.
+    let (status, _) =
+        call_json(&state, "PATCH", &format!("/ai/{ai_id}"), json!({"is_enabled": true})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, analysis) = call_json(
+        &state,
+        "POST",
+        "/ai/analyze-logs",
+        json!({"logs": "build failed at step 3", "ai_id": ai_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{analysis}");
+    assert_eq!(analysis["summary"], json!("the analysis"));
+    let recorded = fake.recorded().await;
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].path, "/v1/chat/completions");
+    assert_eq!(recorded[0].authorization.as_deref(), Some("Bearer sk-gated"));
+    assert!(
+        recorded[0].body.contains("build failed at step 3"),
+        "logs were not forwarded: {}",
+        recorded[0].body
+    );
+}
+
 /// A non-empty custom provider list is an allow-list: URLs outside it are
 /// rejected with a validation error and never stored (upstream
 /// saveAiSettings throws FORBIDDEN for the same condition).

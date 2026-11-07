@@ -628,12 +628,43 @@ pub struct AiQuery {
 }
 
 async fn load_provider(state: &AppState, id: &str) -> Result<(String, AiClient), ApiError> {
-    let provider = svc::find_ai_by_id(&state.db, id)
+    let provider = find_provider(state, id).await?;
+    provider_client(state, &provider)
+}
+
+/// Fetch a provider row by id, or 404.
+async fn find_provider(
+    state: &AppState,
+    id: &str,
+) -> Result<oxploy_infra::db::entities::ai::Model, ApiError> {
+    svc::find_ai_by_id(&state.db, id)
         .await?
-        .ok_or_else(|| ApiError::NotFound(format!("AI configuration {id} not found")))?;
+        .ok_or_else(|| ApiError::NotFound(format!("AI configuration {id} not found")))
+}
+
+/// Decrypt a provider's key and build its client.
+fn provider_client(
+    state: &AppState,
+    provider: &oxploy_infra::db::entities::ai::Model,
+) -> Result<(String, AiClient), ApiError> {
     let api_key = crate::crypto::decrypt_value(state.encryption_key.as_deref(), &provider.api_key)?;
     let client = AiClient::new(&provider.api_url, &api_key)?;
-    Ok((provider.model, client))
+    Ok((provider.model.clone(), client))
+}
+
+/// `load_provider`, but only for enabled providers — the enabled list is
+/// "exactly the set AI features may use", so the features that send user
+/// data (logs, prompts) out must refuse a disabled provider even when its
+/// id was passed explicitly (upstream `analyzeLogs` throws "AI provider is
+/// not enabled" for the same case). Model listing and connection testing
+/// use `load_provider`: they are the admin's verify-before-enable tools and
+/// carry no user data.
+async fn load_enabled_provider(state: &AppState, id: &str) -> Result<(String, AiClient), ApiError> {
+    let provider = find_provider(state, id).await?;
+    if !provider.is_enabled {
+        return Err(ApiError::BadRequest(format!("AI provider {id} is not enabled")));
+    }
+    provider_client(state, &provider)
 }
 
 /// List the models available to a configured AI provider.
@@ -675,7 +706,8 @@ pub struct AnalyzeLogsRequest {
     /// "build" or "runtime" (affects the prompt framing).
     #[serde(default)]
     pub log_type: Option<String>,
-    /// Optional AI provider override; defaults to the enabled provider.
+    /// Optional AI provider override; must be an enabled provider, and
+    /// defaults to the most recently created enabled one.
     pub ai_id: Option<String>,
 }
 
@@ -695,6 +727,10 @@ fn truncate_logs(logs: &str) -> String {
 
 /// Analyze deployment logs and return an actionable summary
 /// (proxy-domains task 11).
+///
+/// Only an enabled provider may be used — implicitly selected or explicitly
+/// named via `ai_id`; a disabled provider answers 400 and its key is never
+/// used to send logs anywhere.
 #[instrument(skip_all)]
 pub async fn analyze_logs(
     auth: AuthUser,
@@ -723,7 +759,7 @@ pub async fn analyze_logs(
         Some(id) => id.clone(),
         None => select_ai_provider(&state).await?,
     };
-    let (model, client) = load_provider(&state, &provider_id).await?;
+    let (model, client) = load_enabled_provider(&state, &provider_id).await?;
 
     let framing = match body.log_type.as_deref() {
         Some("runtime") => "These are runtime logs from a deployed service.",
@@ -750,6 +786,9 @@ pub struct SuggestVariantsRequest {
 }
 
 /// Suggest deployment variants (e.g. compose/service tweaks) for a request.
+///
+/// Like `analyze_logs`: only an enabled provider may be used, explicit
+/// `ai_id` included.
 #[instrument(skip_all)]
 pub async fn suggest_variants(
     auth: AuthUser,
@@ -764,7 +803,7 @@ pub async fn suggest_variants(
         Some(id) => id.clone(),
         None => select_ai_provider(&state).await?,
     };
-    let (model, client) = load_provider(&state, &provider_id).await?;
+    let (model, client) = load_enabled_provider(&state, &provider_id).await?;
     let suggestions = client
         .chat(
             &model,

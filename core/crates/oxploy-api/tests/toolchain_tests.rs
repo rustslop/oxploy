@@ -41,7 +41,11 @@ const EXPECTED_TOOLCHAIN: &str = "1.99.1";
 /// bump (the `per_second + burst_size` expect_used allowance in the rate
 /// limiter and one test-module allowance from audit 1) and are folded in
 /// here so the guard counts reality again.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 240;
+///
+/// 240 -> 241 (final audit): +1 for the oxploy-jobs `tz_refresh_tests`
+/// module (DST re-registration sweep, real Postgres) — same repo-standard
+/// unwrap/expect test allowance, testing real behaviour only.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 241;
 
 /// The two attribute openings the scan counts. Assembled with `concat!` so
 /// this guard file does not count its own scanning code.

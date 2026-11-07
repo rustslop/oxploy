@@ -53,7 +53,7 @@
 
 	function validateField(field: keyof LoginValues): string | undefined {
 		const result = loginSchema.shape[field].safeParse(formValues[field]);
-		if (!result.success) return result.error.errors[0].message;
+		if (!result.success) return result.error.issues[0].message;
 		return undefined;
 	}
 

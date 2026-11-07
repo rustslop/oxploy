@@ -164,6 +164,25 @@ jobs:
         working-directory: admin
         run: bun install --frozen-lockfile
 
+      # Supply-chain gate for the frontend (P18.S02, REL-002). Fails on any
+      # advisory except the three below, each with a written reason, matching
+      # the posture of core/deny.toml:
+      #   GHSA-gcqx-w48m-w2h4 — deepmerge 4.3.1 is the latest release; the
+      #     prototype-poisoning fix has no published version. It only runs at
+      #     build time in @sveltejs/vite-plugin-svelte, on our own config.
+      #   GHSA-pfhg-q3qv-9q6r, GHSA-27mw-82g8-phjj — fixed only in
+      #     @sveltejs/kit 3; the shadcn-svelte chain (bits-ui, formsnap,
+      #     runed) accepts kit 2.x only. Both are server-side SvelteKit code
+      #     paths; the admin is a static SPA that never executes them.
+      - name: Audit dependencies for advisories
+        working-directory: admin
+        run: bun audit --ignore GHSA-gcqx-w48m-w2h4 --ignore GHSA-pfhg-q3qv-9q6r --ignore GHSA-27mw-82g8-phjj
+
+      # P18.S02 acceptance: prove the gate is real by failing it on a
+      # known-vulnerable fixture dependency.
+      - name: Prove bun audit fails on a vulnerable dependency
+        run: scripts/audit_fixture_check.sh bun
+
       - name: Type-check (svelte-check)
         working-directory: admin
         run: bun run check
@@ -211,6 +230,12 @@ jobs:
       - name: Audit dependencies for advisories (RustSec DB)
         working-directory: core
         run: cargo audit
+
+      # P18.S02 acceptance: prove the two gates above are real by failing
+      # them on a known-vulnerable fixture dependency (time 0.1.45,
+      # RUSTSEC-2020-0071).
+      - name: Prove deny and audit fail on a vulnerable dependency
+        run: scripts/audit_fixture_check.sh rust
 
   plan:
     name: plan check

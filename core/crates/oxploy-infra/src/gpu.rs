@@ -123,7 +123,8 @@ pub async fn gpu_info() -> Result<GpuInfo, InfraError> {
         .output()
         .await?;
     // count query returns one line per GPU, so the number of lines is the count
-    let gpu_count = String::from_utf8_lossy(&count_output.stdout).lines().count() as u32;
+    let gpu_count = u32::try_from(String::from_utf8_lossy(&count_output.stdout).lines().count())
+        .unwrap_or(u32::MAX);
 
     Ok(GpuInfo {
         model_name,
@@ -217,9 +218,14 @@ fn parse_cuda_version_from_help(output: &[u8]) -> String {
     for line in text.lines() {
         if let Some(idx) = line.find("CUDA Version:") {
             let after = &line[idx + "CUDA Version:".len()..];
-            let version: String =
-                after.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-            return version.trim().to_owned();
+            // The marker is followed by a space before the version; skip it or
+            // take_while stops on the separator and yields an empty string.
+            let version: String = after
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            return version;
         }
     }
     String::new()

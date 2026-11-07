@@ -9,11 +9,13 @@
 //! 1. CI triggers on `pull_request` against `master` (and on `push` to
 //!    `master`), with no `paths` filter — otherwise a PR that only breaks a
 //!    plan link would run nothing.
-//! 2. The five jobs `gh pr checks` would report exist, and each still runs
-//!    the command its failure type is supposed to redden: fmt and clippy in
+//! 2. The jobs `gh pr checks` would report exist, and each still runs the
+//!    command its failure type is supposed to redden: fmt and clippy in
 //!    `check`, `cargo test --workspace` in `test`, bun check/test/build in
 //!    `admin`, deny and audit in `lint`, and — after syncing `ref/` — the
-//!    plan check in `plan`.
+//!    plan check in `plan`. P00.S11 added `cloud`, which re-runs fmt, clippy
+//!    and the test suite with `--features cloud` so the feature cannot
+//!    silently rot again (REP-023).
 //!
 //! These tests go red if someone edits `.github/workflows/ci.yml` in a way
 //! that would silently void the red/green protocol. The local half of the
@@ -92,6 +94,42 @@ fn job_ids(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The body of one job: the lines indented under its two-space `  <id>:` key,
+/// up to the next top-level key. Blank lines between steps keep the block
+/// open. Empty when the job is missing.
+fn job_block<'a>(lines: &[&'a str], job: &str) -> Vec<&'a str> {
+    let header = format!("  {job}:");
+    let mut block = Vec::new();
+    let mut inside = false;
+    for &line in lines {
+        if line == header {
+            inside = true;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.starts_with(' ') || line.starts_with('#') {
+            block.push(line);
+        } else {
+            break;
+        }
+    }
+    block
+}
+
+/// The `run:` commands of a single job, in file order.
+fn job_run_commands(text: &str, job: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    job_block(&lines, job)
+        .iter()
+        .filter_map(|line| line.trim().strip_prefix("run: ").map(str::to_string))
+        .collect()
+}
+
 /// Fails with a unified message listing what the `on:` block actually holds.
 fn assert_trigger(text: &str, trigger: &str) {
     let lines: Vec<&str> = text.lines().collect();
@@ -138,9 +176,9 @@ fn ci_runs_for_pull_requests_and_pushes_to_master() {
 }
 
 #[test]
-fn ci_has_the_five_jobs_the_pr_checks_surface_reports() {
+fn ci_has_the_six_jobs_the_pr_checks_surface_reports() {
     let jobs = job_ids(&workflow_text());
-    for job in ["check", "test", "admin", "lint", "plan"] {
+    for job in ["check", "test", "cloud", "admin", "lint", "plan"] {
         assert!(
             jobs.iter().any(|id| id == job),
             ".github/workflows/ci.yml has no `{job}` job; `gh pr checks` could not report it.\n\
@@ -214,6 +252,30 @@ fn lint_job_runs_deny_and_audit() {
         assert!(
             commands.iter().any(|cmd| cmd == expected),
             "no step runs `{expected}`.\nRun commands: {commands:?}"
+        );
+    }
+}
+
+/// REP-023: the `cloud` feature must be exercised in every PR. It once
+/// carried 27 compile errors because nothing ever built `--features cloud`;
+/// this job is what makes a future break visible instead of silent.
+#[test]
+fn cloud_job_runs_fmt_clippy_and_tests_with_the_cloud_feature() {
+    let commands = job_run_commands(&workflow_text(), "cloud");
+    assert!(
+        !commands.is_empty(),
+        ".github/workflows/ci.yml has no `cloud` job with run steps; the `cloud` feature would \
+         rot silently again (REP-023)"
+    );
+    for expected in [
+        "cargo fmt --all -- --check",
+        "cargo clippy --workspace --all-targets --features cloud -- -D warnings",
+        "cargo test --workspace --features cloud",
+    ] {
+        assert!(
+            commands.iter().any(|cmd| cmd == expected),
+            "the `cloud` job must run `{expected}`; a break behind the feature would otherwise \
+             go unnoticed.\nThe `cloud` job runs: {commands:?}"
         );
     }
 }

@@ -314,3 +314,94 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
     };
     srv.insert(&state.db).await.unwrap();
 }
+
+/// Cloud-gated enterprise endpoints (license, whitelabel, Stripe billing).
+///
+/// REP-006 proved these answer `501` in source only, because the `cloud`
+/// feature did not compile (REP-023). Now that it does — P00.S11 — the same
+/// honesty is proven on the wire: the unimplemented ones say `501`, the
+/// license status tells the truth about having no license, and the Stripe
+/// webhook fails closed without a signature. The signed-webhook leg (a
+/// correctly signed event still getting `501` because no processing exists)
+/// needs `STRIPE_WEBHOOK_SECRET` set in the process, which edition-2024 only
+/// allows through `unsafe` `set_var`; its signature machinery is proven by
+/// `stripe_signature_tests` in `routers/mod.rs`, which run in every build.
+#[cfg(feature = "cloud")]
+mod cloud_endpoints {
+    use super::*;
+
+    /// License activation has no license server to validate against
+    /// (decision O-2), so it must say `501`, never pretend the key was taken.
+    #[tokio::test]
+    async fn cloud_license_activation_answers_501() {
+        let state = state().await;
+        let (status_code, body) = call(&state, "POST", "/license/activate").await;
+        assert_eq!(status_code, StatusCode::NOT_IMPLEMENTED, "{body}");
+        let detail = body["detail"].as_str().unwrap_or_default();
+        assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
+    }
+
+    /// With no activation path, the license status must report the honest
+    /// unlicensed state instead of a tier nobody granted.
+    #[tokio::test]
+    async fn cloud_license_status_is_honestly_unlicensed() {
+        let state = state().await;
+        let (status_code, body) = call(&state, "GET", "/license").await;
+        assert_eq!(status_code, StatusCode::OK, "{body}");
+        assert_eq!(body["licensed"], json!(false), "{body}");
+        assert_eq!(body["tier"], json!("free"), "{body}");
+        assert!(body["license_key"].is_null(), "{body}");
+    }
+
+    /// Whitelabel logo upload has no file storage behind it, so a URL in a
+    /// `200` would be invented. It must say `501`.
+    #[tokio::test]
+    async fn cloud_whitelabel_logo_upload_answers_501() {
+        let state = state().await;
+        let (status_code, body) = call(&state, "POST", "/whitelabel/logo").await;
+        assert_eq!(status_code, StatusCode::NOT_IMPLEMENTED, "{body}");
+        let detail = body["detail"].as_str().unwrap_or_default();
+        assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
+    }
+
+    /// Every Stripe billing endpoint must answer `501` problem+json: there
+    /// are no subscriptions, plans, checkout URLs, portal sessions or
+    /// invoices to report (decision O-2), and inventing any would be a fake
+    /// success.
+    #[tokio::test]
+    async fn cloud_stripe_endpoints_answer_501() {
+        let state = state().await;
+        for (method, uri) in [
+            ("GET", "/billing/subscription"),
+            ("GET", "/billing/plans"),
+            ("POST", "/billing/checkout"),
+            ("POST", "/billing/portal"),
+            ("GET", "/billing/invoices"),
+        ] {
+            let (status_code, body) = call(&state, method, uri).await;
+            assert_eq!(status_code, StatusCode::NOT_IMPLEMENTED, "{method} {uri}: {body}");
+            let detail = body["detail"].as_str().unwrap_or_default();
+            assert!(
+                !detail.is_empty(),
+                "{method} {uri}: the 501 must carry a clear message: {body}"
+            );
+        }
+    }
+
+    /// The webhook must fail CLOSED with no signature — never acknowledge an
+    /// unauthenticated event. Sent through the real rate-limited builder.
+    #[tokio::test]
+    async fn cloud_stripe_webhook_without_signature_fails_closed() {
+        let state = state().await;
+        let app = routers::build_api_v1(&state).with_state(state.clone());
+        let req = Request::builder()
+            .method("POST")
+            .uri("/billing/webhook")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "127.0.0.1")
+            .body(Body::from(r#"{"type":"checkout.session.completed"}"#.to_string()))
+            .unwrap();
+        let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+}

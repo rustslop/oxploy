@@ -13,7 +13,7 @@
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
 | APP-001 | Create, read, update, delete | DC | ✅ | `core/crates/oxploy-api/src/routers/application.rs:482`; live, and delete leaves nothing behind | — |
-| APP-002 | Deploy, redeploy, stop, start, reload | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:202`; live once the network exists (REP-011) | — |
+| APP-002 | Deploy, redeploy, stop, start, reload | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:202`; live once the network exists (REP-011); stop/start proven on the wire by `core/crates/oxploy-api/tests/api_project_tests.rs` — audit 1: the test's daemon-presence check pinged nothing (`connect_defaults().is_ok()` only proves the client constructs, so a host with a socket but a dead daemon expected 200 against the handlers' honest 500, D-13); presence is now ping-verified on the state's own client, and a regression test pins the dead-daemon world (detection says absent, stop and start answer 500) | — |
 | APP-003 | Search | D | ✅ | `GET /applications/search` | — |
 | APP-004 | Move to another environment | DC | ✅ | `POST /applications/{id}/move` | — |
 | APP-005 | Move to another server, with data | DC | ❌ | Dokploy `transfer.start`, Coolify `MigrateResourceToDestination`; nothing here | P05.S09 |

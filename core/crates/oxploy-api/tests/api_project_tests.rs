@@ -645,6 +645,20 @@ async fn test_application_deploy() {
     assert!(result["deploymentId"].is_string());
 }
 
+/// Whether the Docker daemon behind this client actually answers.
+///
+/// Audit 1: the stop/start test used to infer "daemon present" from
+/// `DockerClient::connect_defaults().is_ok()`, but bollard's constructors
+/// never contact the daemon — on a host whose socket exists while the
+/// daemon is dead, that inference expected 200 from stop/start while the
+/// handlers honestly answered 500 (D-13), a false red. A ping is the
+/// cheapest request that proves reachability, and it targets the same
+/// client the handlers use, so expectations cannot diverge from what the
+/// handlers actually experience.
+async fn daemon_reachable(client: &oxploy_infra::docker::DockerClient) -> bool {
+    client.ping().await.is_ok()
+}
+
 #[tokio::test]
 async fn test_application_stop_and_start() {
     let state = make_state().await;
@@ -663,10 +677,14 @@ async fn test_application_stop_and_start() {
 
     // With a reachable Docker daemon (CI), inspect answers 404/503 — no Swarm
     // service — and the handlers record the status change (200). With no
-    // daemon at all, "no service exists" cannot be proven, so stop/start fail
-    // honestly with 500 instead of a fake success (D-13), and the status
-    // stays untouched. Assert whichever world this machine is in.
-    let daemon_present = oxploy_infra::docker::DockerClient::connect_defaults().is_ok();
+    // daemon answering, "no service exists" cannot be proven, so stop/start
+    // fail honestly with 500 instead of a fake success (D-13), and the status
+    // stays untouched. Assert whichever world this machine is in. Presence is
+    // ping-verified on the state's own client (see `daemon_reachable`):
+    // construction alone proves nothing — a host whose socket exists while
+    // its daemon is dead used to be mistaken for CI, reddening this test
+    // against the handlers' honest 500.
+    let daemon_present = daemon_reachable(&state.docker).await;
     let expected = if daemon_present { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR };
     let expected_status = if daemon_present { "running" } else { "idle" };
 
@@ -683,6 +701,46 @@ async fn test_application_stop_and_start() {
     let (_, body) = get(state, &format!("/applications/{app_id}")).await;
     let app: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(app["application_status"].as_str().unwrap().contains(expected_status));
+}
+
+/// Audit 1 regression: daemon-presence detection must be ping-based.
+///
+/// `connect_without_daemon()` constructs a client aimed at the discard
+/// port — the exact shape of the world that broke the stop/start test
+/// above: the endpoint could be targeted (so the old
+/// `connect_defaults().is_ok()` inference said "daemon present" and
+/// expected 200) while no daemon answered (so the handlers honestly
+/// return 500, D-13) — a false red. Detection over such a client must
+/// report unreachable, and both handlers must keep failing honestly in
+/// that world.
+#[tokio::test]
+async fn stop_start_expectations_cannot_diverge_when_the_daemon_is_dead() {
+    let mut state = make_state().await;
+    state.docker = oxploy_infra::docker::DockerClient::connect_without_daemon()
+        .expect("the discard-port client always constructs");
+
+    assert!(
+        !daemon_reachable(&state.docker).await,
+        "a constructed client is not proof of a reachable daemon"
+    );
+
+    let project_id = create_project_via_api(state.clone(), "Dead Daemon Project").await;
+    let (_, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"dead-daemon","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "stop body: {body}");
+
+    let (status, body) = post(state, &format!("/applications/{app_id}/start"), "{}").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "start body: {body}");
 }
 
 // ── Server Tests ───────────────────────────────────────────────────────

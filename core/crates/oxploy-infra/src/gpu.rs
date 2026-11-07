@@ -9,16 +9,19 @@
 #![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
+use std::future::Future;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::InfraError;
+use crate::process::ProcessOutput;
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
 /// GPU hardware information.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuInfo {
     /// GPU product name (e.g. "NVIDIA GeForce RTX 4090").
@@ -70,7 +73,38 @@ pub async fn detect_gpu() -> Result<bool, InfraError> {
 /// Returns [`InfraError::OperationFailed`] if `nvidia-smi` cannot be
 /// executed or its output cannot be parsed.
 pub async fn gpu_info() -> Result<GpuInfo, InfraError> {
-    if !detect_gpu().await? {
+    gpu_info_with(&RealNvidiaSmi).await
+}
+
+/// One `nvidia-smi` subprocess invocation, abstracted so tests can supply
+/// a recording fake instead of spawning real processes.
+trait NvidiaSmi {
+    /// Run `nvidia-smi` with the given arguments (empty for the bare help
+    /// call) and return its captured output.
+    fn run(&self, args: &[&str]) -> impl Future<Output = Result<ProcessOutput, InfraError>> + Send;
+}
+
+/// Real subprocess runner used by [`gpu_info`].
+#[derive(Debug, Default)]
+struct RealNvidiaSmi;
+
+impl NvidiaSmi for RealNvidiaSmi {
+    async fn run(&self, args: &[&str]) -> Result<ProcessOutput, InfraError> {
+        let output = tokio::process::Command::new("nvidia-smi").args(args).output().await?;
+        Ok(ProcessOutput {
+            exit_code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
+/// [`gpu_info`] with the `nvidia-smi` invocation abstracted, so tests can
+/// assert exactly which subprocesses are spawned.
+async fn gpu_info_with(nvidia_smi: &(impl NvidiaSmi + Sync)) -> Result<GpuInfo, InfraError> {
+    // Probe availability: nvidia-smi exits with 0 if a GPU is present
+    let probe = nvidia_smi.run(&["--query-gpu=name", "--format=csv,noheader"]).await?;
+    if !probe.success() {
         return Ok(GpuInfo {
             model_name: String::new(),
             driver_version: String::new(),
@@ -82,49 +116,28 @@ pub async fn gpu_info() -> Result<GpuInfo, InfraError> {
     }
 
     // Query GPU name
-    let name_output = tokio::process::Command::new("nvidia-smi")
-        .arg("--query-gpu=name")
-        .arg("--format=csv,noheader")
-        .output()
-        .await?;
-    let model_name = parse_single_line(&name_output.stdout);
+    let name_output = nvidia_smi.run(&["--query-gpu=name", "--format=csv,noheader"]).await?;
+    let model_name = parse_single_line(name_output.stdout.as_bytes());
 
     // Query driver version
-    let driver_output = tokio::process::Command::new("nvidia-smi")
-        .arg("--query-gpu=driver_version")
-        .arg("--format=csv,noheader")
-        .output()
-        .await?;
-    let driver_version = parse_single_line(&driver_output.stdout);
+    let driver_output =
+        nvidia_smi.run(&["--query-gpu=driver_version", "--format=csv,noheader"]).await?;
+    let driver_version = parse_single_line(driver_output.stdout.as_bytes());
 
-    // Query CUDA version
-    let _cuda_output = tokio::process::Command::new("nvidia-smi")
-        .arg("--query-gpu=driver_version")
-        .arg("--format=csv,noheader")
-        .output()
-        .await?;
     // nvidia-smi doesn't have a direct CUDA version query, so we parse from the help
-    let cuda_version_output = tokio::process::Command::new("nvidia-smi").output().await?;
-    let cuda_version = parse_cuda_version_from_help(&cuda_version_output.stdout);
+    let cuda_version_output = nvidia_smi.run(&[]).await?;
+    let cuda_version = parse_cuda_version_from_help(cuda_version_output.stdout.as_bytes());
 
     // Query total memory
-    let mem_output = tokio::process::Command::new("nvidia-smi")
-        .arg("--query-gpu=memory.total")
-        .arg("--format=csv,noheader,nounits")
-        .output()
-        .await?;
+    let mem_output =
+        nvidia_smi.run(&["--query-gpu=memory.total", "--format=csv,noheader,nounits"]).await?;
     let total_memory_bytes =
-        parse_single_line(&mem_output.stdout).parse::<u64>().unwrap_or(0) * 1_048_576; // Convert MiB to bytes
+        parse_single_line(mem_output.stdout.as_bytes()).parse::<u64>().unwrap_or(0) * 1_048_576; // Convert MiB to bytes
 
     // Query GPU count
-    let count_output = tokio::process::Command::new("nvidia-smi")
-        .arg("--query-gpu=count")
-        .arg("--format=csv,noheader")
-        .output()
-        .await?;
+    let count_output = nvidia_smi.run(&["--query-gpu=count", "--format=csv,noheader"]).await?;
     // count query returns one line per GPU, so the number of lines is the count
-    let gpu_count = u32::try_from(String::from_utf8_lossy(&count_output.stdout).lines().count())
-        .unwrap_or(u32::MAX);
+    let gpu_count = u32::try_from(count_output.stdout.lines().count()).unwrap_or(u32::MAX);
 
     Ok(GpuInfo {
         model_name,
@@ -238,6 +251,118 @@ fn parse_cuda_version_from_help(output: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fake `nvidia-smi` runner: records every argument list it is called
+    /// with and answers each known query like a real GPU host would. With
+    /// `fail_probe` set, name queries exit non-zero, mimicking nvidia-smi
+    /// on a host with no NVIDIA driver.
+    #[derive(Debug, Default)]
+    struct RecordingNvidiaSmi {
+        calls: std::sync::Mutex<Vec<Vec<String>>>,
+        fail_probe: bool,
+    }
+
+    impl NvidiaSmi for RecordingNvidiaSmi {
+        fn run(
+            &self,
+            args: &[&str],
+        ) -> impl Future<Output = Result<ProcessOutput, InfraError>> + Send {
+            self.calls
+                .lock()
+                .expect("calls mutex poisoned")
+                .push(args.iter().map(|s| (*s).to_owned()).collect());
+            let output = if self.fail_probe && args.contains(&"--query-gpu=name") {
+                ProcessOutput {
+                    exit_code: 1,
+                    stdout: String::new(),
+                    stderr: "No devices were found\n".to_owned(),
+                }
+            } else {
+                let stdout = if args.is_empty() {
+                    "| NVIDIA-SMI 550.54.14   Driver Version: 550.54.14   CUDA Version: 12.4     |\n"
+                        .to_owned()
+                } else if args.contains(&"--query-gpu=name") {
+                    "Fake RTX 4090\n".to_owned()
+                } else if args.contains(&"--query-gpu=driver_version") {
+                    "550.54.14\n".to_owned()
+                } else if args.contains(&"--query-gpu=memory.total") {
+                    "24564\n".to_owned()
+                } else if args.contains(&"--query-gpu=count") {
+                    "1\n".to_owned()
+                } else {
+                    format!("UNEXPECTED_QUERY {args:?}\n")
+                };
+                ProcessOutput { exit_code: 0, stdout, stderr: String::new() }
+            };
+            std::future::ready(Ok(output))
+        }
+    }
+
+    impl RecordingNvidiaSmi {
+        fn recorded_calls(&self) -> Vec<Vec<String>> {
+            self.calls.lock().expect("calls mutex poisoned").clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_gpu_info_spawns_each_nvidia_smi_query_once() {
+        let runner = RecordingNvidiaSmi::default();
+
+        let info =
+            gpu_info_with(&runner).await.expect("gpu_info should succeed on a fake GPU host");
+
+        assert_eq!(info.model_name, "Fake RTX 4090");
+        assert_eq!(info.driver_version, "550.54.14");
+        assert_eq!(info.cuda_version, "12.4");
+        assert_eq!(info.total_memory_bytes, 24564 * 1_048_576);
+        assert_eq!(info.gpu_count, 1);
+        assert!(info.available);
+
+        // Each piece of information costs exactly one nvidia-smi subprocess:
+        // availability probe, name, driver, bare help call for CUDA, memory,
+        // count. A duplicated query means a wasted subprocess per gpu_info()
+        // call on every GPU host.
+        let expected: Vec<Vec<&str>> = vec![
+            vec!["--query-gpu=name", "--format=csv,noheader"],
+            vec!["--query-gpu=name", "--format=csv,noheader"],
+            vec!["--query-gpu=driver_version", "--format=csv,noheader"],
+            vec![],
+            vec!["--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            vec!["--query-gpu=count", "--format=csv,noheader"],
+        ];
+        assert_eq!(
+            runner.recorded_calls(),
+            expected,
+            "each nvidia-smi query must be spawned exactly once"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_gpu_info_reports_absent_gpu_when_probe_fails() {
+        let runner = RecordingNvidiaSmi { fail_probe: true, ..Default::default() };
+
+        let info = gpu_info_with(&runner)
+            .await
+            .expect("gpu_info should succeed when nvidia-smi reports no GPU");
+
+        assert_eq!(
+            info,
+            GpuInfo {
+                model_name: String::new(),
+                driver_version: String::new(),
+                cuda_version: String::new(),
+                total_memory_bytes: 0,
+                gpu_count: 0,
+                available: false,
+            }
+        );
+        // The failing probe must short-circuit: no further queries.
+        assert_eq!(
+            runner.recorded_calls().len(),
+            1,
+            "a failed availability probe must not spawn further nvidia-smi calls"
+        );
+    }
 
     #[test]
     fn test_parse_single_line() {

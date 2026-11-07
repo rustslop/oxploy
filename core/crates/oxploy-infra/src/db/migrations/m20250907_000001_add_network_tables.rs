@@ -13,7 +13,7 @@ use sea_orm_migration::prelude::*;
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
-/// Tables receiving `networkIds` / `detachDefaultNetwork` columns.
+/// Tables receiving `networkIds` / `detachDokployNetwork` columns.
 const NETWORK_ID_TABLES: &[&str] =
     &["application", "libsql", "mariadb", "mongo", "mysql", "postgres", "redis"];
 
@@ -66,7 +66,7 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
-        // ── networkIds / detachDefaultNetwork on services ────────────
+        // ── networkIds / detachDokployNetwork on services ────────────
         // Upstream types `networkIds` as `text[]`; oxploy stores it as jsonb
         // (same mapping as application.watch_paths) so the SQLite test
         // harness, which cannot bind PG array columns, keeps working.
@@ -79,7 +79,7 @@ impl MigrationTrait for Migration {
                             ColumnDef::new(Alias::new("networkIds")).json_binary().default("[]"),
                         )
                         .add_column(
-                            ColumnDef::new(Alias::new("detachDefaultNetwork"))
+                            ColumnDef::new(Alias::new("detachDokployNetwork"))
                                 .boolean()
                                 .not_null()
                                 .default(false),
@@ -121,7 +121,7 @@ impl MigrationTrait for Migration {
                     Table::alter()
                         .table(Alias::new(*table))
                         .drop_column(Alias::new("networkIds"))
-                        .drop_column(Alias::new("detachDefaultNetwork"))
+                        .drop_column(Alias::new("detachDokployNetwork"))
                         .to_owned(),
                 )
                 .await?;

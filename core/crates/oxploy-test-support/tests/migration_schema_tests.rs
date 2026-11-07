@@ -8,6 +8,12 @@
 //! 2. every migration also rolls back (`Migrator::refresh` = down all, up all),
 //! 3. after that cycle, every SeaORM entity still matches the live schema.
 //!
+//! `a_database_created_from_master_upgrades_to_the_current_schema` proves the
+//! append-only rule's other half: a database that already applied the
+//! pre-branch migrations (recorded by name in `seaql_migrations`) upgrades to
+//! the current schema through the forward migrations alone — the exact path a
+//! rewritten-in-place migration would silently break.
+//!
 //! The entity comparison fails on drift in both directions: a column added to
 //! an entity without a migration (the acceptance case for this step), a
 //! migration column with no entity field, and whole tables missing on either
@@ -18,7 +24,7 @@
 use std::collections::HashMap;
 
 use oxploy_infra::db::entities::*;
-use oxploy_test_support::db::create_test_db;
+use oxploy_test_support::db::{create_empty_schema, create_test_db};
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityName, EntityTrait, Statement};
 use sea_orm_migration::MigratorTrait;
 
@@ -33,6 +39,110 @@ async fn migrations_run_up_and_down_and_entities_match_the_live_schema() {
     Migrator::refresh(&db).await.expect("migrations must run down and back up");
 
     assert_entities_match_live_schema(&db).await;
+}
+
+/// The migration-set boundary of `master` at the branch point: everything
+/// dated before 2026-11-07. The freeze ledger
+/// (`oxploy-infra/tests/migrations-append-only.txt`) pins those files
+/// byte-for-byte, so applying this subset produces exactly the database a
+/// `master`-era install had — including the dokploy-era identifiers that
+/// `m20261107_000002` renames.
+const MASTER_CUTOFF: &str = "m20261107";
+
+/// The pre-branch migration set, as a migrator in its own right.
+struct MasterBaseline;
+
+impl MigratorTrait for MasterBaseline {
+    fn migrations() -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
+        Migrator::migrations()
+            .into_iter()
+            .filter(|migration| migration.name() < MASTER_CUTOFF)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_database_created_from_master_upgrades_to_the_current_schema() {
+    let db = create_empty_schema().await;
+
+    // A database as master left it. The assertions first prove the baseline
+    // really carries the old identifiers, so what follows is an upgrade, not
+    // a fresh install wearing one.
+    MasterBaseline::up(&db, None).await.expect("master-era migrations must apply");
+    let baseline = live_columns(&db).await;
+    for (table, old) in [
+        ("notification", "dokploy_restart"),
+        ("notification", "dokploy_backup"),
+        ("application", "detachDokployNetwork"),
+        ("redis", "detachDokployNetwork"),
+    ] {
+        assert!(
+            baseline[table].contains(&old.to_string()),
+            "baseline sanity: {table}.{old} must exist on a master-era database"
+        );
+    }
+    assert_eq!(
+        schedule_type_values(&db).await,
+        ["application", "compose", "server", "dokploy-server"],
+        "baseline sanity: the schedule_type enum keeps its master-era value"
+    );
+
+    // The upgrade: the full suite sees 22 applied migration names and must
+    // bring the schema to the entities' expectations through the remaining
+    // forward migrations alone.
+    Migrator::up(&db, None).await.expect("the full suite must upgrade a master-era database");
+
+    let upgraded = live_columns(&db).await;
+    for (table, column) in [
+        ("notification", "server_restart"),
+        ("notification", "server_backup"),
+        ("application", "detachDefaultNetwork"),
+        ("redis", "detachDefaultNetwork"),
+    ] {
+        assert!(
+            upgraded[table].contains(&column.to_string()),
+            "{table}.{column} must exist after the upgrade"
+        );
+    }
+    for (table, old) in [
+        ("notification", "dokploy_restart"),
+        ("notification", "dokploy_backup"),
+        ("application", "detachDokployNetwork"),
+        ("redis", "detachDokployNetwork"),
+    ] {
+        assert!(
+            !upgraded[table].contains(&old.to_string()),
+            "{table}.{old} must be gone after the upgrade"
+        );
+    }
+    assert_eq!(
+        schedule_type_values(&db).await,
+        ["application", "compose", "server", "local-server"],
+        "the schedule_type enum value must be renamed by the upgrade"
+    );
+
+    assert_entities_match_live_schema(&db).await;
+}
+
+/// The labels of the `schedule_type` enum, in declared order.
+///
+/// `pg_type`/`pg_enum` are cluster-global catalogs: the query must be scoped
+/// to `current_schema()`, or it returns the enum of every test schema this
+/// Postgres has ever seen.
+async fn schedule_type_values(db: &DatabaseConnection) -> Vec<String> {
+    let rows = db
+        .query_all(Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT e.enumlabel AS enumlabel FROM pg_catalog.pg_enum e \
+             JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+             WHERE t.typname = 'schedule_type' AND n.nspname = current_schema() \
+             ORDER BY e.enumsortorder",
+        ))
+        .await
+        .expect("failed to read pg_enum");
+
+    rows.iter().map(|row| row.try_get("", "enumlabel").expect("enumlabel")).collect()
 }
 
 /// Every live table (minus the migration bookkeeping table) must be claimed by

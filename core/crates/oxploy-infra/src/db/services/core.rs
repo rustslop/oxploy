@@ -674,8 +674,10 @@ pub async fn update_deployment_status(
     update_deployment_status_with_error(db, deployment_id, status, None).await
 }
 
-/// Update the status of an existing deployment, optionally persisting a
-/// failure reason (J-34, run 6): failed backups/deployments used to keep
+/// Update the status of an existing deployment.
+///
+/// Optionally persists a failure reason (J-34, run 6): failed
+/// backups/deployments used to keep
 /// `error_message = NULL`, so the deployments UI could not show why a job
 /// failed (the reason existed only in the server log). `Some(reason)` is
 /// persisted into `deployment.error_message`.
@@ -1333,7 +1335,7 @@ mod test_support {
         let db = create_test_db_core().await;
 
         let all = find_all_projects(&db).await.expect("failed to list projects");
-        assert!(all.is_empty());
+        assert_eq!(all, [] as [crate::db::entities::project::Model; 0]);
     }
 
     #[tokio::test]
@@ -1568,7 +1570,7 @@ mod test_support {
         .await
         .expect("failed to create server");
 
-        assert!(!server.server_id.is_empty());
+        assert_ne!(server.server_id, "");
         assert_eq!(server.name, "prod-server");
         assert_eq!(server.ip_address, "10.0.0.1");
 
@@ -1632,7 +1634,7 @@ mod test_support {
         .await
         .expect("failed to create application");
 
-        assert!(!app.application_id.is_empty());
+        assert_ne!(app.application_id, "");
         assert_eq!(app.name, "My App");
         assert_eq!(app.app_name, "my-app");
 
@@ -1720,7 +1722,7 @@ mod test_support {
         .await
         .expect("failed to create compose");
 
-        assert!(!compose.compose_id.is_empty());
+        assert_ne!(compose.compose_id, "");
         assert_eq!(compose.name, "My Stack");
 
         let found = find_compose_by_id(&db, &compose.compose_id)
@@ -1742,7 +1744,7 @@ mod test_support {
                 .await
                 .expect("failed to create deployment");
 
-        assert!(!deployment.deployment_id.is_empty());
+        assert_ne!(deployment.deployment_id, "");
         assert_eq!(deployment.title, "Deploy v1");
 
         let found = find_deployment_by_id(&db, &deployment.deployment_id)
@@ -1771,7 +1773,7 @@ mod test_support {
         .await
         .expect("failed to create schedule");
 
-        assert!(!schedule.schedule_id.is_empty());
+        assert_ne!(schedule.schedule_id, "");
         assert_eq!(schedule.name, "Nightly Backup");
         assert_eq!(schedule.cron_expression, "0 2 * * *");
 

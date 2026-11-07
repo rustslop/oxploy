@@ -1037,7 +1037,7 @@ mod tests {
 
     #[test]
     fn test_warning_message() {
-        assert!(!CdnProvider::Cloudflare.warning_message().is_empty());
-        assert!(CdnProvider::Unknown.warning_message().is_empty());
+        assert_ne!(CdnProvider::Cloudflare.warning_message(), "");
+        assert_eq!(CdnProvider::Unknown.warning_message(), "");
     }
 }

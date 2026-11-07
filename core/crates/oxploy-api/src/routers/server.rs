@@ -429,13 +429,12 @@ pub async fn with_ssh_key(
         "port": server.port,
     });
 
-    if let Some(ref ssh_key_id) = server.ssh_key_id {
-        if let Ok(Some(key)) =
+    if let Some(ref ssh_key_id) = server.ssh_key_id
+        && let Ok(Some(key)) =
             oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await
-        {
-            response["sshKeyName"] = serde_json::Value::String(key.name);
-            response["sshKeyId"] = serde_json::Value::String(ssh_key_id.clone());
-        }
+    {
+        response["sshKeyName"] = serde_json::Value::String(key.name);
+        response["sshKeyId"] = serde_json::Value::String(ssh_key_id.clone());
     }
 
     Ok(Json(response))
@@ -554,7 +553,7 @@ pub async fn setup_monitoring(
              -e SERVER_ID={id} \
              {AGENT_IMAGE}"
         );
-        executor.exec(&script).await.map(|o| o.success()).unwrap_or(false)
+        executor.exec(&script).await.is_ok_and(|o| o.success())
     } else {
         false
     };
@@ -912,8 +911,8 @@ mod tests {
     fn server_response_status_not_empty() {
         let model = make_server_model();
         let resp = ServerResponse::from(model);
-        assert!(!resp.status.is_empty());
-        assert!(!resp.server_type.is_empty());
+        assert_ne!(resp.status, "");
+        assert_ne!(resp.server_type, "");
     }
 
     #[test]
@@ -926,7 +925,7 @@ mod tests {
     fn server_model_empty_command() {
         let mut model = make_server_model();
         model.command = String::new();
-        assert!(model.command.is_empty());
+        assert_eq!(model.command, "");
     }
 
     // ── CreateServerRequest deserialize tests ──────────────────────────────
@@ -1333,8 +1332,8 @@ mod tests {
         // Verify the status and server_type fields contain the enum string values
         let status_str = json["status"].as_str().unwrap();
         let server_type_str = json["server_type"].as_str().unwrap();
-        assert!(!status_str.is_empty());
-        assert!(!server_type_str.is_empty());
+        assert_ne!(status_str, "");
+        assert_ne!(server_type_str, "");
     }
 
     #[test]

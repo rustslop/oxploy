@@ -667,7 +667,7 @@ mod tests {
     #[test]
     fn middleware_refs_for_app_empty() {
         let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, false);
-        assert!(refs.is_empty());
+        assert_eq!(refs, [] as [String; 0]);
     }
 
     #[test]

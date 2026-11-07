@@ -937,7 +937,13 @@ mod tests {
     fn reinjection_is_idempotent() {
         let mut spec = parse("services:\n  web:\n    image: nginx\n");
         let d = domain("x.test", "web", 1);
-        add_domains_to_compose(&mut spec, "myapp", &[d.clone()], &opts("docker-compose")).unwrap();
+        add_domains_to_compose(
+            &mut spec,
+            "myapp",
+            std::slice::from_ref(&d),
+            &opts("docker-compose"),
+        )
+        .unwrap();
         add_domains_to_compose(&mut spec, "myapp", &[d], &opts("docker-compose")).unwrap();
         let svc = spec.services.as_ref().unwrap().get("web").unwrap();
         if let Some(serde_yaml::Value::Sequence(seq)) = &svc.labels {

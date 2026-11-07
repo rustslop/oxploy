@@ -77,8 +77,8 @@ mod tests {
     #[test]
     fn request_reset_produces_valid_output() {
         let req = request_reset("https://app.oxploy.com");
-        assert!(!req.raw_token.is_empty());
-        assert!(!req.token_hash.is_empty());
+        assert_ne!(req.raw_token, "");
+        assert_ne!(req.token_hash, "");
         assert!(req.expires_at > time::OffsetDateTime::now_utc());
         assert!(req.reset_url.starts_with("https://app.oxploy.com/reset-password?token="));
         assert!(req.reset_url.contains(&req.raw_token));

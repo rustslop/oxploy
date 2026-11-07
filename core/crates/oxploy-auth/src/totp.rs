@@ -163,7 +163,7 @@ mod tests {
         let secret = generate_secret();
         assert!(secret.is_ok());
         let secret = secret.unwrap();
-        assert!(!secret.is_empty());
+        assert_ne!(secret, "");
         // Base32 encoded, should only contain A-Z and 2-7
         assert!(secret.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()));
     }
@@ -181,7 +181,7 @@ mod tests {
         let result = generate_qr_code(&secret, "Oxploy", "user@example.com");
         assert!(result.is_ok());
         let qr_bytes = result.unwrap();
-        assert!(!qr_bytes.is_empty());
+        assert_ne!(qr_bytes, Vec::<u8>::new());
     }
 
     #[test]

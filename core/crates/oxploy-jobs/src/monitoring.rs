@@ -69,43 +69,43 @@ pub async fn run_monitoring_sample(
 
     // 2. Host threshold evaluation → notification fan-out.
     let thresholds = load_thresholds(data_dir);
-    if thresholds.is_configured() {
-        if let Ok(host) = oxploy_monitoring::metrics::collect_host() {
-            #[allow(clippy::cast_precision_loss)]
-            let mem_pct = if host.memory_total_bytes > 0 {
-                (host.memory_used_bytes as f64 / host.memory_total_bytes as f64) * 100.0
-            } else {
-                0.0
-            };
-            #[allow(clippy::cast_precision_loss)]
-            let disk_pct = if host.disk_total_bytes > 0 {
-                (host.disk_used_bytes as f64 / host.disk_total_bytes as f64) * 100.0
-            } else {
-                0.0
-            };
-            let alerts =
-                AlertEvaluator::check_thresholds(host.cpu_percent, mem_pct, disk_pct, &thresholds);
-            if !alerts.is_empty() {
-                let body: Vec<String> = alerts.iter().map(|a| format!("- {a}")).collect();
-                let message = oxploy_notifications::NotificationMessage::new(
-                    "Server Alert: local".to_string(),
-                    format!("Host triggered {} alert(s):\n{}", alerts.len(), body.join("\n")),
-                )
-                .severity(oxploy_notifications::Severity::Warn)
-                .field("server".to_string(), "local".to_string())
-                .field(
-                    "event".to_string(),
-                    oxploy_notifications::NotificationEvent::ServerThreshold.as_str().to_string(),
-                );
-                if let Err(e) = fanout::dispatch_event(
-                    db,
-                    oxploy_notifications::NotificationEvent::ServerThreshold,
-                    &message,
-                )
-                .await
-                {
-                    tracing::warn!(error = %e, "failed to dispatch threshold alert");
-                }
+    if thresholds.is_configured()
+        && let Ok(host) = oxploy_monitoring::metrics::collect_host()
+    {
+        #[allow(clippy::cast_precision_loss)]
+        let mem_pct = if host.memory_total_bytes > 0 {
+            (host.memory_used_bytes as f64 / host.memory_total_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let disk_pct = if host.disk_total_bytes > 0 {
+            (host.disk_used_bytes as f64 / host.disk_total_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+        let alerts =
+            AlertEvaluator::check_thresholds(host.cpu_percent, mem_pct, disk_pct, &thresholds);
+        if !alerts.is_empty() {
+            let body: Vec<String> = alerts.iter().map(|a| format!("- {a}")).collect();
+            let message = oxploy_notifications::NotificationMessage::new(
+                "Server Alert: local".to_string(),
+                format!("Host triggered {} alert(s):\n{}", alerts.len(), body.join("\n")),
+            )
+            .severity(oxploy_notifications::Severity::Warn)
+            .field("server".to_string(), "local".to_string())
+            .field(
+                "event".to_string(),
+                oxploy_notifications::NotificationEvent::ServerThreshold.as_str().to_string(),
+            );
+            if let Err(e) = fanout::dispatch_event(
+                db,
+                oxploy_notifications::NotificationEvent::ServerThreshold,
+                &message,
+            )
+            .await
+            {
+                tracing::warn!(error = %e, "failed to dispatch threshold alert");
             }
         }
     }

@@ -13,6 +13,7 @@ use tracing::instrument;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::future::{Future, ready};
 use std::sync::Mutex;
 
 use oxploy_domain::id::{SessionId, UserId};
@@ -317,64 +318,85 @@ impl InMemorySessionStore {
 }
 
 impl SessionStore for InMemorySessionStore {
-    async fn create(&self, session: &Session) -> Result<(), AuthError> {
+    // Every method finishes synchronously behind the mutex, so each returns
+    // an already-complete future instead of an `async fn` body with nothing
+    // to await (clippy: `unused_async` on 1.99).
+    fn create(&self, session: &Session) -> impl Future<Output = Result<(), AuthError>> {
         let token_hash = hash_session_token(&session.token);
-        self.sessions
+        let outcome = self
+            .sessions
             .lock()
-            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
-            .insert(token_hash, session.clone());
-        Ok(())
+            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))
+            .map(|mut sessions| sessions.insert(token_hash, session.clone()));
+        ready(outcome.map(|_| ()))
     }
 
-    async fn get_by_token(&self, token: &str) -> Result<Session, AuthError> {
+    fn get_by_token(&self, token: &str) -> impl Future<Output = Result<Session, AuthError>> {
         let token_hash = hash_session_token(token);
-        self.sessions
-            .lock()
-            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
-            .get(&token_hash)
-            .cloned()
-            .ok_or(AuthError::SessionNotFound)
+        ready(
+            self.sessions
+                .lock()
+                .map_err(|_| AuthError::Internal("lock poisoned".to_string()))
+                .and_then(|sessions| {
+                    sessions.get(&token_hash).cloned().ok_or(AuthError::SessionNotFound)
+                }),
+        )
     }
 
-    async fn get_by_id(&self, id: &SessionId) -> Result<Session, AuthError> {
-        self.sessions
-            .lock()
-            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
-            .values()
-            .find(|s| s.id == *id)
-            .cloned()
-            .ok_or(AuthError::SessionNotFound)
+    fn get_by_id(&self, id: &SessionId) -> impl Future<Output = Result<Session, AuthError>> {
+        ready(
+            self.sessions
+                .lock()
+                .map_err(|_| AuthError::Internal("lock poisoned".to_string()))
+                .and_then(|sessions| {
+                    sessions
+                        .values()
+                        .find(|s| s.id == *id)
+                        .cloned()
+                        .ok_or(AuthError::SessionNotFound)
+                }),
+        )
     }
 
-    async fn delete(&self, token: &str) -> Result<(), AuthError> {
+    fn delete(&self, token: &str) -> impl Future<Output = Result<(), AuthError>> {
         let token_hash = hash_session_token(token);
-        self.sessions
+        let outcome = self
+            .sessions
             .lock()
-            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
-            .remove(&token_hash);
-        Ok(())
+            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))
+            .map(|mut sessions| sessions.remove(&token_hash));
+        ready(outcome.map(|_| ()))
     }
 
-    async fn delete_for_user(&self, user_id: &UserId) -> Result<(), AuthError> {
-        self.sessions
+    fn delete_for_user(&self, user_id: &UserId) -> impl Future<Output = Result<(), AuthError>> {
+        let outcome = self
+            .sessions
             .lock()
-            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))?
-            .retain(|_, s| s.user_id != *user_id);
-        Ok(())
+            .map_err(|_| AuthError::Internal("lock poisoned".to_string()))
+            .map(|mut sessions| sessions.retain(|_, s| s.user_id != *user_id));
+        ready(outcome)
     }
 
-    async fn cleanup_expired(&self) -> Result<usize, AuthError> {
-        let mut sessions =
-            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
-        let before = sessions.len();
-        sessions.retain(|_, s| !s.is_expired());
-        Ok(before - sessions.len())
+    fn cleanup_expired(&self) -> impl Future<Output = Result<usize, AuthError>> {
+        let cleaned =
+            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string())).map(
+                |mut sessions| {
+                    let before = sessions.len();
+                    sessions.retain(|_, s| !s.is_expired());
+                    before - sessions.len()
+                },
+            );
+        ready(cleaned)
     }
 
-    async fn count_for_user(&self, user_id: &UserId) -> Result<usize, AuthError> {
-        let sessions =
-            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string()))?;
-        Ok(sessions.values().filter(|s| s.user_id == *user_id && s.is_valid()).count())
+    fn count_for_user(&self, user_id: &UserId) -> impl Future<Output = Result<usize, AuthError>> {
+        ready(
+            self.sessions.lock().map_err(|_| AuthError::Internal("lock poisoned".to_string())).map(
+                |sessions| {
+                    sessions.values().filter(|s| s.user_id == *user_id && s.is_valid()).count()
+                },
+            ),
+        )
     }
 }
 
@@ -388,7 +410,7 @@ mod tests {
         let token = generate_session_token().map_err(|e| e.to_string());
         assert!(token.is_ok());
         let token = token.unwrap();
-        assert!(!token.is_empty());
+        assert_ne!(token, "");
         assert_eq!(token.len(), 43); // base64 of 32 bytes without padding
     }
 

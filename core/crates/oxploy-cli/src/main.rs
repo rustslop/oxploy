@@ -1181,7 +1181,7 @@ mod tests {
     #[test]
     fn generate_random_password_zero_length() {
         let pw = generate_random_password(0);
-        assert!(pw.is_empty());
+        assert_eq!(pw, "");
     }
 
     // ---- describe_secret / live config report --------------------------------

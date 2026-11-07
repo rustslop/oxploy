@@ -47,7 +47,7 @@ fn suffix_service_secrets(
         return;
     };
 
-    for (_name, svc) in services.iter_mut() {
+    for svc in services.values_mut() {
         let Some(secrets) = svc.secrets.take() else {
             continue;
         };

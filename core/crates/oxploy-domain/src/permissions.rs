@@ -707,9 +707,9 @@ mod tests {
     #[test]
     fn resource_access_default_is_empty() {
         let access = ResourceAccess::default();
-        assert!(access.accessed_projects.is_empty());
-        assert!(access.accessed_environments.is_empty());
-        assert!(access.accessed_services.is_empty());
+        assert_eq!(access.accessed_projects, [] as [crate::id::ProjectId; 0]);
+        assert_eq!(access.accessed_environments, [] as [crate::id::EnvironmentId; 0]);
+        assert_eq!(access.accessed_services, [] as [crate::id::ApplicationId; 0]);
     }
 
     #[test]

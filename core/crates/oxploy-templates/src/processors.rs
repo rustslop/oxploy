@@ -278,7 +278,7 @@ mod tests {
         };
         let result = process_template(&template, &test_schema());
         assert!(result.domains.is_empty());
-        assert!(result.envs.is_empty());
+        assert_eq!(result.envs, [] as [String; 0]);
         assert!(result.mounts.is_empty());
     }
 

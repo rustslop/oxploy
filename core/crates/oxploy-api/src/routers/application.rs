@@ -617,14 +617,14 @@ pub(crate) async fn spawn_application_deploy(
     };
 
     // Resolve Gitea URL from the linked Gitea provider if applicable.
-    if job.source_type == "gitea" {
-        if let Some(ref gitea_id) = app.gitea_id {
-            use sea_orm::EntityTrait;
-            if let Ok(Some(gitea)) =
-                oxploy_infra::db::entities::gitea::Entity::find_by_id(gitea_id).one(&state.db).await
-            {
-                job.gitea_url = Some(gitea.gitea_url);
-            }
+    if job.source_type == "gitea"
+        && let Some(ref gitea_id) = app.gitea_id
+    {
+        use sea_orm::EntityTrait;
+        if let Ok(Some(gitea)) =
+            oxploy_infra::db::entities::gitea::Entity::find_by_id(gitea_id).one(&state.db).await
+        {
+            job.gitea_url = Some(gitea.gitea_url);
         }
     }
 
@@ -1478,12 +1478,11 @@ pub async fn kill_build(
     let mut killed = 0u64;
     for c in &containers {
         let names = c.names.clone().unwrap_or_default();
-        if names.iter().any(|n| n.contains(&build_prefix)) {
-            if let Some(cid) = c.id.as_deref() {
-                if state.docker.stop_container(cid, Some(0)).await.is_ok() {
-                    killed += 1;
-                }
-            }
+        if names.iter().any(|n| n.contains(&build_prefix))
+            && let Some(cid) = c.id.as_deref()
+            && state.docker.stop_container(cid, Some(0)).await.is_ok()
+        {
+            killed += 1;
         }
     }
 
@@ -1858,11 +1857,11 @@ pub async fn read_logs(
         .await;
 
     // Apply search filter if provided
-    if let Some(ref search) = params.search {
-        if !search.is_empty() {
-            let search_lower = search.to_lowercase();
-            logs.retain(|line| line.to_lowercase().contains(&search_lower));
-        }
+    if let Some(ref search) = params.search
+        && !search.is_empty()
+    {
+        let search_lower = search.to_lowercase();
+        logs.retain(|line| line.to_lowercase().contains(&search_lower));
     }
 
     let log_text = logs.join("");

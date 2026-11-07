@@ -164,15 +164,15 @@ fn validate_domain_shape(
     if let Some(host) = host {
         validate_host(host)?;
     }
-    if let Some(path) = path {
-        if !path.is_empty() {
-            validate_domain_path(path)?;
-        }
+    if let Some(path) = path
+        && !path.is_empty()
+    {
+        validate_domain_path(path)?;
     }
-    if let Some(ep) = entrypoint {
-        if !ep.is_empty() {
-            validate_entrypoint(ep)?;
-        }
+    if let Some(ep) = entrypoint
+        && !ep.is_empty()
+    {
+        validate_entrypoint(ep)?;
     }
     if let Some(ct) = cert_type {
         parse_certificate_type(ct)?;
@@ -429,9 +429,8 @@ pub async fn can_generate_traefik_me_domains(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Domain)?;
-    let disabled = std::env::var("OXPLOY_DISABLE_TRAEFIK_ME")
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    let disabled =
+        std::env::var("OXPLOY_DISABLE_TRAEFIK_ME").is_ok_and(|v| v.eq_ignore_ascii_case("true"));
     // Generation falls back to 127.0.0.1 when no server IP is configured, so
     // availability is only gated by the explicit kill-switch.
     let _ = state;
@@ -607,7 +606,7 @@ mod tests {
         assert!(!req.https);
         assert_eq!(req.certificate_type, "none");
         assert!(req.enabled); // default true
-        assert!(req.middlewares.is_empty());
+        assert_eq!(req.middlewares, [] as [std::string::String; 0]);
         assert!(!req.strip_path);
     }
 

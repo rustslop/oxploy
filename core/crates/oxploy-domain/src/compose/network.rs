@@ -55,7 +55,7 @@ fn suffix_service_networks(
         return;
     };
 
-    for (_name, svc) in services.iter_mut() {
+    for svc in services.values_mut() {
         let Some(networks) = svc.networks.take() else {
             continue;
         };

@@ -462,16 +462,15 @@ fn patch_entrypoint_ports(yaml: &str, web: u16, ssl: u16, http3: u16) -> Result<
         entry_points.get_mut(serde_yaml::Value::String("websecure".to_owned()))
     {
         changed |= set_address(secure_node, ssl);
-        if let Some(mapping) = secure_node.as_mapping_mut() {
-            if let Some(http3_node) = mapping.get_mut(serde_yaml::Value::String("http3".to_owned()))
-                && let Some(http3_mapping) = http3_node.as_mapping_mut()
-            {
-                http3_mapping.insert(
-                    serde_yaml::Value::String("advertisedPort".to_owned()),
-                    serde_yaml::Value::Number(http3.into()),
-                );
-                changed = true;
-            }
+        if let Some(mapping) = secure_node.as_mapping_mut()
+            && let Some(http3_node) = mapping.get_mut(serde_yaml::Value::String("http3".to_owned()))
+            && let Some(http3_mapping) = http3_node.as_mapping_mut()
+        {
+            http3_mapping.insert(
+                serde_yaml::Value::String("advertisedPort".to_owned()),
+                serde_yaml::Value::Number(http3.into()),
+            );
+            changed = true;
         }
     }
 

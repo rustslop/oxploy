@@ -2084,14 +2084,14 @@ pub async fn test_custom(
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
-    let mut headers = std::collections::BTreeMap::new();
-    if let Some(h) = &custom.headers {
-        if let Ok(map) =
+    let headers = if let Some(h) = &custom.headers
+        && let Ok(map) =
             serde_json::from_value::<std::collections::BTreeMap<String, String>>(h.clone())
-        {
-            headers = map;
-        }
-    }
+    {
+        map
+    } else {
+        std::collections::BTreeMap::new()
+    };
     dispatcher
         .register_webhook(&notification.name, &custom.endpoint, headers)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -2596,7 +2596,7 @@ mod tests {
             "username":"u","password":"p","from_address":"f@x.com","to_addresses":[]
         }"#;
         let req: EmailChannelRequest = serde_json::from_str(raw).expect("deserialize");
-        assert!(req.to_addresses.is_empty());
+        assert_eq!(req.to_addresses, [] as [std::string::String; 0]);
     }
 
     // ---- ResendChannelRequest (Deserialize) ----

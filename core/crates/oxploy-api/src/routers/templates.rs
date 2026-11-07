@@ -318,47 +318,44 @@ fn parse_variable_definitions(raw: &serde_json::Value) -> HashMap<String, Templa
     // Also check "config.env" for object-style env definitions
     let config_env = raw.get("config").and_then(|c| c.get("env")).filter(|v| v.is_object());
 
-    if let Some(vars) = vars {
-        if let Some(obj) = vars.as_object() {
-            for (key, value) in obj {
-                match value {
-                    serde_json::Value::String(default) => {
-                        defs.insert(
-                            key.clone(),
-                            TemplateVariableDef {
-                                default: Some(default.clone()),
-                                label: None,
-                                description: None,
-                                required: false,
-                            },
-                        );
-                    }
-                    serde_json::Value::Object(map) => {
-                        let def = TemplateVariableDef {
-                            default: map.get("default").and_then(|v| v.as_str()).map(String::from),
-                            label: map.get("label").and_then(|v| v.as_str()).map(String::from),
-                            description: map
-                                .get("description")
-                                .and_then(|v| v.as_str())
-                                .map(String::from),
-                            required: map
-                                .get("required")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false),
-                        };
-                        defs.insert(key.clone(), def);
-                    }
-                    _ => {
-                        defs.insert(
-                            key.clone(),
-                            TemplateVariableDef {
-                                default: None,
-                                label: None,
-                                description: None,
-                                required: false,
-                            },
-                        );
-                    }
+    if let Some(vars) = vars
+        && let Some(obj) = vars.as_object()
+    {
+        for (key, value) in obj {
+            match value {
+                serde_json::Value::String(default) => {
+                    defs.insert(
+                        key.clone(),
+                        TemplateVariableDef {
+                            default: Some(default.clone()),
+                            label: None,
+                            description: None,
+                            required: false,
+                        },
+                    );
+                }
+                serde_json::Value::Object(map) => {
+                    let def = TemplateVariableDef {
+                        default: map.get("default").and_then(|v| v.as_str()).map(String::from),
+                        label: map.get("label").and_then(|v| v.as_str()).map(String::from),
+                        description: map
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .map(String::from),
+                        required: map.get("required").and_then(|v| v.as_bool()).unwrap_or(false),
+                    };
+                    defs.insert(key.clone(), def);
+                }
+                _ => {
+                    defs.insert(
+                        key.clone(),
+                        TemplateVariableDef {
+                            default: None,
+                            label: None,
+                            description: None,
+                            required: false,
+                        },
+                    );
                 }
             }
         }

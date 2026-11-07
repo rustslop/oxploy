@@ -518,7 +518,7 @@ mod tests {
         fs::write(writer.dynamic_dir().join("access.log"), "").unwrap();
 
         let apps = writer.list_app_configs().unwrap();
-        assert!(apps.is_empty());
+        assert_eq!(apps, [] as [String; 0]);
     }
 
     #[test]
@@ -528,7 +528,7 @@ mod tests {
 
         // dynamic/ does not exist
         let apps = writer.list_app_configs().unwrap();
-        assert!(apps.is_empty());
+        assert_eq!(apps, [] as [String; 0]);
     }
 
     #[test]

@@ -44,8 +44,8 @@ async fn test_create_user_returns_model_with_defaults() {
     assert_eq!(user.role, "user");
     assert!(user.is_registered);
     assert!(!user.email_verified);
-    assert!(user.first_name.is_empty());
-    assert!(user.last_name.is_empty());
+    assert_eq!(user.first_name, "");
+    assert_eq!(user.last_name, "");
     assert!(!user.enable_paid_features);
     assert!(!user.allow_impersonation);
     assert_eq!(user.servers_quantity, 1);
@@ -121,7 +121,7 @@ async fn test_find_all_users_empty() {
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let users = find_all_users(&db).await.expect("query failed");
-    assert!(users.is_empty());
+    assert_eq!(users, [] as [oxploy_infra::db::entities::user::Model; 0]);
 }
 
 #[tokio::test]

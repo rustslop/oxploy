@@ -289,27 +289,27 @@ async fn notify_scheduler_upsert(
     state: &AppState,
     schedule: &oxploy_infra::db::entities::schedule::Model,
 ) {
-    if let Some(ref scheduler) = state.scheduler {
-        if let Err(e) = scheduler.upsert_schedule(schedule).await {
-            tracing::warn!(
-                schedule_id = %schedule.schedule_id,
-                error = %e,
-                "failed to notify scheduler of schedule upsert"
-            );
-        }
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.upsert_schedule(schedule).await
+    {
+        tracing::warn!(
+            schedule_id = %schedule.schedule_id,
+            error = %e,
+            "failed to notify scheduler of schedule upsert"
+        );
     }
 }
 
 /// Notify the live scheduler that a schedule was deleted.
 async fn notify_scheduler_remove(state: &AppState, schedule_id: &str) {
-    if let Some(ref scheduler) = state.scheduler {
-        if let Err(e) = scheduler.remove_schedule(schedule_id).await {
-            tracing::warn!(
-                schedule_id,
-                error = %e,
-                "failed to notify scheduler of schedule removal"
-            );
-        }
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.remove_schedule(schedule_id).await
+    {
+        tracing::warn!(
+            schedule_id,
+            error = %e,
+            "failed to notify scheduler of schedule removal"
+        );
     }
 }
 

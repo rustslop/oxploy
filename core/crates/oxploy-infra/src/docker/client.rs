@@ -1372,8 +1372,8 @@ mod tests {
     #[test]
     fn exec_result_default_values() {
         let result = ExecResult { stdout: String::new(), stderr: String::new(), exit_code: 0 };
-        assert!(result.stdout.is_empty());
-        assert!(result.stderr.is_empty());
+        assert_eq!(result.stdout, "");
+        assert_eq!(result.stderr, "");
         assert_eq!(result.exit_code, 0);
     }
 

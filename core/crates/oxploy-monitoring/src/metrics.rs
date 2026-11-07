@@ -340,6 +340,6 @@ mod tests {
         assert!(result.is_ok());
         let host = result.unwrap();
         // Just verify the struct is populated; exact values depend on host.
-        assert!(!format!("{host:?}").is_empty());
+        assert_ne!(format!("{host:?}"), "");
     }
 }

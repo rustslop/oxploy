@@ -2,6 +2,7 @@
 
 #![allow(clippy::missing_errors_doc, clippy::missing_const_for_fn, clippy::cast_possible_wrap)]
 
+use std::future::{Future, ready};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,24 +32,11 @@ impl ClientHandler {
     pub fn new(known_hosts_path: PathBuf, host: String, port: u16) -> Self {
         Self { known_hosts_path, host, port }
     }
-}
 
-impl std::fmt::Debug for ClientHandler {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClientHandler")
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .finish_non_exhaustive()
-    }
-}
-
-impl client::Handler for ClientHandler {
-    type Error = InfraError;
-
-    async fn check_server_key(
-        &mut self,
-        server_public_key: &PublicKey,
-    ) -> Result<bool, Self::Error> {
+    /// Synchronous host key verification and first-connect storage (see the
+    /// struct docs); `check_server_key` wraps it in an already-complete
+    /// future.
+    fn verify_and_store(&self, server_public_key: &PublicKey) -> Result<bool, InfraError> {
         let key_base64 = server_public_key.public_key_base64();
         let entry = format!("{}:{} {}", self.host, self.port, key_base64);
 
@@ -97,6 +85,28 @@ impl client::Handler for ClientHandler {
             "First connection — stored host key in known_hosts"
         );
         Ok(true)
+    }
+}
+
+impl std::fmt::Debug for ClientHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientHandler")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl client::Handler for ClientHandler {
+    type Error = InfraError;
+
+    // The whole verification finishes synchronously (clippy 1.99:
+    // `unused_async_trait_impl`), so return an already-complete future.
+    fn check_server_key(
+        &mut self,
+        server_public_key: &PublicKey,
+    ) -> impl Future<Output = Result<bool, Self::Error>> {
+        ready(self.verify_and_store(server_public_key))
     }
 }
 

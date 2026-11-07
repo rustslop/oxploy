@@ -334,7 +334,7 @@ mod tests {
         write_patch_file(&target, "").unwrap();
 
         let content = std::fs::read_to_string(&target).unwrap();
-        assert!(content.is_empty());
+        assert_eq!(content, "");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -298,18 +298,17 @@ pub async fn impersonate_user(
     // non-impersonated session.
     if let Some(cookie_header) =
         headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok())
+        && let Some(current) = oxploy_auth::extract_session_token(cookie_header)
     {
-        if let Some(current) = oxploy_auth::extract_session_token(cookie_header) {
-            let session = auth_service::find_session_by_token(
-                &state.db,
-                &oxploy_auth::hash_session_token(current),
-            )
-            .await?;
-            if session.is_some_and(|s| s.impersonated_by.is_some()) {
-                return Err(ApiError::Forbidden(
-                    "cannot start an impersonation from an impersonated session".into(),
-                ));
-            }
+        let session = auth_service::find_session_by_token(
+            &state.db,
+            &oxploy_auth::hash_session_token(current),
+        )
+        .await?;
+        if session.is_some_and(|s| s.impersonated_by.is_some()) {
+            return Err(ApiError::Forbidden(
+                "cannot start an impersonation from an impersonated session".into(),
+            ));
         }
     }
 

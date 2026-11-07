@@ -188,17 +188,16 @@ async fn fail_backup_deployment(
 ) {
     tracing::error!(log_path = %log_path, reason = %reason, "manual backup failed");
     append_backup_log(log_path, &format!("Backup failed: {reason}")).await;
-    if let Some(id) = deployment_id {
-        if let Err(e) = oxploy_infra::db::services::core::update_deployment_status_with_error(
+    if let Some(id) = deployment_id
+        && let Err(e) = oxploy_infra::db::services::core::update_deployment_status_with_error(
             db,
             id,
             oxploy_infra::db::entities::enums::DeploymentStatus::Error,
             Some(reason.to_owned()),
         )
         .await
-        {
-            tracing::warn!(deployment_id = %id, error = %e, "could not persist backup failure to deployment");
-        }
+    {
+        tracing::warn!(deployment_id = %id, error = %e, "could not persist backup failure to deployment");
     }
 }
 
@@ -562,14 +561,14 @@ async fn notify_scheduler_backup_upsert(
     state: &AppState,
     backup: &oxploy_infra::db::entities::backup::Model,
 ) {
-    if let Some(ref scheduler) = state.scheduler {
-        if let Err(e) = scheduler.upsert_backup_cron(backup).await {
-            tracing::warn!(
-                backup_id = %backup.backup_id,
-                error = %e,
-                "failed to notify scheduler of backup upsert"
-            );
-        }
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.upsert_backup_cron(backup).await
+    {
+        tracing::warn!(
+            backup_id = %backup.backup_id,
+            error = %e,
+            "failed to notify scheduler of backup upsert"
+        );
     }
 }
 

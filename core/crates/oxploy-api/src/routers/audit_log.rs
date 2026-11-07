@@ -102,19 +102,17 @@ pub async fn list_audit_logs(
         find = find
             .filter(oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type));
     }
-    if let Some(ref from_date) = query.from_date {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date) {
-            find = find.filter(
-                oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()),
-            );
-        }
+    if let Some(ref from_date) = query.from_date
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date)
+    {
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()));
     }
-    if let Some(ref to_date) = query.to_date {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date) {
-            find = find.filter(
-                oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()),
-            );
-        }
+    if let Some(ref to_date) = query.to_date
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date)
+    {
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()));
     }
 
     // Most recent first.
@@ -182,19 +180,17 @@ pub async fn export_audit_logs(
         find = find
             .filter(oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type));
     }
-    if let Some(ref from_date) = query.from_date {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date) {
-            find = find.filter(
-                oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()),
-            );
-        }
+    if let Some(ref from_date) = query.from_date
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date)
+    {
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()));
     }
-    if let Some(ref to_date) = query.to_date {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date) {
-            find = find.filter(
-                oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()),
-            );
-        }
+    if let Some(ref to_date) = query.to_date
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date)
+    {
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()));
     }
 
     // Most recent first.

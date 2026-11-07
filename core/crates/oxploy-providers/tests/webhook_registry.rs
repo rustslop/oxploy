@@ -132,7 +132,7 @@ async fn test_registry_list_tags_empty() {
 
     let client = RegistryClient::new(&server.uri());
     let tags = client.list_tags("library/empty").await.expect("list_tags");
-    assert!(tags.is_empty());
+    assert_eq!(tags, [] as [String; 0]);
 }
 
 #[tokio::test]

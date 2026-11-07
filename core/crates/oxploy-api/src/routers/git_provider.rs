@@ -250,8 +250,7 @@ pub(crate) async fn spawn_matching_deploys_any_branch(
 /// configurable; this env var restores the legacy warn-and-accept behavior).
 pub(crate) fn webhook_unsigned_allowed() -> bool {
     let enabled = std::env::var("OXPLOY_WEBHOOK_ALLOW_UNSIGNED")
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+        .is_ok_and(|v| v.eq_ignore_ascii_case("true"));
     if enabled {
         tracing::warn!(
             "OXPLOY_WEBHOOK_ALLOW_UNSIGNED is active — unsigned git webhooks are accepted \

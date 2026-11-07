@@ -52,7 +52,7 @@ fn suffix_service_volumes(
         return;
     };
 
-    for (_name, svc) in services.iter_mut() {
+    for svc in services.values_mut() {
         let Some(volumes) = svc.volumes.take() else {
             continue;
         };

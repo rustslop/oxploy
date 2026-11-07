@@ -273,10 +273,10 @@ pub async fn read_template_compose_file(
 
     match fetch_template_files(template_id, base_url).await {
         Ok(files) => {
-            if let Some(parent) = cached.parent() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
-                    warn!(path = %parent.display(), error = %e, "could not create template cache dir");
-                }
+            if let Some(parent) = cached.parent()
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                warn!(path = %parent.display(), error = %e, "could not create template cache dir");
             }
             if let Err(e) = std::fs::write(&cached, &files.docker_compose) {
                 warn!(path = %cached.display(), error = %e, "could not cache template compose");

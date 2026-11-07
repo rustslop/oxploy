@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn changed_files_empty_when_no_commits() {
         let files = push_changed_files(GitProvider::Gitlab, &serde_json::json!({}));
-        assert!(files.is_empty());
+        assert_eq!(files, [] as [String; 0]);
     }
 
     #[test]

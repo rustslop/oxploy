@@ -758,7 +758,7 @@ mod tests {
             .await
             .expect("failed to create user");
 
-        assert!(!user.id.is_empty());
+        assert_ne!(user.id, "");
         assert_eq!(user.email, "alice@example.com");
         assert_eq!(user.role, "user");
         assert!(user.is_registered);
@@ -865,7 +865,7 @@ mod tests {
         .await
         .expect("failed to create session");
 
-        assert!(!session.id.is_empty());
+        assert_ne!(session.id, "");
         assert_eq!(session.token, "test-token-abc123");
         assert_eq!(session.user_id, user.id);
 
@@ -1058,7 +1058,7 @@ mod tests {
         .await
         .expect("failed to create api key");
 
-        assert!(!key.id.is_empty());
+        assert_ne!(key.id, "");
         assert_eq!(key.name.as_deref(), Some("my-key"));
         assert_eq!(key.prefix.as_deref(), Some("oai_abc"));
         assert_eq!(key.reference_id, user.id);
@@ -1118,7 +1118,7 @@ mod tests {
         .await
         .expect("failed to create 2fa record");
 
-        assert!(!record.id.is_empty());
+        assert_ne!(record.id, "");
         assert_eq!(record.secret, "JBSWY3DPEHPK3PXP");
         assert_eq!(record.user_id, user.id);
 
@@ -1260,7 +1260,7 @@ mod tests {
         .await
         .expect("failed to create account");
 
-        assert!(!account.id.is_empty());
+        assert_ne!(account.id, "");
         assert_eq!(account.provider_id, "credentials");
         assert_eq!(account.user_id, user.id);
         assert_eq!(account.password.as_deref(), Some("argon2id$hash"));

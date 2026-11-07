@@ -193,7 +193,8 @@ pub async fn provision_server(client: &SshClient) -> Result<ProvisionResult, Inf
     provision_server_full(client, ProvisionOptions::default()).await
 }
 
-/// Provision a remote server with the full expanded toolchain
+/// Provision a remote server with the full expanded toolchain.
+///
 /// (servers-monitoring tasks 1): snap-docker guard, Docker, rclone,
 /// /etc/oxploy directory tree, git-lfs/jq/openssl build tools, Swarm,
 /// oxploy-network, and (web-server variant) the Traefik directory layout.
@@ -336,8 +337,10 @@ pub struct PrerequisitesReport {
     pub checks: Vec<CheckStatus>,
 }
 
-/// Check server prerequisites — the 10 remote validation checks from
-/// `server-validate.ts`: docker, rclone, swarm, builders (nixpacks/bun),
+/// Check server prerequisites.
+///
+/// The 10 remote validation checks from `server-validate.ts`: docker,
+/// rclone, swarm, builders (nixpacks/bun),
 /// oxploy dirs, dokploy/oxploy network, sudo access, docker group
 /// membership, plus real disk and memory reporting.
 #[instrument(skip_all)]
@@ -404,8 +407,7 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
     let network_ok = executor
         .exec("docker network inspect oxploy-network >/dev/null 2>&1")
         .await
-        .map(|o| o.success())
-        .unwrap_or(false);
+        .is_ok_and(|o| o.success());
     checks.push(CheckStatus {
         name: "network".to_string(),
         passed: network_ok,
@@ -413,8 +415,7 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
     });
 
     // 7. sudo access.
-    let sudo_ok =
-        executor.exec("sudo -n true 2>/dev/null").await.map(|o| o.success()).unwrap_or(false);
+    let sudo_ok = executor.exec("sudo -n true 2>/dev/null").await.is_ok_and(|o| o.success());
     checks.push(CheckStatus {
         name: "sudo".to_string(),
         passed: sudo_ok,
@@ -479,7 +480,7 @@ async fn run_trim<E: ProcessExecutor>(executor: &E, command: &str) -> String {
 /// Check a remote directory exists.
 #[allow(clippy::future_not_send)]
 async fn dir_exists<E: ProcessExecutor>(executor: &E, dir: &str) -> bool {
-    executor.exec(&format!("test -d {dir}")).await.map(|o| o.success()).unwrap_or(false)
+    executor.exec(&format!("test -d {dir}")).await.is_ok_and(|o| o.success())
 }
 
 /// Findings from a server security audit (servers-monitoring task 3).
@@ -530,30 +531,26 @@ pub async fn security_audit<E: ProcessExecutor>(
     let ssh_password = executor
         .exec("sshd -T 2>/dev/null | grep -i '^passwordauthentication' || grep -i 'PasswordAuthentication' /etc/ssh/sshd_config 2>/dev/null")
         .await
-        .map(|o| o.stdout.to_lowercase().contains("yes"))
-        .unwrap_or(true);
+        .map_or(true, |o| o.stdout.to_lowercase().contains("yes"));
     let ssh_root = executor
         .exec("sshd -T 2>/dev/null | grep -i '^permitrootlogin' || grep -i 'PermitRootLogin' /etc/ssh/sshd_config 2>/dev/null")
         .await
-        .map(|o| {
+        .map_or(true, |o| {
             let out = o.stdout.to_lowercase();
             out.contains("yes") || out.contains("prohibit-password")
-        })
-        .unwrap_or(true);
+        });
 
     // fail2ban.
     let fail2ban = executor
         .exec("systemctl is-active fail2ban 2>/dev/null")
         .await
-        .map(|o| o.stdout.trim() == "active")
-        .unwrap_or(false);
+        .is_ok_and(|o| o.stdout.trim() == "active");
 
     // unattended-upgrades.
     let unattended = executor
         .exec("systemctl is-enabled unattended-upgrades 2>/dev/null || test -d /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null && echo enabled")
         .await
-        .map(|o| o.stdout.trim() == "enabled")
-        .unwrap_or(false);
+        .is_ok_and(|o| o.stdout.trim() == "enabled");
 
     // non-root sudo.
     let whoami = run_trim(executor, "whoami").await;

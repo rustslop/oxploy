@@ -152,8 +152,8 @@ mod tests {
     #[test]
     fn generate_email_token_has_raw_hash_expiry() {
         let token = generate_email_verification_token();
-        assert!(!token.raw.is_empty());
-        assert!(!token.hash.is_empty());
+        assert_ne!(token.raw, "");
+        assert_ne!(token.hash, "");
         assert!(token.expires_at > OffsetDateTime::now_utc());
     }
 

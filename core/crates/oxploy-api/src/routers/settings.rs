@@ -683,16 +683,16 @@ pub async fn read_directories(
     auth.require_admin()?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let mut files = Vec::new();
-    if traefik_dir.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(&traefik_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-                files.push(serde_json::json!({
-                    "name": name,
-                    "is_directory": is_dir
-                }));
-            }
+    if traefik_dir.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&traefik_dir)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            files.push(serde_json::json!({
+                "name": name,
+                "is_directory": is_dir
+            }));
         }
     }
     Ok(Json(serde_json::json!({ "files": files })))
@@ -985,15 +985,15 @@ pub async fn get_traefik_ports(
     auth.require_admin()?;
     let mut ports = vec![80, 443];
     if let Ok(inspect) = state.docker.inspect_container("traefik").await {
-        if let Some(hc) = &inspect.host_config {
-            if let Some(pb) = &hc.port_bindings {
-                ports = pb
-                    .keys()
-                    .filter_map(|k| k.split('/').next().and_then(|p| p.parse::<u32>().ok()))
-                    .collect();
-                if ports.is_empty() {
-                    ports = vec![80, 443];
-                }
+        if let Some(hc) = &inspect.host_config
+            && let Some(pb) = &hc.port_bindings
+        {
+            ports = pb
+                .keys()
+                .filter_map(|k| k.split('/').next().and_then(|p| p.parse::<u32>().ok()))
+                .collect();
+            if ports.is_empty() {
+                ports = vec![80, 443];
             }
         }
     } else if let Some((http_port, https_port)) =
@@ -1239,12 +1239,12 @@ pub async fn read_stats(
     let mut all_samples: Vec<serde_json::Value> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(storage.base_dir()) {
         for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                if let Some(app_name) = entry.file_name().to_str() {
-                    let samples = storage.load(app_name);
-                    for sample in samples {
-                        all_samples.push(serde_json::to_value(&sample).unwrap_or_default());
-                    }
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Some(app_name) = entry.file_name().to_str()
+            {
+                let samples = storage.load(app_name);
+                for sample in samples {
+                    all_samples.push(serde_json::to_value(&sample).unwrap_or_default());
                 }
             }
         }
@@ -1748,7 +1748,7 @@ mod tests {
     fn test_update_traefik_ports_request_empty() {
         let json = r#"{"ports": []}"#;
         let req: UpdateTraefikPortsRequest = serde_json::from_str(json).unwrap();
-        assert!(req.ports.is_empty());
+        assert_eq!(req.ports, [] as [u32; 0]);
     }
 
     #[test]

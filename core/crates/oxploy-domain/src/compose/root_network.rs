@@ -25,7 +25,7 @@ pub fn add_default_network(spec: &mut ComposeSpecification) {
         return;
     };
 
-    for (_name, svc) in services.iter_mut() {
+    for svc in services.values_mut() {
         add_network_to_service(svc, OXPLOY_NETWORK);
     }
 }
@@ -51,7 +51,7 @@ pub fn add_app_network(spec: &mut ComposeSpecification, app_name: &str) {
         return;
     };
 
-    for (_name, svc) in services.iter_mut() {
+    for svc in services.values_mut() {
         add_network_to_service(svc, app_name);
     }
 }

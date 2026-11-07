@@ -527,6 +527,6 @@ mod tests {
         assert_eq!(parse_json_addresses(&arr).len(), 2);
         let s = serde_json::json!("a@x.com, b@x.com");
         assert_eq!(parse_json_addresses(&s), vec!["a@x.com", "b@x.com"]);
-        assert!(parse_json_addresses(&serde_json::Value::Null).is_empty());
+        assert_eq!(parse_json_addresses(&serde_json::Value::Null), [] as [std::string::String; 0]);
     }
 }

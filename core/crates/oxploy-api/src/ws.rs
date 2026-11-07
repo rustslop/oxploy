@@ -105,8 +105,7 @@ pub(crate) async fn ws_credential_still_valid(state: &AppState, cred: &WsCredent
         }
         WsCredential::ApiKey(key) => crate::extractors::authenticate_api_key(&state.db, key)
             .await
-            .map(|user| user.is_some())
-            .unwrap_or(false),
+            .is_ok_and(|user| user.is_some()),
     }
 }
 

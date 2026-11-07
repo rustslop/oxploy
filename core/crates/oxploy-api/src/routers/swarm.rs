@@ -61,7 +61,7 @@ pub async fn list_swarm_services(
                     .map_or_else(|| "unknown".to_string(), |s| format!("{s:?}").to_lowercase());
                 format!(
                     "{state_str} (started: {})",
-                    u.started_at.as_ref().map_or_else(|| "unknown".to_string(), |d| d.to_string()),
+                    u.started_at.as_ref().map_or_else(|| "unknown".to_string(), |d| format!("{d}")),
                 )
             });
 

@@ -624,10 +624,9 @@ async fn dispatch_compose_schedule(
     let is_stack = if let Some(ref cid) = ctx.compose_id {
         find_compose_by_id(db, cid)
             .await
-            .map(|m| {
+            .map_or(None, |m| {
                 m.map(|c| c.compose_type == oxploy_infra::db::entities::enums::ComposeType::Stack)
             })
-            .unwrap_or(None)
             .unwrap_or(false)
     } else {
         false
@@ -933,7 +932,7 @@ mod tests {
         for expr in &expressions {
             // Just verify they're parseable strings; tokio-cron-scheduler
             // validates at registration time.
-            assert!(expr.split_whitespace().count() == 5);
+            assert_eq!(expr.split_whitespace().count(), 5);
         }
     }
 

@@ -282,29 +282,119 @@ fn detect_image_type(bytes: &[u8]) -> Option<ImageKind> {
 /// - `<foreignobject` — arbitrary HTML (and its script) inside the SVG;
 /// - `<!entity` — XXE/billion-laughs style payloads;
 /// - `<handler` — SVG Tiny's script element.
+///
+/// The scan runs over three views of the text, not just the raw bytes: the
+/// browser's XML parser decodes numeric character references (`&#106;`,
+/// `&#x6a;`) in attribute values before a URI is ever resolved, so a
+/// `javascript:` spelled `&#106;avascript:` must be caught in decoded form.
+/// The third view also drops the control characters URL parsers strip
+/// (`java&#9;script:` decodes to `java\tscript:`, which resolves as
+/// `javascript:`).
 fn svg_active_content_reason(lower: &str) -> Option<&'static str> {
-    if lower.contains("<script") {
+    let decoded = decode_xml_char_refs(lower);
+    let stripped = strip_url_controls(&decoded);
+    for view in [lower, decoded.as_str(), stripped.as_str()] {
+        if let Some(reason) = scan_svg_active_content(view) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn scan_svg_active_content(view: &str) -> Option<&'static str> {
+    if view.contains("<script") {
         return Some("script element");
     }
-    if lower.contains("<foreignobject") {
+    if view.contains("<foreignobject") {
         return Some("foreignObject element");
     }
-    if lower.contains("<handler") {
+    if view.contains("<handler") {
         return Some("handler element");
     }
-    if lower.contains("<!entity") {
+    if view.contains("<!entity") {
         return Some("entity declaration");
     }
-    if lower.contains("javascript:") {
+    if view.contains("javascript:") {
         return Some("javascript: URI");
     }
-    if lower.contains("data:") {
+    if view.contains("data:") {
         return Some("data: URI");
     }
-    if contains_event_handler(lower) {
+    if contains_event_handler(view) {
         return Some("event handler attribute");
     }
     None
+}
+
+/// Longest `&#...;` span the decoder will examine: a character needs at
+/// most 11 significant digits, the rest of the budget tolerates zero
+/// padding, and the cap keeps the decode linear on crafted input.
+const MAX_CHAR_REF_BYTES: usize = 64;
+
+/// Decode XML numeric character references (`&#106;`, `&#x6a;`/`&#x6A;`)
+/// to the characters a browser's XML parser produces. Anything that is not
+/// a well-formed reference (no `;`, bad digits, overflow, a code point that
+/// is not a character) is copied through verbatim, and text without any
+/// reference is returned as-is.
+fn decode_xml_char_refs(text: &str) -> String {
+    if !text.contains("&#") {
+        return text.to_owned();
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    // Byte index just past the last decoded reference; characters inside
+    // that span are skipped because the reference already emitted them.
+    let mut consumed = 0;
+    for (idx, ch) in text.char_indices() {
+        if idx < consumed {
+            continue;
+        }
+        if let Some((c, next)) = parse_char_ref(&bytes[idx..]) {
+            out.push(c);
+            consumed = idx + next;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Parse one `&#nnn;` / `&#xhh;` reference at the start of `bytes` into its
+/// character and the byte length of the reference. Overflow (a value too
+/// large for `u32`, so never a character) fails the parse. The scan is
+/// capped at [`MAX_CHAR_REF_BYTES`] so a crafted digit run costs O(1) per
+/// `&`, not a walk to the next `;`.
+fn parse_char_ref(bytes: &[u8]) -> Option<(char, usize)> {
+    if bytes.len() < 3 || bytes[0] != b'&' || bytes[1] != b'#' {
+        return None;
+    }
+    let (radix, mut j) = match bytes[2] {
+        b'x' | b'X' => (16u32, 3),
+        _ => (10u32, 2),
+    };
+    let end = bytes.len().min(MAX_CHAR_REF_BYTES);
+    let mut value: u32 = 0;
+    let mut seen = 0;
+    while j < end {
+        match (bytes[j] as char).to_digit(radix) {
+            Some(d) => value = value.checked_mul(radix)?.checked_add(d)?,
+            None => break,
+        }
+        j += 1;
+        seen += 1;
+    }
+    if seen == 0 || bytes.get(j) != Some(&b';') {
+        return None;
+    }
+    char::from_u32(value).map(|c| (c, j + 1))
+}
+
+/// Drop the C0 controls and DEL: URL parsing removes these (tabs and
+/// newlines anywhere, the rest as leading/trailing noise), so a decoded
+/// `java\tscript:` is a live scheme in the browser even though the decoded
+/// text never literally contains it.
+fn strip_url_controls(decoded: &str) -> String {
+    decoded.chars().filter(|c| !matches!(c, '\0'..='\u{1f}' | '\u{7f}')).collect()
 }
 
 /// Scan for `on…=` attributes: the token `on` preceded by a delimiter an
@@ -689,6 +779,39 @@ mod tests {
             let lower = svg.to_lowercase();
             assert!(svg_active_content_reason(&lower).is_some(), "{why}: must be rejected");
         }
+
+        // Character-reference spellings: the browser decodes them in the
+        // attribute value, so the scanner must see the decoded text.
+        let encoded = [
+            r#"<svg><a xlink:href="&#106;avascript:alert(1)">x</a></svg>"#,
+            r#"<svg><a xlink:href="&#x6A;avascript:alert(1)">x</a></svg>"#,
+            r#"<svg><use xlink:href="&#100;ata:image/svg+xml;base64,PHN2Zz4="/></svg>"#,
+            r#"<svg><a xlink:href="java&#9;script:alert(1)">x</a></svg>"#,
+            r#"<svg><a xlink:href="&#0000000106;avascript:alert(1)">x</a></svg>"#,
+        ];
+        for svg in encoded {
+            let lower = svg.to_lowercase();
+            assert!(svg_active_content_reason(&lower).is_some(), "encoded: must be rejected");
+        }
+    }
+
+    #[test]
+    fn whitelabel_decodes_xml_char_refs() {
+        assert_eq!(decode_xml_char_refs("&#106;avascript:"), "javascript:");
+        assert_eq!(decode_xml_char_refs("&#x6a;"), "j");
+        assert_eq!(decode_xml_char_refs("&#X6A;"), "j");
+        // Zero padding and a reference at the very end still decode.
+        assert_eq!(decode_xml_char_refs("&#0000000106;"), "j");
+        assert_eq!(decode_xml_char_refs("x&#106;"), "xj");
+        // Mixed content keeps everything else verbatim, UTF-8 included.
+        assert_eq!(decode_xml_char_refs("w=&#233;->é"), "w=é->é");
+        // Malformed references are copied through, not decoded.
+        assert_eq!(
+            decode_xml_char_refs("&#; &#x; &#zz; &#106 &#99999999999;"),
+            "&#; &#x; &#zz; &#106 &#99999999999;"
+        );
+        // Text with no references comes back unchanged.
+        assert_eq!(decode_xml_char_refs("<svg/>"), "<svg/>");
     }
 
     #[test]

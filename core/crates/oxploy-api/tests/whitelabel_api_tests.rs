@@ -311,6 +311,30 @@ async fn whitelabel_svg_with_data_uri_is_rejected() {
 }
 
 #[tokio::test]
+async fn whitelabel_svg_with_char_ref_encoded_uris_is_rejected() {
+    // The browser's XML parser decodes character references in attribute
+    // values before the URI is used, so "&#106;avascript:" IS "javascript:"
+    // at render time — while the raw bytes carry no literal scheme for a
+    // substring scan to find. Every spelling of the encoding must be
+    // rejected: decimal and hex references, and a reference that decodes to
+    // a tab (URL parsers strip \t, closing the gap to "javascript:").
+    let (state, _dir) = whitelabel_state().await;
+    let cases: &[&[u8]] = &[
+        br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="&#106;avascript:alert(1)"><text>x</text></a></svg>"#,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="&#x6A;avascript:alert(1)"><text>x</text></a></svg>"#,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="&#100;ata:image/svg+xml;base64,PHN2Zz48c2NyaXB0Lz48L3N2Zz4="/></svg>"#,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="java&#9;script:alert(1)"><text>x</text></a></svg>"#,
+    ];
+    for evil in cases {
+        let (status, body) = upload(&state, "/whitelabel/logo", "logo.svg", evil.to_vec()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "encoded URI must be rejected: {body}");
+    }
+    // Nothing may be stored after the rejections.
+    let (_, body) = call(&state, "GET", "/whitelabel").await;
+    assert_eq!(body["logo_url"], Value::Null, "{body}");
+}
+
+#[tokio::test]
 async fn whitelabel_clean_svg_logo_is_accepted_and_served() {
     let (state, _dir) = whitelabel_state().await;
     let (status, body) = upload(&state, "/whitelabel/logo", "logo.svg", CLEAN_SVG.to_vec()).await;

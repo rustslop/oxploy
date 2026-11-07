@@ -26,7 +26,9 @@ use oxploy_domain::scim::{
     SCIM_LIST_RESPONSE_SCHEMA, SCIM_USER_SCHEMA, ScimListResponse, ScimUser,
     parse_user_name_filter, user_name_matches,
 };
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect, QueryTrait, Set,
+};
 use serde::Deserialize;
 use tracing::instrument;
 
@@ -168,13 +170,27 @@ pub struct ScimListQuery {
 }
 
 /// List users; supports `filter=userName eq "..."`.
+///
+/// Scoped to the provider (defer #23): the provider must be bound to an
+/// organization — only members of that organization are listed, so a
+/// compromised SCIM token cannot enumerate users outside its tenant (the
+/// same fail-closed rule the delete handler enforces).
 #[instrument(skip_all)]
 pub async fn scim_list_users(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<ScimListQuery>,
 ) -> Result<Json<ScimListResponse>, ApiError> {
-    authenticate_scim(&state, &headers).await?;
+    let provider = authenticate_scim(&state, &headers).await?;
+
+    // No organization bound: fail closed — an unscoped SCIM token must not
+    // be a platform-wide user-enumeration primitive.
+    let org_id = provider.organization_id.clone().ok_or_else(|| {
+        ApiError::Forbidden(
+            "SCIM provider has no organization bound; user listing is disabled".into(),
+        )
+    })?;
+
     let wanted = query
         .filter
         .as_deref()
@@ -183,7 +199,17 @@ pub async fn scim_list_users(
         .map_err(|e| ApiError::BadRequest(e.to_string()))?
         .flatten();
 
-    let users = oxploy_infra::db::services::auth::find_all_users(&state.db).await?;
+    use oxploy_infra::db::entities::{member, user};
+    let member_user_ids = member::Entity::find()
+        .select_only()
+        .column(member::Column::UserId)
+        .filter(member::Column::OrganizationId.eq(&org_id))
+        .into_query();
+    let users = user::Entity::find()
+        .filter(user::Column::Id.in_subquery(member_user_ids))
+        .all(&state.db)
+        .await?;
+
     let resources: Vec<ScimUser> = users
         .into_iter()
         .map(scim_user_from)

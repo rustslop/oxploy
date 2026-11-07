@@ -18,17 +18,26 @@ use serde_json::{Value, json};
 
 const SCIM_TOKEN: &str = "scim-bearer-token-for-api-tests";
 
-/// A state with one SCIM provider whose bearer token is [`SCIM_TOKEN`].
+/// A state with one unbound SCIM provider whose bearer token is
+/// [`SCIM_TOKEN`].
 async fn scim_state() -> AppState {
-    let db = create_test_db_core().await;
-    let provider = oxploy_infra::db::entities::scim_provider::ActiveModel {
+    let state = AppState::new_test(create_test_db_core().await);
+    add_provider(&state, None).await;
+    state
+}
+
+/// Insert the SCIM provider row for [`SCIM_TOKEN`], bound to
+/// `organization_id` (which must already exist when `Some`).
+async fn add_provider(state: &AppState, organization_id: Option<&str>) {
+    oxploy_infra::db::entities::scim_provider::ActiveModel {
         id: Set("test-scim-provider-id".to_string()),
         provider_id: Set("okta".to_string()),
         scim_token: Set(oxploy_auth::hash_session_token(SCIM_TOKEN)),
-        organization_id: Set(None),
-    };
-    provider.insert(&db).await.unwrap();
-    AppState::new_test(db)
+        organization_id: Set(organization_id.map(str::to_owned)),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
 }
 
 /// POST /scim/v2/Users with the provider bearer token; returns
@@ -122,4 +131,147 @@ async fn scim_create_user_without_token_is_unauthorized() {
         .unwrap();
     let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+// ---------------------------------------------------------------------------
+// GET /scim/v2/Users — organization scoping (audit 1)
+// ---------------------------------------------------------------------------
+
+/// GET /scim/v2/Users with the provider bearer token and an optional raw
+/// (not yet encoded) `filter`; returns (status, parsed body).
+async fn list_users(state: &AppState, filter: Option<&str>) -> (StatusCode, Value) {
+    let app = routers::build_api_v1_no_rate_limit(state).with_state(state.clone());
+    let uri = filter.map_or_else(
+        || "/scim/v2/Users".to_owned(),
+        |f| format!("/scim/v2/Users?{}", serde_urlencoded::to_string([("filter", f)]).unwrap()),
+    );
+    let req = Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header("authorization", format!("Bearer {SCIM_TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1_000_000).await.unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+async fn add_user(state: &AppState, email: &str) -> String {
+    oxploy_infra::db::services::auth::create_user(&state.db, email.to_owned(), false)
+        .await
+        .unwrap()
+        .id
+}
+
+async fn add_org(state: &AppState, id: &str, owner_id: &str) {
+    oxploy_infra::db::entities::organization::ActiveModel {
+        id: Set(id.to_owned()),
+        name: Set(id.to_owned()),
+        slug: Set(None),
+        logo: Set(None),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+        metadata: Set(None),
+        owner_id: Set(owner_id.to_owned()),
+        default_role: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+}
+
+async fn add_member(state: &AppState, org_id: &str, user_id: &str) {
+    oxploy_infra::db::entities::member::ActiveModel {
+        id: Set(format!("member-{org_id}-{user_id}")),
+        organization_id: Set(org_id.to_owned()),
+        user_id: Set(user_id.to_owned()),
+        role: Set("member".to_owned()),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+        team_id: Set(None),
+        is_default: Set(false),
+        can_create_projects: Set(false),
+        can_access_to_ssh_keys: Set(false),
+        can_create_services: Set(false),
+        can_delete_projects: Set(false),
+        can_delete_services: Set(false),
+        can_access_to_docker: Set(false),
+        can_access_to_api: Set(false),
+        can_access_to_git_providers: Set(false),
+        can_access_to_traefik_files: Set(false),
+        can_delete_environments: Set(false),
+        can_create_environments: Set(false),
+        accessed_projects: Set(None),
+        accessed_environments: Set(None),
+        accessed_services: Set(None),
+        accessed_git_providers: Set(None),
+        accessed_servers: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+}
+
+/// Two tenants (acme, globex) sharing one platform: an owner who owns both
+/// orgs but sits in no member row, one member per org, and one user with no
+/// membership at all. The provider token is bound to acme.
+async fn two_tenant_state() -> AppState {
+    let state = AppState::new_test(create_test_db_core().await);
+    let owner = add_user(&state, "owner@platform.test").await;
+    add_org(&state, "org-acme", &owner).await;
+    add_org(&state, "org-globex", &owner).await;
+    let alice = add_user(&state, "alice@acme.test").await;
+    let bob = add_user(&state, "bob@globex.test").await;
+    add_user(&state, "orphan@nowhere.test").await;
+    add_member(&state, "org-acme", &alice).await;
+    add_member(&state, "org-globex", &bob).await;
+    add_provider(&state, Some("org-acme")).await;
+    state
+}
+
+/// The audit-1 bug: an org-bound provider token listed every user on the
+/// platform, so one tenant's token enumerated every other tenant's user
+/// emails and ids. The listing must contain only members of the provider
+/// organization.
+#[tokio::test]
+async fn scim_list_users_returns_only_the_provider_organization_members() {
+    let state = two_tenant_state().await;
+    let (status, body) = list_users(&state, None).await;
+
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["totalResults"], json!(1), "body: {body}");
+    assert_eq!(
+        body["Resources"].as_array().expect("Resources must be an array").len(),
+        1,
+        "body: {body}"
+    );
+    assert_eq!(body["Resources"][0]["userName"], json!("alice@acme.test"), "body: {body}");
+}
+
+/// The `userName eq` filter narrows inside the organization, never across
+/// it: asking for the other tenant's user by exact email must answer an
+/// empty set, not that user.
+#[tokio::test]
+async fn scim_list_users_filter_cannot_reach_users_outside_the_organization() {
+    let state = two_tenant_state().await;
+
+    let (_, body) = list_users(&state, Some(r#"userName eq "bob@globex.test""#)).await;
+    assert_eq!(body["totalResults"], json!(0), "body: {body}");
+    assert!(body["Resources"].as_array().is_none_or(|r| r.is_empty()), "body: {body}");
+
+    let (_, body) = list_users(&state, Some(r#"userName eq "alice@acme.test""#)).await;
+    assert_eq!(body["totalResults"], json!(1), "body: {body}");
+    assert_eq!(body["Resources"][0]["userName"], json!("alice@acme.test"));
+}
+
+/// An unbound provider fails closed on listing, exactly as it does on
+/// delete: without an organization the token must not be a platform-wide
+/// user enumeration primitive.
+#[tokio::test]
+async fn scim_list_users_without_organization_bound_fails_closed() {
+    let state = scim_state().await;
+    add_user(&state, "someone@acme.test").await;
+    let (status, body) = list_users(&state, None).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
 }

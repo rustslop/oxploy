@@ -85,7 +85,8 @@ impl AppState {
     pub fn new_test(db: DatabaseConnection) -> Self {
         let config = AppConfig::default();
         let docker = DockerClient::connect_defaults()
-            .unwrap_or_else(|_| DockerClient::connect_without_daemon());
+            .or_else(|_| DockerClient::connect_without_daemon())
+            .expect("bollard's connect_with_http has no Err path");
         let mut state = Self::new(db, config, docker);
         // Tests get a generated encryption key.
         let key = oxploy_auth::parse_key(&oxploy_auth::generate_key()).expect("key gen");

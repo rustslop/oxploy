@@ -585,6 +585,38 @@ pub async fn replace_backup_codes_if_unchanged(
 }
 
 // ---------------------------------------------------------------------------
+// Organization membership helpers
+// ---------------------------------------------------------------------------
+
+/// Find the default organization ID for a user.
+///
+/// Looks up the `member` table for the user's default membership.
+/// Falls back to `"default"` if no membership is found.
+#[instrument(skip_all)]
+pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
+    member::Entity::find()
+        .filter(member::Column::UserId.eq(user_id))
+        .filter(member::Column::IsDefault.eq(true))
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
+}
+
+/// Find any organization ID for a user (first membership found).
+#[instrument(skip_all)]
+pub async fn find_any_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
+    member::Entity::find()
+        .filter(member::Column::UserId.eq(user_id))
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -1140,36 +1172,4 @@ mod tests {
         let result = delete_account(&db, &account.id).await.expect("failed to delete account");
         assert_eq!(result.rows_affected, 1);
     }
-}
-
-// ---------------------------------------------------------------------------
-// Organization membership helpers
-// ---------------------------------------------------------------------------
-
-/// Find the default organization ID for a user.
-///
-/// Looks up the `member` table for the user's default membership.
-/// Falls back to `"default"` if no membership is found.
-#[instrument(skip_all)]
-pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
-    member::Entity::find()
-        .filter(member::Column::UserId.eq(user_id))
-        .filter(member::Column::IsDefault.eq(true))
-        .one(db)
-        .await
-        .ok()
-        .flatten()
-        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
-}
-
-/// Find any organization ID for a user (first membership found).
-#[instrument(skip_all)]
-pub async fn find_any_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
-    member::Entity::find()
-        .filter(member::Column::UserId.eq(user_id))
-        .one(db)
-        .await
-        .ok()
-        .flatten()
-        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
 }

@@ -130,9 +130,11 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
     });
 
     for (table, entity_columns) in &expected_tables {
-        let live_columns = live
-            .get(table)
-            .unwrap_or_else(|| panic!("table {table} is defined by an entity but missing from the live schema; add a migration"));
+        assert!(
+            live.contains_key(table),
+            "table {table} is defined by an entity but missing from the live schema; add a migration"
+        );
+        let live_columns = live.get(table).expect("asserted present above");
 
         for column in entity_columns {
             assert!(

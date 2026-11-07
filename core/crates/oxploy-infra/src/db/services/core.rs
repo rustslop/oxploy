@@ -1195,7 +1195,7 @@ pub async fn find_members_by_role(
 // Tests via oxploy-test-support (shared fixtures)
 // ---------------------------------------------------------------------------
 
-#[cfg(all(test, feature = "test-sqlite"))]
+#[cfg(test)]
 mod test_support {
     use super::*;
     use crate::db::services::auth::create_user;
@@ -1704,7 +1704,6 @@ mod test_support {
     // ── compose tests ─────────────────────────────────────────────────
 
     #[tokio::test]
-    #[ignore = "compose entity uses Vec<String> (watch_paths) which SQLite does not support"]
     async fn test_create_and_find_compose() {
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;

@@ -89,8 +89,8 @@ http = "1"
 sea-orm = { version = "1", features = ["runtime-tokio-rustls", "sqlx-postgres", "macros", "with-time", "with-uuid"] }
 sea-orm-migration = { version = "1", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
 
-# Docker client
-bollard = { version = "0.20", default-features = false, features = ["ssl", "pipe"] }
+# Docker client (`http` enables the daemon-less test client, P01.S01)
+bollard = { version = "0.20", default-features = false, features = ["ssl", "pipe", "http"] }
 
 # Git client
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2", "https", "ssh"] }

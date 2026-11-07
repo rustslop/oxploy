@@ -14,8 +14,8 @@
 |---|---|---|---|---|---|
 | TST-001 | Router and domain unit tests | O | ✅ | 2,487 tests in `core/crates`; see [evidence](../status/evidence.md) | — |
 | TST-002 | Provider tests against fake HTTP servers | O | ✅ | `core/crates/oxploy-providers/tests/client_github.rs`, `core/crates/oxploy-providers/tests/webhook_github.rs` | — |
-| TST-003 | Integration tests run on real Postgres | O | 🟡 | `core/crates/oxploy-test-support/src/db.rs:15` uses `sqlite::memory:` while production uses Postgres | P01.S01 |
-| TST-004 | Migrations tested on Postgres in CI | O | ❌ | A live run in September found 16 migration drifts the SQLite harness missed | P01.S01 |
+| TST-003 | Integration tests run on real Postgres | O | 🟡 | `oxploy-test-support` defaults to Postgres (one testcontainer per test binary, one schema per test, `OXPLOY_TEST_DATABASE_URL` override); SQLite helpers and the `test-sqlite` feature are gone. Proven locally against a real Postgres 16.4 server: infra 121, test-support 36, api 1152 tests green, `AppState::new_test` no longer needs a Docker daemon, and three tests previously blocked by SQLite now run (compose create/find, domain listing, compose `project_id` filter). Unproven: the default testcontainers path itself (this machine has no Docker daemon) and a CI run | P01.S01 |
+| TST-004 | Migrations tested on Postgres in CI | O | 🟡 | `migration_schema_tests.rs` runs every migration up, then all the way down and up (`Migrator::refresh`), and compares all 68 entities with the live schema in both directions — a deliberate `verification.drift_probe` column was proven to redden it, on real Postgres locally. Unproven: that CI executes it (no push from this machine) | P01.S01 |
 | TST-005 | E2E runner on Docker-in-Docker | O | ❌ | Only a throwaway smoke script exists: `scripts/smoke.sh` | P01.S02 |
 | TST-006 | Core E2E scenario suite | O | ❌ | Scenarios are listed under P01.S03 | P01.S03 |
 | TST-007 | Two-node E2E for remote servers | O | ❌ | Needed to prove P03; nothing exists | P01.S04 |

@@ -80,15 +80,8 @@ async fn state_infra() -> AppState {
     use sea_orm::ConnectionTrait;
     let db = create_test_db_infra().await;
     setup_auth(&db).await;
-    // The shared SQLite schema has no channel tables yet. P01.S01 moves tests
-    // to real Postgres, which removes this.
-    db.execute_unprepared(
-        r#"CREATE TABLE IF NOT EXISTS "custom" (
-            "customId" TEXT PRIMARY KEY, "endpoint" TEXT NOT NULL, "headers" TEXT
-        )"#,
-    )
-    .await
-    .unwrap();
+    // Channel tables (like "custom") come from the real migrations now; only
+    // the default organization row is seeded by hand.
     db.execute_unprepared(
         r#"INSERT INTO "organization" ("id", "name", "created_at", "owner_id")
            VALUES ('default', 'Default', '2026-01-01 00:00:00', 'test-admin-user-id')"#,

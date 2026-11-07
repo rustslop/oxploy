@@ -53,7 +53,14 @@ OXPLOY_BIN=core/target/debug/oxploy scripts/smoke.sh
 python3 scripts/check_plan.py
 ```
 
-If Docker is not at `/var/run/docker.sock`, set `DOCKER_HOST` before `cargo test`, for example on OrbStack: `DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock`. P01.S01 removes this requirement.
+Database-backed tests provision their own Postgres (P01.S01): by default one
+testcontainers container per test binary, which needs a reachable Docker
+daemon — if the socket is not at `/var/run/docker.sock`, set `DOCKER_HOST`
+(for example on OrbStack: `DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock`).
+Without Docker, point them at any live Postgres instead:
+`OXPLOY_TEST_DATABASE_URL=postgres://user@host:5432/db cargo test -p oxploy-api`.
+Tests that build an `AppState` no longer require a daemon at all; tests that
+actually exercise Docker still do.
 
 ## Code
 

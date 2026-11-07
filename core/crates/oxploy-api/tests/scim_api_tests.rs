@@ -26,6 +26,17 @@ async fn scim_state() -> AppState {
     state
 }
 
+/// A state with one SCIM provider bound to org-acme (the org exists, with
+/// an owner): the fixture every happy-path create test must use now that
+/// creation fails closed for unbound providers.
+async fn bound_scim_state() -> AppState {
+    let state = AppState::new_test(create_test_db_core().await);
+    let owner = add_user(&state, "owner@acme.test").await;
+    add_org(&state, "org-acme", &owner).await;
+    add_provider(&state, Some("org-acme")).await;
+    state
+}
+
 /// Insert the SCIM provider row for [`SCIM_TOKEN`], bound to
 /// `organization_id` (which must already exist when `Some`).
 async fn add_provider(state: &AppState, organization_id: Option<&str>) {
@@ -77,7 +88,7 @@ async fn find_user_by_email(
 /// serialized the stale pre-ban model).
 #[tokio::test]
 async fn scim_create_user_with_active_false_answers_201_with_active_false() {
-    let state = scim_state().await;
+    let state = bound_scim_state().await;
     let (status, location, body) =
         post_user(&state, r#"{"userName":"inactive@acme.com","active":false}"#).await;
 
@@ -106,7 +117,7 @@ async fn scim_create_user_with_active_false_answers_201_with_active_false() {
 /// user and the `201` reports `active: true`.
 #[tokio::test]
 async fn scim_create_user_without_active_defaults_to_active() {
-    let state = scim_state().await;
+    let state = bound_scim_state().await;
     let (status, _location, body) = post_user(&state, r#"{"userName":"live@acme.com"}"#).await;
 
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
@@ -131,6 +142,24 @@ async fn scim_create_user_without_token_is_unauthorized() {
         .unwrap();
     let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// The create side of the fail-closed rule that list and delete already
+/// enforce (audit 1): a provider with no organization bound must not
+/// provision users either — the created row would sit in no organization
+/// at all (membership is left to other endpoints), so an unscoped token
+/// would be a platform-wide provisioning primitive.
+#[tokio::test]
+async fn scim_create_user_without_organization_bound_fails_closed() {
+    let state = scim_state().await;
+    let (status, _location, body) = post_user(&state, r#"{"userName":"ghost@acme.test"}"#).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
+    let created =
+        oxploy_infra::db::services::auth::find_user_by_email(&state.db, "ghost@acme.test")
+            .await
+            .unwrap();
+    assert!(created.is_none(), "fail-closed must not provision the user");
 }
 
 // ---------------------------------------------------------------------------

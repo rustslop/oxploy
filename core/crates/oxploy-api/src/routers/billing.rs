@@ -104,7 +104,7 @@ pub async fn handle_webhook(
     let signature = headers
         .get("stripe-signature")
         .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| ApiError::Unauthorized)?;
+        .ok_or(ApiError::Unauthorized)?;
 
     let secret = std::env::var("STRIPE_WEBHOOK_SECRET")
         .map_err(|_| ApiError::Internal("STRIPE_WEBHOOK_SECRET is not configured".into()))?;

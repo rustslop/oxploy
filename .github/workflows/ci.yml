@@ -92,6 +92,55 @@ jobs:
         working-directory: core
         run: cargo test --workspace
 
+  # REP-023: the `cloud` feature once carried 27 compile errors because
+  # nothing ever built `--features cloud`. This job keeps it exercised in
+  # every PR so it cannot silently rot again (P00.S11).
+  cloud:
+    name: cloud feature
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      # Feature-independent (rustfmt ignores cfgs), but kept so this job is a
+      # complete mirror of check + test under the feature.
+      - name: Check formatting
+        working-directory: core
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (cloud)
+        working-directory: core
+        run: cargo clippy --workspace --all-targets --features cloud -- -D warnings
+
+      - name: Run tests (cloud)
+        working-directory: core
+        run: cargo test --workspace --features cloud
+
   admin:
     name: admin check + test + build
     runs-on: ubuntu-latest

@@ -160,8 +160,7 @@ fn is_ws_upgrade(headers: &HeaderMap) -> bool {
     headers
         .get(http::header::CONNECTION)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.eq_ignore_ascii_case("upgrade"))
-        .unwrap_or(false)
+        .is_some_and(|v| v.eq_ignore_ascii_case("upgrade"))
 }
 
 /// Map an HTTP method to an audit action string.
@@ -271,7 +270,7 @@ fn path_to_resource_id(path: &str) -> Option<String> {
         if id.is_empty() || matches!(*id, "search" | "count" | "export" | "templates") {
             None
         } else {
-            Some(id.to_owned())
+            Some((*id).to_owned())
         }
     })
 }

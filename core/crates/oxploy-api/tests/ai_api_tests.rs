@@ -28,6 +28,7 @@ use tokio::sync::Mutex;
 
 const ADMIN_TOKEN: &str = "test-session-token-for-ai-tests";
 const MEMBER_TOKEN: &str = "test-session-token-for-ai-member";
+const MEMBER2_TOKEN: &str = "test-session-token-for-ai-member2";
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -529,6 +530,138 @@ async fn ai_disabled_provider_rejects_explicit_ai_id() {
         "logs were not forwarded: {}",
         recorded[0].body
     );
+}
+
+/// Insert a `member` row — the membership the org-invite flow creates.
+async fn insert_member(db: &DatabaseConnection, org_id: &str, user_id: &str) {
+    oxploy_infra::db::entities::member::ActiveModel {
+        id: Set(format!("member-{user_id}-{org_id}")),
+        organization_id: Set(org_id.to_string()),
+        user_id: Set(user_id.to_string()),
+        role: Set("member".to_string()),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+        team_id: Set(None),
+        is_default: Set(false),
+        can_create_projects: Set(false),
+        can_access_to_ssh_keys: Set(false),
+        can_create_services: Set(false),
+        can_delete_projects: Set(false),
+        can_delete_services: Set(false),
+        can_access_to_docker: Set(false),
+        can_access_to_api: Set(false),
+        can_access_to_git_providers: Set(false),
+        can_access_to_traefik_files: Set(false),
+        can_delete_environments: Set(false),
+        can_create_environments: Set(false),
+        accessed_projects: Set(None),
+        accessed_environments: Set(None),
+        accessed_services: Set(None),
+        accessed_git_providers: Set(None),
+        accessed_servers: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+/// Audit (final 3): `GET /ai/custom-providers` took `organization_id` from
+/// the query behind only the instance-wide Settings:Read gate, so any member
+/// could enumerate EVERY organization's provider names and endpoint URLs
+/// (which may be internal addresses) by supplying arbitrary org ids — while
+/// writing the list is admin-only. The read must be organization-scoped:
+/// a member may only read an organization they own or belong to (upstream
+/// `ai.getCustomProviders` reads `ctx.session.activeOrganizationId`, never
+/// client input); platform admins keep instance-wide access.
+#[tokio::test]
+async fn ai_custom_providers_read_is_org_scoped() {
+    let state = ai_state().await;
+
+    // Org A belongs to the admin and holds a provider with an internal URL.
+    let org_a = new_organization(&state, "Scoped Org A").await;
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/ai/custom-providers",
+        json!({
+            "organization_id": org_a,
+            "providers": [{"name": "InternalAI", "api_url": "http://10.0.0.7:8000/v1"}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A second member whose id is a real ULID — `AuthUser::user_id()` mints a
+    // fresh random id when the stored user id does not parse as one
+    // (extractors.rs `resolve_auth_context`), and owner/membership checks
+    // compare against `user_id()`. Production ids are ULIDs (`generate_id`).
+    let member2 = oxploy_domain::id::UserId::new().to_string();
+    insert_user(&state.db, &member2, "member2@ai.test", "member").await;
+    insert_session(&state.db, "ai-member2-session", &member2, MEMBER2_TOKEN).await;
+
+    // Org B is owned by that member; org C has them as a plain member.
+    let (status, org_b) = send(
+        &state,
+        "POST",
+        "/organizations",
+        Some(json!({"name": "Scoped Org B", "owner_id": member2})),
+        Some(ADMIN_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{org_b}");
+    let org_b = org_b["id"].as_str().unwrap().to_owned();
+    let org_c = new_organization(&state, "Scoped Org C").await;
+    insert_member(&state.db, &org_c, &member2).await;
+
+    // Reading an organization the member owns or belongs to still works…
+    let (status, body) = send(
+        &state,
+        "GET",
+        &format!("/ai/custom-providers?organization_id={org_b}"),
+        None,
+        Some(MEMBER2_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"providers": []}));
+    let (status, body) = send(
+        &state,
+        "GET",
+        &format!("/ai/custom-providers?organization_id={org_c}"),
+        None,
+        Some(MEMBER2_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // …but the admin's organization is refused — and its internal endpoint
+    // URL is not disclosed anywhere in the response.
+    let (status, body) = send(
+        &state,
+        "GET",
+        &format!("/ai/custom-providers?organization_id={org_a}"),
+        None,
+        Some(MEMBER2_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(!body.to_string().contains("10.0.0.7"), "provider endpoint leaked: {body}");
+
+    // An unknown organization id is refused too, not answered with a list.
+    let (status, body) = send(
+        &state,
+        "GET",
+        "/ai/custom-providers?organization_id=org-does-not-exist",
+        None,
+        Some(MEMBER2_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // The admin keeps instance-wide read (the settings UI relies on it).
+    let (status, body) =
+        call(&state, "GET", &format!("/ai/custom-providers?organization_id={org_a}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["providers"][0]["api_url"], json!("http://10.0.0.7:8000/v1"));
 }
 
 /// Audit (final): the docs promise "the API key is encrypted before it is

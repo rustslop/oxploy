@@ -1,28 +1,38 @@
-//! Testcontainers fixtures for integration tests.
+//! Shared Postgres for integration tests (P01.S01, features TST-003/TST-004).
 //!
-//! Provides Postgres and Docker-in-Docker (DinD) containers for
-//! testing real database and Docker operations.
+//! One Postgres testcontainer is started lazily **per test binary** and shared
+//! by every test in it; each test then gets its own schema (see [`db`]).
+//! This keeps container startup off the per-test path while still isolating
+//! tests from each other.
+//!
+//! On machines without a Docker daemon (or with a Postgres that must be
+//! reused), set `OXPLOY_TEST_DATABASE_URL` to the connection string of a live
+//! Postgres; the container path is skipped entirely.
+
+use std::sync::Arc;
 
 use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
+use tokio::sync::OnceCell;
+
+/// Environment variable that overrides the testcontainers default with an
+/// existing Postgres connection string.
+pub const DATABASE_URL_ENV: &str = "OXPLOY_TEST_DATABASE_URL";
+
+/// The one shared Postgres of this test binary.
+static SHARED: OnceCell<Arc<PostgresContainer>> = OnceCell::const_new();
 
 /// A running Postgres test container with connection details.
-#[allow(dead_code)]
+#[derive(Debug)]
 pub struct PostgresContainer {
-    /// The testcontainers handle.
+    /// The testcontainers handle. Dropping it removes the container, so the
+    /// shared instance keeps it alive for the whole test binary. Never read:
+    /// holding it is the point.
     #[allow(dead_code)]
     container: ContainerAsync<Postgres>,
     /// Connection URL for SeaORM.
     connection_string: String,
-}
-
-impl std::fmt::Debug for PostgresContainer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PostgresContainer")
-            .field("connection_string", &self.connection_string)
-            .finish_non_exhaustive()
-    }
 }
 
 impl PostgresContainer {
@@ -52,11 +62,16 @@ impl PostgresContainer {
     }
 
     /// Get the connection string for SeaORM.
+    #[must_use]
     pub fn connection_string(&self) -> &str {
         &self.connection_string
     }
 
-    /// Connect to the Postgres container using SeaORM.
+    /// Connect to this Postgres using SeaORM.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the connection fails.
     pub async fn connect(&self) -> sea_orm::DatabaseConnection {
         sea_orm::Database::connect(self.connection_string.as_str())
             .await
@@ -64,23 +79,32 @@ impl PostgresContainer {
     }
 }
 
+/// The connection string every test in this binary shares.
+///
+/// Prefers `OXPLOY_TEST_DATABASE_URL`; otherwise starts (once) a Postgres
+/// testcontainer, which requires a Docker daemon.
+///
+/// # Panics
+///
+/// Panics if the shared container fails to start.
+pub async fn shared_database_url() -> String {
+    if let Ok(url) = std::env::var(DATABASE_URL_ENV) {
+        return url;
+    }
+
+    let shared = SHARED.get_or_init(|| async { Arc::new(PostgresContainer::start().await) }).await;
+
+    shared.connection_string().to_owned()
+}
+
 /// Run the full migration suite against the given database connection.
 ///
 /// This applies all Oxploy migrations to create the schema.
+///
+/// # Panics
+///
+/// Panics if any migration fails.
 pub async fn run_migrations(db: &sea_orm::DatabaseConnection) {
     use sea_orm_migration::MigratorTrait;
     oxploy_infra::db::migrations::Migrator::up(db, None).await.expect("failed to run migrations");
-}
-
-/// Create a fully migrated Postgres test database.
-///
-/// Starts a Postgres container, connects, and runs all migrations.
-/// Returns the database connection.
-///
-/// The container stays alive as long as the returned connection is held.
-pub async fn setup_test_db() -> sea_orm::DatabaseConnection {
-    let pg = PostgresContainer::start().await;
-    let db = pg.connect().await;
-    run_migrations(&db).await;
-    db
 }

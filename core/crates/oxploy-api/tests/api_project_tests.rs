@@ -661,19 +661,28 @@ async fn test_application_stop_and_start() {
         .unwrap()
         .to_string();
 
-    let (status, _) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
-    assert_eq!(status, StatusCode::OK);
+    // With a reachable Docker daemon (CI), inspect answers 404/503 — no Swarm
+    // service — and the handlers record the status change (200). With no
+    // daemon at all, "no service exists" cannot be proven, so stop/start fail
+    // honestly with 500 instead of a fake success (D-13), and the status
+    // stays untouched. Assert whichever world this machine is in.
+    let daemon_present = oxploy_infra::docker::DockerClient::connect_defaults().is_ok();
+    let expected = if daemon_present { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR };
+    let expected_status = if daemon_present { "running" } else { "idle" };
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, expected, "stop body: {body}");
 
     let (_, body) = get(state.clone(), &format!("/applications/{app_id}")).await;
     let app: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(app["application_status"].as_str().unwrap().contains("idle"));
 
-    let (status, _) = post(state.clone(), &format!("/applications/{app_id}/start"), "{}").await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/start"), "{}").await;
+    assert_eq!(status, expected, "start body: {body}");
 
     let (_, body) = get(state, &format!("/applications/{app_id}")).await;
     let app: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(app["application_status"].as_str().unwrap().contains("running"));
+    assert!(app["application_status"].as_str().unwrap().contains(expected_status));
 }
 
 // ── Server Tests ───────────────────────────────────────────────────────
@@ -821,7 +830,6 @@ async fn test_list_registries_empty() {
 // ── Domain Tests ───────────────────────────────────────────────────────
 
 #[tokio::test]
-#[ignore = "domain table uses Postgres-specific enum types; test with real DB"]
 async fn test_list_domains_empty() {
     let state = make_state_infra().await;
     let (status, body) = get(state, "/domains").await;
@@ -984,11 +992,11 @@ async fn test_projects_list_scopes_to_organization() {
 
 // J-17/J-24 compose scoping + compose_content: covered by the unit test
 // `compose_response_carries_compose_content_for_fe_editor` (compose.rs) and
-// live verification. NOT testable against this SQLite harness: the entity's
-// `watch_paths: Option<Vec<String>>` column is a sea-query Array type, which
-// panics on bind and fails row decode ("String unsupported by sqlx-sqlite")
-// on SQLite even when NULL — so compose rows can neither be inserted through
-// the API nor read back here at all.
+// live verification. Historically NOT testable in this harness because the
+// SQLite test database could not bind or decode the entity's sea-query Array
+// column (`watch_paths: Option<Vec<String>>`) at all. P01.S01 moved the
+// harness to real Postgres, removing that blocker; the remaining coverage is
+// the `compose_raw_with_domain` E2E scenario (P01.S03).
 
 // ── J-18 Regression Test (run 6) ───────────────────────────────────────
 

@@ -77,11 +77,15 @@ impl AppState {
     }
 
     /// Create an application state for tests.
+    ///
+    /// Works without a Docker daemon (P01.S01): when the default connection
+    /// fails, the state gets a client that only errors when a request
+    /// actually needs Docker, instead of panicking here.
     #[allow(clippy::expect_used)]
     pub fn new_test(db: DatabaseConnection) -> Self {
         let config = AppConfig::default();
-        let docker =
-            DockerClient::connect_defaults().expect("Test requires a running Docker daemon");
+        let docker = DockerClient::connect_defaults()
+            .unwrap_or_else(|_| DockerClient::connect_without_daemon());
         let mut state = Self::new(db, config, docker);
         // Tests get a generated encryption key.
         let key = oxploy_auth::parse_key(&oxploy_auth::generate_key()).expect("key gen");

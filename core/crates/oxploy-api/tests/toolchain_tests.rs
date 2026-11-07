@@ -28,7 +28,12 @@ const EXPECTED_TOOLCHAIN: &str = "1.99.1";
 /// How many `allow`/`expect` suppression attributes `core/crates` carried
 /// when P00.S08 bumped to 1.99.1. Every new attribute must displace an old
 /// one or change this baseline in the same commit, with a reason.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 237;
+///
+/// 237 -> 236 (P01.S01): the SQLite test-support rewrite dropped one of the
+/// two dead_code allowances the old `PostgresContainer` carried (the
+/// struct-level one; the field that keeps the shared container alive still
+/// has its own, now with a justification comment).
+const ALLOW_ATTRIBUTE_BASELINE: usize = 236;
 
 /// The two attribute openings the scan counts. Assembled with `concat!` so
 /// this guard file does not count its own scanning code.

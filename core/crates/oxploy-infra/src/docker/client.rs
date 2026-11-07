@@ -59,6 +59,23 @@ impl DockerClient {
         Ok(Self { docker, cli_docker_host: None })
     }
 
+    /// A client for tests on machines without a Docker daemon (P01.S01).
+    ///
+    /// `connect_defaults` fails outright when `/var/run/docker.sock` is
+    /// absent, which used to panic in `AppState::new_test` and fail 54 tests
+    /// on daemon-less machines. This client always constructs: it points at
+    /// the discard port on loopback, where nothing listens, so any actual
+    /// Docker request fails with a connection error instead of the test
+    /// binary panicking at setup. Tests that exercise real Docker still need
+    /// a daemon (CI provides one).
+    #[instrument]
+    pub fn connect_without_daemon() -> Self {
+        let version = ClientVersion { major_version: 1, minor_version: 45 };
+        let docker = Docker::connect_with_http("127.0.0.1:9", 120, &version)
+            .expect("connect_with_http cannot fail for a plain host:port address");
+        Self { docker, cli_docker_host: Some("tcp://127.0.0.1:9".to_owned()) }
+    }
+
     /// Build a `docker` CLI command that targets this client's daemon.
     ///
     /// CLI-based builders must use this (not a bare `Command::new("docker")`)

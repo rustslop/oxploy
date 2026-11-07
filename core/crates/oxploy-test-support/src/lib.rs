@@ -1,8 +1,8 @@
 //! Test support utilities for Oxploy integration tests.
 //!
 //! Provides:
-//! - SQLite in-memory test databases with pre-created schemas
-//! - Testcontainers fixtures for real Postgres integration tests
+//! - Real Postgres test databases: one shared container per test binary, one
+//!   schema per test, created through the production migrations (P01.S01)
 //! - HTTP test helpers for Axum router tests
 //! - Test data fixtures
 
@@ -15,7 +15,7 @@ pub mod db;
 pub mod fixtures;
 pub mod helpers;
 
-/// Create a test application state with an in-memory SQLite database.
+/// Create a test application state on a fully migrated Postgres schema.
 pub async fn test_app_state() -> oxploy_api::state::AppState {
     let db = db::create_test_db_core().await;
     oxploy_api::state::AppState::new_test(db)

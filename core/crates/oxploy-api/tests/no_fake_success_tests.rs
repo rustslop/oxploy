@@ -107,7 +107,10 @@ async fn send(
     let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 1_000_000).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let value = serde_json::from_str(&text)
+        .unwrap_or_else(|_| json!({ "_raw": text, "_note": "body was not JSON" }));
+    (status, value)
 }
 
 async fn new_organization(state: &AppState) -> String {
@@ -206,13 +209,59 @@ async fn no_fake_success_remote_server_validate_never_valid_from_local_ping() {
     assert_eq!(body["valid"], json!(false), "{body}");
 }
 
-// The compose `project_id` filter (it used to be silently ignored) cannot be
-// proven on this harness: the compose entity's `watch_paths:
-// Option<Vec<String>>` column is a sea-query Array type, which panics on
-// bind and fails row decode on SQLite even when NULL — see the same note in
-// api_project_tests.rs. Compose rows can neither be inserted nor read here.
-// The filter's runtime proof follows P01.S01, which moves these tests to
-// real Postgres.
+/// The compose `project_id` filter is actually applied. Its runtime proof was
+/// promised by P01.S01: on the old SQLite harness the compose entity's
+/// `watch_paths: Option<Vec<String>>` Array column could not be bound at all,
+/// so compose rows could neither be inserted nor read, and the filter (which
+/// used to be silently ignored) could not be exercised end to end.
+#[tokio::test]
+async fn an_accepted_compose_project_id_filter_scopes_the_listing() {
+    let state = state().await;
+
+    let (status, org) = call_json(
+        &state,
+        "POST",
+        "/organizations",
+        json!({"name": "Filter Org", "owner_id": "test-admin-user-id"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{org}");
+    let org_id = org["id"].as_str().unwrap();
+
+    let (status, project_a) =
+        call_json(&state, "POST", "/projects", json!({"name": "A", "organization_id": org_id}))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{project_a}");
+    let (status, project_b) =
+        call_json(&state, "POST", "/projects", json!({"name": "B", "organization_id": org_id}))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{project_b}");
+
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/compose",
+        json!({"name": "stack-a", "project_id": project_a["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/compose",
+        json!({"name": "stack-b", "project_id": project_b["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) =
+        call(&state, "GET", &format!("/compose?project_id={}", project_a["id"].as_str().unwrap()))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stacks = body["data"].as_array().unwrap();
+    assert_eq!(stacks.len(), 1, "project A must see only its stack: {stacks:?}");
+    assert_eq!(stacks[0]["name"], "stack-a");
+}
 
 /// Router source must carry no `stub` / `placeholder` / `for now` markers
 /// beyond the explicit allow-list below. The allow-list must shrink: a file

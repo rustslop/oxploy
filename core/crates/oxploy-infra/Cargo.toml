@@ -8,7 +8,6 @@ license.workspace = true
 [features]
 default = []
 cloud = []
-test-sqlite = ["sea-orm/sqlx-sqlite"]
 
 [dependencies]
 oxploy-domain = { path = "../oxploy-domain" }

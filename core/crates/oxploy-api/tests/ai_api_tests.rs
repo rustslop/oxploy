@@ -1,0 +1,512 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! AI provider settings tests (PLT-016, P16.S05).
+//!
+//! Proves the two acceptance lines of the step:
+//! 1. A custom OpenAI-compatible endpoint works against a fake server
+//!    (custom providers are saved, the endpoint is called with the stored —
+//!    decrypted — API key, and results come back).
+//! 2. With no provider set (enabled), nothing is sent: the AI endpoints
+//!    answer an error and the fake server records zero requests.
+//!
+//! Also proves the step's other requirements: API keys are encrypted at
+//! rest, new providers are off by default, and a non-empty custom provider
+//! list acts as an allow-list for provider URLs (upstream
+//! `ai.saveCustomProviders` / `saveAiSettings` behaviour).
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use oxploy_api::routers;
+use oxploy_api::state::{AppConfig, AppState};
+use oxploy_test_support::db::create_test_db_core;
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+
+const ADMIN_TOKEN: &str = "test-session-token-for-ai-tests";
+const MEMBER_TOKEN: &str = "test-session-token-for-ai-member";
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+async fn insert_user(db: &DatabaseConnection, id: &str, email: &str, role: &str) {
+    let now = chrono::Utc::now().naive_utc();
+    oxploy_infra::db::entities::user::ActiveModel {
+        id: Set(id.to_string()),
+        first_name: Set("Test".to_string()),
+        last_name: Set(role.to_string()),
+        is_registered: Set(true),
+        expiration_date: Set("2099-12-31".to_string()),
+        created_at_text: Set(now.to_string()),
+        created_at_ts: Set(now),
+        two_factor_enabled: Set(None),
+        email: Set(email.to_string()),
+        email_verified: Set(true),
+        image: Set(None),
+        banned: Set(None),
+        ban_reason: Set(None),
+        ban_expires: Set(None),
+        updated_at: Set(now),
+        role: Set(role.to_string()),
+        enable_paid_features: Set(false),
+        allow_impersonation: Set(false),
+        enable_enterprise_features: Set(false),
+        license_key: Set(None),
+        is_valid_enterprise_license: Set(false),
+        stripe_customer_id: Set(None),
+        stripe_subscription_id: Set(None),
+        servers_quantity: Set(0),
+        send_invoice_notifications: Set(false),
+        is_enterprise_cloud: Set(false),
+        trusted_origins: Set(None),
+        bookmarked_templates: Set(None),
+        onboarding_completed_at: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+async fn insert_session(db: &DatabaseConnection, id: &str, user_id: &str, token: &str) {
+    let now = chrono::Utc::now().naive_utc();
+    oxploy_infra::db::entities::session::ActiveModel {
+        id: Set(id.to_string()),
+        user_id: Set(user_id.to_string()),
+        token: Set(oxploy_auth::hash_session_token(token)),
+        expires_at: Set(now + chrono::TimeDelta::try_days(1).unwrap()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ip_address: Set(None),
+        user_agent: Set(None),
+        impersonated_by: Set(None),
+        active_organization_id: Set(None),
+        is_revoked: Set(false),
+        last_active_at: Set(Some(now)),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+/// Seed an admin and a plain member, both with live sessions.
+async fn setup_users(db: &DatabaseConnection) {
+    insert_user(db, "ai-admin-user", "admin@ai.test", "admin").await;
+    insert_session(db, "ai-admin-session", "ai-admin-user", ADMIN_TOKEN).await;
+    insert_user(db, "ai-member-user", "member@ai.test", "member").await;
+    insert_session(db, "ai-member-session", "ai-member-user", MEMBER_TOKEN).await;
+}
+
+async fn ai_state() -> AppState {
+    let db = create_test_db_core().await;
+    setup_users(&db).await;
+    let mut state = AppState::new_test(db);
+    state.config = Arc::new(AppConfig { data_dir: "/tmp".into(), ..AppConfig::default() });
+    state
+}
+
+/// Create an organization through the API and return its id.
+async fn new_organization(state: &AppState, name: &str) -> String {
+    let (status, org) = send(
+        state,
+        "POST",
+        "/organizations",
+        Some(json!({"name": name, "owner_id": "ai-admin-user"})),
+        Some(ADMIN_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{org}");
+    org["id"].as_str().unwrap().to_owned()
+}
+
+fn app(state: &AppState) -> axum::Router {
+    routers::build_api_v1_no_rate_limit(state).with_state(state.clone())
+}
+
+async fn send(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header("cookie", format!("__Host-oxploy_session={token}"));
+    }
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let req = builder.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+    let resp = tower::ServiceExt::oneshot(app(state), req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 10_000_000).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let value = serde_json::from_str(&text)
+        .unwrap_or_else(|_| json!({ "_raw": text, "_note": "body was not JSON" }));
+    (status, value)
+}
+
+async fn call(state: &AppState, method: &str, uri: &str) -> (StatusCode, Value) {
+    send(state, method, uri, None, Some(ADMIN_TOKEN)).await
+}
+
+async fn call_json(state: &AppState, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    send(state, method, uri, Some(body), Some(ADMIN_TOKEN)).await
+}
+
+/// The raw `ai` row as stored — proves what is at rest, not what the API echoes.
+async fn raw_ai_row(db: &DatabaseConnection, id: &str) -> oxploy_infra::db::entities::ai::Model {
+    oxploy_infra::db::entities::ai::Entity::find()
+        .filter(oxploy_infra::db::entities::ai::Column::AiId.eq(id))
+        .one(db)
+        .await
+        .unwrap()
+        .expect("ai row exists")
+}
+
+// ---------------------------------------------------------------------------
+// Fake OpenAI-compatible server
+// ---------------------------------------------------------------------------
+
+/// One request the fake provider received.
+#[derive(Debug, Clone)]
+struct Recorded {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    body: String,
+}
+
+/// A tiny OpenAI-compatible HTTP server: serves `GET {base}/models` and
+/// `POST {base}/chat/completions`, records every request it sees.
+struct FakeOpenAi {
+    hits: Arc<Mutex<Vec<Recorded>>>,
+    port: u16,
+}
+
+impl FakeOpenAi {
+    /// Start the server on a random loopback port.
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let server_hits = Arc::clone(&hits);
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { return };
+                let hits = Arc::clone(&server_hits);
+                tokio::spawn(async move {
+                    if let Err(e) = serve(stream, hits).await {
+                        panic!("fake AI server error: {e}");
+                    }
+                });
+            }
+        });
+        Self { hits, port }
+    }
+
+    /// Base URL of the provider, with a `/v1` path prefix like OpenAI's API.
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}/v1", self.port)
+    }
+
+    async fn recorded(&self) -> Vec<Recorded> {
+        self.hits.lock().await.clone()
+    }
+}
+
+/// Read one HTTP request, record it, answer like an OpenAI-compatible API.
+async fn serve(mut stream: TcpStream, hits: Arc<Mutex<Vec<Recorded>>>) -> std::io::Result<()> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    // Read until the full request (headers + content-length body) arrived.
+    loop {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_lowercase();
+        let len = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if buf.len() >= header_end + 4 + len {
+            break;
+        }
+    }
+    let header_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let body = String::from_utf8_lossy(&buf[header_end + 4..]).into_owned();
+    let mut lines = head.lines();
+    let request_line = lines.next().unwrap_or_default().to_owned();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_owned();
+    let path = parts.next().unwrap_or_default().to_owned();
+    let authorization = lines
+        .find(|l| l.to_lowercase().starts_with("authorization:"))
+        .and_then(|l| l.split(':').nth(1))
+        .map(|v| v.trim().to_owned());
+
+    hits.lock().await.push(Recorded {
+        method: method.clone(),
+        path: path.clone(),
+        authorization,
+        body,
+    });
+
+    let payload = match (method.as_str(), path.as_str()) {
+        ("GET", "/v1/models") => json!({"data": [{"id": "fake-model"}]}).to_string(),
+        ("POST", "/v1/chat/completions") => {
+            json!({"choices": [{"message": {"content": "the analysis"}}]}).to_string()
+        }
+        _ => json!({"error": "not found"}).to_string(),
+    };
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    stream.write_all(response.as_bytes()).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+/// Acceptance: "A custom OpenAI-compatible endpoint works against a fake
+/// server." Custom providers are saved (admin-only), the provider URL must
+/// come from that list, the API key is stored encrypted but reaches the
+/// endpoint decrypted, and the enabled list reports the provider.
+#[tokio::test]
+async fn ai_custom_endpoint_works_against_fake_server() {
+    let state = ai_state().await;
+    let fake = FakeOpenAi::start().await;
+    let org = new_organization(&state, "AI Org").await;
+
+    // Members cannot rewrite the org's provider allow-list.
+    let (status, body) = send(
+        &state,
+        "PUT",
+        "/ai/custom-providers",
+        Some(json!({
+            "organization_id": org,
+            "providers": [{"name": "FakeAI", "api_url": fake.base_url()}]
+        })),
+        Some(MEMBER_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // The admin saves the custom provider (upstream ai.saveCustomProviders).
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/ai/custom-providers",
+        json!({
+            "organization_id": org,
+            "providers": [{"name": "FakeAI", "api_url": fake.base_url()}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // It is persisted and read back (upstream ai.getCustomProviders).
+    let (status, body) =
+        call(&state, "GET", &format!("/ai/custom-providers?organization_id={org}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"providers": [{"name": "FakeAI", "api_url": fake.base_url()}]}));
+
+    // An AI setting is created against that endpoint. A trailing slash must
+    // not defeat the allow-list comparison (upstream normalizeApiUrl).
+    let (status, created) = call_json(
+        &state,
+        "POST",
+        "/ai",
+        json!({
+            "name": "Fake provider",
+            "api_url": format!("{}/", fake.base_url()),
+            "api_key": "sk-fake-123",
+            "model": "fake-model",
+            "organization_id": org,
+            "is_enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let ai_id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["is_enabled"], json!(true));
+
+    // The API key never appears in any response…
+    assert!(created.get("api_key").is_none(), "response leaks api_key: {created}");
+
+    // …and at rest it is encrypted, not plaintext.
+    let row = raw_ai_row(&state.db, &ai_id).await;
+    assert!(row.api_key.starts_with("enc:"), "stored key is plaintext: {}", row.api_key);
+    assert_ne!(row.api_key, "sk-fake-123");
+
+    // The enabled list (upstream ai.getEnabledProviders) carries id/name/model.
+    let (status, enabled) = call(&state, "GET", "/ai/enabled").await;
+    assert_eq!(status, StatusCode::OK, "{enabled}");
+    assert_eq!(enabled, json!([{"id": ai_id, "name": "Fake provider", "model": "fake-model"}]));
+
+    // Model listing goes through the fake endpoint with the decrypted key.
+    let (status, models) = call(&state, "GET", &format!("/ai/models?ai_id={ai_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(models, json!({"models": ["fake-model"]}));
+
+    // Log analysis works end to end against the fake server.
+    let (status, analysis) = call_json(
+        &state,
+        "POST",
+        "/ai/analyze-logs",
+        json!({"logs": "Error: build failed at step 3"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{analysis}");
+    assert_eq!(analysis["summary"], json!("the analysis"));
+
+    // The endpoint saw both calls, authorized with the stored key.
+    let recorded = fake.recorded().await;
+    assert_eq!(recorded.len(), 2, "fake server saw {recorded:?}");
+    assert_eq!(recorded[0].method, "GET");
+    assert_eq!(recorded[0].path, "/v1/models");
+    assert_eq!(recorded[0].authorization.as_deref(), Some("Bearer sk-fake-123"));
+    assert_eq!(recorded[1].method, "POST");
+    assert_eq!(recorded[1].path, "/v1/chat/completions");
+    assert_eq!(recorded[1].authorization.as_deref(), Some("Bearer sk-fake-123"));
+    assert!(
+        recorded[1].body.contains("build failed at step 3"),
+        "logs were not forwarded: {}",
+        recorded[1].body
+    );
+
+    // Rotating the key keeps it encrypted at rest and usable end to end.
+    let (status, _) =
+        call_json(&state, "PATCH", &format!("/ai/{ai_id}"), json!({"api_key": "sk-rotated-456"}))
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    let row = raw_ai_row(&state.db, &ai_id).await;
+    assert!(row.api_key.starts_with("enc:"), "rotated key stored as plaintext: {}", row.api_key);
+    let (status, models) = call(&state, "GET", &format!("/ai/models?ai_id={ai_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    let recorded = fake.recorded().await;
+    let last = recorded.last().unwrap();
+    assert_eq!(last.authorization.as_deref(), Some("Bearer sk-rotated-456"), "{recorded:?}");
+}
+
+/// Acceptance: "With no provider set, nothing is sent." A configured but
+/// disabled provider still routes nothing to its endpoint: the AI features
+/// answer an error and the fake server records zero requests. New providers
+/// are off by default, so the enabled list starts empty.
+#[tokio::test]
+async fn ai_no_enabled_provider_sends_nothing() {
+    let state = ai_state().await;
+    let fake = FakeOpenAi::start().await;
+    let org = new_organization(&state, "Quiet Org").await;
+
+    // No custom providers saved: any URL is allowed (allow-list is opt-in).
+    let (status, created) = call_json(
+        &state,
+        "POST",
+        "/ai",
+        json!({
+            "name": "Not enabled",
+            "api_url": fake.base_url(),
+            "api_key": "sk-quiet",
+            "model": "fake-model",
+            "organization_id": org
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    // Off by default: is_enabled is false when the field is absent…
+    assert_eq!(created["is_enabled"], json!(false), "{created}");
+
+    // …so the enabled list is empty.
+    let (status, enabled) = call(&state, "GET", "/ai/enabled").await;
+    assert_eq!(status, StatusCode::OK, "{enabled}");
+    assert_eq!(enabled, json!([]));
+
+    // AI features refuse to run without an enabled provider…
+    let (status, body) =
+        call_json(&state, "POST", "/ai/analyze-logs", json!({"logs": "boom"})).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let (status, body) =
+        call_json(&state, "POST", "/ai/suggest-variants", json!({"prompt": "a wiki"})).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    // …and nothing left the machine: the endpoint saw zero requests.
+    assert_eq!(fake.recorded().await.len(), 0, "requests were sent without an enabled provider");
+}
+
+/// A non-empty custom provider list is an allow-list: URLs outside it are
+/// rejected with a validation error and never stored (upstream
+/// saveAiSettings throws FORBIDDEN for the same condition).
+#[tokio::test]
+async fn ai_custom_provider_allow_list_rejects_unknown_urls() {
+    let state = ai_state().await;
+    let fake = FakeOpenAi::start().await;
+    let org = new_organization(&state, "Locked Org").await;
+
+    let (status, _) = call_json(
+        &state,
+        "PUT",
+        "/ai/custom-providers",
+        json!({
+            "organization_id": org,
+            "providers": [{"name": "FakeAI", "api_url": fake.base_url()}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/ai",
+        json!({
+            "name": "Evil",
+            "api_url": "https://evil.example/v1",
+            "api_key": "sk-evil",
+            "model": "evil-model",
+            "organization_id": org,
+            "is_enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("api_url"), "the error must point at api_url: {body}");
+
+    // Nothing was stored, so nothing can be enabled or contacted.
+    let (status, enabled) = call(&state, "GET", "/ai/enabled").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(enabled, json!([]));
+    assert_eq!(fake.recorded().await.len(), 0);
+
+    // The matching URL (this time with a trailing slash) is still accepted.
+    let (status, created) = call_json(
+        &state,
+        "POST",
+        "/ai",
+        json!({
+            "name": "Good",
+            "api_url": format!("{}/", fake.base_url()),
+            "api_key": "sk-good",
+            "model": "fake-model",
+            "organization_id": org,
+            "is_enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+}

@@ -76,6 +76,11 @@ pub struct CreateAiRequest {
 }
 
 /// Create a new AI configuration.
+///
+/// AI is off by default (`is_enabled` defaults to `false`), the API key is
+/// encrypted before it is stored, and a non-empty custom provider list for
+/// the organization acts as an allow-list for `api_url` (upstream
+/// `saveAiSettings`).
 #[instrument(skip_all)]
 pub async fn create_ai(
     auth: AuthUser,
@@ -84,13 +89,15 @@ pub async fn create_ai(
 ) -> Result<Json<AiResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Settings)?;
     body.validate()?;
+    ensure_api_url_allowed(&state, &body.organization_id, &body.api_url).await?;
+    let api_key = crate::crypto::encrypt_value(state.encryption_key.as_deref(), &body.api_key)?;
     let created = svc::create_ai(
         &state.db,
         body.name,
         body.api_url,
-        body.api_key,
+        api_key,
         body.model,
-        body.is_enabled.unwrap_or(true),
+        body.is_enabled.unwrap_or(false),
         body.organization_id,
     )
     .await?;
@@ -128,6 +135,9 @@ pub struct UpdateAiRequest {
 }
 
 /// Update an AI configuration by ID.
+///
+/// A new API key is encrypted before it is stored; a changed `api_url` must
+/// still pass the organization's custom provider allow-list.
 #[instrument(skip_all)]
 pub async fn update_ai(
     auth: AuthUser,
@@ -137,17 +147,53 @@ pub async fn update_ai(
 ) -> Result<Json<AiResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Settings)?;
     body.validate()?;
+    let existing = svc::find_ai_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("AI configuration {id} not found")))?;
+    if let Some(url) = &body.api_url {
+        ensure_api_url_allowed(&state, &existing.organization_id, url).await?;
+    }
+    let api_key = match &body.api_key {
+        Some(key) => Some(crate::crypto::encrypt_value(state.encryption_key.as_deref(), key)?),
+        None => None,
+    };
     let updated = svc::update_ai(
         &state.db,
         &id,
         body.name,
         body.api_url,
-        body.api_key,
+        api_key,
         body.model,
         body.is_enabled,
     )
     .await?;
     Ok(Json(AiResponse::from(updated)))
+}
+
+/// Reject an `api_url` outside the organization's custom providers.
+///
+/// An empty (or absent) custom provider list allows any URL; a non-empty
+/// one is an allow-list, compared after normalization (trailing slashes and
+/// surrounding whitespace do not matter).
+async fn ensure_api_url_allowed(
+    state: &AppState,
+    organization_id: &str,
+    api_url: &str,
+) -> Result<(), ApiError> {
+    let providers = svc::find_ai_custom_providers(&state.db, organization_id).await?;
+    if providers.is_empty() {
+        return Ok(());
+    }
+    let needle = svc::normalize_ai_api_url(api_url);
+    if providers.iter().any(|p| svc::normalize_ai_api_url(&p.api_url) == needle) {
+        return Ok(());
+    }
+    Err(ApiError::Validation {
+        fields: std::collections::HashMap::from([(
+            "api_url".to_owned(),
+            vec!["this API URL is not in the organization's allowed AI providers".to_owned()],
+        )]),
+    })
 }
 
 /// Delete an AI configuration by ID.
@@ -163,6 +209,139 @@ pub async fn delete_ai(
         return Err(ApiError::NotFound(format!("ai configuration {id} not found")));
     }
     Ok(Json(serde_json::json!({"ok": true, "id": id})))
+}
+
+// ---------------------------------------------------------------------------
+// Custom providers and enabled list (PLT-016, P16.S05): upstream
+// `ai.saveCustomProviders`, `ai.getCustomProviders`, `getEnabledProviders`.
+// ---------------------------------------------------------------------------
+
+/// One entry of a custom provider save request.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct AiCustomProviderInput {
+    #[garde(length(min = 1, max = 255))]
+    pub name: String,
+    #[garde(length(min = 1, max = 1000))]
+    pub api_url: String,
+}
+
+/// Request body for replacing an organization's custom AI providers.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveAiCustomProvidersRequest {
+    pub organization_id: String,
+    pub providers: Vec<AiCustomProviderInput>,
+}
+
+/// The saved form of a custom provider, as returned by the API.
+#[derive(Debug, Serialize)]
+pub struct AiCustomProviderResponse {
+    pub name: String,
+    pub api_url: String,
+}
+
+impl From<svc::AiCustomProvider> for AiCustomProviderResponse {
+    fn from(p: svc::AiCustomProvider) -> Self {
+        Self { name: p.name, api_url: p.api_url }
+    }
+}
+
+/// Replace an organization's custom AI provider list.
+///
+/// Admin-only, like upstream `adminProcedure`. Every entry needs a name and
+/// an `http(s)://` URL; an empty list clears the allow-list (any provider
+/// URL is then accepted again).
+#[instrument(skip_all)]
+pub async fn save_custom_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<SaveAiCustomProvidersRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let mut fields = std::collections::HashMap::new();
+    for (index, provider) in body.providers.iter().enumerate() {
+        provider.validate()?;
+        let url = provider.api_url.trim();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            fields.insert(
+                format!("providers[{index}].api_url"),
+                vec!["api_url must be an http:// or https:// URL".to_owned()],
+            );
+        }
+    }
+    if !fields.is_empty() {
+        return Err(ApiError::Validation { fields });
+    }
+    let providers: Vec<svc::AiCustomProvider> = body
+        .providers
+        .into_iter()
+        .map(|p| svc::AiCustomProvider {
+            name: p.name.trim().to_owned(),
+            api_url: p.api_url.trim().to_owned(),
+        })
+        .collect();
+    let saved = svc::save_ai_custom_providers(&state.db, &body.organization_id, &providers)
+        .await
+        .map_err(|e| match e {
+        sea_orm::DbErr::RecordNotFound(_) => {
+            ApiError::NotFound(format!("organization {} not found", body.organization_id))
+        }
+        other => other.into(),
+    })?;
+    let items: Vec<AiCustomProviderResponse> =
+        saved.into_iter().map(AiCustomProviderResponse::from).collect();
+    Ok(Json(serde_json::json!({ "providers": items })))
+}
+
+/// Query for organization-scoped reads.
+#[derive(Debug, Deserialize)]
+pub struct OrganizationQuery {
+    pub organization_id: String,
+}
+
+/// List an organization's custom AI providers.
+#[instrument(skip_all)]
+pub async fn get_custom_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<OrganizationQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let providers = svc::find_ai_custom_providers(&state.db, &query.organization_id).await?;
+    let items: Vec<AiCustomProviderResponse> =
+        providers.into_iter().map(AiCustomProviderResponse::from).collect();
+    Ok(Json(serde_json::json!({ "providers": items })))
+}
+
+/// One enabled provider, as consumers of AI features need it (upstream
+/// `getEnabledProviders` returns `{aiId, name, model}`).
+#[derive(Debug, Serialize)]
+pub struct EnabledAiResponse {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+}
+
+/// List the enabled AI providers — exactly the set AI features may use.
+///
+/// AI features are optional and off by default: with no enabled provider
+/// this list is empty and every AI endpoint refuses to send anything out.
+/// Instance-wide, like the provider selector in this router.
+#[instrument(skip_all)]
+pub async fn list_enabled_ai(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<EnabledAiResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let mut providers: Vec<EnabledAiResponse> = svc::find_all_ais(&state.db)
+        .await?
+        .into_iter()
+        .filter(|a| a.is_enabled)
+        .map(|a| EnabledAiResponse { id: a.ai_id, name: a.name, model: a.model })
+        .collect();
+    providers.sort_by(|a, b| (&a.id, &a.name).cmp(&(&b.id, &b.name)));
+    Ok(Json(providers))
 }
 
 #[cfg(test)]
@@ -332,6 +511,28 @@ mod tests {
         };
         assert!(req.validate().is_ok());
     }
+
+    #[test]
+    fn test_save_custom_providers_request_deserialize_and_reject_unknown_fields() {
+        let raw = r#"{"organization_id":"org-1","providers":[{"name":"FakeAI","api_url":"http://127.0.0.1:9/v1"}]}"#;
+        let req: SaveAiCustomProvidersRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(req.organization_id, "org-1");
+        assert_eq!(req.providers.len(), 1);
+        assert!(req.providers[0].validate().is_ok());
+
+        let raw = r#"{"organization_id":"org-1","providers":[],"extra":1}"#;
+        assert!(serde_json::from_str::<SaveAiCustomProvidersRequest>(raw).is_err());
+    }
+
+    #[test]
+    fn test_ai_custom_provider_input_rejects_blank_fields() {
+        let req =
+            AiCustomProviderInput { name: String::new(), api_url: "http://127.0.0.1:9/v1".into() };
+        assert!(req.validate().is_err());
+
+        let req = AiCustomProviderInput { name: "FakeAI".into(), api_url: String::new() };
+        assert!(req.validate().is_err());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -430,7 +631,8 @@ async fn load_provider(state: &AppState, id: &str) -> Result<(String, AiClient),
     let provider = svc::find_ai_by_id(&state.db, id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("AI configuration {id} not found")))?;
-    let client = AiClient::new(&provider.api_url, &provider.api_key)?;
+    let api_key = crate::crypto::decrypt_value(state.encryption_key.as_deref(), &provider.api_key)?;
+    let client = AiClient::new(&provider.api_url, &api_key)?;
     Ok((provider.model, client))
 }
 

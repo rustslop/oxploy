@@ -29,28 +29,45 @@ pub fn parse_timezone(name: &str) -> Result<chrono_tz::Tz, String> {
 
 /// Resolve the instance timezone from `web_server_settings.instance_timezone`.
 ///
-/// Missing, empty or invalid stored values warn and fall back to UTC — a
-/// broken setting must stop crons from firing, not stop the server.
+/// Missing, empty, invalid or unreadable stored values warn and fall back to
+/// UTC — a broken setting must stop crons from firing, not stop the server.
 pub async fn resolve_instance_timezone(db: &DatabaseConnection) -> chrono_tz::Tz {
     use oxploy_infra::db::entities::web_server_settings;
     use sea_orm::EntityTrait;
 
-    let stored = web_server_settings::Entity::find()
-        .one(db)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|settings| settings.instance_timezone);
-    stored.as_deref().map(str::trim).filter(|name| !name.is_empty()).map_or(
-        chrono_tz::UTC,
-        |name| match parse_timezone(name) {
-            Ok(tz) => tz,
-            Err(reason) => {
-                tracing::warn!(timezone = name, reason, "invalid instance timezone — using UTC");
-                chrono_tz::UTC
-            }
-        },
+    resolve_timezone_from(
+        web_server_settings::Entity::find()
+            .one(db)
+            .await
+            .map(|settings| settings.and_then(|row| row.instance_timezone)),
     )
+}
+
+/// Timezone decision for one read of `web_server_settings.instance_timezone`:
+/// `Ok(None)` is no row (or a NULL column), `Ok(Some(name))` the stored value,
+/// `Err` a failed query. Every non-UTC outcome of a broken read is logged, so
+/// cron schedules never shift zones silently.
+fn resolve_timezone_from(stored: Result<Option<String>, sea_orm::DbErr>) -> chrono_tz::Tz {
+    match stored {
+        Err(error) => {
+            tracing::warn!(%error, "cannot read instance timezone — using UTC");
+            chrono_tz::UTC
+        }
+        Ok(stored) => stored.as_deref().map(str::trim).filter(|name| !name.is_empty()).map_or(
+            chrono_tz::UTC,
+            |name| match parse_timezone(name) {
+                Ok(tz) => tz,
+                Err(reason) => {
+                    tracing::warn!(
+                        timezone = name,
+                        reason,
+                        "invalid instance timezone — using UTC"
+                    );
+                    chrono_tz::UTC
+                }
+            },
+        ),
+    }
 }
 
 /// Next fire time of a 5/6/7-field cron expression in `tz`, after `after`,
@@ -173,6 +190,84 @@ mod tests {
         async fn resolve_instance_timezone_falls_back_to_utc_on_invalid_stored_value() {
             let db = settings_with_timezone(Some("not a zone")).await;
             assert_eq!(resolve_instance_timezone(&db).await, chrono_tz::UTC);
+        }
+    }
+
+    /// A failed `web_server_settings` read must be distinguishable from "no
+    /// row": it warns, so crons silently running on UTC during a database
+    /// hiccup leave a log trace instead of shifting schedules invisibly.
+    /// Pinned on the pure decision function because a real Postgres does not
+    /// fail this read on demand, and sea-orm's `mock` feature drops
+    /// `DatabaseConnection: Clone`, which the scheduler's shared handle needs.
+    mod read_error {
+        use super::*;
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::fmt::writer::MakeWriter;
+
+        /// Writer that captures formatted log events for assertions.
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for Capture {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl MakeWriter<'_> for Capture {
+            type Writer = Self;
+
+            fn make_writer(&self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        /// Run `decision` under a subscriber that records its warnings.
+        fn captured_warnings(decision: impl FnOnce() -> chrono_tz::Tz) -> (chrono_tz::Tz, String) {
+            let capture = Capture::default();
+            let subscriber =
+                tracing_subscriber::fmt().with_writer(capture.clone()).with_ansi(false).finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+            (decision(), String::from_utf8(capture.0.lock().unwrap().clone()).unwrap())
+        }
+
+        #[test]
+        fn a_failed_read_warns_and_falls_back_to_utc() {
+            let (tz, logged) = captured_warnings(|| {
+                resolve_timezone_from(Err(sea_orm::DbErr::Custom("connection reset".to_owned())))
+            });
+
+            assert_eq!(tz, chrono_tz::UTC, "a failed read still resolves to UTC");
+            assert!(
+                logged.contains("instance timezone"),
+                "the failed read must leave a log trace, got: {logged:?}"
+            );
+        }
+
+        #[test]
+        fn the_invalid_and_missing_paths_are_unchanged() {
+            let (tz, logged) =
+                captured_warnings(|| resolve_timezone_from(Ok(Some("Solar/Mars".to_owned()))));
+            assert_eq!(tz, chrono_tz::UTC);
+            assert!(
+                logged.contains("invalid instance timezone"),
+                "invalid stored value still warns, got: {logged:?}"
+            );
+
+            let (tz, logged) = captured_warnings(|| resolve_timezone_from(Ok(None)));
+            assert_eq!(tz, chrono_tz::UTC);
+            assert!(logged.is_empty(), "no row is normal, not a warning: {logged:?}");
+
+            let (tz, logged) =
+                captured_warnings(|| resolve_timezone_from(Ok(Some("  Asia/Tokyo  ".to_owned()))));
+            assert_eq!(tz, chrono_tz::Asia::Tokyo);
+            assert!(logged.is_empty(), "a good value is not a warning: {logged:?}");
         }
     }
 }

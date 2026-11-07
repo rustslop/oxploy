@@ -320,6 +320,45 @@ pub struct OrganizationQuery {
     pub organization_id: String,
 }
 
+/// Ensure the caller may read organization-scoped AI settings.
+///
+/// Platform admins keep instance-wide access; anyone else must own the
+/// organization (`organization.owner_id` — org creation does not seed a
+/// `member` row for the owner) or hold a membership in it. Upstream
+/// `ai.getCustomProviders` reads `ctx.session.activeOrganizationId` and
+/// never takes the org from client input; this endpoint does take it from
+/// the query, so the scope must be checked here. A caller with no access
+/// gets 403 for existing and unknown org ids alike — existence is not
+/// disclosed.
+async fn ensure_org_read_access(
+    auth: &AuthUser,
+    state: &AppState,
+    org_id: &str,
+) -> Result<(), ApiError> {
+    if auth.is_admin() {
+        return Ok(());
+    }
+    use oxploy_infra::db::entities::{member, organization};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let user_id = auth.user_id();
+    let is_owner = organization::Entity::find_by_id(org_id.to_owned())
+        .one(&state.db)
+        .await?
+        .is_some_and(|org| org.owner_id == user_id);
+    let is_member = !is_owner
+        && member::Entity::find()
+            .filter(member::Column::OrganizationId.eq(org_id))
+            .filter(member::Column::UserId.eq(user_id))
+            .one(&state.db)
+            .await?
+            .is_some();
+    if is_owner || is_member {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden(format!("you do not have access to organization {org_id}")))
+    }
+}
+
 /// List an organization's custom AI providers.
 #[instrument(skip_all)]
 pub async fn get_custom_providers(
@@ -328,6 +367,7 @@ pub async fn get_custom_providers(
     Query(query): Query<OrganizationQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
+    ensure_org_read_access(&auth, &state, &query.organization_id).await?;
     let providers = svc::find_ai_custom_providers(&state.db, &query.organization_id).await?;
     let items: Vec<AiCustomProviderResponse> =
         providers.into_iter().map(AiCustomProviderResponse::from).collect();

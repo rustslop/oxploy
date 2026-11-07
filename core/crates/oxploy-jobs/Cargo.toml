@@ -38,6 +38,7 @@ uuid = { workspace = true }
 rstest = { workspace = true }
 insta = { workspace = true }
 oxploy-test-support = { path = "../oxploy-test-support" }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

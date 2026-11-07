@@ -66,7 +66,7 @@ impl NotificationSender for TelegramSender {
         let url = format!("{base}/bot{}/sendMessage", self.bot_token);
 
         let mut text =
-            format!("<b>{} {}</b>\n\n{}", message.severity.emoji(), message.title, message.body,);
+            format!("<b>{} {}</b>\n\n{}", message.severity.emoji(), message.title, message.body);
 
         // Append fields
         if !message.fields.is_empty() {

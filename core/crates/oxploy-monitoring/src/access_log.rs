@@ -258,12 +258,12 @@ pub fn access_log_summary(entries: &[AccessLogEntry]) -> AccessLogSummary {
 
     let mut top_paths: Vec<PathCount> =
         path_counts.into_iter().map(|(path, count)| PathCount { path, count }).collect();
-    top_paths.sort_by(|a, b| b.count.cmp(&a.count));
+    top_paths.sort_by_key(|a| std::cmp::Reverse(a.count));
     top_paths.truncate(TOP_N);
 
     let mut top_hosts: Vec<HostCount> =
         host_counts.into_iter().map(|(host, count)| HostCount { host, count }).collect();
-    top_hosts.sort_by(|a, b| b.count.cmp(&a.count));
+    top_hosts.sort_by_key(|a| std::cmp::Reverse(a.count));
     top_hosts.truncate(TOP_N);
 
     AccessLogSummary {

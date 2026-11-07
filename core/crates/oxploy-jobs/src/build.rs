@@ -891,7 +891,13 @@ mod tests {
 
     #[test]
     fn test_parse_build_secrets_invalid_is_empty() {
-        assert!(parse_build_secrets(&None).is_empty());
-        assert!(parse_build_secrets(&Some("not-json".to_owned())).is_empty());
+        assert_eq!(
+            parse_build_secrets(&None),
+            [] as [(std::string::String, std::string::String); 0]
+        );
+        assert_eq!(
+            parse_build_secrets(&Some("not-json".to_owned())),
+            [] as [(std::string::String, std::string::String); 0]
+        );
     }
 }

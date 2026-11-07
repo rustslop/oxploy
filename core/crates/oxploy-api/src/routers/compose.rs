@@ -251,10 +251,10 @@ pub async fn create_compose(
     }
     // Persist the git source fields (compose-templates task 1/11:
     // `source_type` survives create so the deploy pipeline can clone).
-    if let Some(ref source) = body.compose_source_type {
-        if let Some(parsed) = parse_source_type(source) {
-            active.source_type = Set(parsed);
-        }
+    if let Some(ref source) = body.compose_source_type
+        && let Some(parsed) = parse_source_type(source)
+    {
+        active.source_type = Set(parsed);
     }
     if let Some(repository) = body.repository {
         active.repository = Set(Some(repository));
@@ -271,10 +271,10 @@ pub async fn create_compose(
     if let Some(auto_deploy) = body.auto_deploy {
         active.auto_deploy = Set(Some(auto_deploy));
     }
-    if let Some(ref trigger) = body.trigger_type {
-        if let Some(parsed) = parse_trigger_type(trigger) {
-            active.trigger_type = Set(Some(parsed));
-        }
+    if let Some(ref trigger) = body.trigger_type
+        && let Some(parsed) = parse_trigger_type(trigger)
+    {
+        active.trigger_type = Set(Some(parsed));
     }
     if let Some(watch_paths) = body.watch_paths {
         active.watch_paths = Set(Some(watch_paths));
@@ -563,10 +563,10 @@ async fn remove_compose_artifacts(
             return;
         }
     };
-    if let Err(e) = tokio::fs::remove_dir_all(&compose_root).await {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(path = %compose_root.display(), error = %e, "failed to remove compose dir");
-        }
+    if let Err(e) = tokio::fs::remove_dir_all(&compose_root).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %compose_root.display(), error = %e, "failed to remove compose dir");
     }
 }
 
@@ -1042,12 +1042,11 @@ pub async fn kill_build(
     let mut killed = 0u64;
     for c in &containers {
         let names = c.names.clone().unwrap_or_default();
-        if names.iter().any(|n| n.contains(&build_prefix)) {
-            if let Some(cid) = c.id.as_deref() {
-                if state.docker.stop_container(cid, Some(0)).await.is_ok() {
-                    killed += 1;
-                }
-            }
+        if names.iter().any(|n| n.contains(&build_prefix))
+            && let Some(cid) = c.id.as_deref()
+            && state.docker.stop_container(cid, Some(0)).await.is_ok()
+        {
+            killed += 1;
         }
     }
 

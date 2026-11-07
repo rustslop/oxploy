@@ -2746,7 +2746,7 @@ mod tests {
     fn test_parse_env_json_array_of_objects_empty() {
         let input = "[]";
         let pairs = parse_env_string(input);
-        assert!(pairs.is_empty());
+        assert_eq!(pairs, [] as [(std::string::String, std::string::String); 0]);
     }
 
     /// Regression (P00.S09): the admin's object body was stored raw and this
@@ -2796,7 +2796,7 @@ mod tests {
     #[test]
     fn test_parse_env_empty_string() {
         let pairs = parse_env_string("");
-        assert!(pairs.is_empty());
+        assert_eq!(pairs, [] as [(std::string::String, std::string::String); 0]);
     }
 
     #[test]

@@ -384,10 +384,10 @@ pub async fn sso_callback(
         }
         let created =
             oxploy_infra::db::services::auth::create_user(&state.db, email.clone(), false).await?;
-        if let Some(org_id) = &provider.organization_id {
-            if let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await {
-                tracing::warn!(error = %e, org_id = %org_id, "SSO auto-join failed");
-            }
+        if let Some(org_id) = &provider.organization_id
+            && let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await
+        {
+            tracing::warn!(error = %e, org_id = %org_id, "SSO auto-join failed");
         }
         created
     };
@@ -632,15 +632,15 @@ async fn default_origins(state: &AppState) -> Vec<String> {
         .ok()
         .flatten();
     let mut defaults = Vec::new();
-    if let Some(host) = settings.as_ref().and_then(|s| s.host.clone()) {
-        if !host.is_empty() {
-            defaults.push(format!("https://{host}"));
-        }
+    if let Some(host) = settings.as_ref().and_then(|s| s.host.clone())
+        && !host.is_empty()
+    {
+        defaults.push(format!("https://{host}"));
     }
-    if let Some(ip) = settings.as_ref().and_then(|s| s.server_ip.clone()) {
-        if !ip.is_empty() {
-            defaults.push(format!("https://{ip}"));
-        }
+    if let Some(ip) = settings.as_ref().and_then(|s| s.server_ip.clone())
+        && !ip.is_empty()
+    {
+        defaults.push(format!("https://{ip}"));
     }
     defaults
 }

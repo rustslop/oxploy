@@ -75,20 +75,20 @@ pub async fn list_deployments(
     let filtered: Vec<_> = deps
         .into_iter()
         .filter(|d| {
-            if let Some(ref app_id) = query.application_id {
-                if d.application_id.as_ref() != Some(app_id) {
-                    return false;
-                }
+            if let Some(ref app_id) = query.application_id
+                && d.application_id.as_ref() != Some(app_id)
+            {
+                return false;
             }
-            if let Some(ref comp_id) = query.compose_id {
-                if d.compose_id.as_ref() != Some(comp_id) {
-                    return false;
-                }
+            if let Some(ref comp_id) = query.compose_id
+                && d.compose_id.as_ref() != Some(comp_id)
+            {
+                return false;
             }
-            if let Some(ref srv_id) = query.server_id {
-                if d.server_id.as_ref() != Some(srv_id) {
-                    return false;
-                }
+            if let Some(ref srv_id) = query.server_id
+                && d.server_id.as_ref() != Some(srv_id)
+            {
+                return false;
             }
             if let Some(ref status) = query.status {
                 let matches = d
@@ -208,12 +208,11 @@ pub async fn kill_process(
         {
             let _ = state.docker.stop_container(&app.app_name, Some(10)).await;
         }
-    } else if let Some(ref compose_id) = dep.compose_id {
-        if let Ok(Some(compose)) =
+    } else if let Some(ref compose_id) = dep.compose_id
+        && let Ok(Some(compose)) =
             oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id).await
-        {
-            let _ = state.docker.stop_container(&compose.app_name, Some(10)).await;
-        }
+    {
+        let _ = state.docker.stop_container(&compose.app_name, Some(10)).await;
     }
 
     // Cancel the deployment
@@ -232,15 +231,14 @@ pub async fn kill_process(
             oxploy_infra::db::entities::enums::ApplicationStatus::Idle,
         )
         .await;
-    } else if let Some(ref compose_id) = dep.compose_id {
-        if let Ok(Some(compose)) =
+    } else if let Some(ref compose_id) = dep.compose_id
+        && let Ok(Some(compose)) =
             oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id).await
-        {
-            use sea_orm::{ActiveModelTrait, Set};
-            let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.into();
-            active.compose_status = Set(oxploy_infra::db::entities::enums::ApplicationStatus::Idle);
-            let _ = active.update(&state.db).await;
-        }
+    {
+        use sea_orm::{ActiveModelTrait, Set};
+        let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.into();
+        active.compose_status = Set(oxploy_infra::db::entities::enums::ApplicationStatus::Idle);
+        let _ = active.update(&state.db).await;
     }
 
     Ok(Json(serde_json::json!({"ok": true})))

@@ -72,6 +72,8 @@ pub async fn create_environment(
     Ok(Json(EnvironmentResponse::from(env)))
 }
 
+/// List a project's environments, scoped to that project.
+///
 /// J-17 (run 6): the nested per-project route previously ignored the path
 /// project and paginated the WHOLE environment table, so every project's
 /// environments leaked into the Projects-page navigation (audit live proof:

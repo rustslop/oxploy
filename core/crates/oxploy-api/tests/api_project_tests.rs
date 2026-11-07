@@ -395,7 +395,7 @@ async fn test_list_projects_empty() {
     assert_eq!(status, StatusCode::OK);
     let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
     let projects = resp["data"].as_array().unwrap();
-    assert!(projects.is_empty());
+    assert_eq!(projects.len(), 0);
 }
 
 #[tokio::test]
@@ -471,7 +471,7 @@ async fn test_create_and_list_environments() {
     let project_id = create_project_via_api(state.clone(), "Env Project").await;
 
     let env_id = create_env_via_api(state.clone(), &project_id, "staging").await;
-    assert!(!env_id.is_empty());
+    assert_ne!(env_id, "");
 
     let (status, body) = get(state, &format!("/projects/{project_id}/environments")).await;
     assert_eq!(status, StatusCode::OK);
@@ -518,7 +518,7 @@ async fn test_list_applications_empty() {
     assert_eq!(status, StatusCode::OK);
     let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
     let apps = resp["data"].as_array().unwrap();
-    assert!(apps.is_empty());
+    assert_eq!(apps.len(), 0);
 }
 
 #[tokio::test]
@@ -564,7 +564,7 @@ async fn test_application_create_rejects_invalid_name() {
     // Nothing leaked into the database.
     let (_, body) = get(state.clone(), "/applications").await;
     let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(resp["data"].as_array().unwrap().is_empty());
+    assert_eq!(resp["data"].as_array().unwrap().len(), 0);
 }
 
 /// J-22: compose names go through the same docker-argv validation.
@@ -688,7 +688,7 @@ async fn test_list_servers_empty() {
         .as_array()
         .unwrap()
         .clone();
-    assert!(servers.is_empty());
+    assert_eq!(servers.len(), 0);
 }
 
 #[tokio::test]
@@ -778,7 +778,7 @@ async fn test_list_deployments() {
     assert_eq!(status, StatusCode::OK);
     let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
     let deployments = resp["data"].as_array().unwrap();
-    assert!(deployments.is_empty());
+    assert_eq!(deployments.len(), 0);
 }
 
 #[tokio::test]
@@ -800,7 +800,7 @@ async fn test_list_schedules_empty() {
         .as_array()
         .unwrap()
         .clone();
-    assert!(schedules.is_empty());
+    assert_eq!(schedules.len(), 0);
 }
 
 // ── Registry Tests ─────────────────────────────────────────────────────
@@ -815,7 +815,7 @@ async fn test_list_registries_empty() {
         .as_array()
         .unwrap()
         .clone();
-    assert!(registries.is_empty());
+    assert_eq!(registries.len(), 0);
 }
 
 // ── Domain Tests ───────────────────────────────────────────────────────
@@ -831,7 +831,7 @@ async fn test_list_domains_empty() {
         .as_array()
         .unwrap()
         .clone();
-    assert!(domains.is_empty());
+    assert_eq!(domains.len(), 0);
 }
 
 // ── J-17 Scoping Tests (run 6) ─────────────────────────────────────────

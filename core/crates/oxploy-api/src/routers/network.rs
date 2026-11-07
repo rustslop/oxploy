@@ -78,9 +78,11 @@ impl From<oxploy_infra::db::entities::network::Model> for NetworkResponse {
     }
 }
 
-/// List networks as they exist in Docker right now, reconciling the managed
-/// table against the daemon (new daemon networks are imported; stale rows
-/// keep their `network_id` so inspect/remove stay resolvable).
+/// List networks as they exist in Docker right now.
+///
+/// Reconciles the managed table against the daemon (new daemon networks are
+/// imported; stale rows keep their `network_id` so inspect/remove stay
+/// resolvable).
 #[instrument(skip_all)]
 pub async fn list_networks(
     auth: AuthUser,
@@ -133,16 +135,15 @@ async fn resolve_organization_id(
     state: &AppState,
     requested: Option<&str>,
 ) -> Result<String, ApiError> {
-    if let Some(id) = requested {
-        if !id.is_empty()
-            && oxploy_infra::db::entities::organization::Entity::find_by_id(id)
-                .one(&state.db)
-                .await
-                .map_err(|e| ApiError::Internal(format!("failed to load organization: {e}")))?
-                .is_some()
-        {
-            return Ok(id.to_string());
-        }
+    if let Some(id) = requested
+        && !id.is_empty()
+        && oxploy_infra::db::entities::organization::Entity::find_by_id(id)
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to load organization: {e}")))?
+            .is_some()
+    {
+        return Ok(id.to_string());
     }
     oxploy_infra::db::entities::organization::Entity::find()
         .one(&state.db)

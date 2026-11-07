@@ -606,7 +606,7 @@ mod tests {
             vec![("A".to_owned(), "1".to_owned())]
         );
         assert_eq!(parse_stored_env("A=1\nB=2").len(), 2);
-        assert!(parse_stored_env("").is_empty());
+        assert_eq!(parse_stored_env(""), [] as [(std::string::String, std::string::String); 0]);
         // A real value that merely starts with `{` is a normal line.
         assert_eq!(parse_stored_env("A={x}"), vec![("A".to_owned(), "{x}".to_owned())]);
     }

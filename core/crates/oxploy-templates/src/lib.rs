@@ -518,7 +518,7 @@ mod tests {
 
             assert!(template.config.isolated.is_none());
             // isolated !== false => true
-            assert!(template.config.isolated != Some(false));
+            assert_ne!(template.config.isolated, Some(false));
         }
 
         #[test]
@@ -564,7 +564,7 @@ mod tests {
 
             let result = process_template(&template, &schema);
             assert!(result.domains.is_empty());
-            assert!(result.envs.is_empty());
+            assert_eq!(result.envs, [] as [String; 0]);
             assert!(result.mounts.is_empty());
         }
     }

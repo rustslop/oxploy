@@ -264,7 +264,7 @@ mod tests {
             .expect("streaming echo should succeed");
         assert!(output.success());
         // Default implementation sends full stdout then full stderr
-        assert!(!chunks.is_empty());
+        assert_ne!(chunks, [] as [String; 0]);
     }
 
     #[tokio::test]

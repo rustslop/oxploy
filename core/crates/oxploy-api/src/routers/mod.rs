@@ -1353,10 +1353,10 @@ pub(crate) mod stripe_signature {
             let value = value.trim();
             if key == "t" {
                 timestamp = value.parse().ok();
-            } else if key == "v1" {
-                if let Ok(bytes) = hex::decode(value) {
-                    signatures.push(bytes);
-                }
+            } else if key == "v1"
+                && let Ok(bytes) = hex::decode(value)
+            {
+                signatures.push(bytes);
             }
         }
 

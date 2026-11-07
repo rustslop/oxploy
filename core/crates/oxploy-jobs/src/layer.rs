@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn lock_not_acquired_is_error() {
         let err = LockNotAcquired { server_id: "srv_1".to_string() };
-        assert!(!err.to_string().is_empty());
+        assert_ne!(err.to_string(), "");
     }
 
     #[test]

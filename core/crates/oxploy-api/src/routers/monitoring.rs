@@ -258,18 +258,18 @@ pub async fn get_access_logs(
     }
 
     // Apply search filter
-    if let Some(ref search) = query.search {
-        if !search.is_empty() {
-            entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
-        }
+    if let Some(ref search) = query.search
+        && !search.is_empty()
+    {
+        entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
     }
 
     // Apply status filter
-    if let Some(ref statuses) = query.status {
-        if !statuses.is_empty() {
-            let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
-            entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
-        }
+    if let Some(ref statuses) = query.status
+        && !statuses.is_empty()
+    {
+        let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
+        entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
     }
 
     // Paginate and sort
@@ -310,18 +310,18 @@ pub async fn get_access_logs_summary(
     }
 
     // Apply search filter
-    if let Some(ref search) = query.search {
-        if !search.is_empty() {
-            entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
-        }
+    if let Some(ref search) = query.search
+        && !search.is_empty()
+    {
+        entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
     }
 
     // Apply status filter
-    if let Some(ref statuses) = query.status {
-        if !statuses.is_empty() {
-            let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
-            entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
-        }
+    if let Some(ref statuses) = query.status
+        && !statuses.is_empty()
+    {
+        let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
+        entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
     }
 
     let summary = oxploy_monitoring::access_log::access_log_summary(&entries);

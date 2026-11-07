@@ -587,7 +587,7 @@ mod tests {
         let req: CreateRoleRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "Viewer");
         assert!(req.description.is_none());
-        assert!(req.permissions.is_empty());
+        assert_eq!(req.permissions, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -705,7 +705,7 @@ mod tests {
     fn test_update_permissions_request_deserialize_empty() {
         let raw = r#"{"permissions":[]}"#;
         let req: UpdatePermissionsRequest = serde_json::from_str(raw).expect("deserialize");
-        assert!(req.permissions.is_empty());
+        assert_eq!(req.permissions, [] as [std::string::String; 0]);
     }
 
     #[test]

@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(spec.port_bindings[0], (80, 80, "tcp".into()));
         assert_eq!(spec.network.as_deref(), Some("oxploy-network"));
         assert_eq!(spec.restart_policy.as_deref(), Some("always"));
-        assert!(spec.cmd.is_empty());
+        assert_eq!(spec.cmd, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -368,15 +368,15 @@ mod tests {
             restart_policy: None,
             cmd: vec![],
         };
-        assert!(spec.name.is_empty());
-        assert!(spec.image.is_empty());
+        assert_eq!(spec.name, "");
+        assert_eq!(spec.image, "");
         assert!(spec.env.is_empty());
         assert!(spec.labels.is_empty());
-        assert!(spec.binds.is_empty());
-        assert!(spec.port_bindings.is_empty());
+        assert_eq!(spec.binds, [] as [std::string::String; 0]);
+        assert_eq!(spec.port_bindings, [] as [(u16, u16, std::string::String); 0]);
         assert!(spec.network.is_none());
         assert!(spec.restart_policy.is_none());
-        assert!(spec.cmd.is_empty());
+        assert_eq!(spec.cmd, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -448,8 +448,8 @@ mod tests {
             port: 0,
             https: false,
         };
-        assert!(input.app_name.is_empty());
-        assert!(input.domain.is_empty());
+        assert_eq!(input.app_name, "");
+        assert_eq!(input.domain, "");
         assert_eq!(input.port, 0);
     }
 
@@ -478,7 +478,7 @@ mod tests {
     #[test]
     fn app_config_empty_domains() {
         let config = ProxyAppConfig { domains: vec![], port: 0, https: false };
-        assert!(config.domains.is_empty());
+        assert_eq!(config.domains, [] as [std::string::String; 0]);
         assert_eq!(config.port, 0);
     }
 

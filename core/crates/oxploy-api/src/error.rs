@@ -283,14 +283,13 @@ pub(crate) fn swarm_required_error(err: oxploy_infra::error::InfraError) -> ApiE
     if let oxploy_infra::error::InfraError::Docker(
         bollard::errors::Error::DockerResponseServerError { status_code: 503, message },
     ) = &err
+        && message.to_lowercase().contains("not a swarm manager")
     {
-        if message.to_lowercase().contains("not a swarm manager") {
-            return ApiError::Unavailable(
-                "Docker Swarm mode is not active on this host — run `docker swarm init` (or join \
+        return ApiError::Unavailable(
+            "Docker Swarm mode is not active on this host — run `docker swarm init` (or join \
                  an existing swarm) to enable cluster features."
-                    .into(),
-            );
-        }
+                .into(),
+        );
     }
     err.into()
 }
@@ -303,14 +302,13 @@ pub(crate) fn traefik_required_error(err: oxploy_infra::error::InfraError) -> Ap
     if let oxploy_infra::error::InfraError::Docker(
         bollard::errors::Error::DockerResponseServerError { status_code: 404, message },
     ) = &err
+        && message.to_lowercase().contains("no such container")
     {
-        if message.to_lowercase().contains("no such container") {
-            return ApiError::Unavailable(
-                "Traefik is not installed on this host — run `oxploy setup --proxy traefik` (or \
+        return ApiError::Unavailable(
+            "Traefik is not installed on this host — run `oxploy setup --proxy traefik` (or \
                  install the Traefik container) to manage it here."
-                    .into(),
-            );
-        }
+                .into(),
+        );
     }
     err.into()
 }

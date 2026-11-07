@@ -249,30 +249,26 @@ pub async fn logout(
 ) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
     // Revoke the session server-side (cookie clearing alone would leave the
     // token valid until expiry).
-    if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) {
-        if let Some(token) = oxploy_auth::extract_session_token(cookie_header) {
-            if let Some(session) = auth_service::find_session_by_token(
-                &state.db,
-                &oxploy_auth::hash_session_token(token),
-            )
-            .await?
-            {
-                auth_service::revoke_session(&state.db, &session.id).await?;
-                crate::routers::admin::record_auth_audit(
-                    &state.db,
-                    session.active_organization_id.as_deref(),
-                    Some(&session.user_id),
-                    "",
-                    "",
-                    "auth.logout",
-                    "session",
-                    Some(&session.id),
-                    None,
-                    None,
-                )
-                .await;
-            }
-        }
+    if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok())
+        && let Some(token) = oxploy_auth::extract_session_token(cookie_header)
+        && let Some(session) =
+            auth_service::find_session_by_token(&state.db, &oxploy_auth::hash_session_token(token))
+                .await?
+    {
+        auth_service::revoke_session(&state.db, &session.id).await?;
+        crate::routers::admin::record_auth_audit(
+            &state.db,
+            session.active_organization_id.as_deref(),
+            Some(&session.user_id),
+            "",
+            "",
+            "auth.logout",
+            "session",
+            Some(&session.id),
+            None,
+            None,
+        )
+        .await;
     }
 
     let clear_cookie = create_clear_cookie();
@@ -927,17 +923,15 @@ pub async fn oauth_authorize(
     let mut link_user_id = None;
     if query.link.unwrap_or(false) {
         // Only authenticated users can start a link flow.
-        if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) {
-            if let Some(token) = oxploy_auth::extract_session_token(cookie_header) {
-                if let Some(session) = auth_service::find_session_by_token(
-                    &state.db,
-                    &oxploy_auth::hash_session_token(token),
-                )
-                .await?
-                {
-                    link_user_id = Some(session.user_id);
-                }
-            }
+        if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok())
+            && let Some(token) = oxploy_auth::extract_session_token(cookie_header)
+            && let Some(session) = auth_service::find_session_by_token(
+                &state.db,
+                &oxploy_auth::hash_session_token(token),
+            )
+            .await?
+        {
+            link_user_id = Some(session.user_id);
         }
         if link_user_id.is_none() {
             return Err(ApiError::Unauthorized);

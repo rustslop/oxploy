@@ -204,14 +204,14 @@ impl DatabaseType {
             Self::Mongo => {
                 let user = info.username.as_deref().unwrap_or("admin");
                 let pass = info.password.as_deref().unwrap_or("");
-                format!("mongodb://{user}:{pass}@{host}:{port}", host = info.host, port = info.port,)
+                format!("mongodb://{user}:{pass}@{host}:{port}", host = info.host, port = info.port)
             }
             Self::Redis => {
                 let pass = info.password.as_deref().unwrap_or("");
                 if pass.is_empty() {
                     format!("redis://{host}:{port}", host = info.host, port = info.port)
                 } else {
-                    format!("redis://:{pass}@{host}:{port}", host = info.host, port = info.port,)
+                    format!("redis://:{pass}@{host}:{port}", host = info.host, port = info.port)
                 }
             }
             Self::Libsql => {

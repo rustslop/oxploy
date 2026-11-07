@@ -242,7 +242,7 @@ mod tests {
         ];
         // Verify all 12 channels produce non-empty strings
         for ch in &channels {
-            assert!(!ch.as_str().is_empty());
+            assert_ne!(ch.as_str(), "");
             assert_eq!(ch.to_string(), ch.as_str());
         }
         assert_eq!(channels.len(), 12);
@@ -276,8 +276,8 @@ mod tests {
         ];
         assert_eq!(events.len(), 8);
         for ev in &events {
-            assert!(!ev.label().is_empty());
-            assert!(!ev.as_str().is_empty());
+            assert_ne!(ev.label(), "");
+            assert_ne!(ev.as_str(), "");
         }
     }
 

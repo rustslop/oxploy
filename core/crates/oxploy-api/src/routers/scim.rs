@@ -219,12 +219,16 @@ pub async fn scim_create_user(
     let user =
         oxploy_infra::db::services::auth::create_user(&state.db, req.user_name.clone(), false)
             .await?;
-    if req.active == Some(false) {
+    let user = if req.active == Some(false) {
         use oxploy_infra::db::entities::user;
-        let mut active: user::ActiveModel = user.clone().into();
+        let mut active: user::ActiveModel = user.into();
         active.banned = Set(Some(true));
-        active.update(&state.db).await?;
-    }
+        // RFC 7644 §3.3: the 201 must reflect the created resource, so the
+        // response is built from the post-update model, not the pre-ban one.
+        active.update(&state.db).await?
+    } else {
+        user
+    };
 
     // Joining the provisioned user to the provider organization is left to
     // the org-membership endpoints (role choice is policy, not protocol).

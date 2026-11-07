@@ -14,11 +14,15 @@
 //!
 //! Every user-facing cron (schedules, backups, nightly cleanup) is registered
 //! in the instance timezone from `web_server_settings.instance_timezone`
-//! (PLT-019) via [`crate::timezone::resolve_instance_timezone`].
+//! (PLT-019) via [`crate::timezone::resolve_instance_timezone`]. Because
+//! `tokio-cron-scheduler` 0.15 snapshots that zone's UTC offset at
+//! registration, a DST watchdog re-registers the tz-aware crons when the
+//! zone's current offset moves (see [`JobScheduler::refresh_tz_aware_crons`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use chrono::Utc;
 use sea_orm::DatabaseConnection;
 use tokio::sync::RwLock;
 use tokio_cron_scheduler::{Job, JobScheduler as InnerScheduler, JobSchedulerError};
@@ -31,21 +35,37 @@ use oxploy_infra::db::services::core::{
 };
 use oxploy_infra::docker::DockerClient;
 
-use crate::timezone::resolve_instance_timezone;
+use crate::timezone::{ZoneRegistration, resolve_instance_timezone};
 use crate::{JobError, JobResult};
 
 // ---------------------------------------------------------------------------
 // Scheduler wrapper
 // ---------------------------------------------------------------------------
 
+/// How often the daylight-saving watchdog re-checks the instance zone's
+/// offset (see [`JobScheduler::refresh_tz_aware_crons`]). Real-world DST
+/// transitions land on whole- or half-hour boundaries, so crons stay wrong
+/// for at most one interval after a transition.
+const DST_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_mins(15);
+
+/// One live tz-aware cron registration: the inner-scheduler job id plus the
+/// zone/offset pair the cron fields were evaluated against when it was
+/// registered (see [`ZoneRegistration`] for why the pair is recorded).
+#[derive(Debug, Clone, Copy)]
+struct TrackedJob {
+    job_id: Uuid,
+    registered: ZoneRegistration,
+}
+
 /// Manages cron-scheduled background jobs.
 ///
 /// Wraps `tokio_cron_scheduler::JobScheduler` and tracks schedule IDs
-/// to their internal job UUIDs for live add/remove.
+/// to their internal job UUIDs for live management.
 pub struct JobScheduler {
     inner: InnerScheduler,
-    /// Maps schedule_id -> job UUID for live management.
-    job_ids: Arc<RwLock<HashMap<String, Uuid>>>,
+    /// Maps schedule key (`schedule_id`, `backup:{id}`, `cleanup:{server}`)
+    /// to its live registration for live management and DST re-registration.
+    job_ids: Arc<RwLock<HashMap<String, TrackedJob>>>,
     /// Shared DB handle for job dispatch.
     db: DatabaseConnection,
     /// Docker client for container exec operations.
@@ -163,15 +183,7 @@ impl JobScheduler {
     /// [`Self::upsert_backup_cron`]) are honored.
     #[instrument(skip(self))]
     pub async fn register_backup_crons(&self) -> Result<usize, JobError> {
-        use oxploy_infra::db::entities::backup;
-        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-
-        let rows = backup::Entity::find()
-            .filter(backup::Column::Enabled.eq(true))
-            .filter(backup::Column::Schedule.ne(""))
-            .all(&self.db)
-            .await
-            .map_err(JobError::Database)?;
+        let rows = find_scheduled_backups(&self.db).await?;
 
         let count = rows.len();
         for record in &rows {
@@ -257,7 +269,10 @@ impl JobScheduler {
             .add(job)
             .await
             .map_err(|e| JobError::Other(format!("failed to add backup cron {backup_id}: {e}")))?;
-        self.job_ids.write().await.insert(format!("backup:{backup_id}"), job_id);
+        self.job_ids.write().await.insert(
+            format!("backup:{backup_id}"),
+            TrackedJob { job_id, registered: ZoneRegistration::at(tz, Utc::now()) },
+        );
         info!(backup_id = %backup_id, job_id = %job_id, cron = %cron_expr, "registered backup cron");
         Ok(())
     }
@@ -275,44 +290,66 @@ impl JobScheduler {
     /// entities. For each enabled server (and the local Dokploy server),
     /// registers a `50 23 * * *` cron that runs `run_cleanup`.
     ///
-    /// Call once at startup after `start()`.
+    /// Call once at startup after `start()`. Idempotent:
+    /// [`Self::register_cleanup_job`] upserts by `cleanup:{server_id}` key.
     #[instrument(skip(self))]
     pub async fn register_cleanup_crons(&self) -> Result<usize, JobError> {
+        let targets = self.cleanup_targets().await?;
+        self.register_cleanup_crons_for(&targets).await
+    }
+
+    /// Server ids whose settings enable the nightly cleanup ("local" for
+    /// the instance's own Docker daemon, then each remote server). A failed
+    /// settings read is skipped (as before), a failed server read is an
+    /// error.
+    async fn cleanup_targets(&self) -> Result<Vec<String>, JobError> {
         use oxploy_infra::db::entities::{server, web_server_settings};
         use sea_orm::EntityTrait;
 
-        let mut count = 0;
+        let mut targets = Vec::new();
 
-        // Check web_server_settings for local cleanup
         if let Ok(Some(settings)) = web_server_settings::Entity::find().one(&self.db).await
             && settings.enable_docker_cleanup
         {
-            self.register_cleanup_job("local", oxploy_domain::constants::CLEANUP_CRON).await?;
-            count += 1;
-            info!("registered nightly Docker cleanup for local server");
+            targets.push("local".to_owned());
         }
 
-        // Check each remote server for cleanup
         let servers = server::Entity::find().all(&self.db).await.map_err(JobError::Database)?;
         for srv in &servers {
             if srv.enable_docker_cleanup {
-                self.register_cleanup_job(&srv.server_id, oxploy_domain::constants::CLEANUP_CRON)
-                    .await?;
-                count += 1;
-                info!(server_id = %srv.server_id, "registered nightly Docker cleanup for remote server");
+                targets.push(srv.server_id.clone());
             }
         }
 
+        Ok(targets)
+    }
+
+    /// Register one cleanup cron per target server (see
+    /// [`Self::cleanup_targets`]); the DST sweep re-uses this after reading
+    /// the targets once.
+    async fn register_cleanup_crons_for(&self, targets: &[String]) -> Result<usize, JobError> {
+        let mut count = 0;
+        for server_id in targets {
+            self.register_cleanup_job(server_id, oxploy_domain::constants::CLEANUP_CRON).await?;
+            count += 1;
+            info!(server_id = %server_id, "registered nightly Docker cleanup");
+        }
         Ok(count)
     }
 
     /// Register a single Docker cleanup cron job for a server.
+    ///
+    /// Upserts by key `cleanup:{server_id}`: a previous registration is
+    /// removed first so re-registration (settings reload, DST sweep) replaces
+    /// the job instead of duplicating it.
     async fn register_cleanup_job(&self, server_id: &str, cron_expr: &str) -> Result<(), JobError> {
         let docker = self.docker.clone();
         let db = self.db.clone();
         let server_id_owned = server_id.to_string();
         // PLT-019: the nightly cleanup fires on the instance timezone's clock.
         let tz = resolve_instance_timezone(&self.db).await;
+
+        self.remove_schedule(&format!("cleanup:{server_id}")).await.ok();
 
         let job = Job::new_async_tz(
             normalize_cron_expression(cron_expr).as_ref(),
@@ -354,10 +391,16 @@ impl JobScheduler {
         )
         .map_err(|e| JobError::Other(format!("invalid cleanup cron expression: {e}")))?;
 
+        let job_id = job.guid();
         self.inner
             .add(job)
             .await
             .map_err(|e| JobError::Other(format!("failed to add cleanup cron job: {e}")))?;
+
+        self.job_ids.write().await.insert(
+            format!("cleanup:{server_id}"),
+            TrackedJob { job_id, registered: ZoneRegistration::at(tz, Utc::now()) },
+        );
 
         Ok(())
     }
@@ -370,8 +413,9 @@ impl JobScheduler {
         // J-49: accept 5-field crontab entries by registering the normalized
         // 6-field form (seconds = 0). PLT-019: the instance timezone drives
         // the wall-clock fire times (re-resolved per upsert so a settings
-        // change applies to the next save; offset snapshot caveat in
-        // `timezone` module docs).
+        // change applies to the next save; the registration pair recorded
+        // below is what the DST watchdog compares, see
+        // `refresh_tz_aware_crons`).
         let cron_expr = normalize_cron_expression(&schedule.cron_expression).into_owned();
         let tz = resolve_instance_timezone(&self.db).await;
         let schedule_type = schedule.schedule_type;
@@ -423,7 +467,10 @@ impl JobScheduler {
             JobError::Other(format!("failed to add cron job for schedule {sid_for_log}: {e}"))
         })?;
 
-        job_ids.write().await.insert(schedule_id_val, job_id);
+        job_ids.write().await.insert(
+            schedule_id_val,
+            TrackedJob { job_id, registered: ZoneRegistration::at(tz, Utc::now()) },
+        );
         info!(
             schedule_id = %sid_for_log,
             job_id = %job_id,
@@ -454,15 +501,152 @@ impl JobScheduler {
     #[instrument(skip(self))]
     #[allow(clippy::significant_drop_tightening)]
     pub async fn remove_schedule(&self, schedule_id: &str) -> Result<(), JobError> {
-        let uuid = self.job_ids.write().await.remove(schedule_id);
-        if let Some(uuid) = uuid {
-            self.inner
-                .remove(&uuid)
-                .await
-                .map_err(|e| JobError::Other(format!("failed to remove cron job {uuid}: {e}")))?;
-            info!(schedule_id, job_id = %uuid, "removed cron job");
+        let tracked = self.job_ids.write().await.remove(schedule_id);
+        if let Some(tracked) = tracked {
+            self.inner.remove(&tracked.job_id).await.map_err(|e| {
+                JobError::Other(format!("failed to remove cron job {}: {e}", tracked.job_id))
+            })?;
+            info!(schedule_id, job_id = %tracked.job_id, "removed cron job");
         }
         Ok(())
+    }
+
+    /// Re-register every tz-aware cron whose zone/offset registration went
+    /// stale, so fire times follow the instance zone across daylight-saving
+    /// transitions (final audit fix; see [`ZoneRegistration`]).
+    ///
+    /// `tokio-cron-scheduler` 0.15 evaluates a tz-aware cron against the
+    /// UTC offset snapshotted when the job was registered, not against the
+    /// live zone — so after a DST transition every tz-aware cron fires an
+    /// hour off until it is re-registered, and only a user edit of that one
+    /// schedule triggers a re-registration. This sweep compares each
+    /// tracked registration against the zone's current pair and, when any
+    /// differ, registers replacements FIRST and retires the stale jobs
+    /// after: a failure part-way (bad cron, database hiccup) leaves the old
+    /// jobs live and stale, and the next sweep retries.
+    ///
+    /// Keys whose source row no longer qualifies (schedule disabled, backup
+    /// disabled, cleanup turned off) are retired so a sweep converges.
+    ///
+    /// Returns how many crons were (re-)registered; `Ok(0)` means nothing
+    /// was stale and nothing was touched. The watchdog in
+    /// [`Self::spawn_dst_watchdog`] runs this on a fixed cadence.
+    ///
+    /// # Errors
+    ///
+    /// A database read that failed before anything was touched (settings,
+    /// enabled schedules or scheduled backups could not be read) — the live
+    /// crons are left exactly as they were.
+    pub async fn refresh_tz_aware_crons(&self) -> Result<usize, JobError> {
+        let tz = resolve_instance_timezone(&self.db).await;
+        let current = ZoneRegistration::at(tz, Utc::now());
+
+        if !self.job_ids.read().await.values().any(|t| t.registered != current) {
+            return Ok(0);
+        }
+
+        // Read every category before touching any live job, so a failed
+        // read aborts with the existing crons untouched (still firing at
+        // their old, possibly hour-shifted, times until the next sweep).
+        let schedules = find_enabled_schedules(&self.db).await.map_err(JobError::Database)?;
+        let backups = find_scheduled_backups(&self.db).await?;
+        let cleanup_targets = self.cleanup_targets().await?;
+
+        // The pre-sweep registrations, for retirement below. The adds use
+        // fresh uuids, so a swapped map entry never collides with these.
+        let pre_sweep: HashMap<String, TrackedJob> = self.job_ids.read().await.clone();
+
+        // Register replacements first: each add swaps the tracked entry for
+        // its key to a fresh job under the current pair. A failed add keeps
+        // the old job live (its entry still compares stale, so the next
+        // sweep retries it).
+        let mut count = 0usize;
+        for schedule in &schedules {
+            if let Err(e) = self.add_schedule(schedule).await {
+                warn!(
+                    schedule_id = %schedule.schedule_id,
+                    error = %e,
+                    "failed to re-register schedule under the fresh zone offset"
+                );
+            } else {
+                count += 1;
+            }
+        }
+        for record in &backups {
+            if let Err(e) = self.add_backup_cron(record).await {
+                warn!(
+                    backup_id = %record.backup_id,
+                    error = %e,
+                    "failed to re-register backup cron under the fresh zone offset"
+                );
+            } else {
+                count += 1;
+            }
+        }
+        match self.register_cleanup_crons_for(&cleanup_targets).await {
+            Ok(n) => count += n,
+            Err(e) => warn!(error = %e, "failed to re-register cleanup crons"),
+        }
+
+        // Then retire: the pre-sweep inner job of every key the sweep
+        // replaced, and any tracked key whose source row no longer
+        // qualifies (it was not replaced and nothing should keep firing).
+        let mut fresh_keys: HashSet<String> = HashSet::new();
+        fresh_keys.extend(schedules.iter().map(|s| s.schedule_id.clone()));
+        fresh_keys.extend(backups.iter().map(|b| format!("backup:{}", b.backup_id)));
+        fresh_keys.extend(cleanup_targets.iter().map(|id| format!("cleanup:{id}")));
+
+        let mut retired: Vec<(String, Uuid)> = Vec::new();
+        {
+            let mut job_ids = self.job_ids.write().await;
+            for (key, old) in &pre_sweep {
+                let replaced = job_ids.get(key).is_some_and(|t| t.job_id != old.job_id);
+                if replaced {
+                    retired.push((key.clone(), old.job_id));
+                } else if !fresh_keys.contains(key) {
+                    job_ids.remove(key);
+                    retired.push((key.clone(), old.job_id));
+                }
+            }
+            drop(job_ids);
+        }
+        for (key, job_id) in &retired {
+            if let Err(e) = self.inner.remove(job_id).await {
+                warn!(key = %key, job_id = %job_id, error = %e, "failed to retire stale cron job");
+            }
+        }
+
+        info!(
+            timezone = %tz,
+            re_registered = count,
+            retired = retired.len(),
+            "re-registered tz-aware crons after a zone/offset change"
+        );
+        Ok(count)
+    }
+
+    /// Spawn the daylight-saving watchdog: every [`DST_CHECK_INTERVAL`],
+    /// run [`Self::refresh_tz_aware_crons`] so tz-aware crons follow the
+    /// instance zone across DST transitions and zone settings changes
+    /// without a restart or a per-schedule re-save.
+    ///
+    /// Detached like the rest of the scheduler: it runs for the life of the
+    /// process and does not join graceful shutdown — a sweep is idempotent,
+    /// so missing one at shutdown costs nothing.
+    pub fn spawn_dst_watchdog(self: &Arc<Self>) {
+        let scheduler = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(DST_CHECK_INTERVAL).await;
+                match scheduler.refresh_tz_aware_crons().await {
+                    Ok(0) => {}
+                    Ok(n) => info!(n, "dst watchdog re-registered tz-aware crons"),
+                    Err(e) => {
+                        warn!(error = %e, "dst watchdog sweep failed — retrying next interval");
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -830,6 +1014,22 @@ async fn dispatch_local_command(schedule_id: &str, command: &str) -> JobResult<(
     Ok(())
 }
 
+/// Enabled backups that carry a cron schedule (the rows
+/// [`JobScheduler::register_backup_crons`] and the DST sweep register).
+async fn find_scheduled_backups(
+    db: &DatabaseConnection,
+) -> Result<Vec<oxploy_infra::db::entities::backup::Model>, JobError> {
+    use oxploy_infra::db::entities::backup;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    backup::Entity::find()
+        .filter(backup::Column::Enabled.eq(true))
+        .filter(backup::Column::Schedule.ne(""))
+        .all(db)
+        .await
+        .map_err(JobError::Database)
+}
+
 /// Normalize a user-supplied cron expression to the 6/7-field (seconds-first)
 /// syntax `tokio-cron-scheduler` requires.
 ///
@@ -878,6 +1078,202 @@ pub fn validate_cron_expression(expression: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// DST-watchdog tests (final audit): tz-aware crons must be re-registered
+/// when the instance zone's UTC offset changes, because tokio-cron-scheduler
+/// 0.15 snapshots the offset at registration (see the `timezone` module).
+/// Real Postgres, like the rest of this crate's db-backed tests.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tz_refresh_tests {
+    use super::*;
+    use crate::timezone::ZoneRegistration;
+    use chrono::TimeZone;
+    use oxploy_infra::docker::DockerClient;
+    use oxploy_test_support::db::create_test_db;
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+
+    async fn seed_settings(db: &DatabaseConnection, timezone: Option<&str>, cleanup: bool) {
+        use oxploy_infra::db::entities::web_server_settings;
+        web_server_settings::ActiveModel {
+            id: Set("default".to_owned()),
+            instance_timezone: Set(timezone.map(str::to_owned)),
+            enable_docker_cleanup: Set(cleanup),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .expect("seed settings row");
+    }
+
+    /// One enabled local-server schedule, like the API tests seed.
+    async fn seed_schedule(db: &DatabaseConnection, schedule_id: &str) {
+        use oxploy_infra::db::entities::{enums, schedule};
+        let now = chrono::Utc::now().to_rfc3339();
+        schedule::ActiveModel {
+            schedule_id: Set(schedule_id.to_owned()),
+            name: Set("tz-refresh-test".to_owned()),
+            description: Set(None),
+            cron_expression: Set("0 9 * * *".to_owned()),
+            app_name: Set("tz-app".to_owned()),
+            service_name: Set(None),
+            shell_type: Set(enums::ShellType::Sh),
+            schedule_type: Set(enums::ScheduleType::LocalServer),
+            command: Set("true".to_owned()),
+            script: Set(None),
+            application_id: Set(None),
+            compose_id: Set(None),
+            server_id: Set(None),
+            organization_id: Set(None),
+            enabled: Set(true),
+            timezone: Set(None),
+            created_at: Set(now.clone()),
+            updated_at: Set(now),
+        }
+        .insert(db)
+        .await
+        .expect("seed schedule row");
+    }
+
+    async fn scheduler_with(db: DatabaseConnection) -> JobScheduler {
+        JobScheduler::new(db, DockerClient::connect_without_daemon().unwrap(), "/tmp")
+            .await
+            .expect("build scheduler")
+    }
+
+    /// The tracked registration for `key`, if any.
+    async fn tracked(scheduler: &JobScheduler, key: &str) -> Option<TrackedJob> {
+        scheduler.job_ids.read().await.get(key).copied()
+    }
+
+    /// Red test (final audit): `register_cleanup_job` never recorded its job
+    /// in `job_ids`, so nothing could remove or replace a registered cleanup
+    /// cron — a re-registration sweep (what the DST watchdog does) would
+    /// duplicate them instead.
+    #[tokio::test]
+    async fn cleanup_crons_are_tracked_and_replaced_not_duplicated() {
+        let db = create_test_db().await;
+        seed_settings(&db, None, true).await;
+        let scheduler = scheduler_with(db).await;
+
+        assert_eq!(scheduler.register_cleanup_crons().await.unwrap(), 1);
+        let first = tracked(&scheduler, "cleanup:local").await.expect("cleanup job tracked");
+        assert_eq!(first.registered.tz, chrono_tz::UTC);
+
+        // What a refresh sweep does: register again from the same settings.
+        // The old job must be replaced, not duplicated.
+        assert_eq!(scheduler.register_cleanup_crons().await.unwrap(), 1);
+        let second = tracked(&scheduler, "cleanup:local").await.expect("cleanup job still tracked");
+        assert_ne!(second.job_id, first.job_id, "re-registration swaps the inner job");
+        assert_eq!(scheduler.job_ids.read().await.len(), 1, "exactly one cleanup job key");
+    }
+
+    /// A scheduler with one enabled schedule plus its tracked registration,
+    /// loaded exactly like `oxploy serve` loads at boot.
+    async fn scheduler_with_one_schedule(timezone: &str) -> (JobScheduler, String) {
+        let db = create_test_db().await;
+        seed_settings(&db, Some(timezone), false).await;
+        seed_schedule(&db, "sch-tz-refresh").await;
+        let scheduler = scheduler_with(db).await;
+        assert_eq!(scheduler.load_from_db().await.unwrap(), 1, "one schedule loads");
+        (scheduler, "sch-tz-refresh".to_owned())
+    }
+
+    /// The bug scenario end to end: the cron was registered before the
+    /// daylight-saving transition (a July/CEST snapshot in the test), the
+    /// zone has since returned to its winter offset — the sweep must
+    /// re-register the cron under the fresh offset, then converge.
+    #[tokio::test]
+    async fn a_dst_transition_reregisters_tz_aware_crons() {
+        let (scheduler, key) = scheduler_with_one_schedule("Europe/Paris").await;
+        let paris = chrono_tz::Europe::Paris;
+
+        let before = tracked(&scheduler, &key).await.expect("schedule registered at load");
+        assert_eq!(before.registered, ZoneRegistration::at(paris, Utc::now()));
+
+        // Backdate the recorded registration to a July snapshot, exactly as
+        // if the job had been registered under CEST and the October
+        // transition has since passed.
+        let july = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
+        scheduler.job_ids.write().await.get_mut(&key).unwrap().registered =
+            ZoneRegistration::at(paris, july);
+
+        let reregistered = scheduler.refresh_tz_aware_crons().await.unwrap();
+        assert!(reregistered >= 1, "the stale cron must be re-registered");
+
+        let after = tracked(&scheduler, &key).await.expect("schedule still registered");
+        assert_ne!(after.job_id, before.job_id, "the inner job is swapped, not kept");
+        assert_eq!(
+            after.registered,
+            ZoneRegistration::at(paris, Utc::now()),
+            "re-registration snapshots the zone's CURRENT offset"
+        );
+
+        // Converged: nothing is stale, so a second sweep touches nothing.
+        assert_eq!(scheduler.refresh_tz_aware_crons().await.unwrap(), 0);
+        assert_eq!(
+            tracked(&scheduler, &key).await.unwrap().job_id,
+            after.job_id,
+            "a converged sweep must not swap jobs again"
+        );
+    }
+
+    /// A zone settings change converges too, without waiting for each
+    /// schedule to be re-saved (previously: only a re-save re-resolved the
+    /// zone, so never-edited schedules kept the old zone indefinitely).
+    #[tokio::test]
+    async fn a_timezone_settings_change_reregisters_without_a_resave() {
+        use oxploy_infra::db::entities::web_server_settings;
+
+        let (scheduler, key) = scheduler_with_one_schedule("UTC").await;
+        let before = tracked(&scheduler, &key).await.expect("schedule registered at load");
+        assert_eq!(before.registered.tz, chrono_tz::UTC);
+
+        // The settings change, with no schedule re-save.
+        let row = web_server_settings::Entity::find().one(&scheduler.db).await.unwrap().unwrap();
+        let mut active: web_server_settings::ActiveModel = row.into();
+        active.instance_timezone = Set(Some("Asia/Tokyo".to_owned()));
+        active.update(&scheduler.db).await.unwrap();
+
+        assert!(scheduler.refresh_tz_aware_crons().await.unwrap() >= 1);
+        let after = tracked(&scheduler, &key).await.expect("schedule still registered");
+        assert_ne!(after.job_id, before.job_id);
+        assert_eq!(after.registered.tz, chrono_tz::Asia::Tokyo);
+    }
+
+    /// A schedule that stops qualifying between sweeps is retired by the
+    /// sweep (not re-registered forever), so the watchdog converges.
+    #[tokio::test]
+    async fn a_sweep_retires_schedules_that_no_longer_qualify() {
+        use oxploy_infra::db::entities::schedule;
+
+        let (scheduler, key) = scheduler_with_one_schedule("Europe/Paris").await;
+        let paris = chrono_tz::Europe::Paris;
+
+        // Make the sweep run at all (a stale pair), then disable the row:
+        // the sweep must retire the key instead of re-registering it.
+        let july = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
+        scheduler.job_ids.write().await.get_mut(&key).unwrap().registered =
+            ZoneRegistration::at(paris, july);
+
+        let row =
+            schedule::Entity::find_by_id(key.as_str()).one(&scheduler.db).await.unwrap().unwrap();
+        let mut active: schedule::ActiveModel = row.into();
+        active.enabled = Set(false);
+        active.update(&scheduler.db).await.unwrap();
+
+        assert_eq!(
+            scheduler.refresh_tz_aware_crons().await.unwrap(),
+            0,
+            "nothing to re-register — the row no longer qualifies"
+        );
+        assert!(
+            tracked(&scheduler, &key).await.is_none(),
+            "a disabled schedule's job must leave the tracked map"
+        );
+        assert!(scheduler.job_ids.read().await.is_empty());
+    }
+}
 
 #[cfg(test)]
 mod cron_validation_tests {

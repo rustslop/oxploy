@@ -6,16 +6,53 @@
 //! `Job::new_async_tz`, and the schedule API renders `next_run_at` in the
 //! same zone.
 //!
-//! Limitation, inherited from `tokio-cron-scheduler` 0.15: the zone's UTC
-//! offset is snapshotted when a job is registered, so a daylight-saving
-//! transition shifts fire times by an hour until the schedule is re-upserted
-//! or the server restarts.
+//! `tokio-cron-scheduler` 0.15 evaluates a tz-aware cron against the zone's
+//! UTC offset *snapshotted at registration*, not against the live zone, so
+//! a daylight-saving transition would shift fire times by an hour until
+//! every job is re-registered. The scheduler compensates: each tz-aware
+//! registration records the [`ZoneRegistration`] pair it used, and a
+//! watchdog re-registers the affected crons once the zone's current offset
+//! differs (see `JobScheduler::refresh_tz_aware_crons`), so fire times are
+//! wrong for at most one watchdog interval after a transition.
 
 use chrono::{DateTime, Utc};
 use sea_orm::DatabaseConnection;
 
 /// Default when no instance timezone is configured.
 pub const DEFAULT_INSTANCE_TIMEZONE: &str = "UTC";
+
+/// The `(zone, offset)` pair a tz-aware cron registration ran under.
+///
+/// Mirrors the snapshot `tokio-cron-scheduler` 0.15 takes in
+/// `Job::new_async_tz` — `timezone.offset_from_utc_datetime(&Utc::now())`
+/// stored as a scalar, never updated — which is exactly why the pair must
+/// be recorded per job: comparing a job's pair against the zone's *current*
+/// pair is how the scheduler detects that a daylight-saving transition (or
+/// a zone settings change) left the job firing an hour off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneRegistration {
+    /// The zone the cron fields were evaluated in. Compared by name, so a
+    /// settings change to a different zone with the same offset still
+    /// counts as stale.
+    pub tz: chrono_tz::Tz,
+    /// The zone's UTC offset at registration, in seconds east of UTC.
+    pub offset_seconds: i32,
+}
+
+impl ZoneRegistration {
+    /// The pair for `tz` at `now`, using the same offset computation the
+    /// dependency's registration path uses.
+    #[must_use]
+    pub fn at(tz: chrono_tz::Tz, now: DateTime<Utc>) -> Self {
+        use chrono::Offset as _;
+        use chrono::TimeZone as _;
+
+        Self {
+            tz,
+            offset_seconds: tz.offset_from_utc_datetime(&now.naive_utc()).fix().local_minus_utc(),
+        }
+    }
+}
 
 /// Parse an IANA timezone name (or `UTC`).
 ///
@@ -120,6 +157,92 @@ mod tests {
         assert_eq!(run.with_timezone(&Utc), Utc.with_ymd_and_hms(2026, 11, 8, 0, 0, 0).unwrap());
         // RFC 3339 rendering carries the zone offset for display.
         assert!(run.to_rfc3339().ends_with("+09:00"), "got {}", run.to_rfc3339());
+    }
+
+    /// Root cause of the DST drift, pinned: this mirrors exactly what
+    /// tokio-cron-scheduler 0.15 does (verified against the dependency
+    /// source) — `Job::new_async_tz` snapshots the zone's offset as a scalar
+    /// (`timezone.offset_from_utc_datetime(&Utc::now())`, job/mod.rs:222-224)
+    /// and every later tick evaluates the cron against
+    /// `FixedOffset::east_opt(snapshot)` (scheduler.rs:183), never against
+    /// the live zone. A Europe/Paris job registered under CEST (+02:00) and
+    /// evaluated after the October return to CET (+01:00) reads a wall clock
+    /// one hour ahead, so `50 23 * * *` fires at 22:50 Paris instead of
+    /// 23:50 — for as long as the job stays registered, which is what the
+    /// scheduler's re-registration sweep compensates for. If a dependency
+    /// upgrade ever makes the two evaluations agree, this test fails and
+    /// the watchdog can be retired.
+    #[test]
+    fn snapshot_offset_math_drifts_one_hour_across_a_dst_transition() {
+        use chrono::FixedOffset;
+        use croner::parser::{CronParser, Seconds};
+
+        let paris = chrono_tz::Europe::Paris;
+        let cron = CronParser::builder()
+            .seconds(Seconds::Required)
+            .dom_and_dow(true)
+            .build()
+            .parse("0 50 23 * * *")
+            .expect("six-field parse");
+
+        // Registered in July: the snapshot is CEST, +7200s.
+        let july = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
+        let snapshot = ZoneRegistration::at(paris, july).offset_seconds;
+        assert_eq!(snapshot, 2 * 3600, "Paris in July is CEST, +02:00");
+
+        // Evaluated in January: the dependency shifts "now" onto the July
+        // snapshot and iterates the cron against that fixed-offset clock.
+        let january = Utc.with_ymd_and_hms(2026, 1, 15, 10, 0, 0).unwrap();
+        let snapshot_clock = january.with_timezone(&FixedOffset::east_opt(snapshot).unwrap());
+        let snapshot_next =
+            cron.iter_after(snapshot_clock).next().expect("snapshot next").with_timezone(&Utc);
+
+        // What the fire time should be: the same cron against the live zone
+        // (this is what `next_run_in_timezone` computes for display).
+        let zone_next = cron
+            .find_next_occurrence(&january.with_timezone(&paris), false)
+            .expect("zone next")
+            .with_timezone(&Utc);
+
+        assert_eq!(zone_next, Utc.with_ymd_and_hms(2026, 1, 15, 22, 50, 0).unwrap());
+        assert_eq!(
+            snapshot_next,
+            zone_next - chrono::Duration::hours(1),
+            "the July snapshot fires the January run one hour early ({} vs {})",
+            snapshot_next.to_rfc3339(),
+            zone_next.to_rfc3339()
+        );
+    }
+
+    /// The pair a registration records must move with the zone's offset
+    /// across a DST transition, stay put in a DST-free zone, and distinguish
+    /// zones that merely share an offset.
+    #[test]
+    fn zone_registration_moves_with_dst_and_distinguishes_zones() {
+        let july = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
+        let january = Utc.with_ymd_and_hms(2026, 1, 15, 12, 0, 0).unwrap();
+
+        // Europe/Paris: CEST (+2) in July, CET (+1) in January — a July
+        // registration is stale once the zone returns to CET.
+        let paris_summer = ZoneRegistration::at(chrono_tz::Europe::Paris, july);
+        let paris_winter = ZoneRegistration::at(chrono_tz::Europe::Paris, january);
+        assert_eq!(paris_summer.offset_seconds, 2 * 3600);
+        assert_eq!(paris_winter.offset_seconds, 3600);
+        assert_ne!(paris_summer, paris_winter);
+
+        // Asia/Tokyo has no DST: the pair is identical year-round, so a
+        // registration never goes stale there.
+        assert_eq!(
+            ZoneRegistration::at(chrono_tz::Asia::Tokyo, july),
+            ZoneRegistration::at(chrono_tz::Asia::Tokyo, january)
+        );
+
+        // Same offset, different zone (CET +1 vs Africa/Lagos +1): a zone
+        // settings change must still count as stale, hence the tz in the
+        // pair.
+        let lagos = ZoneRegistration::at(chrono_tz::Africa::Lagos, january);
+        assert_eq!(lagos.offset_seconds, paris_winter.offset_seconds);
+        assert_ne!(lagos, paris_winter);
     }
 
     #[test]

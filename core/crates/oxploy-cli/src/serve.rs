@@ -189,6 +189,11 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 
     // Share the scheduler with the API layer for live schedule management
     let scheduler_arc = std::sync::Arc::new(scheduler);
+    // DST watchdog: re-register tz-aware crons when the instance zone's UTC
+    // offset moves (tokio-cron-scheduler 0.15 snapshots the offset at
+    // registration; without this, every tz-aware cron fires an hour off
+    // after a daylight-saving transition until it is re-saved or restarted).
+    scheduler_arc.spawn_dst_watchdog();
     state.scheduler = Some(scheduler_arc.clone());
 
     let app = oxploy_api::app(state).into_make_service_with_connect_info::<std::net::SocketAddr>();

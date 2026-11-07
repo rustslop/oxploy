@@ -1,10 +1,61 @@
+# ── Third-party tool pins (P18.S02) ────────────────────────────────────
+# Every tool fetched over the network in this image is pinned to an exact
+# version and a per-arch sha256, and verified with `sha256sum -c` before it
+# is used. scripts/verify_image_pins.py re-downloads every artifact listed
+# here and fails the release if upstream no longer matches a pin.
+#
+# Checksum provenance:
+#   docker CLI  — computed over the TLS download from download.docker.com
+#                 (upstream publishes no checksums for static builds)
+#   compose     — upstream checksums.txt of the v5.7.0 release
+#   buildx      — upstream checksums.txt of the v0.38.2 release
+#   nixpacks    — computed over the TLS download from github.com (upstream
+#                 publishes no checksums)
+#   bun         — upstream SHASUMS256.txt of the bun-v1.3.14 release
+ARG DOCKER_CLI_VERSION=28.5.2
+ARG DOCKER_CLI_SHA_AMD64=ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d
+ARG DOCKER_CLI_SHA_ARM64=9e4f82996ab790724094475ebed33a736434bfe5d45231b676fef22ffb80044d
+ARG DOCKER_COMPOSE_VERSION=5.7.0
+ARG DOCKER_COMPOSE_SHA_AMD64=7758048ad38e580f22559603312874fec8bb638d021a9e64182385fc17cc12a2
+ARG DOCKER_COMPOSE_SHA_ARM64=15861535d14e26555736b49376c95e14bfd94285366c8446bfac7156a972e76f
+ARG DOCKER_BUILDX_VERSION=0.38.2
+ARG DOCKER_BUILDX_SHA_AMD64=7992ec09413b80ff57ba4e081f56fc833d7bac1d5e71143c6c809e7e6065f6d6
+ARG DOCKER_BUILDX_SHA_ARM64=46c0f334772de3cb0b341cc415caf7339fb5cfc8b8438ebcb5a10e7f23800d36
+ARG NIXPACKS_VERSION=1.41.0
+ARG NIXPACKS_SHA_AMD64=0f55de7874507b9cf7502113120bd96f2ab6979f78d10eaf2eb2ade9207b3af6
+ARG NIXPACKS_SHA_ARM64=912bd02dd2bb6f9c3a9ed965fe8a68b4aa318dc7a2546e2eca6f2806a894ba39
+ARG BUN_VERSION=1.3.14
+ARG BUN_SHA_AMD64=951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f
+ARG BUN_SHA_ARM64=a27ffb63a8310375836e0d6f668ae17fa8d8d18b88c37c821c65331973a19a3b
+
 # ── Stage 1: Build admin SPA ───────────────────────────────────────────
 FROM node:22-slim AS admin-builder
 
+ARG TARGETARCH
+ARG BUN_VERSION
+ARG BUN_SHA_AMD64
+ARG BUN_SHA_ARM64
+
 WORKDIR /build
 
-# Install bun
-RUN npm install -g bun@latest
+# bun, pinned by version and sha256 (replaces the old unpinned
+# `npm install -g bun@latest`, which resolved to whatever was latest at
+# build time). unzip/curl/ca-certificates come from Debian's signed repo.
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) BUN_ZIP_ARCH=x64;   BUN_SHA="${BUN_SHA_AMD64}" ;; \
+      arm64) BUN_ZIP_ARCH=aarch64; BUN_SHA="${BUN_SHA_ARM64}" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl unzip; \
+    rm -rf /var/lib/apt/lists/*; \
+    curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${BUN_ZIP_ARCH}.zip" -o /tmp/bun.zip; \
+    echo "${BUN_SHA}  /tmp/bun.zip" > /tmp/bun.zip.sha256; \
+    sha256sum -c /tmp/bun.zip.sha256; \
+    unzip -j -o /tmp/bun.zip '*/bun' -d /usr/local/bin; \
+    chmod +x /usr/local/bin/bun; \
+    bun --version
 
 # Copy admin package files first (cache layer)
 COPY admin/package.json admin/bun.lock* ./
@@ -73,8 +124,19 @@ LABEL org.opencontainers.image.title="Oxploy" \
       org.opencontainers.image.description="Docker deployment platform" \
       org.opencontainers.image.source="https://github.com/hmziqrs/oxploy"
 
-ARG DOCKER_CLI_VERSION=28.5.2
-ARG NIXPACKS_VERSION=1.41.0
+ARG TARGETARCH
+ARG DOCKER_CLI_VERSION
+ARG DOCKER_CLI_SHA_AMD64
+ARG DOCKER_CLI_SHA_ARM64
+ARG DOCKER_COMPOSE_VERSION
+ARG DOCKER_COMPOSE_SHA_AMD64
+ARG DOCKER_COMPOSE_SHA_ARM64
+ARG DOCKER_BUILDX_VERSION
+ARG DOCKER_BUILDX_SHA_AMD64
+ARG DOCKER_BUILDX_SHA_ARM64
+ARG NIXPACKS_VERSION
+ARG NIXPACKS_SHA_AMD64
+ARG NIXPACKS_SHA_ARM64
 
 # Base runtime deps:
 #   tini     — init process for zombie reaping (HEALTHCHECK children etc.)
@@ -86,16 +148,49 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && git lfs install --skip-repo || true
 
-# Docker CLI, pinned to the same version upstream builds with.
-RUN curl -fsSL https://get.docker.com -o /tmp/get-docker.sh \
-    && sh /tmp/get-docker.sh --version "${DOCKER_CLI_VERSION}" \
-    && rm -f /tmp/get-docker.sh
+# Docker CLI + compose and buildx plugins, each pinned by version and
+# sha256 for the target arch (P18.S02). This replaces `sh get.docker.sh`,
+# which downloaded and executed a remote script and installed the whole
+# engine; this image only ever *talks to* a Docker socket, so it ships the
+# client plus the two plugins the deploy jobs invoke (`docker compose` in
+# oxploy-jobs/src/compose_builder.rs, `docker build` through buildx).
+# containerd/rootless-extras/model-plugin are server-side or unused and
+# stay out on purpose.
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) DOCKER_STATIC_DIR=x86_64;  COMPOSE_ARCH=x86_64;  BUILDX_ARCH=amd64;  NIXPACKS_TARGET=x86_64-unknown-linux-musl; \
+             DOCKER_CLI_SHA="${DOCKER_CLI_SHA_AMD64}";  COMPOSE_SHA="${DOCKER_COMPOSE_SHA_AMD64}";  BUILDX_SHA="${DOCKER_BUILDX_SHA_AMD64}";  NIXPACKS_SHA="${NIXPACKS_SHA_AMD64}" ;; \
+      arm64) DOCKER_STATIC_DIR=aarch64; COMPOSE_ARCH=aarch64; BUILDX_ARCH=arm64;  NIXPACKS_TARGET=aarch64-unknown-linux-musl; \
+             DOCKER_CLI_SHA="${DOCKER_CLI_SHA_ARM64}";  COMPOSE_SHA="${DOCKER_COMPOSE_SHA_ARM64}";  BUILDX_SHA="${DOCKER_BUILDX_SHA_ARM64}";  NIXPACKS_SHA="${NIXPACKS_SHA_ARM64}" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://download.docker.com/linux/static/stable/${DOCKER_STATIC_DIR}/docker-${DOCKER_CLI_VERSION}.tgz" -o /tmp/docker.tgz; \
+    echo "${DOCKER_CLI_SHA}  /tmp/docker.tgz" > /tmp/docker.tgz.sha256; \
+    sha256sum -c /tmp/docker.tgz.sha256; \
+    tar -xzf /tmp/docker.tgz -C /usr/local/bin --strip-components=1 docker/docker; \
+    mkdir -p /usr/local/lib/docker/cli-plugins; \
+    curl -fsSL "https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-linux-${COMPOSE_ARCH}" -o /usr/local/lib/docker/cli-plugins/docker-compose; \
+    echo "${COMPOSE_SHA}  /usr/local/lib/docker/cli-plugins/docker-compose" | sha256sum -c -; \
+    chmod +x /usr/local/lib/docker/cli-plugins/docker-compose; \
+    curl -fsSL "https://github.com/docker/buildx/releases/download/v${DOCKER_BUILDX_VERSION}/buildx-v${DOCKER_BUILDX_VERSION}.linux-${BUILDX_ARCH}" -o /usr/local/lib/docker/cli-plugins/buildx; \
+    echo "${BUILDX_SHA}  /usr/local/lib/docker/cli-plugins/buildx" | sha256sum -c -; \
+    chmod +x /usr/local/lib/docker/cli-plugins/buildx; \
+    docker --version; docker compose version; docker buildx version
 
-# Nixpacks CLI, pinned (builder used by jobs::build).
-RUN curl -fsSL https://nixpacks.com/install.sh -o /tmp/nixpacks-install.sh \
-    && chmod +x /tmp/nixpacks-install.sh \
-    && VERSION="${NIXPACKS_VERSION}" /tmp/nixpacks-install.sh \
-    && rm -f /tmp/nixpacks-install.sh
+# Nixpacks CLI (builder used by jobs::build), pinned by version and sha256
+# instead of piped from nixpacks.com/install.sh.
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) NIXPACKS_SHA="${NIXPACKS_SHA_AMD64}";  NIXPACKS_TARGET=x86_64-unknown-linux-musl ;; \
+      arm64) NIXPACKS_SHA="${NIXPACKS_SHA_ARM64}";  NIXPACKS_TARGET=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/railwayapp/nixpacks/releases/download/v${NIXPACKS_VERSION}/nixpacks-v${NIXPACKS_VERSION}-${NIXPACKS_TARGET}.tar.gz" -o /tmp/nixpacks.tar.gz; \
+    echo "${NIXPACKS_SHA}  /tmp/nixpacks.tar.gz" > /tmp/nixpacks.tar.gz.sha256; \
+    sha256sum -c /tmp/nixpacks.tar.gz.sha256; \
+    tar -xzf /tmp/nixpacks.tar.gz -C /usr/local/bin nixpacks; \
+    chmod +x /usr/local/bin/nixpacks; \
+    nixpacks --version
 
 COPY --from=builder /build/target/release/oxploy /usr/local/bin/oxploy
 COPY core/entrypoint.sh /usr/local/bin/entrypoint.sh

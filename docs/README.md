@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 107 | 56 | 6 | 45 | 52% |
 | Temps | 128 | 34 | 4 | 90 | 27% |
 | Ployer | 38 | 20 | 5 | 13 | 53% |
-| Oxploy engineering (O) | 67 | 30 | 17 | 20 | 45% |
+| Oxploy engineering (O) | 67 | 31 | 17 | 19 | 46% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -56,7 +56,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 7 | 22 | 7 | 4 | 11 | 32% | 29 | P00, P01, P02, P03 |
 | P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 14 | 4 | 8 | 54% | 43 | P00, P01, P02, P03, P08, P14 |
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 11 | 23 | 3 | 17 | 3 | 13% | 32 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
-| P18 | [Release 1.0](plans/18-release.md) | 8 | 10 | 0 | 2 | 8 | 0% | 30 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
+| P18 | [Release 1.0](plans/18-release.md) | 8 | 10 | 1 | 2 | 7 | 10% | 30 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |
 | P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 0 | 0 | 13 | 0% | 84 | P18 |

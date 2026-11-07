@@ -1,0 +1,144 @@
+# Release pipeline (P18.S02, REL-003).
+#
+# A pushed v* tag builds the Oxploy image for linux/amd64 and linux/arm64,
+# pushes it to ghcr.io/hmziqrs/oxploy, signs the pushed manifest digest
+# with cosign (keyless, via the workflow's GitHub OIDC identity), and
+# attaches an SPDX SBOM as a signed cosign attestation.
+#
+# Verify a published tag with:
+#   cosign verify \
+#     --certificate-identity-regexp '^https://github.com/hmziqrs/oxploy/' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     ghcr.io/hmziqrs/oxploy:<tag>
+#
+# Signing and SBOM generation run AFTER the push (signing a manifest that
+# was never pushed is meaningless), which is why the build pushes first and
+# the sign job consumes the pushed digest.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+  # Keyless cosign signing exchanges the workflow's OIDC token for a
+  # short-lived certificate from Fulcio.
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  # First gate: the Dockerfile's third-party tool pins must still match
+  # upstream before anything is built with them.
+  pins:
+    name: verify image tool pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Re-download every pinned tool and compare sha256
+        run: python3 scripts/verify_image_pins.py
+
+  build:
+    name: build and push (amd64 + arm64)
+    needs: pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (arm64 emulation)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata (tag + latest)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=tag
+            type=raw,value=latest
+
+      # Both architectures in ONE buildx invocation so the pushed manifest
+      # is a single multi-arch index and the digest signed below covers
+      # amd64 and arm64 together.
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: core/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  sign:
+    name: cosign sign + SBOM attestation
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Log in to GHCR (attestations are pushed to the registry)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # github.repository may contain uppercase characters; image names
+      # must be lowercase.
+      - name: Resolve the pushed image reference
+        id: ref
+        run: |
+          echo "image=${REGISTRY}/${IMAGE_NAME,,}@${{ needs.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign the pushed manifest digest (keyless)
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+        run: cosign sign --yes "${IMAGE}"
+
+      - name: Generate SPDX SBOM of the pushed image
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.ref.outputs.image }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+
+      - name: Attach the SBOM as a signed attestation
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+        run: cosign attest --yes --predicate sbom.spdx.json --type spdxjson "${IMAGE}"
+
+      - name: Upload SBOM as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ github.ref_name }}
+          path: sbom.spdx.json
+          retention-days: 90

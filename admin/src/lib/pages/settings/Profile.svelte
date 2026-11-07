@@ -91,7 +91,7 @@
 
 	function validateProfileField(field: keyof ProfileValues): string | undefined {
 		const result = profileSchema.shape[field].safeParse(profileFormValues[field]);
-		if (!result.success) return result.error.errors[0].message;
+		if (!result.success) return result.error.issues[0].message;
 		return undefined;
 	}
 
@@ -105,7 +105,7 @@
 			return undefined;
 		}
 		const result = passwordBaseSchema.shape[field].safeParse(passwordFormValues[field]);
-		if (!result.success) return result.error.errors[0].message;
+		if (!result.success) return result.error.issues[0].message;
 		return undefined;
 	}
 

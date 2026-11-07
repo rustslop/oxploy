@@ -1094,6 +1094,7 @@ pub async fn create_web_server_settings(
         enforce_sso: Set(false),
         builds_concurrency: Set(1),
         traefik_dashboard: Set(false),
+        instance_timezone: Set(None),
     };
     model.insert(db).await
 }

@@ -24,6 +24,9 @@ pub struct SettingsResponse {
     pub lets_encrypt_email: Option<String>,
     pub enable_docker_cleanup: bool,
     pub traefik_dashboard: Option<bool>,
+    /// Instance timezone (IANA name) used by cron and display; defaults to
+    /// UTC when unset (PLT-019).
+    pub instance_timezone: String,
 }
 
 /// Request body for updating platform settings.
@@ -48,6 +51,10 @@ pub struct UpdateSettingsRequest {
     pub lets_encrypt_email: Option<String>,
     #[garde(skip)]
     pub enable_docker_cleanup: Option<bool>,
+    /// IANA timezone name used by cron and display; validated against the
+    /// IANA database so an invalid name is rejected, never stored (PLT-019).
+    #[garde(skip)]
+    pub instance_timezone: Option<String>,
 }
 
 /// Get platform settings.
@@ -70,6 +77,7 @@ pub async fn get_settings(
             lets_encrypt_email: m.lets_encrypt_email,
             enable_docker_cleanup: m.enable_docker_cleanup,
             traefik_dashboard: Some(m.traefik_dashboard),
+            instance_timezone: effective_instance_timezone(m.instance_timezone.as_deref()),
         })),
         None => Ok(Json(SettingsResponse {
             server_ip: None,
@@ -78,8 +86,19 @@ pub async fn get_settings(
             lets_encrypt_email: None,
             enable_docker_cleanup: false,
             traefik_dashboard: None,
+            instance_timezone: oxploy_jobs::timezone::DEFAULT_INSTANCE_TIMEZONE.to_owned(),
         })),
     }
+}
+
+/// Effective instance timezone name for responses: the stored value, or the
+/// UTC default when the column is NULL/blank (PLT-019).
+fn effective_instance_timezone(stored: Option<&str>) -> String {
+    stored
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(oxploy_jobs::timezone::DEFAULT_INSTANCE_TIMEZONE)
+        .to_owned()
 }
 
 /// Update platform settings.
@@ -93,13 +112,37 @@ pub async fn update_settings(
 
     body.validate()?;
 
-    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?
-        .ok_or_else(|| {
-            ApiError::NotFound("platform settings not found (initialize first)".into())
-        })?;
+    // Validate the timezone before touching the row: an invalid name must be
+    // a 422, never a stored value the scheduler silently ignores (PLT-019).
+    let instance_timezone = body
+        .instance_timezone
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            oxploy_jobs::timezone::parse_timezone(name).map(|_| name.to_owned()).map_err(|reason| {
+                ApiError::Validation {
+                    fields: std::iter::once(("instance_timezone".to_owned(), vec![reason]))
+                        .into_iter()
+                        .collect(),
+                }
+            })
+        })
+        .transpose()?;
 
-    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
+    // Upsert: a fresh instance has no settings row yet, but an admin must be
+    // able to save settings without waiting for another flow to create it
+    // (same singleton handling as toggle_dashboard).
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => oxploy_infra::db::entities::web_server_settings::ActiveModel {
+            id: Set("default".to_owned()),
+            ..Default::default()
+        },
+    };
     if let Some(server_ip) = body.server_ip {
         active.server_ip = Set(Some(server_ip));
     }
@@ -118,9 +161,16 @@ pub async fn update_settings(
     if let Some(traefik_dashboard) = body.traefik_dashboard {
         active.traefik_dashboard = Set(traefik_dashboard);
     }
+    if let Some(instance_timezone) = instance_timezone {
+        active.instance_timezone = Set(Some(instance_timezone));
+    }
 
-    let updated =
-        oxploy_infra::db::services::core::update_web_server_settings(&state.db, active).await?;
+    let updated = if creating {
+        use sea_orm::ActiveModelTrait;
+        active.insert(&state.db).await?
+    } else {
+        oxploy_infra::db::services::core::update_web_server_settings(&state.db, active).await?
+    };
 
     Ok(Json(SettingsResponse {
         server_ip: updated.server_ip,
@@ -129,6 +179,7 @@ pub async fn update_settings(
         lets_encrypt_email: updated.lets_encrypt_email,
         enable_docker_cleanup: updated.enable_docker_cleanup,
         traefik_dashboard: Some(updated.traefik_dashboard),
+        instance_timezone: effective_instance_timezone(updated.instance_timezone.as_deref()),
     }))
 }
 
@@ -1791,6 +1842,7 @@ mod tests {
             lets_encrypt_email: Some("admin@example.com".to_string()),
             enable_docker_cleanup: true,
             traefik_dashboard: Some(true),
+            instance_timezone: "Asia/Tokyo".to_string(),
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["server_ip"], "192.168.1.1");
@@ -1798,6 +1850,7 @@ mod tests {
         assert_eq!(json["https"], true);
         assert_eq!(json["lets_encrypt_email"], "admin@example.com");
         assert_eq!(json["enable_docker_cleanup"], true);
+        assert_eq!(json["instance_timezone"], "Asia/Tokyo");
     }
 
     #[test]
@@ -1809,6 +1862,7 @@ mod tests {
             lets_encrypt_email: None,
             enable_docker_cleanup: false,
             traefik_dashboard: None,
+            instance_timezone: "UTC".to_string(),
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert!(json["server_ip"].is_null());

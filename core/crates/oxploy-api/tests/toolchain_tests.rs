@@ -33,7 +33,15 @@ const EXPECTED_TOOLCHAIN: &str = "1.99.1";
 /// two dead_code allowances the old `PostgresContainer` carried (the
 /// struct-level one; the field that keeps the shared container alive still
 /// has its own, now with a justification comment).
-const ALLOW_ATTRIBUTE_BASELINE: usize = 236;
+///
+/// 236 -> 240 (P16.S03): +2 for the new test modules (oxploy-jobs
+/// `timezone`, oxploy-cli `config_reference`) carrying the repo-standard
+/// unwrap/expect test allowance — both test real behaviour, no production
+/// lint is silenced. The other +2 landed after P01.S01 without a baseline
+/// bump (the `per_second + burst_size` expect_used allowance in the rate
+/// limiter and one test-module allowance from audit 1) and are folded in
+/// here so the guard counts reality again.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 240;
 
 /// The two attribute openings the scan counts. Assembled with `concat!` so
 /// this guard file does not count its own scanning code.

@@ -28,9 +28,9 @@
 | PLT-016 | AI: custom providers and enabled list | D | ❌ | Upstream `ai.saveCustomProviders`, `getEnabledProviders` | P16.S05 |
 | PLT-017 | MCP server | C | ❌ | Coolify `/mcp`, Temps `temps-mcp-server` | P16.S06 |
 | PLT-018 | Instance settings: IP, domain, Docker cleanup | DC | ✅ | `core/crates/oxploy-api/src/routers/settings.rs` | — |
-| PLT-019 | Timezone and SMTP instance settings | C | 🟡 | Instance SMTP is covered by channels; timezone is not. Coolify `instance_timezone` | P16.S03 |
+| PLT-019 | Timezone and SMTP instance settings | C | ✅ | `web_server_settings.instance_timezone` (migration m20261107_000001); scheduler registers schedules, backups and cleanup with `Job::new_async_tz` from the setting (`core/crates/oxploy-jobs/src/scheduler.rs`); `PATCH /settings` validates IANA names (422 on garbage); schedule responses carry `timezone` + zoned `next_run_at`. Tests: `cargo test -p oxploy-jobs timezone` (8, real Postgres), `cargo test -p oxploy-api --test timezone_api_tests` (4). SMTP is covered by channels. UI form: UI-020 | — |
 | PLT-020 | Release channel and changelog | DC | 🟡 | `GET /settings/release-tag`; no changelog. Coolify `ChangelogService` | P16.S04 |
-| PLT-021 | Config truth: documented env vars only | O | 🟡 | `oxploy config` prints live values; full reference is not written | P16.S03 |
+| PLT-021 | Config truth: documented env vars only | O | ✅ | `docs/configuration.md` generated from the clap definitions by `oxploy config --markdown`; `cargo test -p oxploy-cli config_reference` (4 tests) fails CI when the file is stale (proven by adding a flag and watching it fail) and when an env var read in code has no row | — |
 | PLT-022 | Rate limits on API | DC | ✅ | `core/crates/oxploy-api/src/routers/mod.rs:100` | — |
 | PLT-023 | Body size limits | O | ✅ | Set per route group in `core/crates/oxploy-api/src/routers/mod.rs` | — |
 | PLT-024 | Everyday CLI: list, deploy, logs, exec, ssh | KT | ❌ | The CLI only has admin commands today: `core/crates/oxploy-cli/src/main.rs`. See `ref/komodo/bin/cli/src/command`, `ref/temps/crates/temps-cli` | P16.S07 |

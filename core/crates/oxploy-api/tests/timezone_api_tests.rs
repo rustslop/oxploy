@@ -1,0 +1,242 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! Instance timezone API tests (PLT-019, P16.S03).
+//!
+//! Proves the two user-visible halves of the feature: the setting is stored
+//! and validated through PATCH /settings, and schedule display renders
+//! `next_run_at` in the configured timezone (with the zone's UTC offset),
+//! not in UTC.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use oxploy_api::routers;
+use oxploy_api::state::{AppConfig, AppState};
+use oxploy_test_support::db::create_test_db_core;
+use sea_orm::{ActiveModelTrait, Set};
+use serde_json::{Value, json};
+
+const ADMIN_TOKEN: &str = "test-session-token-for-timezone-tests";
+
+async fn insert_user(db: &sea_orm::DatabaseConnection, id: &str, email: &str, role: &str) {
+    let now = chrono::Utc::now().naive_utc();
+    oxploy_infra::db::entities::user::ActiveModel {
+        id: Set(id.to_string()),
+        first_name: Set("Test".to_string()),
+        last_name: Set(role.to_string()),
+        is_registered: Set(true),
+        expiration_date: Set("2099-12-31".to_string()),
+        created_at_text: Set(now.to_string()),
+        created_at_ts: Set(now),
+        two_factor_enabled: Set(None),
+        email: Set(email.to_string()),
+        email_verified: Set(true),
+        image: Set(None),
+        banned: Set(None),
+        ban_reason: Set(None),
+        ban_expires: Set(None),
+        updated_at: Set(now),
+        role: Set(role.to_string()),
+        enable_paid_features: Set(false),
+        allow_impersonation: Set(false),
+        enable_enterprise_features: Set(false),
+        license_key: Set(None),
+        is_valid_enterprise_license: Set(false),
+        stripe_customer_id: Set(None),
+        stripe_subscription_id: Set(None),
+        servers_quantity: Set(0),
+        send_invoice_notifications: Set(false),
+        is_enterprise_cloud: Set(false),
+        trusted_origins: Set(None),
+        bookmarked_templates: Set(None),
+        onboarding_completed_at: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+async fn insert_session(db: &sea_orm::DatabaseConnection, id: &str, user_id: &str, token: &str) {
+    let now = chrono::Utc::now().naive_utc();
+    oxploy_infra::db::entities::session::ActiveModel {
+        id: Set(id.to_string()),
+        user_id: Set(user_id.to_string()),
+        token: Set(oxploy_auth::hash_session_token(token)),
+        expires_at: Set(now + chrono::TimeDelta::try_days(1).unwrap()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ip_address: Set(None),
+        user_agent: Set(None),
+        impersonated_by: Set(None),
+        active_organization_id: Set(None),
+        is_revoked: Set(false),
+        last_active_at: Set(Some(now)),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+/// Seed a local-server schedule (no external service target needed) owned by
+/// nobody in particular — list rendering must not depend on the target.
+async fn insert_schedule(db: &sea_orm::DatabaseConnection, cron: &str) -> String {
+    let now = chrono::Utc::now().to_rfc3339();
+    let schedule_id = format!("sch-tz-{}", std::process::id());
+    let active = oxploy_infra::db::entities::schedule::ActiveModel {
+        schedule_id: Set(schedule_id),
+        name: Set("tz-test".to_string()),
+        description: Set(None),
+        cron_expression: Set(cron.to_string()),
+        app_name: Set("tz-app".to_string()),
+        service_name: Set(None),
+        shell_type: Set(oxploy_infra::db::entities::enums::ShellType::Sh),
+        schedule_type: Set(oxploy_infra::db::entities::enums::ScheduleType::LocalServer),
+        command: Set("true".to_string()),
+        script: Set(None),
+        application_id: Set(None),
+        compose_id: Set(None),
+        server_id: Set(None),
+        organization_id: Set(None),
+        enabled: Set(true),
+        timezone: Set(None),
+        created_at: Set(now.clone()),
+        updated_at: Set(now),
+    };
+    let model = active.insert(db).await.unwrap();
+    model.schedule_id
+}
+
+fn app(state: &AppState) -> axum::Router {
+    routers::build_api_v1_no_rate_limit(state).with_state(state.clone())
+}
+
+async fn send(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header("cookie", format!("__Host-oxploy_session={token}"));
+    }
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let req = builder.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+    let resp = tower::ServiceExt::oneshot(app(state), req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 10_000_000).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let value = serde_json::from_str(&text)
+        .unwrap_or_else(|_| json!({ "_raw": text, "_note": "body was not JSON" }));
+    (status, value)
+}
+
+async fn timezone_state() -> AppState {
+    let db = create_test_db_core().await;
+    insert_user(&db, "tz-admin-user", "admin@timezone.test", "admin").await;
+    insert_session(&db, "tz-admin-session", "tz-admin-user", ADMIN_TOKEN).await;
+    let mut state = AppState::new_test(db);
+    state.config = Arc::new(AppConfig { data_dir: "/tmp".into(), ..AppConfig::default() });
+    state
+}
+
+/// GET /settings reports the instance timezone, defaulting to UTC.
+#[tokio::test]
+async fn timezone_settings_default_to_utc_and_round_trip() {
+    let state = timezone_state().await;
+
+    let (status, body) = send(&state, "GET", "/settings", None, Some(ADMIN_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["instance_timezone"], "UTC");
+
+    // PATCH a real IANA name on.
+    let (status, body) = send(
+        &state,
+        "PATCH",
+        "/settings",
+        Some(json!({"instance_timezone": "Asia/Tokyo"})),
+        Some(ADMIN_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["instance_timezone"], "Asia/Tokyo");
+
+    // The GET now reports it (persisted, not echoed).
+    let (_, body) = send(&state, "GET", "/settings", None, Some(ADMIN_TOKEN)).await;
+    assert_eq!(body["instance_timezone"], "Asia/Tokyo");
+}
+
+/// An invalid timezone name is rejected with a validation error, never
+/// stored (cron would silently fall back to UTC otherwise).
+#[tokio::test]
+async fn timezone_settings_reject_unknown_zone_names() {
+    let state = timezone_state().await;
+
+    let (status, body) = send(
+        &state,
+        "PATCH",
+        "/settings",
+        Some(json!({"instance_timezone": "Solar/Mars"})),
+        Some(ADMIN_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {body}");
+
+    // Nothing was stored.
+    let (_, body) = send(&state, "GET", "/settings", None, Some(ADMIN_TOKEN)).await;
+    assert_eq!(body["instance_timezone"], "UTC");
+}
+
+/// Display half of the acceptance: schedule responses carry the instance
+/// timezone name and a `next_run_at` rendered in that zone (Tokyo +09:00),
+/// computed from the cron expression.
+#[tokio::test]
+async fn timezone_schedule_next_run_renders_in_instance_timezone() {
+    let state = timezone_state().await;
+    let schedule_id = insert_schedule(&state.db, "0 9 * * *").await;
+
+    // UTC first: 09:00 UTC has a +00:00 offset.
+    let (status, body) =
+        send(&state, "GET", &format!("/schedules/{schedule_id}"), None, Some(ADMIN_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["timezone"], "UTC");
+    assert!(body["next_run_at"].as_str().unwrap().ends_with("+00:00"), "next_run_at: {body}");
+
+    // Switch the instance to Tokyo and re-read: same cron, +09:00 offset.
+    let (status, _) = send(
+        &state,
+        "PATCH",
+        "/settings",
+        Some(json!({"instance_timezone": "Asia/Tokyo"})),
+        Some(ADMIN_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) =
+        send(&state, "GET", &format!("/schedules/{schedule_id}"), None, Some(ADMIN_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["timezone"], "Asia/Tokyo");
+    let next_run = body["next_run_at"].as_str().expect("next_run_at present");
+    assert!(next_run.ends_with("+09:00"), "next_run_at: {next_run}");
+    assert!(next_run.contains("T09:00:00+09:00"), "09:00 wall clock in Tokyo, got {next_run}");
+}
+
+/// The schedule list carries the same fields as the single fetch.
+#[tokio::test]
+async fn timezone_schedule_list_carries_timezone_fields() {
+    let state = timezone_state().await;
+    insert_schedule(&state.db, "*/5 * * * *").await;
+
+    let (status, body) =
+        send(&state, "GET", "/schedules?page=1&limit=10", None, Some(ADMIN_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let items = body["data"].as_array().expect("paginated data");
+    assert_eq!(items.len(), 1, "one seeded schedule, got {items:?}");
+    for item in items {
+        assert_eq!(item["timezone"], "UTC");
+        assert!(item["next_run_at"].as_str().is_some(), "item: {item}");
+    }
+}

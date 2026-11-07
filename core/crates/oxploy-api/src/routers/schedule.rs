@@ -28,10 +28,23 @@ pub struct ScheduleResponse {
     pub enabled: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// Instance timezone the cron fires in and `next_run_at` is rendered in
+    /// (PLT-019) — the same zone the scheduler registers the job with.
+    pub timezone: String,
+    /// Next fire time, RFC 3339 with the instance timezone's offset; `null`
+    /// when the stored expression cannot be parsed.
+    pub next_run_at: Option<String>,
 }
 
-impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
-    fn from(m: oxploy_infra::db::entities::schedule::Model) -> Self {
+impl ScheduleResponse {
+    /// Build a response, rendering `next_run_at` in the instance timezone
+    /// `tz` (resolve it once per request with
+    /// [`oxploy_jobs::timezone::resolve_instance_timezone`]).
+    #[must_use]
+    pub fn from_model_in_timezone(
+        m: oxploy_infra::db::entities::schedule::Model,
+        tz: chrono_tz::Tz,
+    ) -> Self {
         let service_id = m
             .application_id
             .as_ref()
@@ -39,10 +52,14 @@ impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
             .or(m.server_id.as_ref())
             .cloned()
             .unwrap_or_default();
+        let cron_expression = m.cron_expression.clone();
+        let next_run_at =
+            oxploy_jobs::timezone::next_run_in_timezone(&cron_expression, tz, chrono::Utc::now())
+                .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
         Self {
             id: m.schedule_id,
             name: m.name,
-            cron_expression: m.cron_expression,
+            cron_expression,
             command: if m.command.is_empty() { None } else { Some(m.command) },
             shell_type: format!("{:?}", m.shell_type).to_lowercase(),
             schedule_type: format!("{:?}", m.schedule_type).to_lowercase(),
@@ -50,6 +67,8 @@ impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
             enabled: m.enabled,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
+            timezone: tz.name().to_owned(),
+            next_run_at,
         }
     }
 }
@@ -66,8 +85,9 @@ pub async fn list_schedules(
         oxploy_infra::db::entities::schedule::Entity,
     >(&state.db, params.page as u64, params.limit())
     .await?;
+    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
     let items: Vec<ScheduleResponse> =
-        result.data.into_iter().map(ScheduleResponse::from).collect();
+        result.data.into_iter().map(|m| ScheduleResponse::from_model_in_timezone(m, tz)).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
@@ -197,7 +217,8 @@ pub async fn create_schedule(
     // Notify the live scheduler
     notify_scheduler_upsert(&state, &final_schedule).await;
 
-    Ok(Json(ScheduleResponse::from(final_schedule)))
+    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
+    Ok(Json(ScheduleResponse::from_model_in_timezone(final_schedule, tz)))
 }
 
 /// Get a schedule by ID.
@@ -211,7 +232,8 @@ pub async fn get_schedule(
     let schedule = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
-    Ok(Json(ScheduleResponse::from(schedule)))
+    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
+    Ok(Json(ScheduleResponse::from_model_in_timezone(schedule, tz)))
 }
 
 /// Request body for updating a schedule.
@@ -262,7 +284,8 @@ pub async fn update_schedule(
     // Notify the live scheduler
     notify_scheduler_upsert(&state, &updated).await;
 
-    Ok(Json(ScheduleResponse::from(updated)))
+    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
+    Ok(Json(ScheduleResponse::from_model_in_timezone(updated, tz)))
 }
 
 /// Delete a schedule by ID.
@@ -404,6 +427,8 @@ mod tests {
             enabled: true,
             created_at: "2025-06-15T10:30:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
+            timezone: "UTC".into(),
+            next_run_at: None,
         };
         let val = serde_json::to_value(&resp).expect("serialize should succeed");
         assert_eq!(val["id"], "sch_01ABC");
@@ -428,10 +453,14 @@ mod tests {
             enabled: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
+            timezone: "Asia/Tokyo".into(),
+            next_run_at: Some("2025-01-02T09:00:00+09:00".into()),
         };
         let val = serde_json::to_value(&resp).expect("serialize should succeed");
         assert_eq!(val["command"], serde_json::Value::Null);
         assert_eq!(val["enabled"], false);
+        assert_eq!(val["timezone"], "Asia/Tokyo");
+        assert_eq!(val["next_run_at"], "2025-01-02T09:00:00+09:00");
     }
 
     // --- CreateScheduleRequest (Deserialize + Validate) ---

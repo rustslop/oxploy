@@ -11,6 +11,10 @@
 //!
 //! The scheduler is a long-lived background task managed by the CLI `serve`
 //! command. Schedule CRUD through the API triggers live add/remove/updates.
+//!
+//! Every user-facing cron (schedules, backups, nightly cleanup) is registered
+//! in the instance timezone from `web_server_settings.instance_timezone`
+//! (PLT-019) via [`crate::timezone::resolve_instance_timezone`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,6 +31,7 @@ use oxploy_infra::db::services::core::{
 };
 use oxploy_infra::docker::DockerClient;
 
+use crate::timezone::resolve_instance_timezone;
 use crate::{JobError, JobResult};
 
 // ---------------------------------------------------------------------------
@@ -213,8 +218,9 @@ impl JobScheduler {
         let backup_id = record.backup_id.clone();
         let closure_backup_id = backup_id.clone();
         let db = self.db.clone();
+        let tz = resolve_instance_timezone(&self.db).await;
 
-        let job = Job::new_async(&cron_expr, move |_uuid, _l| {
+        let job = Job::new_async_tz(&cron_expr, tz, move |_uuid, _l| {
             let db = db.clone();
             let backup_id = closure_backup_id.clone();
             Box::pin(async move {
@@ -305,9 +311,13 @@ impl JobScheduler {
         let docker = self.docker.clone();
         let db = self.db.clone();
         let server_id_owned = server_id.to_string();
+        // PLT-019: the nightly cleanup fires on the instance timezone's clock.
+        let tz = resolve_instance_timezone(&self.db).await;
 
-        let job =
-            Job::new_async(normalize_cron_expression(cron_expr).as_ref(), move |_uuid, _l| {
+        let job = Job::new_async_tz(
+            normalize_cron_expression(cron_expr).as_ref(),
+            tz,
+            move |_uuid, _l| {
                 let docker = docker.clone();
                 let db = db.clone();
                 let server_id = server_id_owned.clone();
@@ -340,8 +350,9 @@ impl JobScheduler {
                         }
                     }
                 })
-            })
-            .map_err(|e| JobError::Other(format!("invalid cleanup cron expression: {e}")))?;
+            },
+        )
+        .map_err(|e| JobError::Other(format!("invalid cleanup cron expression: {e}")))?;
 
         self.inner
             .add(job)
@@ -357,8 +368,12 @@ impl JobScheduler {
         schedule: &oxploy_infra::db::entities::schedule::Model,
     ) -> Result<(), JobError> {
         // J-49: accept 5-field crontab entries by registering the normalized
-        // 6-field form (seconds = 0).
+        // 6-field form (seconds = 0). PLT-019: the instance timezone drives
+        // the wall-clock fire times (re-resolved per upsert so a settings
+        // change applies to the next save; offset snapshot caveat in
+        // `timezone` module docs).
         let cron_expr = normalize_cron_expression(&schedule.cron_expression).into_owned();
+        let tz = resolve_instance_timezone(&self.db).await;
         let schedule_type = schedule.schedule_type;
         let command = schedule.command.clone();
         let app_name = schedule.app_name.clone();
@@ -375,7 +390,7 @@ impl JobScheduler {
         let sid_for_log = schedule.schedule_id.clone();
         let sid_for_closure = schedule.schedule_id.clone();
 
-        let job = Job::new_async(&cron_expr, move |_uuid, _l| {
+        let job = Job::new_async_tz(&cron_expr, tz, move |_uuid, _l| {
             let db = db.clone();
             let docker = docker.clone();
             let ctx = ScheduleContext {

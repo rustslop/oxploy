@@ -227,6 +227,11 @@ pub async fn scim_list_users(
 
 /// Create a user via SCIM provisioning; answers `201` with the resource
 /// (RFC 7644 §3.3).
+///
+/// Scoped to the provider (defer #23): the provider must be bound to an
+/// organization — an unbound token is rejected exactly as listing and
+/// deletion reject it, because the provisioned user is not auto-joined to
+/// any organization (that is left to the org-membership endpoints).
 #[instrument(skip_all)]
 pub async fn scim_create_user(
     State(state): State<AppState>,
@@ -234,6 +239,15 @@ pub async fn scim_create_user(
     Json(req): Json<oxploy_domain::scim::ScimCreateUser>,
 ) -> Result<(StatusCode, HeaderMap, Json<ScimUser>), ApiError> {
     let provider = authenticate_scim(&state, &headers).await?;
+
+    // No organization bound: fail closed — the same rule the list and
+    // delete handlers enforce. An unscoped SCIM token must not provision
+    // platform-wide users that sit in no organization at all.
+    let _org_id = provider.organization_id.clone().ok_or_else(|| {
+        ApiError::Forbidden(
+            "SCIM provider has no organization bound; user creation is disabled".into(),
+        )
+    })?;
 
     if oxploy_infra::db::services::auth::find_user_by_email(&state.db, &req.user_name)
         .await?
@@ -257,9 +271,8 @@ pub async fn scim_create_user(
     };
 
     // Joining the provisioned user to the provider organization is left to
-    // the org-membership endpoints (role choice is policy, not protocol).
-    let _ = &provider.organization_id;
-
+    // the org-membership endpoints (role choice is policy, not protocol);
+    // the fail-closed check above is what keeps that defer safe.
     let resource = scim_user_from(user);
     let mut out = HeaderMap::new();
     out.insert(

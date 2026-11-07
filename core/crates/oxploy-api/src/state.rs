@@ -58,13 +58,52 @@ pub struct AppState {
     pub encryption_key: Option<Arc<Vec<u8>>>,
 }
 
+/// Resolve the encryption key from the raw `OXPLOY_DATA_KEY` value.
+///
+/// Neither way of ending up without a key is silent: an unset variable warns
+/// that encryption at rest is off, and a set-but-malformed variable warns
+/// that it was ignored (otherwise a typo would quietly degrade every
+/// `enc:` write to plaintext). Handlers that must not store a secret
+/// unencrypted check [`AppState::encryption_key`] and refuse the write.
+fn resolve_encryption_key(raw: Option<&str>) -> Option<Arc<Vec<u8>>> {
+    match raw {
+        None => {
+            tracing::warn!(
+                "OXPLOY_DATA_KEY is not set — encryption at rest is disabled; handlers that \
+                 require it (e.g. AI provider keys) will refuse to store secrets"
+            );
+            None
+        }
+        Some(hex) => match oxploy_auth::parse_key(hex) {
+            // `parse_key` only checks hex; AES-256 needs exactly 32 bytes, and
+            // a shorter key would otherwise surface as a panic at first use.
+            Ok(key) if key.len() == 32 => Some(Arc::new(key)),
+            Ok(key) => {
+                tracing::warn!(
+                    "OXPLOY_DATA_KEY must be a 32-byte hex key, got {} bytes — it is ignored \
+                     and encryption at rest is disabled; handlers that require it (e.g. AI \
+                     provider keys) will refuse to store secrets",
+                    key.len()
+                );
+                None
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "OXPLOY_DATA_KEY is set but invalid ({err}) — it is ignored and encryption \
+                     at rest is disabled; handlers that require it (e.g. AI provider keys) \
+                     will refuse to store secrets"
+                );
+                None
+            }
+        },
+    }
+}
+
 impl AppState {
     /// Create a new application state.
     pub fn new(db: DatabaseConnection, config: AppConfig, docker: DockerClient) -> Self {
-        let encryption_key = std::env::var("OXPLOY_DATA_KEY")
-            .ok()
-            .and_then(|hex| oxploy_auth::parse_key(&hex).ok())
-            .map(Arc::new);
+        let encryption_key =
+            resolve_encryption_key(std::env::var("OXPLOY_DATA_KEY").ok().as_deref());
 
         Self {
             db,
@@ -92,5 +131,34 @@ impl AppState {
         let key = oxploy_auth::parse_key(&oxploy_auth::generate_key()).expect("key gen");
         state.encryption_key = Some(Arc::new(key));
         state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_encryption_key;
+
+    // The red-green pair for the final-audit bug: a malformed OXPLOY_DATA_KEY
+    // used to be swallowed by `.ok()` and yield None with no signal; it must
+    // still yield None (never panic, never a partial key) — the difference is
+    // the warning emitted on that path, which is why the resolver exists as
+    // a named function instead of an inline chain.
+    #[test]
+    fn resolve_encryption_key_malformed_yields_none() {
+        assert!(resolve_encryption_key(Some("not-hex")).is_none());
+        assert!(resolve_encryption_key(Some("abc123")).is_none()); // valid hex, wrong length
+    }
+
+    #[test]
+    fn resolve_encryption_key_unset_yields_none() {
+        assert!(resolve_encryption_key(None).is_none());
+    }
+
+    #[test]
+    fn resolve_encryption_key_valid_yields_32_byte_key() {
+        assert!(matches!(
+            resolve_encryption_key(Some(&oxploy_auth::generate_key())),
+            Some(key) if key.len() == 32
+        ));
     }
 }

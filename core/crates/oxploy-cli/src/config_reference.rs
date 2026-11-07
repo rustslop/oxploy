@@ -35,7 +35,8 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
         &[
             RuntimeEnvVar {
                 name: "OXPLOY_DATA_KEY",
-                default: "unset (at-rest encryption disabled for new secrets)",
+                default: "unset (at-rest encryption disabled for new secrets; AI provider \
+                          keys are refused until a key is set)",
                 description: "Hex AES-256-GCM key for secrets at rest; rotate it with \
                               `oxploy migrate-secret` (state.rs, backup.rs, sso.rs)",
             },

@@ -75,12 +75,30 @@ pub struct CreateAiRequest {
     pub organization_id: String,
 }
 
+/// Encrypt an AI API key for storage — it is never written unencrypted.
+///
+/// Without a configured `OXPLOY_DATA_KEY` the write is refused (503) instead
+/// of silently storing the key as plaintext (`crypto::encrypt_value` would
+/// pass it through unchanged): the operator sets the variable and retries.
+fn encrypt_api_key(state: &AppState, plaintext: &str) -> Result<String, ApiError> {
+    let Some(key) = state.encryption_key.as_deref() else {
+        return Err(ApiError::Unavailable(
+            "OXPLOY_DATA_KEY is not configured or invalid — refusing to store the AI API key \
+             unencrypted. Set it to a 32-byte hex AES-256 key (see docs/configuration.md) and \
+             restart the server."
+                .into(),
+        ));
+    };
+    crate::crypto::encrypt_value(Some(key), plaintext).map_err(ApiError::from)
+}
+
 /// Create a new AI configuration.
 ///
 /// AI is off by default (`is_enabled` defaults to `false`), the API key is
-/// encrypted before it is stored, and a non-empty custom provider list for
-/// the organization acts as an allow-list for `api_url` (upstream
-/// `saveAiSettings`).
+/// encrypted before it is stored — or the write is refused when no
+/// `OXPLOY_DATA_KEY` is configured, never stored as plaintext — and a
+/// non-empty custom provider list for the organization acts as an allow-list
+/// for `api_url` (upstream `saveAiSettings`).
 #[instrument(skip_all)]
 pub async fn create_ai(
     auth: AuthUser,
@@ -90,7 +108,7 @@ pub async fn create_ai(
     auth.require_permission(Action::Create, ResourceType::Settings)?;
     body.validate()?;
     ensure_api_url_allowed(&state, &body.organization_id, &body.api_url).await?;
-    let api_key = crate::crypto::encrypt_value(state.encryption_key.as_deref(), &body.api_key)?;
+    let api_key = encrypt_api_key(&state, &body.api_key)?;
     let created = svc::create_ai(
         &state.db,
         body.name,
@@ -136,8 +154,10 @@ pub struct UpdateAiRequest {
 
 /// Update an AI configuration by ID.
 ///
-/// A new API key is encrypted before it is stored; a changed `api_url` must
-/// still pass the organization's custom provider allow-list.
+/// A new API key is encrypted before it is stored — or the update is refused
+/// when no `OXPLOY_DATA_KEY` is configured, never stored as plaintext; a
+/// changed `api_url` must still pass the organization's custom provider
+/// allow-list.
 #[instrument(skip_all)]
 pub async fn update_ai(
     auth: AuthUser,
@@ -154,7 +174,7 @@ pub async fn update_ai(
         ensure_api_url_allowed(&state, &existing.organization_id, url).await?;
     }
     let api_key = match &body.api_key {
-        Some(key) => Some(crate::crypto::encrypt_value(state.encryption_key.as_deref(), key)?),
+        Some(key) => Some(encrypt_api_key(&state, key)?),
         None => None,
     };
     let updated = svc::update_ai(

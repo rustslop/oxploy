@@ -531,6 +531,73 @@ async fn ai_disabled_provider_rejects_explicit_ai_id() {
     );
 }
 
+/// Audit (final): the docs promise "the API key is encrypted before it is
+/// stored" — but when `OXPLOY_DATA_KEY` is unset or malformed the state has
+/// no key and `crypto::encrypt_value(None, ..)` returned the plaintext
+/// unchanged, so the key was silently stored unencrypted (this harness
+/// always injected a key, hiding the gap). Without a key the write must be
+/// refused loudly instead: nothing lands in the `ai` table, the error names
+/// `OXPLOY_DATA_KEY`, and an existing row keeps its old key unchanged.
+#[tokio::test]
+async fn ai_api_key_refused_when_no_encryption_key() {
+    let mut state = ai_state().await;
+    // What the server would run with if OXPLOY_DATA_KEY were unset or
+    // failed to parse (state.rs resolve: both yield no key).
+    state.encryption_key = None;
+    let org = new_organization(&state, "No Key Org").await;
+
+    // Creating a provider with an API key is refused — never stored plaintext.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/ai",
+        json!({
+            "name": "Plaintext provider",
+            "api_url": "https://api.example.com/v1",
+            "api_key": "sk-plain",
+            "model": "gpt-4",
+            "organization_id": org
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(
+        body.to_string().contains("OXPLOY_DATA_KEY"),
+        "the error must tell the operator which variable to set: {body}"
+    );
+
+    // Nothing was stored.
+    let rows = oxploy_infra::db::entities::ai::Entity::find().all(&state.db).await.unwrap();
+    assert!(rows.is_empty(), "a provider was stored without encryption: {rows:?}");
+
+    // A pre-existing row (say, a legacy plaintext one) cannot gain a new
+    // key either: the update is refused and the stored value is untouched.
+    let legacy = oxploy_infra::db::entities::ai::ActiveModel {
+        ai_id: Set("ai_legacy_01".to_string()),
+        name: Set("Legacy".to_string()),
+        api_url: Set("https://legacy.example.com/v1".to_string()),
+        api_key: Set("sk-legacy".to_string()),
+        model: Set("gpt-4".to_string()),
+        is_enabled: Set(false),
+        organization_id: Set(org),
+        created_at: Set("2025-01-01T00:00:00Z".to_string()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, body) =
+        call_json(&state, "PATCH", "/ai/ai_legacy_01", json!({"api_key": "sk-new-plaintext"}))
+            .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(
+        body.to_string().contains("OXPLOY_DATA_KEY"),
+        "the error must tell the operator which variable to set: {body}"
+    );
+    let row = raw_ai_row(&state.db, &legacy.ai_id).await;
+    assert_eq!(row.api_key, "sk-legacy", "a new key was stored without encryption");
+}
+
 /// A non-empty custom provider list is an allow-list: URLs outside it are
 /// rejected with a validation error and never stored (upstream
 /// saveAiSettings throws FORBIDDEN for the same condition).

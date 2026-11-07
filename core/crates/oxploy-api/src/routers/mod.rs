@@ -664,6 +664,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/ai/test-connection", get(ai::test_ai_connection))
         .route("/ai/analyze-logs", post(ai::analyze_logs))
         .route("/ai/suggest-variants", post(ai::suggest_variants))
+        .route("/ai/enabled", get(ai::list_enabled_ai))
+        .route("/ai/custom-providers", get(ai::get_custom_providers).put(ai::save_custom_providers))
         // Cluster
         .route("/cluster/status", get(cluster::cluster_status))
         .route("/cluster/join", post(cluster::join_cluster))

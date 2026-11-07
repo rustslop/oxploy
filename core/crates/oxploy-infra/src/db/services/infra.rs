@@ -24,8 +24,8 @@ use crate::db::entities::enums::{
 use crate::db::entities::{
     ai, backup, certificate, custom_notification, destination, discord, domain, email_notification,
     git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount, mysql, notification,
-    ntfy, patch, port, postgres, preview_deployment, project_tag, pushover, redirect, redis,
-    registry, resend, rollback, schedule, security, slack, ssh_key, tag, teams, telegram,
+    ntfy, organization, patch, port, postgres, preview_deployment, project_tag, pushover, redirect,
+    redis, registry, resend, rollback, schedule, security, slack, ssh_key, tag, teams, telegram,
     volume_backup, web_server_settings,
 };
 
@@ -1917,6 +1917,85 @@ pub async fn update_ai(
 #[instrument(skip(db), fields(ai_id = %id))]
 pub async fn delete_ai(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     ai::Entity::delete_by_id(id.to_owned()).exec(db).await
+}
+
+/// A custom AI provider endpoint an organization allows (PLT-016).
+///
+/// Stored as the `ai_providers` array inside `organization.metadata`, like
+/// Dokploy's `aiProviders`. A non-empty list restricts which `api_url` an
+/// AI configuration may use.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AiCustomProvider {
+    /// Display name of the provider.
+    pub name: String,
+    /// OpenAI-compatible base URL.
+    pub api_url: String,
+}
+
+/// Key for the provider list inside `organization.metadata`.
+const AI_PROVIDERS_METADATA_KEY: &str = "ai_providers";
+
+/// Normalize a provider URL for comparison: trim whitespace and trailing
+/// slashes, so `http://h/v1` and `http://h/v1/` are the same endpoint
+/// (Dokploy `normalizeApiUrl`).
+#[must_use]
+pub fn normalize_ai_api_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_owned()
+}
+
+/// Read an organization's custom AI providers.
+///
+/// A missing organization — or missing/invalid metadata — yields an empty
+/// list, matching upstream `getCustomAiProviders`.
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_ai_custom_providers(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<AiCustomProvider>, DbErr> {
+    let Some(org) = organization::Entity::find_by_id(org_id.to_owned()).one(db).await? else {
+        return Ok(Vec::new());
+    };
+    Ok(ai_custom_providers_from_metadata(org.metadata.as_deref()))
+}
+
+/// Replace an organization's custom AI provider list (upstream
+/// `saveCustomAiProviders`). Other metadata keys are preserved.
+#[instrument(skip(db, providers), fields(org_id = %org_id, count = providers.len()))]
+pub async fn save_ai_custom_providers(
+    db: &DatabaseConnection,
+    org_id: &str,
+    providers: &[AiCustomProvider],
+) -> Result<Vec<AiCustomProvider>, DbErr> {
+    let org = organization::Entity::find_by_id(org_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("organization {org_id} not found")))?;
+
+    let mut metadata: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(org.metadata.as_deref().unwrap_or("{}"))
+            .unwrap_or_else(|_| serde_json::Map::new());
+    metadata.insert(
+        AI_PROVIDERS_METADATA_KEY.to_owned(),
+        serde_json::to_value(providers).map_err(|e| DbErr::Json(e.to_string()))?,
+    );
+    let metadata_json = serde_json::to_string(&metadata).map_err(|e| DbErr::Json(e.to_string()))?;
+
+    let mut active: organization::ActiveModel = org.into();
+    active.metadata = Set(Some(metadata_json));
+    active.update(db).await?;
+    Ok(providers.to_vec())
+}
+
+/// Parse the provider list out of an `organization.metadata` JSON string.
+fn ai_custom_providers_from_metadata(metadata: Option<&str>) -> Vec<AiCustomProvider> {
+    let Some(raw) = metadata else { return Vec::new() };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    serde_json::from_value(
+        map.get(AI_PROVIDERS_METADATA_KEY).cloned().unwrap_or(serde_json::Value::Null),
+    )
+    .unwrap_or_default()
 }
 
 // ===========================================================================

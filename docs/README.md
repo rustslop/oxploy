@@ -23,8 +23,8 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 580 | 169 | 64 | 347 | 29% |
-| Dokploy | 296 | 167 | 59 | 70 | 56% |
+| **All reference features** | 580 | 170 | 64 | 346 | 29% |
+| Dokploy | 296 | 168 | 59 | 69 | 57% |
 | Coolify | 329 | 118 | 48 | 163 | 36% |
 | Komodo | 79 | 27 | 4 | 48 | 34% |
 | Pier | 107 | 56 | 6 | 45 | 52% |
@@ -54,7 +54,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P13 | [Notifications](plans/13-notifications.md) | 4 | 31 | 11 | 1 | 19 | 35% | 8 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 11 | 37 | 16 | 3 | 18 | 43% | 43 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 7 | 22 | 7 | 4 | 11 | 32% | 29 | P00, P01, P02, P03 |
-| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 13 | 4 | 9 | 50% | 44 | P00, P01, P02, P03, P08, P14 |
+| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 14 | 4 | 8 | 54% | 43 | P00, P01, P02, P03, P08, P14 |
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 11 | 23 | 3 | 17 | 3 | 13% | 32 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 8 | 10 | 0 | 2 | 8 | 0% | 30 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 651 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 650 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

@@ -19,14 +19,17 @@ use crate::containers;
 /// when several test binaries share one external Postgres.
 static SCHEMA_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Create a fully migrated Postgres test database: a fresh schema on the
-/// shared Postgres of this test binary, with every production migration
-/// applied.
+/// Create a fresh, **empty** schema on the shared Postgres of this test
+/// binary.
+///
+/// Same `search_path` pinning as [`create_test_db`], but no migrations
+/// applied — for tests that drive the migration suite itself (the
+/// upgrade-path test starts from an older migration set).
 ///
 /// # Panics
 ///
-/// Panics if the shared Postgres cannot be reached or a migration fails.
-pub async fn create_test_db() -> DatabaseConnection {
+/// Panics if the shared Postgres cannot be reached.
+pub async fn create_empty_schema() -> DatabaseConnection {
     let base = containers::shared_database_url().await;
     let schema = format!("t_{}_{}", std::process::id(), SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed));
 
@@ -47,7 +50,18 @@ pub async fn create_test_db() -> DatabaseConnection {
     let separator = if base.contains('?') { '&' } else { '?' };
     let url = format!("{base}{separator}options=-c%20search_path%3D{schema}");
 
-    let db = sea_orm::Database::connect(&url).await.expect("failed to connect to test schema");
+    sea_orm::Database::connect(&url).await.expect("failed to connect to test schema")
+}
+
+/// Create a fully migrated Postgres test database: a fresh schema on the
+/// shared Postgres of this test binary, with every production migration
+/// applied.
+///
+/// # Panics
+///
+/// Panics if the shared Postgres cannot be reached or a migration fails.
+pub async fn create_test_db() -> DatabaseConnection {
+    let db = create_empty_schema().await;
     containers::run_migrations(&db).await;
     db
 }

@@ -209,14 +209,14 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
-        // Backfill: local-server schedules get their owner's organization.
+        // Backfill: dokploy-server schedules get their owner's organization.
         // (Adapted from upstream 0169 to oxploy's `schedule_type` column name.)
         manager
             .get_connection()
             .execute_unprepared(
                 "UPDATE \"schedule\" s SET \"organizationId\" = m.\"organization_id\" \
                  FROM \"member\" m \
-                 WHERE s.\"schedule_type\" = 'local-server' \
+                 WHERE s.\"schedule_type\" = 'dokploy-server' \
                  AND s.\"userId\" = m.\"user_id\" AND m.\"role\" = 'owner'",
             )
             .await?;

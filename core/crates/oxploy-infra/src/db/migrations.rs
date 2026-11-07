@@ -30,6 +30,7 @@ mod m20250912_000001_two_factor_unique_user;
 mod m20250912_000002_rollback_version_nullable;
 mod m20261105_000001_normalize_stored_env;
 mod m20261107_000001_add_instance_timezone;
+mod m20261107_000002_rename_dokploy_schema_names;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -61,6 +62,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20250912_000002_rollback_version_nullable::Migration),
             Box::new(m20261105_000001_normalize_stored_env::Migration),
             Box::new(m20261107_000001_add_instance_timezone::Migration),
+            Box::new(m20261107_000002_rename_dokploy_schema_names::Migration),
         ]
     }
 }

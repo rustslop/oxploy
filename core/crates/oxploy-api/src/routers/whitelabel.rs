@@ -1,29 +1,67 @@
-//! Whitelabeling settings endpoints.
+//! Whitelabeling settings endpoints (IAM-028, P14.S09).
 //!
 //! Enterprise feature gated behind `#[cfg(feature = "cloud")]`.
-//! Allows administrators to customize the admin UI appearance: logo, colors, app name.
+//! Lets administrators customize the panel appearance: application name,
+//! colors, logo and favicon.
 //!
-//! Maps to: dokploy (enterprise whitelabel — planned Rust equivalent)
+//! Storage (the in-memory store this module used to carry is gone — it lost
+//! every setting on restart):
+//! - the scalar settings live as JSON in the `web_server_settings.
+//!   whitelabeling_config` column of the singleton `default` row;
+//! - the uploaded logo/favicon bytes live as files under
+//!   `{data_dir}/whitelabel/`, referenced from that JSON by generated name.
+//!
+//! The login page reads branding without a session: `GET /whitelabel/public`
+//! returns the settings, `GET /whitelabel/logo` and `GET /whitelabel/favicon`
+//! serve the stored bytes. Uploads are validated by magic bytes (never by
+//! filename or client content-type) and size, and an SVG carrying active
+//! content (script elements, event handlers, `javascript:`/`data:` URIs,
+//! `foreignObject`, entity declarations) is rejected.
+//!
+//! Maps to: dokploy enterprise whitelabel — clean-room build from public
+//! behaviour only (decision D-12).
 
 #![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
-use axum::{Json, extract::State};
+use axum::Json;
+use axum::extract::{Multipart, State};
+use axum::http::{StatusCode, header};
+use axum::response::Response;
 use garde::Validate;
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use serde::{Deserialize, Serialize};
+use tracing::instrument;
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_infra::db::entities::web_server_settings;
+
+/// Directory under the data dir where branding files are stored.
+const BRANDING_DIR: &str = "whitelabel";
+
+/// Upper bound for an uploaded logo (2 MiB).
+const MAX_LOGO_BYTES: usize = 2 * 1024 * 1024;
+
+/// Upper bound for an uploaded favicon (512 KiB).
+const MAX_FAVICON_BYTES: usize = 512 * 1024;
+
+/// Public URL of the logo endpoint (the login page fetches it directly).
+pub const LOGO_URL_PATH: &str = "/api/v1/whitelabel/logo";
+
+/// Public URL of the favicon endpoint.
+pub const FAVICON_URL_PATH: &str = "/api/v1/whitelabel/favicon";
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-/// Current whitelabel settings.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Current whitelabel settings — the public shape served to both the admin
+/// UI and (without a session) the login page.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WhitelabelSettings {
-    /// Custom application name shown in the admin UI.
+    /// Custom application name shown in the UI.
     pub app_name: String,
     /// Primary brand color (hex, e.g. "#6366f1").
     pub primary_color: String,
@@ -31,14 +69,10 @@ pub struct WhitelabelSettings {
     pub secondary_color: String,
     /// Accent color (hex).
     pub accent_color: String,
-    /// URL to the custom logo, or `None` for the default.
+    /// URL of the custom logo, or `None` for the default.
     pub logo_url: Option<String>,
-    /// URL to the custom favicon, or `None` for the default.
+    /// URL of the custom favicon, or `None` for the default.
     pub favicon_url: Option<String>,
-    /// Custom CSS injected into the admin SPA.
-    pub custom_css: Option<String>,
-    /// Custom HTML injected into the admin SPA `<head>`.
-    pub custom_head_html: Option<String>,
     /// Whether whitelabel settings have been explicitly configured.
     pub configured: bool,
 }
@@ -52,9 +86,56 @@ impl Default for WhitelabelSettings {
             accent_color: "#06b6d4".into(),
             logo_url: None,
             favicon_url: None,
-            custom_css: None,
-            custom_head_html: None,
             configured: false,
+        }
+    }
+}
+
+/// A stored branding image: generated file name under `{data_dir}/whitelabel`
+/// plus the MIME type detected at upload time.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredImage {
+    file: String,
+    mime: String,
+}
+
+/// The persisted settings (serialized into `whitelabeling_config`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredWhitelabel {
+    app_name: String,
+    primary_color: String,
+    secondary_color: String,
+    accent_color: String,
+    logo: Option<StoredImage>,
+    favicon: Option<StoredImage>,
+    configured: bool,
+}
+
+impl Default for StoredWhitelabel {
+    fn default() -> Self {
+        let d = WhitelabelSettings::default();
+        Self {
+            app_name: d.app_name,
+            primary_color: d.primary_color,
+            secondary_color: d.secondary_color,
+            accent_color: d.accent_color,
+            logo: None,
+            favicon: None,
+            configured: false,
+        }
+    }
+}
+
+impl From<StoredWhitelabel> for WhitelabelSettings {
+    fn from(s: StoredWhitelabel) -> Self {
+        Self {
+            app_name: s.app_name,
+            primary_color: s.primary_color,
+            secondary_color: s.secondary_color,
+            accent_color: s.accent_color,
+            logo_url: s.logo.map(|_| LOGO_URL_PATH.to_owned()),
+            favicon_url: s.favicon.map(|_| FAVICON_URL_PATH.to_owned()),
+            configured: s.configured,
         }
     }
 }
@@ -65,44 +146,353 @@ impl Default for WhitelabelSettings {
 pub struct UpdateWhitelabelRequest {
     #[garde(length(min = 1, max = 64))]
     pub app_name: Option<String>,
-    /// Hex color string (e.g. "#6366f1").
-    #[garde(length(min = 7, max = 7))]
+    /// Hex color string (e.g. "#6366f1"); checked as `#` + 6 hex digits.
+    #[garde(skip)]
     pub primary_color: Option<String>,
-    #[garde(length(min = 7, max = 7))]
+    #[garde(skip)]
     pub secondary_color: Option<String>,
-    #[garde(length(min = 7, max = 7))]
+    #[garde(skip)]
     pub accent_color: Option<String>,
-    #[garde(skip)]
-    pub custom_css: Option<String>,
-    #[garde(skip)]
-    pub custom_head_html: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
-// In-memory settings state (not persisted across restarts)
+// Persistence
 // ---------------------------------------------------------------------------
 
-use std::sync::LazyLock;
-use tokio::sync::RwLock;
-use tracing::instrument;
+/// Load the persisted settings, or the defaults when nothing was stored yet.
+///
+/// A `whitelabeling_config` value that fails to deserialize falls back to the
+/// defaults (with a warning) instead of breaking the login page's branding
+/// read.
+async fn load_stored(db: &DatabaseConnection) -> Result<StoredWhitelabel, ApiError> {
+    let row = oxploy_infra::db::services::core::find_web_server_settings(db, "default")
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load whitelabel settings: {e}")))?;
+    let Some(config) = row.and_then(|r| r.whitelabeling_config) else {
+        return Ok(StoredWhitelabel::default());
+    };
+    match serde_json::from_value(config) {
+        Ok(stored) => Ok(stored),
+        Err(e) => {
+            tracing::warn!(error = %e, "corrupt whitelabeling_config, using defaults");
+            Ok(StoredWhitelabel::default())
+        }
+    }
+}
 
-static WHITELABEL_STORE: LazyLock<RwLock<WhitelabelSettings>> =
-    LazyLock::new(|| RwLock::new(WhitelabelSettings::default()));
+/// Persist the settings to the singleton `default` row, creating it when it
+/// does not exist yet (same create-on-write convention as the other settings
+/// handlers).
+async fn save_stored(db: &DatabaseConnection, stored: &StoredWhitelabel) -> Result<(), ApiError> {
+    let value = serde_json::to_value(stored)
+        .map_err(|e| ApiError::Internal(format!("failed to serialize whitelabel settings: {e}")))?;
+    let now = chrono::Utc::now().naive_utc();
+
+    let existing = oxploy_infra::db::services::core::find_web_server_settings(db, "default")
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load whitelabel settings: {e}")))?;
+
+    if let Some(row) = existing {
+        let mut active: web_server_settings::ActiveModel = row.into();
+        active.whitelabeling_config = Set(Some(value));
+        active.updated_at = Set(now);
+        active.update(db).await.map_err(|e| {
+            ApiError::Internal(format!("failed to persist whitelabel settings: {e}"))
+        })?;
+    } else {
+        let active = web_server_settings::ActiveModel {
+            id: Set("default".to_owned()),
+            certificate_type: Set(oxploy_infra::db::entities::enums::CertificateType::None),
+            https: Set(false),
+            enable_docker_cleanup: Set(false),
+            whitelabeling_config: Set(Some(value)),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        active.insert(db).await.map_err(|e| {
+            ApiError::Internal(format!("failed to persist whitelabel settings: {e}"))
+        })?;
+    }
+    Ok(())
+}
 
 // ---------------------------------------------------------------------------
-// Handlers
+// Upload validation
+// ---------------------------------------------------------------------------
+
+/// Image kinds accepted for branding uploads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ImageKind {
+    Png,
+    Svg,
+    Ico,
+}
+
+impl ImageKind {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Svg => "svg",
+            Self::Ico => "ico",
+        }
+    }
+
+    fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Svg => "image/svg+xml",
+            Self::Ico => "image/x-icon",
+        }
+    }
+}
+
+/// `true` when `s` is `#` followed by exactly six hex digits.
+fn is_hex_color(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Detect the image kind from magic bytes alone — filenames and client
+/// content-types are never trusted.
+fn detect_image_type(bytes: &[u8]) -> Option<ImageKind> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some(ImageKind::Png);
+    }
+    // ICONDIR: reserved must be 0, type must be 1 (icon).
+    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return Some(ImageKind::Ico);
+    }
+    if std::str::from_utf8(bytes).is_ok_and(|text| text.to_ascii_lowercase().contains("<svg")) {
+        return Some(ImageKind::Svg);
+    }
+    None
+}
+
+/// If the (already lowercase) SVG text carries active content, return why.
+///
+/// Rejection — not sanitization — is the policy: without an XML parser,
+/// stripping elements by string surgery is exactly how sanitizers miss
+/// encodings. Everything on this list is either a script vector or a way to
+/// smuggle one:
+/// - `<script` — inline scripts;
+/// - event handler attributes (`onload=`, `onerror=` …) — an attribute must
+///   be preceded by whitespace, which is what the scanner keys on;
+/// - `javascript:` and `data:` URIs — `data:` can embed a whole second SVG
+///   with its own script, base64-hidden;
+/// - `<foreignobject` — arbitrary HTML (and its script) inside the SVG;
+/// - `<!entity` — XXE/billion-laughs style payloads;
+/// - `<handler` — SVG Tiny's script element.
+fn svg_active_content_reason(lower: &str) -> Option<&'static str> {
+    if lower.contains("<script") {
+        return Some("script element");
+    }
+    if lower.contains("<foreignobject") {
+        return Some("foreignObject element");
+    }
+    if lower.contains("<handler") {
+        return Some("handler element");
+    }
+    if lower.contains("<!entity") {
+        return Some("entity declaration");
+    }
+    if lower.contains("javascript:") {
+        return Some("javascript: URI");
+    }
+    if lower.contains("data:") {
+        return Some("data: URI");
+    }
+    if contains_event_handler(lower) {
+        return Some("event handler attribute");
+    }
+    None
+}
+
+/// Scan for `on…=` attributes: the token `on` preceded by a delimiter an
+/// attribute must follow (whitespace, quote, tag open or slash), then ASCII
+/// letters, then optional spaces and `=`.
+fn contains_event_handler(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(3) {
+        if bytes[i] != b'o' || bytes[i + 1] != b'n' {
+            continue;
+        }
+        let preceded = i == 0
+            || bytes[i - 1].is_ascii_whitespace()
+            || matches!(bytes[i - 1], b'"' | b'\'' | b'<' | b'/');
+        if !preceded {
+            continue;
+        }
+        let mut j = i + 2;
+        while j < bytes.len() && bytes[j].is_ascii_lowercase() {
+            j += 1;
+        }
+        // At least one letter between "on" and "=" (`on=` alone is not a
+        // handler; `onx=` needs a letter anyway).
+        if j == i + 2 {
+            continue;
+        }
+        let mut k = j;
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k < bytes.len() && bytes[k] == b'=' {
+            return true;
+        }
+    }
+    false
+}
+
+/// Which branding slot an upload targets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slot {
+    Logo,
+    Favicon,
+}
+
+impl Slot {
+    fn max_bytes(self) -> usize {
+        match self {
+            Self::Logo => MAX_LOGO_BYTES,
+            Self::Favicon => MAX_FAVICON_BYTES,
+        }
+    }
+
+    fn field_name(self) -> &'static str {
+        match self {
+            Self::Logo => "logo",
+            Self::Favicon => "favicon",
+        }
+    }
+}
+
+/// Validate uploaded branding bytes by size and magic-byte type, returning
+/// the kind on success.
+fn validate_upload(slot: Slot, bytes: &[u8]) -> Result<ImageKind, ApiError> {
+    if bytes.len() > slot.max_bytes() {
+        return Err(ApiError::BadRequest(format!(
+            "{} is {} bytes, larger than the {}-byte limit",
+            slot.field_name(),
+            bytes.len(),
+            slot.max_bytes()
+        )));
+    }
+    let kind = detect_image_type(bytes).ok_or_else(|| {
+        ApiError::BadRequest(format!(
+            "unsupported {} type: must be a PNG, SVG or ICO image (detected from content)",
+            slot.field_name()
+        ))
+    })?;
+    if kind == ImageKind::Svg {
+        let lower = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+        if let Some(reason) = svg_active_content_reason(&lower) {
+            return Err(ApiError::BadRequest(format!(
+                "SVG rejected: active content ({reason}); remove it and retry"
+            )));
+        }
+    }
+    Ok(kind)
+}
+
+/// Read the first file part of a multipart form, refusing bodies larger than
+/// the slot's limit while streaming (the router's 10 MiB body limit still
+/// applies above this).
+async fn read_upload_field(multipart: &mut Multipart, slot: Slot) -> Result<Vec<u8>, ApiError> {
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("invalid multipart body: {e}")))?
+    {
+        if field.file_name().is_none() {
+            continue; // skip plain form fields
+        }
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|e| ApiError::BadRequest(format!("invalid multipart body: {e}")))?
+        {
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() > slot.max_bytes() {
+                return Err(ApiError::BadRequest(format!(
+                    "{} is larger than the {}-byte limit",
+                    slot.field_name(),
+                    slot.max_bytes()
+                )));
+            }
+        }
+        return Ok(bytes);
+    }
+    Err(ApiError::BadRequest(format!(
+        "no file part in the multipart body (expected a {} file field)",
+        slot.field_name()
+    )))
+}
+
+/// Directory that holds the branding files, created on demand.
+fn branding_dir(state: &AppState) -> std::path::PathBuf {
+    std::path::Path::new(&state.config.data_dir).join(BRANDING_DIR)
+}
+
+/// Store validated branding bytes on disk and point the stored settings at
+/// them, replacing (and removing) any previous file for the slot.
+async fn store_image(
+    state: &AppState,
+    slot: Slot,
+    kind: ImageKind,
+    bytes: &[u8],
+) -> Result<(), ApiError> {
+    let dir = branding_dir(state);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to create branding dir: {e}")))?;
+
+    let file_name = format!("{}.{}", ulid::Ulid::new(), kind.extension());
+    let path = dir.join(&file_name);
+    // Defense in depth for the stored-name → path hop: the name is generated
+    // here, but the JSON column it is read back from is writable only by
+    // admins; still refuse anything that would escape the branding dir.
+    if !path.starts_with(&dir) {
+        return Err(ApiError::Internal("branding path escapes the branding dir".into()));
+    }
+    tokio::fs::write(&path, bytes)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to write branding file: {e}")))?;
+
+    let mut stored = load_stored(&state.db).await?;
+    let stored_image = StoredImage { file: file_name.clone(), mime: kind.mime().to_owned() };
+    let previous = match slot {
+        Slot::Logo => stored.logo.replace(stored_image),
+        Slot::Favicon => stored.favicon.replace(stored_image),
+    };
+    stored.configured = true;
+    save_stored(&state.db, &stored).await?;
+
+    if let Some(previous) = previous
+        && previous.file != file_name
+    {
+        let old = dir.join(&previous.file);
+        if old.starts_with(&dir)
+            && let Err(e) = tokio::fs::remove_file(&old).await
+        {
+            tracing::warn!(error = %e, file = %previous.file, "old branding file left behind");
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Handlers (admin)
 // ---------------------------------------------------------------------------
 
 /// Get current whitelabel settings.
 #[instrument(skip_all)]
 pub async fn get_whitelabel(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
     auth.require_admin()?;
-
-    let store = WHITELABEL_STORE.read().await;
-    Ok(Json(store.clone()))
+    let stored = load_stored(&state.db).await?;
+    Ok(Json(stored.into()))
 }
 
 /// Update whitelabel settings.
@@ -112,54 +502,203 @@ pub async fn get_whitelabel(
 #[instrument(skip_all)]
 pub async fn update_whitelabel(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Json(body): Json<UpdateWhitelabelRequest>,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
     auth.require_admin()?;
 
     body.validate()?;
+    for (field, value) in [
+        ("primary_color", &body.primary_color),
+        ("secondary_color", &body.secondary_color),
+        ("accent_color", &body.accent_color),
+    ] {
+        if let Some(color) = value
+            && !is_hex_color(color)
+        {
+            return Err(ApiError::Validation {
+                fields: [(
+                    field.to_owned(),
+                    vec![format!("'{color}' is not a hex color: expected '#rrggbb'")],
+                )]
+                .into(),
+            });
+        }
+    }
 
-    let mut store = WHITELABEL_STORE.write().await;
-
+    let mut stored = load_stored(&state.db).await?;
     if let Some(app_name) = body.app_name {
-        store.app_name = app_name;
+        stored.app_name = app_name;
     }
-    if let Some(primary_color) = body.primary_color {
-        store.primary_color = primary_color;
+    if let Some(color) = body.primary_color {
+        stored.primary_color = color;
     }
-    if let Some(secondary_color) = body.secondary_color {
-        store.secondary_color = secondary_color;
+    if let Some(color) = body.secondary_color {
+        stored.secondary_color = color;
     }
-    if let Some(accent_color) = body.accent_color {
-        store.accent_color = accent_color;
+    if let Some(color) = body.accent_color {
+        stored.accent_color = color;
     }
-    if let Some(custom_css) = body.custom_css {
-        store.custom_css = Some(custom_css);
-    }
-    if let Some(custom_head_html) = body.custom_head_html {
-        store.custom_head_html = Some(custom_head_html);
-    }
+    stored.configured = true;
+    save_stored(&state.db, &stored).await?;
 
-    store.configured = true;
-
-    Ok(Json(store.clone()))
+    Ok(Json(stored.into()))
 }
 
-/// Upload a custom logo.
-///
-/// Intended contract: accept a multipart form with a `logo` field containing
-/// an image file (PNG, SVG, or ICO), store the file in the data directory
-/// and return its public URL. File storage is not built yet, so answering
-/// with a URL that was never stored would be a fake success — this says
-/// `501` instead.
+/// Upload a custom logo (multipart, one file part; PNG, SVG or ICO).
 #[instrument(skip_all)]
 pub async fn upload_logo(
     auth: AuthUser,
-    State(_state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<WhitelabelSettings>, ApiError> {
     auth.require_admin()?;
+    let bytes = read_upload_field(&mut multipart, Slot::Logo).await?;
+    let kind = validate_upload(Slot::Logo, &bytes)?;
+    store_image(&state, Slot::Logo, kind, &bytes).await?;
+    let stored = load_stored(&state.db).await?;
+    Ok(Json(stored.into()))
+}
 
-    Err(ApiError::NotImplemented(
-        "Whitelabel logo upload is not implemented: no file storage behind it yet".into(),
-    ))
+/// Upload a custom favicon (multipart, one file part; PNG, SVG or ICO).
+#[instrument(skip_all)]
+pub async fn upload_favicon(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<WhitelabelSettings>, ApiError> {
+    auth.require_admin()?;
+    let bytes = read_upload_field(&mut multipart, Slot::Favicon).await?;
+    let kind = validate_upload(Slot::Favicon, &bytes)?;
+    store_image(&state, Slot::Favicon, kind, &bytes).await?;
+    let stored = load_stored(&state.db).await?;
+    Ok(Json(stored.into()))
+}
+
+// ---------------------------------------------------------------------------
+// Handlers (public — the login page)
+// ---------------------------------------------------------------------------
+
+/// Public branding read for the login page: no session required, same shape
+/// as the admin read.
+#[instrument(skip_all)]
+pub async fn public_whitelabel(
+    State(state): State<AppState>,
+) -> Result<Json<WhitelabelSettings>, ApiError> {
+    let stored = load_stored(&state.db).await?;
+    Ok(Json(stored.into()))
+}
+
+/// Serve the stored logo bytes (public: the login page loads it by URL).
+#[instrument(skip_all)]
+pub async fn serve_logo(State(state): State<AppState>) -> Result<Response, ApiError> {
+    serve_image(&state, Slot::Logo).await
+}
+
+/// Serve the stored favicon bytes (public).
+#[instrument(skip_all)]
+pub async fn serve_favicon(State(state): State<AppState>) -> Result<Response, ApiError> {
+    serve_image(&state, Slot::Favicon).await
+}
+
+/// Serve the stored image for a slot, or `404` when none is stored / the
+/// file is missing on disk.
+async fn serve_image(state: &AppState, slot: Slot) -> Result<Response, ApiError> {
+    let stored = load_stored(&state.db).await?;
+    let image = match slot {
+        Slot::Logo => stored.logo,
+        Slot::Favicon => stored.favicon,
+    };
+    let Some(image) = image else {
+        return Err(ApiError::NotFound(format!("no {} uploaded", slot.field_name())));
+    };
+
+    let dir = branding_dir(state);
+    let path = dir.join(&image.file);
+    if !path.starts_with(&dir) {
+        return Err(ApiError::NotFound(format!("no {} uploaded", slot.field_name())));
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(|e| {
+        tracing::warn!(error = %e, file = %image.file, "branding file unreadable");
+        ApiError::NotFound(format!("no {} available", slot.field_name()))
+    })?;
+
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, image.mime)
+        .header(header::CACHE_CONTROL, "max-age=60")
+        // Defense in depth alongside the upload validation: browsers must
+        // not reinterpret the stored bytes as another content type.
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(axum::body::Body::from(bytes))
+        .map_err(|e| ApiError::Internal(format!("failed to build response: {e}")))?;
+    Ok(response)
+}
+
+// ---------------------------------------------------------------------------
+// Tests (pure validation helpers — run with the `cloud` feature)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whitelabel_hex_color_validator() {
+        assert!(is_hex_color("#6366f1"));
+        assert!(is_hex_color("#ABCDEF"));
+        assert!(!is_hex_color("6366f1"), "missing #");
+        assert!(!is_hex_color("#6366f"), "5 digits");
+        assert!(!is_hex_color("#6366f11"), "7 digits");
+        assert!(!is_hex_color("#zzzzzz"), "not hex");
+        assert!(!is_hex_color("orange"));
+    }
+
+    #[test]
+    fn whitelabel_detects_image_types_by_magic() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0];
+        assert_eq!(detect_image_type(&png), Some(ImageKind::Png));
+        let ico = [0x00, 0x00, 0x01, 0x00, 0x01, 0x00];
+        assert_eq!(detect_image_type(&ico), Some(ImageKind::Ico));
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        assert_eq!(detect_image_type(svg), Some(ImageKind::Svg));
+        assert_eq!(detect_image_type(b"not an image at all"), None);
+        // A text file named .png is still refused: the name is not read.
+        assert_eq!(detect_image_type(b"definitely not a png"), None);
+    }
+
+    #[test]
+    fn whitelabel_rejects_svg_active_content() {
+        let clean = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>"#;
+        assert!(svg_active_content_reason(&clean.to_lowercase()).is_none());
+
+        let cases = [
+            (r#"<svg><SCRIPT>alert(1)</SCRIPT></svg>"#, "script element"),
+            (r#"<svg onload="alert(1)"></svg>"#, "event handler"),
+            (r#"<svg><a xlink:href="javascript:alert(1)">x</a></svg>"#, "javascript:"),
+            (
+                r#"<svg><use xlink:href="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="/></svg>"#,
+                "data:",
+            ),
+            (r#"<svg><foreignObject width="1" height="1"/></svg>"#, "foreignObject"),
+            (r#"<!DOCTYPE svg [<!ENTITY xxe "x">]><svg/>"#, "entity"),
+            (r#"<svg><handler xmlns="u">x</handler></svg>"#, "handler"),
+        ];
+        for (svg, why) in cases {
+            let lower = svg.to_lowercase();
+            assert!(svg_active_content_reason(&lower).is_some(), "{why}: must be rejected");
+        }
+    }
+
+    #[test]
+    fn whitelabel_event_handler_scan_edge_cases() {
+        // Uppercase and spaced attribute forms are caught after lowercasing.
+        assert!(contains_event_handler(r#"<svg onerror ="x">"#));
+        assert!(contains_event_handler(r#"<rect ONMOUSEOVER="x">"#.to_lowercase().as_str()));
+        // Words that merely contain "on" are fine.
+        assert!(!contains_event_handler(r#"<rect data-icon="one">"#));
+        assert!(!contains_event_handler("<one two=\"three\">"));
+        assert!(!contains_event_handler(r#"<rect conX="1">"#));
+    }
 }

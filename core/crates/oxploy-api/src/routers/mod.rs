@@ -950,6 +950,40 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // argon2 hashing on admin/setup, signature checks + log flood on
         // webhooks).
         .merge(build_public_webhook_routes(state, rate_limit))
+        // Public whitelabel branding reads (login page): GET-only, one DB
+        // read (or one file read), so the lenient /health governor profile
+        // is enough (J-37 convention).
+        .merge(build_whitelabel_public_routes(rate_limit))
+}
+
+/// Public whitelabel routes (IAM-028): branding read + logo/favicon files
+/// for the login page, no session. Cloud-gated like the rest of whitelabel
+/// (IAM-025 removes the gates).
+#[cfg(feature = "cloud")]
+fn build_whitelabel_public_routes(rate_limit: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/whitelabel/public", get(whitelabel::public_whitelabel))
+        .route("/whitelabel/logo", get(whitelabel::serve_logo))
+        .route("/whitelabel/favicon", get(whitelabel::serve_favicon));
+
+    if !rate_limit {
+        return routes;
+    }
+    #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+    let governor_conf = std::sync::Arc::new(
+        tower_governor::governor::GovernorConfigBuilder::default()
+            .per_second(30)
+            .burst_size(60)
+            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .finish()
+            .expect("whitelabel-public rate-limit config"),
+    );
+    routes.layer(tower_governor::GovernorLayer::new(governor_conf))
+}
+
+#[cfg(not(feature = "cloud"))]
+fn build_whitelabel_public_routes(_rate_limit: bool) -> Router<AppState> {
+    Router::new()
 }
 
 /// Public, unauthenticated webhook + admin-setup routes.
@@ -1058,9 +1092,11 @@ fn build_cloud_routes(state: &AppState) -> Router<AppState> {
         .route("/license/activate", post(license::activate_license))
         .route("/license", delete(license::deactivate_license))
         .route("/license/features", get(license::get_license_features))
-        // Whitelabel
+        // Whitelabel (the public branding reads for the login page live in
+        // build_whitelabel_public_routes below)
         .route("/whitelabel", get(whitelabel::get_whitelabel).put(whitelabel::update_whitelabel))
         .route("/whitelabel/logo", post(whitelabel::upload_logo))
+        .route("/whitelabel/favicon", post(whitelabel::upload_favicon))
         // Billing (the webhook lives in build_billing_webhook_routes)
         .route("/billing/subscription", get(billing::get_subscription))
         .route("/billing/plans", get(billing::list_plans))

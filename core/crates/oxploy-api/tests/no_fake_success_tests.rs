@@ -402,15 +402,16 @@ mod cloud_endpoints {
         assert!(body["license_key"].is_null(), "{body}");
     }
 
-    /// Whitelabel logo upload has no file storage behind it, so a URL in a
-    /// `200` would be invented. It must say `501`.
+    /// Whitelabel logo upload is implemented (P14.S09): the endpoint now
+    /// validates and stores a real file, so the old honest `501` is gone. A
+    /// body that is not `multipart/form-data` is refused by extraction
+    /// (`400`), and a multipart body carrying no file part gets a clear
+    /// `400` — never a fake success that stores nothing.
     #[tokio::test]
-    async fn cloud_whitelabel_logo_upload_answers_501() {
+    async fn cloud_whitelabel_logo_upload_refuses_non_multipart_body() {
         let state = state().await;
         let (status_code, body) = call(&state, "POST", "/whitelabel/logo").await;
-        assert_eq!(status_code, StatusCode::NOT_IMPLEMENTED, "{body}");
-        let detail = body["detail"].as_str().unwrap_or_default();
-        assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
+        assert_eq!(status_code, StatusCode::BAD_REQUEST, "{body}");
     }
 
     /// Every Stripe billing endpoint must answer `501` problem+json: there

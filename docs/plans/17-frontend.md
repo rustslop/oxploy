@@ -38,7 +38,7 @@
 | UI-017 | Notifications: all channels and events | DC | 🟡 | `admin/src/lib/pages/settings/Notifications.svelte`; 8 of 18 events | P17.S08 |
 | UI-018 | Users, roles, tokens, SSO, audit | DC | 🟡 | `admin/src/lib/pages/settings/Users.svelte`, `admin/src/lib/pages/settings/ApiKeys.svelte`, `admin/src/lib/pages/settings/AuditLogs.svelte` | P17.S09 |
 | UI-019 | Variables and secret managers | DC | 🟡 | `admin/src/lib/pages/settings/Secrets.svelte`; text blob only | P17.S09 |
-| UI-020 | Settings, updates, onboarding, search | DC | 🟡 | `admin/src/lib/pages/settings/WebServer.svelte`; `admin/src/lib/pages/Overview.svelte` | P17.S10 |
+| UI-020 | Settings, updates, onboarding, search, whitelabel branding | DC | 🟡 | `admin/src/lib/pages/settings/WebServer.svelte`; `admin/src/lib/pages/Overview.svelte`. Whitelabel branding UI (name, colors, logo/favicon upload against P14.S09's `/whitelabel` API) belongs here | P17.S10 |
 | UI-021 | Remove fake UI | O | 🟡 | The upload tab shows "unavailable"; other tabs may do the same | P17.S02 |
 | UI-023 | Variable tabs load saved values, so saving does not wipe them | O | 🟡 | `admin/src/lib/pages/project/ApplicationDetail.svelte`, `admin/src/lib/pages/project/ComposeDetail.svelte`. Typechecked and unit-tested, and the API route is tested. Not clicked through | P17.S09 |
 | UI-022 | Pages for the Rust reference features: builds, groups, terminals, alert history | KPTY | ❌ | No pages yet. Plans P20 to P26 each add their own table and form | P17.S11 |
@@ -120,7 +120,7 @@
 ### P17.S10 — Settings, updates, onboarding, search
 - **Features:** UI-020
 - **Depends on:** P17.S01, P16.S04
-- **Do:** Add update controls with a changelog, a global search box, and the instance settings still missing. Keep onboarding to a short checklist.
+- **Do:** Add update controls with a changelog, a global search box, and the instance settings still missing, including whitelabel branding (name, colors, logo/favicon upload; API from P14.S09). Keep onboarding to a short checklist.
 - **Acceptance:** A panel update works from the browser. Search finds a resource by name.
 - **Verify:** `cd admin && bunx playwright test settings`
 - **Size:** S

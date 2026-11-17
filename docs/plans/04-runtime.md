@@ -40,7 +40,7 @@
 | RUN-026 | Custom Docker run options | C | ❌ | Coolify `custom_docker_run_options` | P04.S06 |
 | RUN-027 | Custom labels | C | ❌ | Coolify `custom_labels` | P04.S06 |
 | RUN-028 | Network aliases | C | ❌ | Coolify `custom_network_aliases` | P04.S06 |
-| RUN-029 | GPU access | DC | 🟡 | Host setup at `core/crates/oxploy-api/src/routers/settings.rs:827`; per-app toggle missing. `gpu_info` spawns each `nvidia-smi` query exactly once — audit 1 removed a dead duplicate driver-version subprocess and added an invocation-sequence test: `core/crates/oxploy-infra/src/gpu.rs:72` | P04.S06 |
+| RUN-029 | GPU access | DC | 🟡 | Host setup at `core/crates/oxploy-api/src/routers/settings.rs:827`; per-app toggle missing. `gpu_info` spawns each `nvidia-smi` query exactly once — audit 1 removed a dead duplicate driver-version subprocess and added an invocation-sequence test, and the final audit removed the last duplicate: the availability probe's stdout is now reused as the model name instead of re-querying it (`core/crates/oxploy-infra/src/gpu.rs:108`, pinned at 5 invocations by `test_gpu_info_spawns_each_nvidia_smi_query_once`) | P04.S06 |
 | RUN-030 | Sysbox runtime | C | ❌ | Coolify `InstallSysbox` | P04.S06 |
 | RUN-031 | Stable container names | C | ❌ | Coolify `is_consistent_container_name_enabled` | P04.S06 |
 | RUN-032 | Live status reconciliation | C | ❌ | Status is written by deploy jobs only, so a crashed container still reads "running" | P04.S08 |

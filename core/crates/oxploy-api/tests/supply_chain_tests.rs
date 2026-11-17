@@ -21,6 +21,10 @@
 //!    `nixpacks.com/install.sh`, `bun@latest`) into a shell.
 //! 4. `scripts/verify_image_pins.py` knows every pinned tool, so a pin can
 //!    not drift out of the release gate's reach.
+//! 5. The Rust builder stage compiles with a toolchain the workspace's
+//!    `rust-version` floor accepts (`rust-toolchain.toml` copied into the
+//!    stage, matching or exceeding the image tag), so the first real tag
+//!    does not die at `cargo build --release`.
 //!
 //! Written in the style of `ci_workflow_tests.rs`: no unwrap/expect, and
 //! failure messages that say what to restore.
@@ -31,6 +35,8 @@ use std::path::PathBuf;
 const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 const DOCKERFILE: &str = "core/Dockerfile";
+const WORKSPACE_MANIFEST: &str = "core/Cargo.toml";
+const RUST_TOOLCHAIN: &str = "core/rust-toolchain.toml";
 const INSTALL_SH: &str = "install.sh";
 const PIN_SCRIPT: &str = "scripts/verify_image_pins.py";
 const FIXTURE_SCRIPT: &str = "scripts/audit_fixture_check.sh";
@@ -321,6 +327,108 @@ fn dockerfile_has_no_remote_installer_scripts_or_floating_versions() {
         !pipes_to_shell,
         "{DOCKERFILE} pipes a remote script into a shell; that is the pattern the \
          sha256 pins exist to replace"
+    );
+}
+
+// ── Dockerfile: Rust toolchain the workspace accepts ───────────────────
+
+/// Parse a Rust version ("1.99", "1.99.1") into comparable triples; a
+/// missing component counts as zero. `None` when it is not a plain
+/// x.y[.z] number, so callers assert with a message instead of panicking
+/// inside a helper.
+fn version_triple(raw: &str) -> Option<[u64; 3]> {
+    let mut triple = [0u64; 3];
+    let parts: Vec<&str> = raw.split('.').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    for (slot, part) in triple.iter_mut().zip(parts) {
+        *slot = part.parse().ok()?;
+    }
+    Some(triple)
+}
+
+#[test]
+fn dockerfile_builder_stage_compiles_with_a_toolchain_the_workspace_accepts() {
+    let dockerfile = read(DOCKERFILE);
+
+    // The rustc floor every crate inherits via `rust-version.workspace = true`.
+    let manifest = read(WORKSPACE_MANIFEST);
+    let floor_raw = manifest
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("rust-version = "))
+        .map(str::trim)
+        .map(|v| v.trim_matches('"'))
+        .unwrap_or("");
+    assert!(
+        version_triple(floor_raw).is_some(),
+        "{WORKSPACE_MANIFEST} sets no parseable `rust-version = \"x.y\"` under \
+         [workspace.package]; update this test together with the floor"
+    );
+    let floor = version_triple(floor_raw).unwrap_or([0, 0, 0]);
+
+    // The builder stage base tag: `FROM rust:<version>-<suite> AS builder`.
+    let from = dockerfile
+        .lines()
+        .find(|l| l.starts_with("FROM rust:") && l.contains(" AS builder"));
+    assert!(
+        from.is_some(),
+        "{DOCKERFILE} has no `FROM rust:... AS builder` stage; the release image \
+         would build no Rust binary at all"
+    );
+    let image_raw = from
+        .unwrap_or("")
+        .trim_start_matches("FROM rust:")
+        .split('-')
+        .next()
+        .unwrap_or("");
+
+    // Which rustc does `cargo build` actually run with? The rust image's
+    // cargo is a rustup proxy, so a rust-toolchain.toml copied into the
+    // stage (before the first cargo invocation) overrides the image's
+    // default toolchain; without it the image tag alone decides. Either
+    // way the workspace floor must hold, or the release dies at
+    // `cargo build --release` with "rustc X is not supported ...".
+    let copy_at = dockerfile
+        .lines()
+        .position(|l| l.contains("COPY core/rust-toolchain.toml"));
+    let first_build_at = dockerfile.lines().position(|l| l.contains("cargo build"));
+    let override_before_first_build =
+        copy_at.is_some_and(|c| first_build_at.is_some_and(|b| c < b));
+
+    let effective_raw = if override_before_first_build {
+        let toolchain = read(RUST_TOOLCHAIN);
+        let channel = toolchain
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("channel = "))
+            .map(str::trim)
+            .map(|c| c.trim_matches('"'))
+            .unwrap_or("");
+        assert!(
+            version_triple(channel).is_some(),
+            "{RUST_TOOLCHAIN} sets no parseable `channel = \"x.y.z\"`; the copied \
+             override would not select a toolchain"
+        );
+        channel.to_string()
+    } else {
+        assert!(
+            version_triple(image_raw).is_some(),
+            "{DOCKERFILE}'s builder FROM is not a comparable `rust:<version>-<suite>` \
+             tag: {image_raw:?}"
+        );
+        image_raw.to_string()
+    };
+
+    let effective = version_triple(&effective_raw).unwrap_or([0, 0, 0]);
+    assert!(
+        effective >= floor,
+        "{DOCKERFILE}'s Rust builder stage would compile with rustc {effective_raw} \
+         while {WORKSPACE_MANIFEST} demands {floor_raw}, so the release's \
+         `cargo build --release` fails with \"rustc {effective_raw} is not \
+         supported\". Copy {RUST_TOOLCHAIN} into the stage before the first \
+         cargo command (rustup then uses its channel, which also keeps the \
+         image working when the floor rises), and keep the FROM tag at or \
+         above the floor"
     );
 }
 

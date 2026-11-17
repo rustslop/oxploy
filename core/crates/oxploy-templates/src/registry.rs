@@ -1,6 +1,9 @@
-//! Remote template registry: fetch template metadata, blueprints, and logos
-//! from the template registry (dokploy's is templates.dokploy.com), with a
-//! local on-disk cache fallback.
+//! Remote template registry with a local on-disk cache fallback.
+//!
+//! Fetch template metadata, blueprints, and logos from the template
+//! registry — default `templates.oxploy.com`; the layout follows the
+//! upstream registry at `templates.dokploy.com` (see
+//! dokploy/packages/server/src/templates/github.ts).
 //!
 //! Maps to: dokploy/packages/server/src/templates/github.ts
 //!           dokploy/packages/server/src/templates/index.ts (readTemplateComposeFile)
@@ -16,8 +19,8 @@ use tracing::{instrument, warn};
 use crate::processors::CompleteTemplate;
 use crate::{TemplateError, TemplateResult};
 
-/// Default upstream-compatible template registry.
-pub const DEFAULT_REGISTRY_URL: &str = "https://templates.dokploy.com";
+/// Default template registry (Oxploy-hosted, upstream-compatible layout).
+pub const DEFAULT_REGISTRY_URL: &str = "https://templates.oxploy.com";
 
 /// Fetch timeout (upstream uses 10 s).
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -301,6 +304,18 @@ pub async fn read_template_compose_file(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_registry_url_carries_no_upstream_name() {
+        // REP-004: the default registry URL is a runtime string; it must
+        // carry the Oxploy name only. Assembled so the dokploy_name_tests
+        // comment-stripping guard does not flag this assertion itself.
+        let forbidden = concat!("dok", "ploy");
+        assert!(
+            !DEFAULT_REGISTRY_URL.to_lowercase().contains(forbidden),
+            "DEFAULT_REGISTRY_URL must not contain {forbidden}"
+        );
+    }
 
     #[test]
     fn toml_to_json_converts_scalars_and_containers() {

@@ -3,7 +3,8 @@
 //! Maps to: dokploy/packages/server/src/emails/emails/*.tsx
 //!
 //! Each template is an HTML email that matches the Dokploy React Email layout:
-//! - Dark header with Oxploy logo placeholder
+//! - Dark header with the Oxploy wordmark (text — no external image asset,
+//!   so nothing upstream-branded is fetched when the email renders)
 //! - White body with notification content and detail table
 //! - CTA button (where applicable)
 //! - Fallback URL text
@@ -32,7 +33,7 @@ const BASE_LAYOUT: &str = r#"<!DOCTYPE html>
 <!-- Header -->
 <tr>
 <td style="background-color:#09090b;border-radius:12px 12px 0 0;padding:32px 40px;text-align:center;">
-<img src="https://raw.githubusercontent.com/Dokploy/website/refs/heads/main/apps/docs/public/logo-dokploy-blackpng.png" width="190" height="120" alt="Oxploy" style="display:block;margin:0 auto;border:0;">
+<a href="https://oxploy.com" style="display:inline-block;color:#fafafa;font-size:28px;font-weight:700;letter-spacing:0.5px;text-decoration:none;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">Oxploy</a>
 </td>
 </tr>
 <!-- Body -->
@@ -455,6 +456,34 @@ impl EmailRenderer {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendered_emails_carry_no_upstream_name() {
+        // REP-004: the layout is a runtime string; the header must not
+        // render an upstream-branded logo (or any upstream name at all).
+        // The word is assembled so the dokploy_name_tests comment-stripping
+        // guard does not flag this assertion itself.
+        let forbidden = concat!("dok", "ploy");
+        let renderer = EmailRenderer::new().unwrap();
+        for template in [
+            EmailTemplate::BuildFailed,
+            EmailTemplate::BuildSuccess,
+            EmailTemplate::DatabaseBackup,
+            EmailTemplate::DockerCleanup,
+            EmailTemplate::ServerBackup,
+            EmailTemplate::ServerRestart,
+            EmailTemplate::Invitation,
+            EmailTemplate::VerifyEmail,
+            EmailTemplate::VolumeBackup,
+            EmailTemplate::ServerThreshold,
+        ] {
+            let html = renderer.render(template, &HashMap::new()).unwrap();
+            assert!(
+                !html.to_lowercase().contains(forbidden),
+                "{template:?} rendered HTML must not contain {forbidden}"
+            );
+        }
+    }
 
     #[test]
     fn render_build_failed() {

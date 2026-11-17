@@ -102,7 +102,9 @@ impl NvidiaSmi for RealNvidiaSmi {
 /// [`gpu_info`] with the `nvidia-smi` invocation abstracted, so tests can
 /// assert exactly which subprocesses are spawned.
 async fn gpu_info_with(nvidia_smi: &(impl NvidiaSmi + Sync)) -> Result<GpuInfo, InfraError> {
-    // Probe availability: nvidia-smi exits with 0 if a GPU is present
+    // Probe availability and fetch the GPU name in one call: nvidia-smi
+    // exits with 0 if a GPU is present, and the probe's stdout already
+    // holds the name query's answer.
     let probe = nvidia_smi.run(&["--query-gpu=name", "--format=csv,noheader"]).await?;
     if !probe.success() {
         return Ok(GpuInfo {
@@ -115,9 +117,7 @@ async fn gpu_info_with(nvidia_smi: &(impl NvidiaSmi + Sync)) -> Result<GpuInfo, 
         });
     }
 
-    // Query GPU name
-    let name_output = nvidia_smi.run(&["--query-gpu=name", "--format=csv,noheader"]).await?;
-    let model_name = parse_single_line(name_output.stdout.as_bytes());
+    let model_name = parse_single_line(probe.stdout.as_bytes());
 
     // Query driver version
     let driver_output =
@@ -319,11 +319,11 @@ mod tests {
         assert!(info.available);
 
         // Each piece of information costs exactly one nvidia-smi subprocess:
-        // availability probe, name, driver, bare help call for CUDA, memory,
+        // the availability probe doubles as the name query (its stdout is
+        // the model name), then driver, bare help call for CUDA, memory,
         // count. A duplicated query means a wasted subprocess per gpu_info()
         // call on every GPU host.
         let expected: Vec<Vec<&str>> = vec![
-            vec!["--query-gpu=name", "--format=csv,noheader"],
             vec!["--query-gpu=name", "--format=csv,noheader"],
             vec!["--query-gpu=driver_version", "--format=csv,noheader"],
             vec![],

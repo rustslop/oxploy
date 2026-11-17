@@ -357,9 +357,7 @@ fn dockerfile_builder_stage_compiles_with_a_toolchain_the_workspace_accepts() {
     let floor_raw = manifest
         .lines()
         .find_map(|l| l.trim().strip_prefix("rust-version = "))
-        .map(str::trim)
-        .map(|v| v.trim_matches('"'))
-        .unwrap_or("");
+        .map_or("", |v| v.trim().trim_matches('"'));
     assert!(
         version_triple(floor_raw).is_some(),
         "{WORKSPACE_MANIFEST} sets no parseable `rust-version = \"x.y\"` under \
@@ -368,20 +366,15 @@ fn dockerfile_builder_stage_compiles_with_a_toolchain_the_workspace_accepts() {
     let floor = version_triple(floor_raw).unwrap_or([0, 0, 0]);
 
     // The builder stage base tag: `FROM rust:<version>-<suite> AS builder`.
-    let from = dockerfile
-        .lines()
-        .find(|l| l.starts_with("FROM rust:") && l.contains(" AS builder"));
+    let from =
+        dockerfile.lines().find(|l| l.starts_with("FROM rust:") && l.contains(" AS builder"));
     assert!(
         from.is_some(),
         "{DOCKERFILE} has no `FROM rust:... AS builder` stage; the release image \
          would build no Rust binary at all"
     );
-    let image_raw = from
-        .unwrap_or("")
-        .trim_start_matches("FROM rust:")
-        .split('-')
-        .next()
-        .unwrap_or("");
+    let image_raw =
+        from.unwrap_or("").trim_start_matches("FROM rust:").split('-').next().unwrap_or("");
 
     // Which rustc does `cargo build` actually run with? The rust image's
     // cargo is a rustup proxy, so a rust-toolchain.toml copied into the
@@ -389,9 +382,7 @@ fn dockerfile_builder_stage_compiles_with_a_toolchain_the_workspace_accepts() {
     // default toolchain; without it the image tag alone decides. Either
     // way the workspace floor must hold, or the release dies at
     // `cargo build --release` with "rustc X is not supported ...".
-    let copy_at = dockerfile
-        .lines()
-        .position(|l| l.contains("COPY core/rust-toolchain.toml"));
+    let copy_at = dockerfile.lines().position(|l| l.contains("COPY core/rust-toolchain.toml"));
     let first_build_at = dockerfile.lines().position(|l| l.contains("cargo build"));
     let override_before_first_build =
         copy_at.is_some_and(|c| first_build_at.is_some_and(|b| c < b));
@@ -401,9 +392,7 @@ fn dockerfile_builder_stage_compiles_with_a_toolchain_the_workspace_accepts() {
         let channel = toolchain
             .lines()
             .find_map(|l| l.trim().strip_prefix("channel = "))
-            .map(str::trim)
-            .map(|c| c.trim_matches('"'))
-            .unwrap_or("");
+            .map_or("", |c| c.trim().trim_matches('"'));
         assert!(
             version_triple(channel).is_some(),
             "{RUST_TOOLCHAIN} sets no parseable `channel = \"x.y.z\"`; the copied \

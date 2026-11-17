@@ -61,7 +61,14 @@ pub async fn list_swarm_services(
                     .map_or_else(|| "unknown".to_string(), |s| format!("{s:?}").to_lowercase());
                 format!(
                     "{state_str} (started: {})",
-                    u.started_at.as_ref().map_or_else(|| "unknown".to_string(), |d| format!("{d}")),
+                    // BollardDate is cfg'd in bollard-stubs (OffsetDateTime
+                    // with the `time` feature, String without), and feature
+                    // unification picks differently per build, so the fully
+                    // qualified Display call is the one form that compiles
+                    // and stays clippy-clean in both.
+                    u.started_at
+                        .as_ref()
+                        .map_or_else(|| "unknown".to_string(), ToString::to_string),
                 )
             });
 

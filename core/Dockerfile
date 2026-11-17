@@ -70,9 +70,18 @@ COPY admin/ ./
 RUN bun run build
 
 # ── Stage 2: Build Rust backend ────────────────────────────────────────
-FROM rust:1.88-bookworm AS builder
+FROM rust:1.99.1-bookworm AS builder
 
 WORKDIR /build
+
+# The workspace demands rustc 1.99 (rust-version in Cargo.toml), which the
+# old rust:1.88-bookworm base could not provide. The image's cargo is a
+# rustup proxy, so this file overrides the image's rustc with its pinned
+# channel — and when the floor rises again, the tag alone would break the
+# build while the copied pin keeps working. It must precede the first
+# cargo invocation so the dependency-cache layer below compiles with the
+# same toolchain as the final binary.
+COPY core/rust-toolchain.toml ./
 
 COPY core/Cargo.toml core/Cargo.lock ./
 

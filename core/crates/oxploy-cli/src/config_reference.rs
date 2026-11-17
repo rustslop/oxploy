@@ -349,7 +349,11 @@ fn env_literals_read_in_code() -> Vec<String> {
                 // Descend freely inside crates/, but only collect files under
                 // a `src` subtree: <crate>/src/**.
                 stack.push((path, in_src || name == "src"));
-            } else if in_src && name.eq_ignore_ascii_case(".rs") {
+            } else if in_src
+                && std::path::Path::new(&name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+            {
                 collect_env_literals(&path, &mut found);
             }
         }
@@ -442,6 +446,29 @@ mod tests {
             }
         }
         assert!(documented >= 20, "expected the real CLI surface, found {documented} flags");
+    }
+
+    /// The scan behind `config_reference_covers_every_env_var_read_in_code`
+    /// must actually visit Rust sources: it used to collect only files whose
+    /// whole name equals ".rs" (`name.eq_ignore_ascii_case(".rs")`), matched
+    /// zero files, and made that coverage test pass vacuously over an empty
+    /// list (final audit).
+    #[test]
+    fn env_literal_scan_visits_rust_sources() {
+        let found = env_literals_read_in_code();
+        for known in ["OXPLOY_DATA_KEY", "DOCKER_HOST", "STRIPE_WEBHOOK_SECRET"] {
+            assert!(
+                found.contains(&known.to_owned()),
+                "env_literals_read_in_code() found {found:?}; it is not visiting \
+                 core/crates/*/src/**/*.rs, so config_reference_covers_every_env_var_read_in_code \
+                 checks nothing"
+            );
+        }
+        assert!(
+            found.len() >= 11,
+            "expected the real literal surface (11 today), found only {}: {found:?}",
+            found.len()
+        );
     }
 
     /// Every env var the workspace reads with a literal name must appear in

@@ -124,6 +124,70 @@ async fn scim_create_user_without_active_defaults_to_active() {
     assert_ne!(user.banned, Some(true), "user must not be banned");
 }
 
+/// Final-audit bug: `scim_create_user` accepted ANY `userName` with no
+/// format or length validation — an empty string or a megabyte-long value
+/// was written verbatim into `user.email`, which the admin-side
+/// registration flow (`RegisterRequest`: `#[garde(email, length(min = 1,
+/// max = 255))]`) refuses. `userName` IS the account's email here
+/// (`scim_user_from` maps it back), so the same rule must hold on the SCIM
+/// side: a 400 before anything is written, never a garbage `user.email`
+/// row.
+#[tokio::test]
+async fn scim_create_user_with_empty_user_name_is_rejected() {
+    let state = bound_scim_state().await;
+    let (status, _location, body) = post_user(&state, r#"{"userName":""}"#).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    assert_eq!(
+        oxploy_infra::db::services::auth::count_users(&state.db).await.unwrap(),
+        1,
+        "only the fixture owner may exist — no row for an empty userName"
+    );
+}
+
+/// The length half of the same rule: a value far past the 255-character
+/// cap (the audit's megabyte case) must be a 400 naming the bound, and no
+/// row may be written.
+#[tokio::test]
+async fn scim_create_user_with_oversized_user_name_is_rejected() {
+    let state = bound_scim_state().await;
+    let huge = "a".repeat(10_000);
+    let (status, _location, body) = post_user(&state, &format!(r#"{{"userName":"{huge}"}}"#)).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    assert!(
+        body["detail"].as_str().is_some_and(|d| d.contains("1-255")),
+        "the 400 must name the length bound: {body}"
+    );
+    assert_eq!(
+        oxploy_infra::db::services::auth::count_users(&state.db).await.unwrap(),
+        1,
+        "no row may be written for an oversized userName"
+    );
+}
+
+/// The format half: a `userName` that is not an email address is refused
+/// exactly as the admin-side registration refuses it — the column it lands
+/// in is `user.email`.
+#[tokio::test]
+async fn scim_create_user_with_non_email_user_name_is_rejected() {
+    let state = bound_scim_state().await;
+    let (status, _location, body) = post_user(&state, r#"{"userName":"not-an-email"}"#).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    assert!(
+        body["detail"].as_str().is_some_and(|d| d.contains("email")),
+        "the 400 must say the value must be an email address: {body}"
+    );
+    assert!(
+        oxploy_infra::db::services::auth::find_user_by_email(&state.db, "not-an-email")
+            .await
+            .unwrap()
+            .is_none(),
+        "no user row may carry a non-email userName"
+    );
+}
+
 /// The bearer gate: without a valid SCIM token the protocol surface is
 /// closed (this is what makes the provider-token lookup part of the
 /// contract under test, not a precondition assumed).

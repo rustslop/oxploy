@@ -301,6 +301,26 @@ pub async fn scim_get_user(
     Ok(Json(scim_user_from(target)))
 }
 
+/// Validate a provisioning `userName` (final-audit fix).
+///
+/// `userName` is written verbatim into the account's `email` column, so the
+/// admin-side registration rule applies here too (`RegisterRequest`:
+/// `#[garde(email, length(min = 1, max = 255))]`): an empty, oversized or
+/// non-email value is a 400 before anything is written — the previous
+/// handler passed `req.user_name` straight through, so an empty string or a
+/// megabyte of garbage landed in `user.email`.
+fn validate_provisioning_user_name(user_name: &str) -> Result<(), ApiError> {
+    let chars = user_name.chars().count();
+    if chars == 0 || chars > 255 {
+        return Err(ApiError::BadRequest(
+            "userName must be 1-255 characters (it becomes the account's email)".into(),
+        ));
+    }
+    garde::rules::email::apply(&user_name, ())
+        .map_err(|_| ApiError::BadRequest("userName must be the user's email address".into()))?;
+    Ok(())
+}
+
 /// Create a user via SCIM provisioning; answers `201` with the resource
 /// (RFC 7644 §3.3).
 ///
@@ -315,6 +335,8 @@ pub async fn scim_create_user(
 ) -> Result<(StatusCode, HeaderMap, Json<ScimUser>), ApiError> {
     let provider = authenticate_scim(&state, &headers).await?;
     let org_id = require_bound_org(&provider)?;
+
+    validate_provisioning_user_name(&req.user_name)?;
 
     if oxploy_infra::db::services::auth::find_user_by_email(&state.db, &req.user_name)
         .await?

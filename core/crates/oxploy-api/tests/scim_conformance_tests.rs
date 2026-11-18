@@ -752,6 +752,179 @@ async fn scim_conformance_group_patch_members() {
 }
 
 // ---------------------------------------------------------------------------
+// Group membership changes are atomic (the handlers' own stated invariant)
+// ---------------------------------------------------------------------------
+
+/// The user id behind `email` (the fixtures create users by email).
+async fn user_id(state: &AppState, email: &str) -> String {
+    oxploy_infra::db::services::auth::find_user_by_email(&state.db, email)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+/// Install a BEFORE UPDATE trigger on `member` that makes any row update
+/// for `boom_user_id` fail at the database level. This is the mid-apply
+/// failure the atomicity tests inject: statements for earlier members in
+/// the same request have already run when the trigger fires.
+async fn install_boom_on_member_update(state: &AppState, boom_user_id: &str) {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            format!(
+                "CREATE FUNCTION scim_boom_update() RETURNS trigger LANGUAGE plpgsql AS $fn$ \
+                 BEGIN IF NEW.user_id = '{boom_user_id}' THEN \
+                 RAISE EXCEPTION 'injected mid-apply failure'; END IF; RETURN NEW; END $fn$"
+            ),
+        ))
+        .await
+        .unwrap();
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE TRIGGER scim_boom_update BEFORE UPDATE ON member \
+             FOR EACH ROW EXECUTE FUNCTION scim_boom_update()"
+                .to_owned(),
+        ))
+        .await
+        .unwrap();
+}
+
+/// Same injection for the membership DELETE path (leaving the member group).
+async fn install_boom_on_member_delete(state: &AppState, boom_user_id: &str) {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            format!(
+                "CREATE FUNCTION scim_boom_delete() RETURNS trigger LANGUAGE plpgsql AS $fn$ \
+                 BEGIN IF OLD.user_id = '{boom_user_id}' THEN \
+                 RAISE EXCEPTION 'injected mid-apply failure'; END IF; RETURN OLD; END $fn$"
+            ),
+        ))
+        .await
+        .unwrap();
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE TRIGGER scim_boom_delete BEFORE DELETE ON member \
+             FOR EACH ROW EXECUTE FUNCTION scim_boom_delete()"
+                .to_owned(),
+        ))
+        .await
+        .unwrap();
+}
+
+/// The invariant `scim_create_group` states ("nothing is applied unless
+/// everything resolves") must hold for application, not only validation:
+/// when the database fails on the SECOND member of a create, the FIRST
+/// member's promotion must be rolled back, not left committed — a
+/// half-applied group create is exactly the corrupted role state the
+/// handler refuses partial patches for.
+#[tokio::test]
+async fn scim_group_create_applies_all_or_nothing_when_the_db_fails_midway() {
+    let state = conformance_state(2).await;
+    let first = user_id(&state, "member0@acme.test").await;
+    let boom = user_id(&state, "member1@acme.test").await;
+    install_boom_on_member_update(&state, &boom).await;
+
+    let (status, _, body) = scim_call(
+        &state,
+        "POST",
+        "/scim/v2/Groups",
+        Some(&format!(
+            r#"{{"displayName":"admin","members":[{{"value":"{first}"}},{{"value":"{boom}"}}]}}"#
+        )),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(
+        member_role(&state.db, "org-acme", &first).await.as_deref(),
+        Some("member"),
+        "a failed group create must not leave the first member promoted"
+    );
+    assert_eq!(
+        member_role(&state.db, "org-acme", &boom).await.as_deref(),
+        Some("member"),
+        "the failing member must keep their role too"
+    );
+}
+
+/// Same invariant for `PATCH /Groups/{id}` add: the apply loop moves one
+/// user at a time, so a database failure on the second user must roll the
+/// first user's promotion back — some users admin and others not is a
+/// partially applied patch.
+#[tokio::test]
+async fn scim_group_patch_add_applies_all_or_nothing_when_the_db_fails_midway() {
+    let state = conformance_state(2).await;
+    let first = user_id(&state, "member0@acme.test").await;
+    let boom = user_id(&state, "member1@acme.test").await;
+    install_boom_on_member_update(&state, &boom).await;
+
+    let (status, _, body) = scim_call(
+        &state,
+        "PATCH",
+        "/scim/v2/Groups/admin",
+        Some(&format!(
+            r#"{{"Operations":[{{"op":"add","path":"members","value":[{{"value":"{first}"}},{{"value":"{boom}"}}]}}]}}"#
+        )),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(
+        member_role(&state.db, "org-acme", &first).await.as_deref(),
+        Some("member"),
+        "a failed PATCH must not leave the first user promoted"
+    );
+    assert_eq!(
+        member_role(&state.db, "org-acme", &boom).await.as_deref(),
+        Some("member"),
+        "the failing user must keep their role too"
+    );
+}
+
+/// Same invariant for the removal path (leaving the member group deletes
+/// the membership row): a failure on the second removal must leave the
+/// first user's membership intact.
+#[tokio::test]
+async fn scim_group_patch_remove_applies_all_or_nothing_when_the_db_fails_midway() {
+    let state = conformance_state(2).await;
+    let first = user_id(&state, "member0@acme.test").await;
+    let boom = user_id(&state, "member1@acme.test").await;
+    install_boom_on_member_delete(&state, &boom).await;
+
+    let (status, _, body) = scim_call(
+        &state,
+        "PATCH",
+        "/scim/v2/Groups/member",
+        Some(&format!(
+            r#"{{"Operations":[{{"op":"remove","path":"members","value":[{{"value":"{first}"}},{{"value":"{boom}"}}]}}]}}"#
+        )),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(
+        member_role(&state.db, "org-acme", &first).await.as_deref(),
+        Some("member"),
+        "a failed removal must not leave the first user out of the organization"
+    );
+    assert_eq!(
+        member_role(&state.db, "org-acme", &boom).await.as_deref(),
+        Some("member"),
+        "the failing user must keep their membership"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Provider tokens are hashed (admin surface, this step's Do text)
 // ---------------------------------------------------------------------------
 

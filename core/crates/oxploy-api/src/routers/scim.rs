@@ -36,8 +36,8 @@ use oxploy_domain::scim::{
     parse_user_name_filter, user_name_matches,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
-    Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, QueryTrait, Set, TransactionTrait,
 };
 use serde::Deserialize;
 use tracing::instrument;
@@ -414,7 +414,7 @@ pub async fn scim_delete_user(
 /// Insert a membership row (defaults mirror `organization.rs
 /// create_member_row`, which needs a transaction).
 async fn insert_member_row(
-    db: &sea_orm::DatabaseConnection,
+    db: &impl ConnectionTrait,
     org_id: &str,
     user_id: &str,
     role: &str,
@@ -626,8 +626,23 @@ pub async fn scim_create_group(
 
     let ids: Vec<String> = req.members.iter().map(|m| m.value.clone()).collect();
     resolve_group_members(&state.db, &org_id, &ids, &org.owner_id).await?;
-    for id in &ids {
-        set_member_role(&state.db, &org_id, id, role).await?;
+    // One transaction for the whole member set: a database failure midway
+    // rolls every earlier promotion back, so the create is all-or-nothing,
+    // exactly like the up-front validation above it.
+    let txn = state.db.begin().await?;
+    let applied = async {
+        for id in &ids {
+            set_member_role(&txn, &org_id, id, role).await?;
+        }
+        Ok::<(), ApiError>(())
+    }
+    .await;
+    match applied {
+        Ok(()) => txn.commit().await?,
+        Err(err) => {
+            txn.rollback().await?;
+            return Err(err);
+        }
     }
 
     let resource = group_for_role(&state.db, &org_id, role).await?;
@@ -643,9 +658,11 @@ pub async fn scim_create_group(
 /// Create-or-update a membership row to `role`. When the role actually
 /// changes, the user's sessions are revoked so the new role takes effect
 /// on next authentication (same rule as `organization.rs
-/// update_member_role`).
+/// update_member_role`). Runs on whatever connection it is given — a bare
+/// connection or an open transaction (the group handlers apply whole
+/// member sets inside one).
 async fn set_member_role(
-    db: &sea_orm::DatabaseConnection,
+    db: &impl ConnectionTrait,
     org_id: &str,
     user_id: &str,
     role: &str,
@@ -722,7 +739,10 @@ pub async fn scim_patch_group(
     }
 
     // Validate every referenced user up front: partial patches corrupt
-    // role state, so nothing is applied unless everything resolves.
+    // role state, so nothing is applied unless everything resolves — and
+    // the application below runs in ONE transaction, so a database failure
+    // midway rolls back every user already moved, keeping the promise for
+    // storage failures too, not just validation ones.
     let all_ids: Vec<String> = ops
         .iter()
         .flat_map(|o| match o {
@@ -731,35 +751,47 @@ pub async fn scim_patch_group(
         .collect();
     resolve_group_members(&state.db, &org_id, &all_ids, &org.owner_id).await?;
 
-    for op in &ops {
-        match op {
-            MemberOp::Add(ids) => {
-                for user_id in ids {
-                    set_member_role(&state.db, &org_id, user_id, role).await?;
+    let txn = state.db.begin().await?;
+    let applied = async {
+        for op in &ops {
+            match op {
+                MemberOp::Add(ids) => {
+                    for user_id in ids {
+                        set_member_role(&txn, &org_id, user_id, role).await?;
+                    }
                 }
-            }
-            MemberOp::Remove(ids) => {
-                for user_id in ids {
-                    if role == "admin" {
-                        // Demotion: admins fall back to the member role.
-                        set_member_role(&state.db, &org_id, user_id, "member").await?;
-                    } else {
-                        // Leaving the member group leaves the organization;
-                        // revoking sessions makes it effective immediately.
-                        let deleted = member::Entity::delete_many()
-                            .filter(member::Column::OrganizationId.eq(&org_id))
-                            .filter(member::Column::UserId.eq(user_id))
-                            .exec(&state.db)
-                            .await?;
-                        if deleted.rows_affected > 0 {
-                            oxploy_infra::db::services::auth::revoke_user_sessions(
-                                &state.db, user_id,
-                            )
-                            .await?;
+                MemberOp::Remove(ids) => {
+                    for user_id in ids {
+                        if role == "admin" {
+                            // Demotion: admins fall back to the member role.
+                            set_member_role(&txn, &org_id, user_id, "member").await?;
+                        } else {
+                            // Leaving the member group leaves the organization;
+                            // revoking sessions makes it effective immediately.
+                            let deleted = member::Entity::delete_many()
+                                .filter(member::Column::OrganizationId.eq(&org_id))
+                                .filter(member::Column::UserId.eq(user_id))
+                                .exec(&txn)
+                                .await?;
+                            if deleted.rows_affected > 0 {
+                                oxploy_infra::db::services::auth::revoke_user_sessions(
+                                    &txn, user_id,
+                                )
+                                .await?;
+                            }
                         }
                     }
                 }
             }
+        }
+        Ok::<(), ApiError>(())
+    }
+    .await;
+    match applied {
+        Ok(()) => txn.commit().await?,
+        Err(err) => {
+            txn.rollback().await?;
+            return Err(err);
         }
     }
 

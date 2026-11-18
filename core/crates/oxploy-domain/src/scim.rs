@@ -245,7 +245,9 @@ pub struct ScimCreateUser {
     /// (RFC 7644 §3.3), and rejecting them would refuse real clients.
     #[serde(default)]
     pub schemas: Option<Vec<String>>,
-    /// Unique identifier for the user (RFC 7644 §3.5.1, required).
+    /// Unique identifier for the user (RFC 7644 §3.5.1, required). This
+    /// server stores it as the account's email address, so the create
+    /// handler validates it like one (email format, 1-255 characters).
     #[serde(rename = "userName")]
     pub user_name: String,
     /// Whether the account starts active; defaults to active.

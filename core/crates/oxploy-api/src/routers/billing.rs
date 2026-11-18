@@ -5,18 +5,61 @@
 //! plans, checkout URLs, invoices or webhook processing. Decision O-2
 //! schedules these routes for deletion at 1.0 unless it is reversed.
 //!
-//! All endpoints are gated behind the `cloud` feature flag.
+//! This module is the LAST feature gate in the tree: IAM-025 (P14.S02)
+//! removed the old `cloud` gate from everything else, and this remnant is
+//! named for what it actually guards. P19.S01 builds it or deletes it.
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
-#![cfg(feature = "cloud")]
+#![cfg(feature = "billing")]
 
 use axum::Json;
-use axum::extract::State;
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::routing::{get, post};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use tracing::instrument;
+
+/// The authenticated billing routes, with the J-41 body limit the split-out
+/// router must apply itself.
+pub fn routes(state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/billing/subscription", get(get_subscription))
+        .route("/billing/plans", get(list_plans))
+        .route("/billing/checkout", post(create_checkout))
+        .route("/billing/portal", post(create_portal))
+        .route("/billing/invoices", get(list_invoices))
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+        .with_state(state.clone())
+}
+
+/// The unauthenticated Stripe webhook router (J-41/J-42).
+///
+/// Rate-limited and body-limited like the other public webhook routes
+/// (`Stripe-Signature` verification + JSON parsing burn CPU; signature
+/// failures must not be floodable).
+pub fn webhook_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/billing/webhook", post(handle_webhook))
+        .layer(DefaultBodyLimit::max(1024 * 1024));
+
+    if rate_limit {
+        #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+        let governor_conf = std::sync::Arc::new(
+            tower_governor::governor::GovernorConfigBuilder::default()
+                .per_second(2)
+                .burst_size(5)
+                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .finish()
+                .expect("billing-webhook rate-limit config"),
+        );
+        routes.layer(tower_governor::GovernorLayer::new(governor_conf)).with_state(state.clone())
+    } else {
+        routes.with_state(state.clone())
+    }
+}
 
 /// Stripe billing is not implemented (decision O-2).
 const NOT_IMPLEMENTED: &str =

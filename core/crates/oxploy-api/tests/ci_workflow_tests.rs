@@ -13,9 +13,10 @@
 //!    command its failure type is supposed to redden: fmt and clippy in
 //!    `check`, `cargo test --workspace` in `test`, bun check/test/build in
 //!    `admin`, deny and audit in `lint`, and — after syncing `ref/` — the
-//!    plan check in `plan`. P00.S11 added `cloud`, which re-runs fmt, clippy
-//!    and the test suite with `--features cloud` so the feature cannot
-//!    silently rot again (REP-023).
+//!    plan check in `plan`. P00.S11 added the feature-gated job (`cloud`
+//!    then, `billing` since IAM-025/P14.S02 renamed the last gate), which
+//!    re-runs fmt, clippy and the test suite with `--features billing` so
+//!    the gated code cannot silently rot again (REP-023).
 //!
 //! These tests go red if someone edits `.github/workflows/ci.yml` in a way
 //! that would silently void the red/green protocol. The local half of the
@@ -178,7 +179,7 @@ fn ci_runs_for_pull_requests_and_pushes_to_master() {
 #[test]
 fn ci_has_the_six_jobs_the_pr_checks_surface_reports() {
     let jobs = job_ids(&workflow_text());
-    for job in ["check", "test", "cloud", "admin", "lint", "plan"] {
+    for job in ["check", "test", "billing", "admin", "lint", "plan"] {
         assert!(
             jobs.iter().any(|id| id == job),
             ".github/workflows/ci.yml has no `{job}` job; `gh pr checks` could not report it.\n\
@@ -256,26 +257,28 @@ fn lint_job_runs_deny_and_audit() {
     }
 }
 
-/// REP-023: the `cloud` feature must be exercised in every PR. It once
-/// carried 27 compile errors because nothing ever built `--features cloud`;
-/// this job is what makes a future break visible instead of silent.
+/// REP-023: the gated feature must be exercised in every PR. The `cloud`
+/// feature once carried 27 compile errors because nothing ever built it;
+/// IAM-025 (P14.S02) removed that gate everywhere but Stripe billing and
+/// renamed the remnant `billing` — this job is what keeps it visible
+/// instead of silently rotting.
 #[test]
-fn cloud_job_runs_fmt_clippy_and_tests_with_the_cloud_feature() {
-    let commands = job_run_commands(&workflow_text(), "cloud");
+fn billing_job_runs_fmt_clippy_and_tests_with_the_billing_feature() {
+    let commands = job_run_commands(&workflow_text(), "billing");
     assert!(
         !commands.is_empty(),
-        ".github/workflows/ci.yml has no `cloud` job with run steps; the `cloud` feature would \
-         rot silently again (REP-023)"
+        ".github/workflows/ci.yml has no `billing` job with run steps; the `billing` feature \
+         would rot silently again (REP-023)"
     );
     for expected in [
         "cargo fmt --all -- --check",
-        "cargo clippy --workspace --all-targets --features cloud -- -D warnings",
-        "cargo test --workspace --features cloud",
+        "cargo clippy --workspace --all-targets --features billing -- -D warnings",
+        "cargo test --workspace --features billing",
     ] {
         assert!(
             commands.iter().any(|cmd| cmd == expected),
-            "the `cloud` job must run `{expected}`; a break behind the feature would otherwise \
-             go unnoticed.\nThe `cloud` job runs: {commands:?}"
+            "the `billing` job must run `{expected}`; a break behind the feature would otherwise \
+             go unnoticed.\nThe `billing` job runs: {commands:?}"
         );
     }
 }

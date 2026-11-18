@@ -1,8 +1,8 @@
 //! Whitelabeling settings endpoints (IAM-028, P14.S09).
 //!
-//! Enterprise feature gated behind `#[cfg(feature = "cloud")]`.
 //! Lets administrators customize the panel appearance: application name,
-//! colors, logo and favicon.
+//! colors, logo and favicon. Ships in every build — the cloud gate is gone
+//! (IAM-025 / P14.S02).
 //!
 //! Storage (the in-memory store this module used to carry is gone — it lost
 //! every setting on restart):
@@ -21,7 +21,6 @@
 //! Maps to: dokploy enterprise whitelabel — clean-room build from public
 //! behaviour only (decision D-12).
 
-#![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
 use axum::Json;

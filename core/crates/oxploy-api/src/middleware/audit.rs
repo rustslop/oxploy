@@ -9,7 +9,6 @@
 //! - Public auth endpoints (login, register, forgot-password, reset-password)
 //! - WebSocket upgrade requests (any request with `Connection: Upgrade`)
 
-#![cfg(feature = "cloud")]
 #![allow(clippy::missing_docs_in_private_items)]
 
 use axum::extract::Request;

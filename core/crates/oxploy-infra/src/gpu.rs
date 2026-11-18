@@ -4,9 +4,8 @@
 //!
 //! Provides GPU availability detection, hardware info retrieval, and
 //! container device mapping configuration for GPU workloads.
-//! Gated behind the `cloud` feature flag.
+//! Ships in every build (IAM-025 removed the cloud gate).
 
-#![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
 use std::future::Future;

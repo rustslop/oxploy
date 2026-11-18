@@ -1,12 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! SCIM 2.0 provisioning handler tests (IAM-020, RFC 7644 §3.3).
 //!
-//! The router under test is cloud-gated, so this file is too: without
-//! `--features cloud` it compiles to nothing and the default test build
-//! stays green. Run with:
-//! `cargo test -p oxploy-api --features cloud scim_`
-
-#![cfg(feature = "cloud")]
+//! These run in the default build: the cloud gate is gone (IAM-025 /
+//! P14.S02), so the SCIM router ships to everyone. Run with:
+//! `cargo test -p oxploy-api scim_`
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};

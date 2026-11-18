@@ -9,7 +9,7 @@ pub mod application;
 pub mod audit_log;
 pub mod auth;
 pub mod backup;
-#[cfg(feature = "cloud")]
+#[cfg(feature = "billing")]
 pub mod billing;
 pub mod bitbucket;
 pub mod certificate;
@@ -60,12 +60,9 @@ pub mod user;
 pub mod vault_provider;
 pub mod volume_backups;
 
-#[cfg(feature = "cloud")]
 pub mod license;
-#[cfg(feature = "cloud")]
 pub mod scim;
 pub mod sso;
-#[cfg(feature = "cloud")]
 pub mod whitelabel;
 
 use crate::state::AppState;
@@ -924,12 +921,15 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/templates/{name}/deploy", post(templates::deploy_template))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
-        // Enterprise (cloud) feature routes. These carry their own body
-        // limit (J-41: previously merged AFTER the 10 MiB layer above, so
-        // cloud routes had NO body limit at all).
-        .merge(build_cloud_routes(state))
-        // Billing webhook: unauthenticated Stripe entry point — gets the
-        // public-webhook treatment (rate limit + tight body limit, J-41).
+        // Formerly cloud-gated enterprise routes (SCIM, forward-auth,
+        // license, whitelabel): shipped to every build by IAM-025 / P14.S02.
+        // They carry their own body limit (J-41: previously merged AFTER the
+        // 10 MiB layer above, so they had NO body limit at all).
+        .merge(build_enterprise_routes(state))
+        // Billing (Stripe): the one remaining feature gate, held for the
+        // P19.S01 decision (O-2). The webhook is unauthenticated — it gets
+        // the public-webhook treatment (rate limit + tight body limit, J-41).
+        .merge(build_billing_routes(state))
         .merge(build_billing_webhook_routes(state, rate_limit))
         // File upload routes get a larger body limit (100 MB).
         .merge(
@@ -959,9 +959,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
 }
 
 /// Public whitelabel routes (IAM-028): branding read + logo/favicon files
-/// for the login page, no session. Cloud-gated like the rest of whitelabel
-/// (IAM-025 removes the gates).
-#[cfg(feature = "cloud")]
+/// for the login page, no session. Ships in every build (the cloud gate is
+/// gone — IAM-025 / P14.S02).
 fn build_whitelabel_public_routes(rate_limit: bool) -> Router<AppState> {
     let routes = Router::new()
         .route("/whitelabel/public", get(whitelabel::public_whitelabel))
@@ -981,11 +980,6 @@ fn build_whitelabel_public_routes(rate_limit: bool) -> Router<AppState> {
             .expect("whitelabel-public rate-limit config"),
     );
     routes.layer(tower_governor::GovernorLayer::new(governor_conf))
-}
-
-#[cfg(not(feature = "cloud"))]
-fn build_whitelabel_public_routes(_rate_limit: bool) -> Router<AppState> {
-    Router::new()
 }
 
 /// Public, unauthenticated webhook + admin-setup routes.
@@ -1069,18 +1063,15 @@ fn build_deploy_token_routes(state: &AppState, rate_limit: bool) -> Router<AppSt
     }
 }
 
-/// Build cloud-only routes (gated behind the `cloud` feature flag).
-///
-/// When the `cloud` Cargo feature is disabled, this returns an empty router
-/// so that the enterprise endpoints simply do not exist.
+/// Formerly cloud-gated enterprise routes, now in every build (IAM-025 /
+/// P14.S02, decision D-02: self-hosted users get the whole product).
 ///
 /// J-41: the router is merged AFTER the main router's 10 MiB
 /// `DefaultBodyLimit` (which therefore does not apply to it), so it applies
-/// its own body limit — the every-route-limited rule holds when `cloud` is
-/// enabled. The unauthenticated Stripe webhook is split out into
-/// [`build_billing_webhook_routes`] with its own rate limit.
-#[cfg(feature = "cloud")]
-fn build_cloud_routes(state: &AppState) -> Router<AppState> {
+/// its own body limit — the every-route-limited rule holds. Stripe billing
+/// is the one feature still gated; see [`build_billing_routes`] and
+/// [`build_billing_webhook_routes`].
+fn build_enterprise_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         // SCIM 2.0 provisioning providers (admin) + protocol surface
         .route("/scim/providers", get(scim::list_providers).post(scim::create_provider))
@@ -1099,48 +1090,34 @@ fn build_cloud_routes(state: &AppState) -> Router<AppState> {
         .route("/whitelabel", get(whitelabel::get_whitelabel).put(whitelabel::update_whitelabel))
         .route("/whitelabel/logo", post(whitelabel::upload_logo))
         .route("/whitelabel/favicon", post(whitelabel::upload_favicon))
-        // Billing (the webhook lives in build_billing_webhook_routes)
-        .route("/billing/subscription", get(billing::get_subscription))
-        .route("/billing/plans", get(billing::list_plans))
-        .route("/billing/checkout", post(billing::create_checkout))
-        .route("/billing/portal", post(billing::create_portal))
-        .route("/billing/invoices", get(billing::list_invoices))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
 }
 
-#[cfg(not(feature = "cloud"))]
-fn build_cloud_routes(_state: &AppState) -> Router<AppState> {
+/// Stripe billing routes — the only surviving feature gate, held for the
+/// P19.S01 decision (O-2). Route bodies live in [`billing`].
+#[cfg(feature = "billing")]
+fn build_billing_routes(state: &AppState) -> Router<AppState> {
+    billing::routes(state)
+}
+
+/// Billing is compiled out without the feature: the routes do not exist.
+#[cfg(not(feature = "billing"))]
+fn build_billing_routes(_state: &AppState) -> Router<AppState> {
     Router::new()
 }
 
 /// Unauthenticated Stripe webhook entry point (J-41/J-42): rate-limited and
 /// body-limited like the other public webhook routes (`Stripe-Signature`
 /// verification + JSON parsing burn CPU; signature failures must not be
-/// floodable).
-#[cfg(feature = "cloud")]
+/// floodable). Compiled out without the `billing` feature.
+#[cfg(feature = "billing")]
 fn build_billing_webhook_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
-    let routes = Router::new()
-        .route("/billing/webhook", post(billing::handle_webhook))
-        .layer(DefaultBodyLimit::max(1024 * 1024));
-
-    if rate_limit {
-        #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
-        let governor_conf = std::sync::Arc::new(
-            tower_governor::governor::GovernorConfigBuilder::default()
-                .per_second(2)
-                .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
-                .finish()
-                .expect("billing-webhook rate-limit config"),
-        );
-        routes.layer(tower_governor::GovernorLayer::new(governor_conf)).with_state(state.clone())
-    } else {
-        routes.with_state(state.clone())
-    }
+    billing::webhook_routes(state, rate_limit)
 }
 
-#[cfg(not(feature = "cloud"))]
+/// Billing webhook is compiled out without the feature.
+#[cfg(not(feature = "billing"))]
 fn build_billing_webhook_routes(_state: &AppState, _rate_limit: bool) -> Router<AppState> {
     Router::new()
 }
@@ -1344,15 +1321,15 @@ mod shell_quote_tests {
 // ---------------------------------------------------------------------------
 
 /// Pure Stripe `Stripe-Signature` verification, kept feature-independent so
-/// the default test gates cover it even though `billing.rs` is
-/// `cfg(feature = "cloud")`.
+/// the default test gates cover it even though `billing.rs` sits behind the
+/// `billing` feature (the only gate left — IAM-025 / P14.S02).
 ///
 /// Stripe signs `"{timestamp}.{raw_body}"` with HMAC-SHA256 using the
 /// webhook endpoint secret and sends
 /// `Stripe-Signature: t=<ts>,v1=<hex>[,v1=<hex>...]`. Fails CLOSED: any
 /// missing header element, unparsable value, timestamp drift, or signature
 /// mismatch rejects the request.
-#[cfg_attr(not(feature = "cloud"), allow(dead_code))]
+#[cfg_attr(not(feature = "billing"), allow(dead_code))]
 pub(crate) mod stripe_signature {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;

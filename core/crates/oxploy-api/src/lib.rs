@@ -76,8 +76,9 @@ fn build_cors_layer(admin_url: &str) -> tower_http::cors::CorsLayer {
 
 /// Build the complete Axum application router with middleware.
 ///
-/// When the `cloud` feature is enabled, the audit-log middleware is applied
-/// to the API v1 routes to record all mutating operations.
+/// The audit-log middleware records all mutating API operations. It used to
+/// sit behind the `cloud` feature; every build audits since IAM-025
+/// (P14.S02).
 pub fn app(state: state::AppState) -> axum::Router {
     let api = routers::build_api_v1(&state);
 
@@ -86,13 +87,6 @@ pub fn app(state: state::AppState) -> axum::Router {
     // RFC 9457 problem+json so EVERY api error honors the wire contract.
     let api = api.layer(axum::middleware::from_fn(error::shape_problem_json));
 
-    // Conditionally apply the audit-log layer for enterprise (cloud) builds.
-    #[cfg(feature = "cloud")]
-    let api = api.layer(axum::middleware::from_fn_with_state(
-        state.clone(),
-        middleware::audit_middleware_with_state,
-    ));
-
     let ws = routers::build_ws_router(state.clone());
     let admin_dir = state.config.admin_dir.clone();
 
@@ -100,10 +94,20 @@ pub fn app(state: state::AppState) -> axum::Router {
     let trace = tower_http::trace::TraceLayer::new_for_http();
     let compression = tower_http::compression::CompressionLayer::new();
 
+    // Audit-log layer, on the OUTER router: `nest` strips the `/api/v1`
+    // prefix before an inner layer sees the request, and the middleware
+    // matches its skip-list and resource mapping on the full path — layered
+    // inside the nest it never recognized an API path and recorded nothing
+    // (found by the IAM-025 wire test; the layer had been dead since the
+    // cloud-gated days, when nothing exercised it).
     axum::Router::new()
         .nest("/api/v1", api)
         .merge(ws)
         .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::audit_middleware_with_state,
+        ))
         .layer(cors)
         .layer(compression)
         .layer(trace)

@@ -1,9 +1,10 @@
 //! SSO (Single Sign-On) provider management and sign-in flows.
 //!
-//! Self-hosted (NOT cloud-gated, auth-org plan task 3): providers persist in
-//! the `sso_provider` table, the login/callback routes are public, and the
-//! OIDC authorization-code exchange is performed for real. Enterprise extras
-//! (SCIM, forward-auth) stay behind `cfg(feature = "cloud")`.
+//! Self-hosted (never cloud-gated, auth-org plan task 3): providers persist
+//! in the `sso_provider` table, the login/callback routes are public, and
+//! the OIDC authorization-code exchange is performed for real. The
+//! forward-auth extra below also ships in every build since IAM-025
+//! (P14.S02) removed the cloud gate.
 //!
 //! Derived from public behaviour only (decision D-12): the sign-in flow is
 //! the OAuth 2.0 authorization-code exchange (RFC 6749 §4.1) with the
@@ -701,11 +702,10 @@ pub async fn set_trusted_origins(
 }
 
 // ---------------------------------------------------------------------------
-// Cloud-gated enterprise extras (auth-org plan task 13)
+// Enterprise extras (auth-org plan task 13) — in every build since IAM-025
 // ---------------------------------------------------------------------------
 
-/// Per-domain forward-auth proxy settings (cloud-gated).
-#[cfg(feature = "cloud")]
+/// Per-domain forward-auth proxy settings.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ForwardAuthSettingsRequest {
@@ -726,7 +726,6 @@ pub struct ForwardAuthSettingsRequest {
 }
 
 /// Get the forward-auth settings row.
-#[cfg(feature = "cloud")]
 #[instrument(skip_all)]
 pub async fn get_forward_auth(
     auth: AuthUser,
@@ -750,7 +749,6 @@ pub async fn get_forward_auth(
 }
 
 /// Upsert the forward-auth settings row.
-#[cfg(feature = "cloud")]
 #[instrument(skip_all)]
 pub async fn set_forward_auth(
     auth: AuthUser,

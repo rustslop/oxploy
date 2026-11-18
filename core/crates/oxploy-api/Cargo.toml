@@ -59,9 +59,10 @@ tokio = { workspace = true }
 
 [features]
 default = []
-# Enables the enterprise endpoints compiled behind `cfg(feature = "cloud")`.
-# Forwards to oxploy-infra so its cloud-gated modules (e.g. `gpu`) resolve.
-cloud = ["oxploy-infra/cloud"]
+# Stripe billing only (IAM-025 / P14.S02 removed the cloud gate everywhere
+# else, per D-02: self-hosted users get the whole product). Decision O-2
+# schedules these routes for deletion or a real build in P19.S01.
+billing = []
 
 [lints]
 workspace = true

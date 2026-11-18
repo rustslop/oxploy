@@ -1,11 +1,12 @@
 //! License key management endpoints.
 //!
-//! Enterprise feature gated behind `#[cfg(feature = "cloud")]`.
 //! Oxploy has no license server (decision O-2: no license keys), so there is
 //! no activation path: activation answers `501`, and the status endpoints
-//! report the honest unlicensed state.
+//! report the honest unlicensed state. Since IAM-025 (P14.S02) removed the
+//! cloud gate, these routes ship in every build — and because nothing is
+//! feature-gated any more (decision D-02), the features list reports every
+//! capability as enabled.
 
-#![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
 use axum::{Json, extract::State};
@@ -65,53 +66,28 @@ pub struct LicenseFeaturesResponse {
 // Handlers
 // ---------------------------------------------------------------------------
 
-/// All known feature flags and their default state per tier.
-fn all_features(tier: &LicenseTier) -> Vec<FeatureEntry> {
-    let is_enterprise = tier == &LicenseTier::Enterprise;
-    let is_pro = tier == &LicenseTier::Pro || is_enterprise;
-
-    vec![
-        FeatureEntry {
-            name: "sso".into(),
-            enabled: is_enterprise,
-            description: "Single Sign-On via OIDC/SAML providers".into(),
-        },
-        FeatureEntry {
-            name: "whitelabel".into(),
-            enabled: is_enterprise,
-            description: "Custom logo, colors, and app name".into(),
-        },
-        FeatureEntry {
-            name: "audit_log".into(),
-            enabled: is_pro,
-            description: "Persistent audit log with export".into(),
-        },
-        FeatureEntry {
-            name: "custom_roles".into(),
-            enabled: is_pro,
-            description: "Fine-grained RBAC with custom role definitions".into(),
-        },
-        FeatureEntry {
-            name: "volume_backup".into(),
-            enabled: is_pro,
-            description: "Scheduled volume backups with remote storage".into(),
-        },
-        FeatureEntry {
-            name: "cluster".into(),
-            enabled: is_enterprise,
-            description: "Multi-server cluster management".into(),
-        },
-        FeatureEntry {
-            name: "priority_support".into(),
-            enabled: is_enterprise,
-            description: "Priority email and chat support".into(),
-        },
-        FeatureEntry {
-            name: "high_availability".into(),
-            enabled: is_enterprise,
-            description: "Active-active deployment with automatic failover".into(),
-        },
+/// All known feature flags. Nothing is gated by tier any more (decision
+/// D-02: every feature is available to everyone), so every entry is enabled
+/// regardless of the reported tier — the list stays only for wire
+/// compatibility with clients that read it.
+fn all_features(_tier: &LicenseTier) -> Vec<FeatureEntry> {
+    [
+        ("sso", "Single Sign-On via OIDC/SAML providers"),
+        ("whitelabel", "Custom logo, colors, and app name"),
+        ("audit_log", "Persistent audit log with export"),
+        ("custom_roles", "Fine-grained RBAC with custom role definitions"),
+        ("volume_backup", "Scheduled volume backups with remote storage"),
+        ("cluster", "Multi-server cluster management"),
+        ("priority_support", "Priority email and chat support"),
+        ("high_availability", "Active-active deployment with automatic failover"),
     ]
+    .into_iter()
+    .map(|(name, description)| FeatureEntry {
+        name: name.into(),
+        enabled: true,
+        description: description.into(),
+    })
+    .collect()
 }
 
 /// Get the current license status.

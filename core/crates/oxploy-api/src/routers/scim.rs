@@ -1,4 +1,5 @@
-//! SCIM 2.0 provisioning (cloud-gated enterprise feature).
+//! SCIM 2.0 provisioning (ships in every build — the cloud gate is gone,
+//! IAM-025 / P14.S02).
 //!
 //! The protocol surface is built from the public specifications only
 //! (decision D-12): RFC 7643 for resource shapes and RFC 7644 for the
@@ -14,7 +15,6 @@
 //! `PATCH` schemas, no server-side pagination, and errors are answered as
 //! RFC 9457 problem+json rather than SCIM detail objects.
 
-#![cfg(feature = "cloud")]
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
 use axum::{

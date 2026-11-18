@@ -1,18 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Whitelabel settings endpoint tests (IAM-028, P14.S09).
 //!
-//! The router under test is cloud-gated, so this file is too: without
-//! `--features cloud` it compiles to nothing and the default test build
-//! stays green. Run with:
-//! `cargo test -p oxploy-api --features cloud whitelabel_`
+//! These run in the default build: the cloud gate is gone (IAM-025 /
+//! P14.S02), so the whitelabel router ships to everyone. Run with:
+//! `cargo test -p oxploy-api whitelabel_`
 //!
 //! Proves the two acceptance lines: settings survive a restart (persisted in
 //! `web_server_settings.whitelabeling_config`, no in-memory store), and an
 //! SVG carrying active content is rejected. Also proves the public read for
 //! the login page needs no session, uploads are validated by type (magic
 //! bytes, not filenames) and size, and stored files are served back.
-
-#![cfg(feature = "cloud")]
 
 use std::sync::Arc;
 

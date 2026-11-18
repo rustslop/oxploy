@@ -364,25 +364,20 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
     srv.insert(&state.db).await.unwrap();
 }
 
-/// Cloud-gated enterprise endpoints (license, whitelabel, Stripe billing).
+/// Enterprise endpoints (license, whitelabel), in the DEFAULT build since
+/// IAM-025 (P14.S02) removed the cloud gate.
 ///
 /// REP-006 proved these answer `501` in source only, because the `cloud`
-/// feature did not compile (REP-023). Now that it does — P00.S11 — the same
-/// honesty is proven on the wire: the unimplemented ones say `501`, the
-/// license status tells the truth about having no license, and the Stripe
-/// webhook fails closed without a signature. The signed-webhook leg (a
-/// correctly signed event still getting `501` because no processing exists)
-/// needs `STRIPE_WEBHOOK_SECRET` set in the process, which edition-2024 only
-/// allows through `unsafe` `set_var`; its signature machinery is proven by
-/// `stripe_signature_tests` in `routers/mod.rs`, which run in every build.
-#[cfg(feature = "cloud")]
-mod cloud_endpoints {
+/// feature did not compile (REP-023). P00.S11 made the feature compile and
+/// proved the same honesty on the wire; IAM-025 moved the routes into every
+/// build, so these gates run with no feature turned on.
+mod enterprise_endpoints {
     use super::*;
 
     /// License activation has no license server to validate against
     /// (decision O-2), so it must say `501`, never pretend the key was taken.
     #[tokio::test]
-    async fn cloud_license_activation_answers_501() {
+    async fn license_activation_answers_501() {
         let state = state().await;
         let (status_code, body) = call(&state, "POST", "/license/activate").await;
         assert_eq!(status_code, StatusCode::NOT_IMPLEMENTED, "{body}");
@@ -393,7 +388,7 @@ mod cloud_endpoints {
     /// With no activation path, the license status must report the honest
     /// unlicensed state instead of a tier nobody granted.
     #[tokio::test]
-    async fn cloud_license_status_is_honestly_unlicensed() {
+    async fn license_status_is_honestly_unlicensed() {
         let state = state().await;
         let (status_code, body) = call(&state, "GET", "/license").await;
         assert_eq!(status_code, StatusCode::OK, "{body}");
@@ -408,18 +403,31 @@ mod cloud_endpoints {
     /// (`400`), and a multipart body carrying no file part gets a clear
     /// `400` — never a fake success that stores nothing.
     #[tokio::test]
-    async fn cloud_whitelabel_logo_upload_refuses_non_multipart_body() {
+    async fn whitelabel_logo_upload_refuses_non_multipart_body() {
         let state = state().await;
         let (status_code, body) = call(&state, "POST", "/whitelabel/logo").await;
         assert_eq!(status_code, StatusCode::BAD_REQUEST, "{body}");
     }
+}
+
+/// Stripe billing endpoints — the one feature still gated (`billing`,
+/// decision O-2, P19.S01 decides their fate).
+///
+/// The signed-webhook leg (a correctly signed event still getting `501`
+/// because no processing exists) needs `STRIPE_WEBHOOK_SECRET` set in the
+/// process, which edition-2024 only allows through `unsafe` `set_var`; its
+/// signature machinery is proven by `stripe_signature_tests` in
+/// `routers/mod.rs`, which run in every build.
+#[cfg(feature = "billing")]
+mod billing_endpoints {
+    use super::*;
 
     /// Every Stripe billing endpoint must answer `501` problem+json: there
     /// are no subscriptions, plans, checkout URLs, portal sessions or
     /// invoices to report (decision O-2), and inventing any would be a fake
     /// success.
     #[tokio::test]
-    async fn cloud_stripe_endpoints_answer_501() {
+    async fn stripe_endpoints_answer_501() {
         let state = state().await;
         for (method, uri) in [
             ("GET", "/billing/subscription"),
@@ -441,7 +449,7 @@ mod cloud_endpoints {
     /// The webhook must fail CLOSED with no signature — never acknowledge an
     /// unauthenticated event. Sent through the real rate-limited builder.
     #[tokio::test]
-    async fn cloud_stripe_webhook_without_signature_fails_closed() {
+    async fn stripe_webhook_without_signature_fails_closed() {
         let state = state().await;
         let app = routers::build_api_v1(&state).with_state(state.clone());
         let req = Request::builder()

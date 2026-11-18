@@ -13,7 +13,6 @@ pub mod db;
 pub mod docker;
 pub mod error;
 pub mod git;
-#[cfg(feature = "cloud")]
 pub mod gpu;
 pub mod process;
 pub mod s3;

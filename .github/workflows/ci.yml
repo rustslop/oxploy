@@ -93,10 +93,12 @@ jobs:
         run: cargo test --workspace
 
   # REP-023: the `cloud` feature once carried 27 compile errors because
-  # nothing ever built `--features cloud`. This job keeps it exercised in
-  # every PR so it cannot silently rot again (P00.S11).
-  cloud:
-    name: cloud feature
+  # nothing ever built it. P00.S11 kept it exercised; IAM-025 (P14.S02)
+  # removed the gate everywhere but Stripe billing and renamed the remnant
+  # `billing`. This job keeps that last gate exercised in every PR (P19.S01
+  # deletes or builds it).
+  billing:
+    name: billing feature
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -133,13 +135,13 @@ jobs:
         working-directory: core
         run: cargo fmt --all -- --check
 
-      - name: Clippy (cloud)
+      - name: Clippy (billing)
         working-directory: core
-        run: cargo clippy --workspace --all-targets --features cloud -- -D warnings
+        run: cargo clippy --workspace --all-targets --features billing -- -D warnings
 
-      - name: Run tests (cloud)
+      - name: Run tests (billing)
         working-directory: core
-        run: cargo test --workspace --features cloud
+        run: cargo test --workspace --features billing
 
   admin:
     name: admin check + test + build

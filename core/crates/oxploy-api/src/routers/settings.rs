@@ -882,24 +882,13 @@ pub async fn setup_gpu(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    #[cfg(feature = "cloud")]
-    {
-        let _ = body.server_id;
-        let config = oxploy_infra::gpu::setup_gpu_passthrough(1);
-        Ok(Json(serde_json::json!({
-            "status": "ok",
-            "message": "GPU passthrough configured",
-            "runtime": config.runtime
-        })))
-    }
-    #[cfg(not(feature = "cloud"))]
-    {
-        let _ = body.server_id;
-        Ok(Json(serde_json::json!({
-            "status": "ok",
-            "message": "GPU setup requires cloud feature"
-        })))
-    }
+    let _ = body.server_id;
+    let config = oxploy_infra::gpu::setup_gpu_passthrough(1);
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "message": "GPU passthrough configured",
+        "runtime": config.runtime
+    })))
 }
 
 /// Check GPU availability and driver status.
@@ -910,30 +899,19 @@ pub async fn check_gpu_status(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    #[cfg(feature = "cloud")]
-    {
-        match oxploy_infra::gpu::gpu_info().await {
-            Ok(info) => Ok(Json(serde_json::json!({
-                "gpu_available": info.available,
-                "model": info.model_name,
-                "driver": info.driver_version,
-                "cuda": info.cuda_version,
-                "memory_bytes": info.total_memory_bytes,
-                "gpu_count": info.gpu_count
-            }))),
-            Err(e) => Ok(Json(serde_json::json!({
-                "gpu_available": false,
-                "error": e.to_string()
-            }))),
-        }
-    }
-    #[cfg(not(feature = "cloud"))]
-    {
-        Ok(Json(serde_json::json!({
+    match oxploy_infra::gpu::gpu_info().await {
+        Ok(info) => Ok(Json(serde_json::json!({
+            "gpu_available": info.available,
+            "model": info.model_name,
+            "driver": info.driver_version,
+            "cuda": info.cuda_version,
+            "memory_bytes": info.total_memory_bytes,
+            "gpu_count": info.gpu_count
+        }))),
+        Err(e) => Ok(Json(serde_json::json!({
             "gpu_available": false,
-            "driver": null,
-            "runtime": null
-        })))
+            "error": e.to_string()
+        }))),
     }
 }
 
@@ -1083,12 +1061,13 @@ pub async fn get_release_tag(
     Ok(Json(serde_json::json!({ "releaseTag": tag })))
 }
 
-/// List the cloud instance's egress IPs (upstream `getCloudIps`,
+/// List the instance's egress IPs (upstream `getCloudIps`,
 /// settings.ts:1096 — servers-monitoring task 14).
 ///
-/// Cloud-gated (cfg(feature = "cloud") per master plan §10; no cloud build
-/// exists yet): on self-hosted instances the list is empty, with the env
-/// override as the escape hatch for cloud-packaged builds.
+/// No cloud build exists: on self-hosted instances the list is empty, with
+/// the env override as the escape hatch for packaged deployments. The
+/// handler was never feature-gated — only this comment mentioned the old
+/// cloud plan.
 #[instrument(skip_all)]
 pub async fn get_cloud_ips(
     auth: AuthUser,

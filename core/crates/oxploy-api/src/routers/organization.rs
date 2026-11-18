@@ -555,19 +555,16 @@ async fn create_member_row(
     .map_err(ApiError::from)
 }
 
-/// Revoke every live session for a user (privilege invalidation).
+/// Revoke every live session for a user (privilege invalidation). The
+/// query lives in `services::auth` because SCIM deprovisioning and role
+/// changes share it.
 async fn revoke_user_sessions(
     db: &sea_orm::DatabaseConnection,
     user_id: &str,
 ) -> Result<(), ApiError> {
-    use oxploy_infra::db::entities::session;
-    session::Entity::update_many()
-        .col_expr(session::Column::IsRevoked, Expr::value(true))
-        .filter(session::Column::UserId.eq(user_id))
-        .filter(session::Column::IsRevoked.eq(false))
-        .exec(db)
-        .await?;
-    Ok(())
+    oxploy_infra::db::services::auth::revoke_user_sessions(db, user_id)
+        .await
+        .map_err(ApiError::from)
 }
 
 /// Ensure the caller is the organization owner or a platform admin.

@@ -252,6 +252,30 @@ pub async fn delete_sessions_for_user(
     session::Entity::delete_many().filter(session::Column::UserId.eq(user_id)).exec(db).await
 }
 
+/// Revoke (not delete) every live session of a user, keeping the rows for
+/// audit.
+///
+/// Bans, SCIM deprovisioning and privilege changes call this so the next
+/// request with an old cookie fails auth. Accepts any SeaORM connection so
+/// callers can run it inside a transaction.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the update fails.
+#[instrument(skip_all)]
+pub async fn revoke_user_sessions(
+    db: &impl sea_orm::ConnectionTrait,
+    user_id: &str,
+) -> Result<(), DbErr> {
+    session::Entity::update_many()
+        .col_expr(session::Column::IsRevoked, sea_orm::sea_query::Expr::value(true))
+        .filter(session::Column::UserId.eq(user_id))
+        .filter(session::Column::IsRevoked.eq(false))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
 /// Delete all sessions that have expired.
 ///
 /// # Errors

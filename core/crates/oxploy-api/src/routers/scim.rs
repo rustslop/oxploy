@@ -3,17 +3,26 @@
 //!
 //! The protocol surface is built from the public specifications only
 //! (decision D-12): RFC 7643 for resource shapes and RFC 7644 for the
-//! `/Users` contract — `201 Created` on POST (§3.3), `204 No Content` on
-//! DELETE (§3.6), the `ListResponse` envelope (§3.4.2) and the
-//! `userName eq "..."` filter subset (§3.4.2.2). Pure protocol types and
-//! the filter parser live in [`oxploy_domain::scim`] where they are
+//! `/Users` and `/Groups` contracts — `201 Created` on POST (§3.3),
+//! `200` + resource on GET (§3.4.1), `204 No Content` on DELETE (§3.6),
+//! the `ListResponse` envelope (§3.4.2), the `userName eq` filter subset
+//! (§3.4.2.2), pagination (§3.4.2.4) and the PATCH `members` subset for
+//! Groups (§3.5.2). Pure protocol types, the filter parser and the
+//! pagination math live in [`oxploy_domain::scim`] where they are
 //! compiled and tested in every build; this module holds only the
 //! database-bound handlers, authenticated by the per-provider bearer
 //! token stored (hashed) on `scim_provider`.
 //!
-//! Known protocol limits, deliberate for this pass: no `/Groups`, no
-//! `PATCH` schemas, no server-side pagination, and errors are answered as
-//! RFC 9457 problem+json rather than SCIM detail objects.
+//! Design mapping (P14.S07): a SCIM Group IS an organization role — the
+//! grantable set is exactly `admin` and `member` (`owner` is transfer-only).
+//! Deprovisioning (`DELETE /Users/{id}`) disables the user with a
+//! permanent ban and revokes their live sessions instead of dropping the
+//! row.
+//!
+//! Known protocol limits, deliberate: no PATCH on Users, no PUT, no
+//! `/ServiceProviderConfig` discovery, only the `userName eq` filter, and
+//! errors are answered as RFC 9457 problem+json rather than SCIM detail
+//! objects. Each limit answers 4xx/404 honestly, never a fake success.
 
 #![allow(missing_docs, clippy::missing_errors_doc)]
 
@@ -27,7 +36,8 @@ use oxploy_domain::scim::{
     parse_user_name_filter, user_name_matches,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect, QueryTrait, Set,
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
+    Set, TransactionTrait,
 };
 use serde::Deserialize;
 use tracing::instrument;
@@ -80,12 +90,17 @@ pub async fn list_providers(
 }
 
 /// Create a SCIM provider and return the generated bearer token once.
+///
+/// The row stores the token's SHA-256 hash — exactly what
+/// [`authenticate_scim`] looks up — so the plaintext exists only in this
+/// one response (P14.S07: the previous handler stored the plaintext, and
+/// the hashed lookup could never match an admin-created token).
 #[instrument(skip_all)]
 pub async fn create_provider(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateScimProviderRequest>,
-) -> Result<Json<ScimProviderResponse>, ApiError> {
+) -> Result<(StatusCode, HeaderMap, Json<ScimProviderResponse>), ApiError> {
     auth.require_admin()?;
     use oxploy_infra::db::entities::scim_provider;
     if body.provider_id.is_empty() || body.provider_id.len() > 100 {
@@ -96,18 +111,28 @@ pub async fn create_provider(
     let row = scim_provider::ActiveModel {
         id: Set(ulid::Ulid::new().to_string()),
         provider_id: Set(body.provider_id.clone()),
-        scim_token: Set(scim_token.clone()),
+        scim_token: Set(oxploy_auth::hash_session_token(&scim_token)),
         organization_id: Set(body.organization_id),
     }
     .insert(&state.db)
     .await?;
 
-    Ok(Json(ScimProviderResponse {
-        id: row.id,
-        provider_id: row.provider_id,
-        organization_id: row.organization_id,
-        scim_token: Some(scim_token),
-    }))
+    let mut out = HeaderMap::new();
+    out.insert(
+        header::LOCATION,
+        HeaderValue::from_str(&format!("/api/v1/scim/providers/{}", row.id))
+            .map_err(|_| ApiError::Internal("location header".into()))?,
+    );
+    Ok((
+        StatusCode::CREATED,
+        out,
+        Json(ScimProviderResponse {
+            id: row.id,
+            provider_id: row.provider_id,
+            organization_id: row.organization_id,
+            scim_token: Some(scim_token),
+        }),
+    ))
 }
 
 /// Delete a SCIM provider (admin).
@@ -130,6 +155,12 @@ pub async fn delete_provider(
 // SCIM 2.0 protocol surface (bearer-token authenticated, RFC 7644)
 // ---------------------------------------------------------------------------
 
+/// The organization roles a SCIM provider may grant (`Groups` map to
+/// roles, this step's Do text). `owner` is excluded: ownership is
+/// transferred through the organization endpoints, never provisioned by
+/// an IdP.
+const SCIM_GRANTABLE_ROLES: [&str; 2] = ["admin", "member"];
+
 async fn authenticate_scim(
     state: &AppState,
     headers: &HeaderMap,
@@ -150,6 +181,20 @@ async fn authenticate_scim(
         .ok_or(ApiError::Unauthorized)
 }
 
+/// The provider's bound organization, or 403.
+///
+/// Every protocol handler fails closed without one, so an unscoped token
+/// is never a platform-wide primitive (P14.S02 audit rule).
+fn require_bound_org(
+    provider: &oxploy_infra::db::entities::scim_provider::Model,
+) -> Result<String, ApiError> {
+    provider.organization_id.clone().ok_or_else(|| {
+        ApiError::Forbidden(
+            "SCIM provider has no organization bound; this operation is disabled".into(),
+        )
+    })
+}
+
 /// Map a user row onto the RFC 7643 User resource.
 fn scim_user_from(m: oxploy_infra::db::entities::user::Model) -> ScimUser {
     ScimUser {
@@ -163,18 +208,26 @@ fn scim_user_from(m: oxploy_infra::db::entities::user::Model) -> ScimUser {
     }
 }
 
-/// Query parameters for `GET /Users` (RFC 7644 §3.4.2.2 `filter`).
+/// Query parameters for `GET /Users`/`GET /Groups`.
+///
+/// `filter` is RFC 7644 §3.4.2.2, `startIndex`/`count` §3.4.2.4. The
+/// numbers parse as `i64` so negative values stay reachable — the RFC
+/// defines their meaning instead of rejecting them.
 #[derive(Debug, Default, Deserialize)]
 pub struct ScimListQuery {
     pub filter: Option<String>,
+    #[serde(rename = "startIndex", alias = "start_index")]
+    pub start_index: Option<i64>,
+    pub count: Option<i64>,
 }
 
-/// List users; supports `filter=userName eq "..."`.
+/// List users; supports `filter=userName eq "..."` (§3.4.2.2) and
+/// pagination (§3.4.2.4).
 ///
-/// Scoped to the provider (defer #23): the provider must be bound to an
-/// organization — only members of that organization are listed, so a
-/// compromised SCIM token cannot enumerate users outside its tenant (the
-/// same fail-closed rule the delete handler enforces).
+/// Scoped to the provider: the provider must be bound to an organization —
+/// only members of that organization are listed, so a compromised SCIM
+/// token cannot enumerate users outside its tenant. Rows are ordered by id
+/// so pages are stable across requests.
 #[instrument(skip_all)]
 pub async fn scim_list_users(
     State(state): State<AppState>,
@@ -182,14 +235,7 @@ pub async fn scim_list_users(
     Query(query): Query<ScimListQuery>,
 ) -> Result<Json<ScimListResponse>, ApiError> {
     let provider = authenticate_scim(&state, &headers).await?;
-
-    // No organization bound: fail closed — an unscoped SCIM token must not
-    // be a platform-wide user-enumeration primitive.
-    let org_id = provider.organization_id.clone().ok_or_else(|| {
-        ApiError::Forbidden(
-            "SCIM provider has no organization bound; user listing is disabled".into(),
-        )
-    })?;
+    let org_id = require_bound_org(&provider)?;
 
     let wanted = query
         .filter
@@ -207,31 +253,60 @@ pub async fn scim_list_users(
         .into_query();
     let users = user::Entity::find()
         .filter(user::Column::Id.in_subquery(member_user_ids))
+        .order_by_asc(user::Column::Id)
         .all(&state.db)
         .await?;
 
-    let resources: Vec<ScimUser> = users
+    let matched: Vec<ScimUser> = users
         .into_iter()
         .map(scim_user_from)
         .filter(|u| user_name_matches(&u.user_name, wanted.as_deref()))
         .collect();
-    let total = resources.len();
+    let page = oxploy_domain::scim::paginate(matched, query.start_index, query.count);
     Ok(Json(ScimListResponse {
         schemas: vec![SCIM_LIST_RESPONSE_SCHEMA.to_owned()],
-        total_results: total,
-        start_index: 1,
-        items_per_page: total,
-        resources,
+        total_results: page.total_results,
+        start_index: page.start_index,
+        items_per_page: page.items_per_page,
+        resources: page.items,
     }))
+}
+
+/// Retrieve one user by id (RFC 7644 §3.4.1). Organization-scoped like the
+/// list: a user outside the provider organization is a 404, never a
+/// cross-tenant read.
+#[instrument(skip_all)]
+pub async fn scim_get_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<ScimUser>, ApiError> {
+    let provider = authenticate_scim(&state, &headers).await?;
+    let org_id = require_bound_org(&provider)?;
+
+    use oxploy_infra::db::entities::{member, user};
+    let in_org = member::Entity::find()
+        .filter(member::Column::UserId.eq(&id))
+        .filter(member::Column::OrganizationId.eq(&org_id))
+        .one(&state.db)
+        .await?
+        .is_some();
+    if !in_org {
+        return Err(ApiError::NotFound(format!("user {id} not found")));
+    }
+    let target = user::Entity::find_by_id(id.clone())
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+    Ok(Json(scim_user_from(target)))
 }
 
 /// Create a user via SCIM provisioning; answers `201` with the resource
 /// (RFC 7644 §3.3).
 ///
-/// Scoped to the provider (defer #23): the provider must be bound to an
-/// organization — an unbound token is rejected exactly as listing and
-/// deletion reject it, because the provisioned user is not auto-joined to
-/// any organization (that is left to the org-membership endpoints).
+/// The user is joined to the provider organization as a plain member —
+/// group/role assignment moves them later — so the provider's own queries
+/// can see what it provisioned.
 #[instrument(skip_all)]
 pub async fn scim_create_user(
     State(state): State<AppState>,
@@ -239,15 +314,7 @@ pub async fn scim_create_user(
     Json(req): Json<oxploy_domain::scim::ScimCreateUser>,
 ) -> Result<(StatusCode, HeaderMap, Json<ScimUser>), ApiError> {
     let provider = authenticate_scim(&state, &headers).await?;
-
-    // No organization bound: fail closed — the same rule the list and
-    // delete handlers enforce. An unscoped SCIM token must not provision
-    // platform-wide users that sit in no organization at all.
-    let _org_id = provider.organization_id.clone().ok_or_else(|| {
-        ApiError::Forbidden(
-            "SCIM provider has no organization bound; user creation is disabled".into(),
-        )
-    })?;
+    let org_id = require_bound_org(&provider)?;
 
     if oxploy_infra::db::services::auth::find_user_by_email(&state.db, &req.user_name)
         .await?
@@ -269,10 +336,8 @@ pub async fn scim_create_user(
     } else {
         user
     };
+    insert_member_row(&state.db, &org_id, &user.id, "member").await?;
 
-    // Joining the provisioned user to the provider organization is left to
-    // the org-membership endpoints (role choice is policy, not protocol);
-    // the fail-closed check above is what keeps that defer safe.
     let resource = scim_user_from(user);
     let mut out = HeaderMap::new();
     out.insert(
@@ -283,12 +348,15 @@ pub async fn scim_create_user(
     Ok((StatusCode::CREATED, out, Json(resource)))
 }
 
-/// Delete a user via SCIM provisioning; answers `204` (RFC 7644 §3.6).
+/// Deprovision a user (RFC 7644 §3.6 answers `204`).
 ///
-/// Scoped to the provider (defer #23): platform admins are never deletable
-/// through SCIM, and the provider must be bound to an organization — only
-/// members of that organization may be deleted, so a compromised SCIM
-/// token cannot enumerate/delete users outside its tenant.
+/// This server DISABLES the user — a permanent ban, the row kept for
+/// audit — and ends their sessions by revoking every live one, so the next
+/// request with an old cookie fails auth immediately.
+///
+/// Guards: platform admins and the organization owner are never
+/// deprovisioned through SCIM, only members of the provider organization
+/// are reachable, and an unbound provider fails closed.
 #[instrument(skip_all)]
 pub async fn scim_delete_user(
     State(state): State<AppState>,
@@ -296,40 +364,420 @@ pub async fn scim_delete_user(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let provider = authenticate_scim(&state, &headers).await?;
+    let org_id = require_bound_org(&provider)?;
 
-    use oxploy_infra::db::entities::{member, user};
+    use oxploy_infra::db::entities::{member, organization, user};
     let target = user::Entity::find_by_id(id.clone())
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
 
     if target.role == "admin" {
-        return Err(ApiError::Forbidden("platform admins cannot be deleted via SCIM".into()));
+        return Err(ApiError::Forbidden("platform admins cannot be deprovisioned via SCIM".into()));
+    }
+    let org = organization::Entity::find_by_id(&org_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("organization {org_id} not found")))?;
+    if org.owner_id == id {
+        return Err(ApiError::Forbidden(
+            "the organization owner cannot be deprovisioned via SCIM".into(),
+        ));
+    }
+    let in_org = member::Entity::find()
+        .filter(member::Column::UserId.eq(&id))
+        .filter(member::Column::OrganizationId.eq(&org_id))
+        .one(&state.db)
+        .await?
+        .is_some();
+    if !in_org {
+        return Err(ApiError::Forbidden(format!(
+            "user {id} is not a member of the provider organization"
+        )));
     }
 
-    if let Some(org_id) = &provider.organization_id {
-        let in_org = member::Entity::find()
-            .filter(member::Column::UserId.eq(&id))
-            .filter(member::Column::OrganizationId.eq(org_id))
-            .one(&state.db)
-            .await?
-            .is_some();
-        if !in_org {
-            return Err(ApiError::Forbidden(format!(
-                "user {id} is not a member of the provider organization"
-            )));
-        }
+    let txn = state.db.begin().await?;
+    let mut active: user::ActiveModel = target.into();
+    active.banned = Set(Some(true));
+    active.ban_reason = Set(Some("deprovisioned via SCIM".to_owned()));
+    active.ban_expires = Set(None);
+    active.update(&txn).await?;
+    oxploy_infra::db::services::auth::revoke_user_sessions(&txn, &id).await?;
+    txn.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Groups (RFC 7643 §4.2) mapped to organization roles
+// ---------------------------------------------------------------------------
+
+/// Insert a membership row (defaults mirror `organization.rs
+/// create_member_row`, which needs a transaction).
+async fn insert_member_row(
+    db: &sea_orm::DatabaseConnection,
+    org_id: &str,
+    user_id: &str,
+    role: &str,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::member;
+    member::ActiveModel {
+        id: Set(ulid::Ulid::new().to_string()),
+        organization_id: Set(org_id.to_owned()),
+        user_id: Set(user_id.to_owned()),
+        role: Set(role.to_owned()),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+        team_id: Set(None),
+        is_default: Set(false),
+        can_create_projects: Set(false),
+        can_access_to_ssh_keys: Set(false),
+        can_create_services: Set(false),
+        can_delete_projects: Set(false),
+        can_delete_services: Set(false),
+        can_access_to_docker: Set(false),
+        can_access_to_api: Set(false),
+        can_access_to_git_providers: Set(false),
+        can_access_to_traefik_files: Set(false),
+        can_delete_environments: Set(false),
+        can_create_environments: Set(false),
+        accessed_projects: Set(None),
+        accessed_environments: Set(None),
+        accessed_services: Set(None),
+        accessed_git_providers: Set(None),
+        accessed_servers: Set(None),
+    }
+    .insert(db)
+    .await?;
+    Ok(())
+}
+
+/// Build the Group resource for one role: the organization's member rows
+/// holding it, with each member's user display name.
+async fn group_for_role(
+    db: &sea_orm::DatabaseConnection,
+    org_id: &str,
+    role: &str,
+) -> Result<oxploy_domain::scim::ScimGroup, ApiError> {
+    use oxploy_infra::db::entities::{member, user};
+    let rows = member::Entity::find()
+        .filter(member::Column::OrganizationId.eq(org_id))
+        .filter(member::Column::Role.eq(role))
+        .order_by_asc(member::Column::UserId)
+        .all(db)
+        .await?;
+    let user_ids: Vec<String> = rows.iter().map(|m| m.user_id.clone()).collect();
+    let users = if user_ids.is_empty() {
+        Vec::new()
     } else {
-        // No organization bound: fail closed — an unscoped SCIM token must
-        // not be a platform-wide delete primitive.
-        return Err(ApiError::Forbidden(
-            "SCIM provider has no organization bound; user deletion is disabled".into(),
+        user::Entity::find().filter(user::Column::Id.is_in(user_ids)).all(db).await?
+    };
+    let display_of = |uid: &str| -> Option<String> {
+        users
+            .iter()
+            .find(|u| u.id == uid)
+            .map(|u| format!("{} {}", u.first_name, u.last_name).trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    Ok(oxploy_domain::scim::ScimGroup {
+        schemas: vec![oxploy_domain::scim::SCIM_GROUP_SCHEMA.to_owned()],
+        id: role.to_owned(),
+        display_name: role.to_owned(),
+        members: rows
+            .into_iter()
+            .map(|m| {
+                let display = display_of(&m.user_id);
+                oxploy_domain::scim::ScimGroupMember { value: m.user_id, display }
+            })
+            .collect(),
+    })
+}
+
+/// List the role groups of the provider organization (RFC 7644 §3.4.2
+/// envelope, §3.4.2.4 pagination). Both grantable roles always exist — a
+/// role bucket exists even when empty; `owner` rows are not a group.
+#[instrument(skip_all)]
+pub async fn scim_list_groups(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ScimListQuery>,
+) -> Result<Json<oxploy_domain::scim::ScimGroupListResponse>, ApiError> {
+    let provider = authenticate_scim(&state, &headers).await?;
+    let org_id = require_bound_org(&provider)?;
+    if query.filter.is_some() {
+        return Err(ApiError::BadRequest(
+            "unsupported SCIM filter (Groups support no filter attributes)".into(),
         ));
     }
 
-    let res = oxploy_infra::db::services::auth::delete_user(&state.db, &id).await?;
-    if res.rows_affected == 0 {
-        return Err(ApiError::NotFound(format!("user {id} not found")));
+    let mut groups = Vec::with_capacity(SCIM_GRANTABLE_ROLES.len());
+    for role in SCIM_GRANTABLE_ROLES {
+        groups.push(group_for_role(&state.db, &org_id, role).await?);
     }
-    Ok(StatusCode::NO_CONTENT)
+    let page = oxploy_domain::scim::paginate(groups, query.start_index, query.count);
+    Ok(Json(oxploy_domain::scim::ScimGroupListResponse {
+        schemas: vec![SCIM_LIST_RESPONSE_SCHEMA.to_owned()],
+        total_results: page.total_results,
+        start_index: page.start_index,
+        items_per_page: page.items_per_page,
+        resources: page.items,
+    }))
+}
+
+/// Resolve a Group id (the role name); unknown or non-grantable ids are
+/// 404.
+fn grantable_role(id: &str) -> Result<&'static str, ApiError> {
+    SCIM_GRANTABLE_ROLES
+        .iter()
+        .find(|r| **r == id)
+        .copied()
+        .ok_or_else(|| ApiError::NotFound(format!("group {id} not found")))
+}
+
+/// Retrieve one group (RFC 7644 §3.4.1).
+#[instrument(skip_all)]
+pub async fn scim_get_group(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<oxploy_domain::scim::ScimGroup>, ApiError> {
+    let provider = authenticate_scim(&state, &headers).await?;
+    let org_id = require_bound_org(&provider)?;
+    let role = grantable_role(&id)?;
+    Ok(Json(group_for_role(&state.db, &org_id, role).await?))
+}
+
+/// Extract the user ids from a PATCH `value` array: entries are member
+/// objects (`{"value": "<id>"}`, RFC 7643 §4.2) or plain id strings;
+/// anything else is a 400.
+fn member_ids_from_value(value: &serde_json::Value) -> Result<Vec<String>, ApiError> {
+    let bad = || ApiError::BadRequest("value must be an array of member objects".into());
+    let arr = value.as_array().ok_or_else(bad)?;
+    let mut ids = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let id = match entry {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Object(map) => match map.get("value").and_then(|v| v.as_str()) {
+                Some(s) => s.to_owned(),
+                None => return Err(bad()),
+            },
+            _ => return Err(bad()),
+        };
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// Validate every referenced user before applying anything: all must
+/// exist, none may be the organization owner, and none may belong to
+/// another organization — a provider may add its own members and users
+/// with no organization at all (new hires), never another tenant's users.
+async fn resolve_group_members(
+    db: &sea_orm::DatabaseConnection,
+    org_id: &str,
+    ids: &[String],
+    owner_id: &str,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::{member, user};
+    for id in ids {
+        let found = user::Entity::find_by_id(id.as_str()).one(db).await?;
+        let Some(found) = found else {
+            return Err(ApiError::NotFound(format!("user {id} not found")));
+        };
+        if found.id == owner_id {
+            return Err(ApiError::Forbidden(
+                "the organization owner's role cannot be changed via SCIM".into(),
+            ));
+        }
+        let foreign = member::Entity::find()
+            .filter(member::Column::UserId.eq(id.as_str()))
+            .filter(member::Column::OrganizationId.ne(org_id))
+            .one(db)
+            .await?;
+        if foreign.is_some() {
+            return Err(ApiError::NotFound(format!("user {id} not found")));
+        }
+    }
+    Ok(())
+}
+
+/// Create a group (RFC 7644 §3.3).
+///
+/// `displayName` selects the role this group grants — the grantable set
+/// is the platform's closed role list — and the members in the body join
+/// (or move to) that role.
+#[instrument(skip_all)]
+pub async fn scim_create_group(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<oxploy_domain::scim::ScimCreateGroup>,
+) -> Result<(StatusCode, HeaderMap, Json<oxploy_domain::scim::ScimGroup>), ApiError> {
+    let provider = authenticate_scim(&state, &headers).await?;
+    let org_id = require_bound_org(&provider)?;
+    let role = grantable_role(&req.display_name).map_err(|_| {
+        ApiError::BadRequest(format!(
+            "displayName must be one of the grantable roles {SCIM_GRANTABLE_ROLES:?} — SCIM groups map to platform roles",
+        ))
+    })?;
+
+    use oxploy_infra::db::entities::organization;
+    let org = organization::Entity::find_by_id(&org_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("organization {org_id} not found")))?;
+
+    let ids: Vec<String> = req.members.iter().map(|m| m.value.clone()).collect();
+    resolve_group_members(&state.db, &org_id, &ids, &org.owner_id).await?;
+    for id in &ids {
+        set_member_role(&state.db, &org_id, id, role).await?;
+    }
+
+    let resource = group_for_role(&state.db, &org_id, role).await?;
+    let mut out = HeaderMap::new();
+    out.insert(
+        header::LOCATION,
+        HeaderValue::from_str(&format!("/api/v1/scim/v2/Groups/{role}"))
+            .map_err(|_| ApiError::Internal("location header".into()))?,
+    );
+    Ok((StatusCode::CREATED, out, Json(resource)))
+}
+
+/// Create-or-update a membership row to `role`. When the role actually
+/// changes, the user's sessions are revoked so the new role takes effect
+/// on next authentication (same rule as `organization.rs
+/// update_member_role`).
+async fn set_member_role(
+    db: &sea_orm::DatabaseConnection,
+    org_id: &str,
+    user_id: &str,
+    role: &str,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::member;
+    let existing = member::Entity::find()
+        .filter(member::Column::OrganizationId.eq(org_id))
+        .filter(member::Column::UserId.eq(user_id))
+        .one(db)
+        .await?;
+    match existing {
+        Some(m) if m.role != role => {
+            let mut active: member::ActiveModel = m.into();
+            active.role = Set(role.to_owned());
+            active.update(db).await?;
+            oxploy_infra::db::services::auth::revoke_user_sessions(db, user_id).await?;
+        }
+        Some(_) => {}
+        None => insert_member_row(db, org_id, user_id, role).await?,
+    }
+    Ok(())
+}
+
+/// Patch a group's members (RFC 7644 §3.5.2, the `members` subset).
+///
+/// `add` puts users in the role, `remove` takes them out — out of `admin`
+/// back to `member`, out of `member` out of the organization. Every other
+/// op/path/value shape is a 400, never a fake success.
+#[instrument(skip_all)]
+pub async fn scim_patch_group(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(patch): Json<oxploy_domain::scim::ScimPatch>,
+) -> Result<Json<oxploy_domain::scim::ScimGroup>, ApiError> {
+    let provider = authenticate_scim(&state, &headers).await?;
+    let org_id = require_bound_org(&provider)?;
+    let role = grantable_role(&id)?;
+
+    use oxploy_infra::db::entities::{member, organization};
+    let org = organization::Entity::find_by_id(&org_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("organization {org_id} not found")))?;
+
+    // Parse the whole patch before touching anything.
+    enum MemberOp {
+        Add(Vec<String>),
+        Remove(Vec<String>),
+    }
+    let mut ops = Vec::with_capacity(patch.operations.len());
+    for op in &patch.operations {
+        use oxploy_domain::scim::ScimPatchOperationType;
+        let path_is_members = op.path.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("members"));
+        if !path_is_members {
+            return Err(ApiError::BadRequest(
+                "unsupported PATCH path (only 'members' is implemented for Groups)".into(),
+            ));
+        }
+        let Some(value) = op.value.as_ref() else {
+            return Err(ApiError::BadRequest("PATCH members requires a value array".into()));
+        };
+        let ids = member_ids_from_value(value)?;
+        match op.op {
+            ScimPatchOperationType::Add => ops.push(MemberOp::Add(ids)),
+            ScimPatchOperationType::Remove => ops.push(MemberOp::Remove(ids)),
+            ScimPatchOperationType::Replace => {
+                return Err(ApiError::BadRequest(
+                    "unsupported PATCH op (only add/remove of members is implemented for Groups)"
+                        .into(),
+                ));
+            }
+        }
+    }
+
+    // Validate every referenced user up front: partial patches corrupt
+    // role state, so nothing is applied unless everything resolves.
+    let all_ids: Vec<String> = ops
+        .iter()
+        .flat_map(|o| match o {
+            MemberOp::Add(ids) | MemberOp::Remove(ids) => ids.clone(),
+        })
+        .collect();
+    resolve_group_members(&state.db, &org_id, &all_ids, &org.owner_id).await?;
+
+    for op in &ops {
+        match op {
+            MemberOp::Add(ids) => {
+                for user_id in ids {
+                    set_member_role(&state.db, &org_id, user_id, role).await?;
+                }
+            }
+            MemberOp::Remove(ids) => {
+                for user_id in ids {
+                    if role == "admin" {
+                        // Demotion: admins fall back to the member role.
+                        set_member_role(&state.db, &org_id, user_id, "member").await?;
+                    } else {
+                        // Leaving the member group leaves the organization;
+                        // revoking sessions makes it effective immediately.
+                        let deleted = member::Entity::delete_many()
+                            .filter(member::Column::OrganizationId.eq(&org_id))
+                            .filter(member::Column::UserId.eq(user_id))
+                            .exec(&state.db)
+                            .await?;
+                        if deleted.rows_affected > 0 {
+                            oxploy_infra::db::services::auth::revoke_user_sessions(
+                                &state.db, user_id,
+                            )
+                            .await?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Json(group_for_role(&state.db, &org_id, role).await?))
+}
+
+/// Deleting a group is refused honestly (D-13): groups ARE the platform's
+/// roles and always exist; membership is managed with PATCH.
+#[instrument(skip_all)]
+pub async fn scim_delete_group(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let provider = authenticate_scim(&state, &headers).await?;
+    let _org_id = require_bound_org(&provider)?;
+    grantable_role(&id)?;
+    Err(ApiError::BadRequest(
+        "SCIM groups map to platform roles and cannot be deleted; remove members with PATCH".into(),
+    ))
 }

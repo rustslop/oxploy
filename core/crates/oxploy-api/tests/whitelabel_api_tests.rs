@@ -18,7 +18,7 @@ use axum::http::{Request, StatusCode, header};
 use oxploy_api::routers;
 use oxploy_api::state::{AppConfig, AppState};
 use oxploy_test_support::db::create_test_db_core;
-use sea_orm::{ActiveModelTrait, Set};
+use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseBackend, Set, Statement};
 use serde_json::{Value, json};
 
 const ADMIN_TOKEN: &str = "test-session-token-for-whitelabel-tests";
@@ -462,4 +462,61 @@ async fn whitelabel_unknown_fields_are_refused() {
     let (status, body) =
         call_json(&state, "PUT", "/whitelabel", json!({"app_name": "Acme", "nope": 1})).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// Failure cleanup: no orphaned branding files
+// ---------------------------------------------------------------------------
+
+/// `store_image` writes the file to disk BEFORE persisting the settings row.
+/// When that save fails, the just-written file used to be orphaned: no DB row
+/// referenced it and no cleanup path existed, so repeated failed saves
+/// accumulated files. The file must be removed again on the error path.
+#[tokio::test]
+async fn whitelabel_failed_save_leaves_no_orphaned_branding_file() {
+    let (state, dir) = whitelabel_state().await;
+
+    // Configure once so the `default` settings row exists; later saves take
+    // the UPDATE path inside `save_stored`, which the trigger below breaks.
+    let (status, body) = call_json(&state, "PUT", "/whitelabel", json!({"app_name": "Acme"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Inject the failure after the file write: a BEFORE UPDATE trigger on
+    // web_server_settings raises, so `load_stored` (SELECT) still succeeds
+    // while `save_stored` (UPDATE) fails — exactly the reported path.
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE FUNCTION wl_boom_update() RETURNS trigger LANGUAGE plpgsql AS $fn$ \
+             BEGIN RAISE EXCEPTION 'injected save failure'; END $fn$",
+        ))
+        .await
+        .expect("create trigger function");
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE TRIGGER wl_boom_update BEFORE UPDATE ON web_server_settings \
+             FOR EACH ROW EXECUTE FUNCTION wl_boom_update()",
+        ))
+        .await
+        .expect("create trigger");
+
+    let (status, body) = upload(&state, "/whitelabel/logo", "logo.svg", CLEAN_SVG.to_vec()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+
+    // The just-written file must not linger in the branding dir: nothing
+    // references it, so leaving it is an unbounded leak.
+    let branding = dir.path().join("whitelabel");
+    let leftover: Vec<std::path::PathBuf> = std::fs::read_dir(&branding)
+        .map_or_else(|_| Vec::new(), |rd| rd.filter_map(Result::ok).map(|e| e.path()).collect());
+    assert!(leftover.is_empty(), "a failed save must not orphan branding files: {leftover:?}");
+
+    // The settings that were already persisted survive untouched (the
+    // trigger only fires on UPDATE, so reads still work).
+    let (status, body) = call(&state, "GET", "/whitelabel").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["app_name"], json!("Acme"));
+    assert_eq!(body["logo_url"], Value::Null, "the failed upload stored nothing: {body}");
 }

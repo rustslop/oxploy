@@ -547,14 +547,36 @@ async fn store_image(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to write branding file: {e}")))?;
 
-    let mut stored = load_stored(&state.db).await?;
-    let stored_image = StoredImage { file: file_name.clone(), mime: kind.mime().to_owned() };
-    let previous = match slot {
-        Slot::Logo => stored.logo.replace(stored_image),
-        Slot::Favicon => stored.favicon.replace(stored_image),
+    // Everything below the write can fail. Until the settings row is saved,
+    // nothing references the just-written file, so any error from here on
+    // must remove it again before propagating — otherwise repeated failed
+    // saves accumulate unreferenced files with no cleanup path.
+    let persisted = async {
+        let mut stored = load_stored(&state.db).await?;
+        let stored_image = StoredImage { file: file_name.clone(), mime: kind.mime().to_owned() };
+        let previous = match slot {
+            Slot::Logo => stored.logo.replace(stored_image),
+            Slot::Favicon => stored.favicon.replace(stored_image),
+        };
+        stored.configured = true;
+        save_stored(&state.db, &stored).await?;
+        Ok::<_, ApiError>(previous)
+    }
+    .await;
+
+    let previous = match persisted {
+        Ok(previous) => previous,
+        Err(err) => {
+            if let Err(e) = tokio::fs::remove_file(&path).await {
+                tracing::warn!(
+                    error = %e,
+                    file = %file_name,
+                    "unreferenced branding file could not be removed"
+                );
+            }
+            return Err(err);
+        }
     };
-    stored.configured = true;
-    save_stored(&state.db, &stored).await?;
 
     if let Some(previous) = previous
         && previous.file != file_name

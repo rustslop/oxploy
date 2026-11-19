@@ -162,6 +162,20 @@ async fn no_fake_success_drop_deployment_returns_501() {
     assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
 }
 
+/// `POST /settings/gpu/setup` answered `200 "GPU passthrough configured"`
+/// for work that never happens: the handler computed a passthrough config
+/// in-process (a pure function over container env vars and device requests)
+/// and threw it away — no container, host or database was touched. It must
+/// say 501 until server-side GPU provisioning actually exists (RUN-029).
+#[tokio::test]
+async fn no_fake_success_gpu_setup_returns_501() {
+    let state = state().await;
+    let (status, body) = call_json(&state, "POST", "/settings/gpu/setup", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
+}
+
 /// The GitHub token refresh acknowledged the request while refreshing
 /// nothing. It must say 501 until the OAuth refresh is wired (P10).
 #[tokio::test]

@@ -874,21 +874,25 @@ pub struct SetupGpuRequest {
 }
 
 /// Initiate GPU setup for a server.
+///
+/// Intended contract: provision GPU passthrough on the target server.
+/// Nothing behind this exists — the old body computed a container config
+/// in-process (a pure function) and discarded it while answering `ok`.
+/// `GET /settings/gpu/status` does the real host probe; per-app GPU
+/// allocation lands with RUN-029. Answering `ok` without touching any
+/// container, host or database would be a fake success, so this says `501`.
 #[instrument(skip_all)]
 pub async fn setup_gpu(
     auth: AuthUser,
     State(_state): State<AppState>,
-    Json(body): Json<SetupGpuRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    let _ = body.server_id;
-    let config = oxploy_infra::gpu::setup_gpu_passthrough(1);
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "message": "GPU passthrough configured",
-        "runtime": config.runtime
-    })))
+    Err(ApiError::NotImplemented(
+        "GPU setup is not implemented: no server-side passthrough provisioning exists yet (RUN-029); \
+         GET /settings/gpu/status reports the host's real GPU state"
+            .into(),
+    ))
 }
 
 /// Check GPU availability and driver status.

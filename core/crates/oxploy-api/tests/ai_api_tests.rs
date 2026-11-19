@@ -20,7 +20,10 @@ use axum::http::{Request, StatusCode};
 use oxploy_api::routers;
 use oxploy_api::state::{AppConfig, AppState};
 use oxploy_test_support::db::create_test_db_core;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
+    EntityTrait, QueryFilter, Set, Statement, TransactionTrait,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -791,4 +794,120 @@ async fn ai_custom_provider_allow_list_rejects_unknown_urls() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
+}
+
+// ---------------------------------------------------------------------------
+// save_ai_custom_providers: lost updates and corrupt metadata (final audit)
+// ---------------------------------------------------------------------------
+
+/// A save must not clobber metadata keys written by a concurrent writer.
+///
+/// `save_ai_custom_providers` replaces one key of the `organization.metadata`
+/// JSON blob, but it read the row, merged in memory, and wrote the whole
+/// column back with a plain primary-key UPDATE. Any writer that committed a
+/// different metadata key between that read and that write was lost
+/// wholesale. Reproduced deterministically: the racing writer updates the row
+/// inside a transaction it commits only once the save is already in flight —
+/// the save must take the row lock, wait, and re-read what that writer left
+/// instead of overwriting the column.
+#[tokio::test]
+async fn ai_custom_providers_save_preserves_concurrent_metadata_writers() {
+    let state = ai_state().await;
+    let org_id = new_organization(&state, "Metadata Race Org").await;
+
+    // The racing writer: another feature storing its own metadata key, mid
+    // transaction. The uncommitted update is invisible to plain reads and
+    // holds the row lock until commit — exactly the window a lost update
+    // hides in.
+    let writer = state.db.begin().await.unwrap();
+    writer
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            format!(
+                r#"UPDATE "organization" SET metadata = '{{"migrator_state":"mid-migration"}}' WHERE id = '{org_id}'"#,
+            ),
+        ))
+        .await
+        .unwrap();
+
+    let db = state.db.clone();
+    let save_org = org_id.clone();
+    let save = tokio::spawn(async move {
+        oxploy_infra::db::services::infra::save_ai_custom_providers(
+            &db,
+            &save_org,
+            &[oxploy_infra::db::services::infra::AiCustomProvider {
+                name: "RaceAI".to_owned(),
+                api_url: "http://10.9.0.1:9000/v1".to_owned(),
+            }],
+        )
+        .await
+    });
+
+    // The save is in flight and must not conclude while the racing writer
+    // still holds the row: it has to queue behind the same row lock.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!save.is_finished(), "save concluded while another metadata writer still held the row");
+
+    writer.commit().await.unwrap();
+    let saved = save.await.unwrap().expect("save must succeed");
+    assert_eq!(saved.len(), 1);
+
+    // The racing writer's key survived, and so did the provider list.
+    let row = oxploy_infra::db::entities::organization::Entity::find_by_id(org_id)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .expect("organization exists");
+    let metadata: Value =
+        serde_json::from_str(row.metadata.as_deref().expect("metadata set")).unwrap();
+    assert_eq!(
+        metadata["migrator_state"], "mid-migration",
+        "a concurrent metadata writer was clobbered: {metadata}"
+    );
+    assert_eq!(metadata["ai_providers"][0]["api_url"], "http://10.9.0.1:9000/v1");
+}
+
+/// A save must refuse — not silently wipe — unparseable stored metadata.
+///
+/// The old save parsed `organization.metadata` with
+/// `unwrap_or_else(|_| Map::new())`, so a row whose metadata was corrupt (a
+/// crashed write, a bad manual edit) was quietly reset to
+/// `{"ai_providers": ...}`, destroying the stored bytes without a trace. The
+/// read path stays tolerant (an empty list, like upstream); only the
+/// overwrite must be refused.
+#[tokio::test]
+async fn ai_custom_providers_save_refuses_corrupt_metadata() {
+    let state = ai_state().await;
+    let org_id = new_organization(&state, "Corrupt Metadata Org").await;
+
+    // Corrupt the blob directly, as a crash or a bad manual edit would.
+    let stored = oxploy_infra::db::entities::organization::Entity::find_by_id(&org_id)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .expect("organization exists");
+    let mut corrupt: oxploy_infra::db::entities::organization::ActiveModel = stored.into();
+    corrupt.metadata = Set(Some("{not json".to_owned()));
+    corrupt.update(&state.db).await.unwrap();
+
+    let err = oxploy_infra::db::services::infra::save_ai_custom_providers(
+        &state.db,
+        &org_id,
+        &[oxploy_infra::db::services::infra::AiCustomProvider {
+            name: "RefusedAI".to_owned(),
+            api_url: "http://10.9.0.2:9000/v1".to_owned(),
+        }],
+    )
+    .await
+    .expect_err("saving over corrupt metadata must fail, not reset it");
+    assert!(matches!(err, sea_orm::DbErr::Json(_)), "unexpected error: {err:?}");
+
+    // The corrupt bytes are exactly what they were — nothing was overwritten.
+    let row = oxploy_infra::db::entities::organization::Entity::find_by_id(org_id)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .expect("organization exists");
+    assert_eq!(row.metadata.as_deref(), Some("{not json"));
 }

@@ -240,3 +240,49 @@ async fn timezone_schedule_list_carries_timezone_fields() {
         assert!(item["next_run_at"].as_str().is_some(), "item: {item}");
     }
 }
+
+/// A timezone PATCH must move the LIVE crons to the new zone in the same
+/// request (final audit): the scheduler used to keep firing on the old
+/// zone's registration until the 15-minute DST watchdog swept, while
+/// schedule responses already rendered `next_run_at` in the new zone —
+/// displayed and actual fire times diverged for up to one watchdog
+/// interval.
+#[tokio::test]
+async fn timezone_patch_reregisters_live_crons_immediately() {
+    let mut state = timezone_state().await;
+    let schedule_id = insert_schedule(&state.db, "0 9 * * *").await;
+
+    // A live scheduler wired into the state exactly like `oxploy serve`
+    // does: the schedule's cron registers under the UTC default at load.
+    let scheduler = oxploy_jobs::scheduler::JobScheduler::new(
+        state.db.clone(),
+        oxploy_infra::docker::DockerClient::connect_without_daemon().unwrap(),
+        "/tmp",
+    )
+    .await
+    .unwrap();
+    assert_eq!(scheduler.load_from_db().await.unwrap(), 1, "one schedule loads");
+    state.scheduler = Some(Arc::new(scheduler));
+    assert_eq!(
+        state.scheduler.as_ref().unwrap().registered_zone(&schedule_id).await,
+        Some(chrono_tz::UTC),
+        "fixture: the cron is registered under UTC before the change"
+    );
+
+    let (status, body) = send(
+        &state,
+        "PATCH",
+        "/settings",
+        Some(json!({"instance_timezone": "Asia/Tokyo"})),
+        Some(ADMIN_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+
+    assert_eq!(
+        state.scheduler.as_ref().unwrap().registered_zone(&schedule_id).await,
+        Some(chrono_tz::Asia::Tokyo),
+        "the live registration must move to the new zone inside the PATCH, not one \
+         15-minute watchdog interval later"
+    );
+}

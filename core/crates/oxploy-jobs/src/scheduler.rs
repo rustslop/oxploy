@@ -625,10 +625,23 @@ impl JobScheduler {
         Ok(count)
     }
 
+    /// The zone a tracked key's cron currently fires under, or `None` when
+    /// the key has no live registration.
+    ///
+    /// Read-only view over the tracked registrations so callers outside this
+    /// crate (the settings API and its tests) can confirm a zone change
+    /// reached the live crons without reaching into scheduler internals.
+    pub async fn registered_zone(&self, key: &str) -> Option<chrono_tz::Tz> {
+        self.job_ids.read().await.get(key).map(|t| t.registered.tz)
+    }
+
     /// Spawn the daylight-saving watchdog: every [`DST_CHECK_INTERVAL`],
     /// run [`Self::refresh_tz_aware_crons`] so tz-aware crons follow the
-    /// instance zone across DST transitions and zone settings changes
-    /// without a restart or a per-schedule re-save.
+    /// instance zone across DST transitions without a restart or a
+    /// per-schedule re-save. A zone *settings* change is refreshed in the
+    /// PATCH that persists it (see the settings API); this watchdog is the
+    /// backstop when that notify fails, and the only path for DST
+    /// transitions.
     ///
     /// Detached like the rest of the scheduler: it runs for the life of the
     /// process and does not join graceful shutdown — a sweep is idempotent,

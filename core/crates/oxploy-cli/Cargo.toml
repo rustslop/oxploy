@@ -40,6 +40,7 @@ serde_yaml = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+oxploy-test-support = { path = "../oxploy-test-support" }
 
 [lints]
 workspace = true

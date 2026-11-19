@@ -965,14 +965,61 @@ mod tests {
         }
     }
 
-    #[test]
-    fn doctor_expects_the_real_migration_count() {
-        // The count used to be hardcoded and rotted behind the Migrator list
-        // (doctor failed on fully migrated databases).
+    // The doctor migration guard. The expected count used to be a hardcoded
+    // constant that rotted behind the Migrator list, and doctor failed on
+    // fully migrated databases ("22/13 migrations applied"). The oracle for
+    // both tests is a real schema migrated by the production Migrator suite —
+    // never `expected_migration_count()`, whose definition would make the
+    // comparison vacuous (the previous guard here did exactly that and could
+    // not fail, so the rot it claimed to guard against went undetected).
+    #[tokio::test]
+    async fn doctor_accepts_a_database_the_migrator_fully_migrated() {
+        let (_db, url) = oxploy_test_support::db::create_test_db_with_url().await;
+        check_migrations(&url)
+            .await
+            .expect("doctor must pass on a database the production Migrator just fully migrated");
+    }
+
+    #[tokio::test]
+    async fn doctor_flags_stale_migration_counts_with_the_real_numbers() {
         use oxploy_infra::db::migrations::MigratorTrait;
+        use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+
+        let (db, url) = oxploy_test_support::db::create_test_db_with_url().await;
+        let expected = oxploy_infra::db::migrations::Migrator::migrations().len();
+
+        // Behind: one applied row removed (a partially migrated database).
+        db.execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "DELETE FROM seaql_migrations WHERE version = \
+             (SELECT MIN(version) FROM seaql_migrations)"
+                .to_owned(),
+        ))
+        .await
+        .expect("test must be able to remove one applied migration row");
+        let err =
+            check_migrations(&url).await.expect_err("a missing migration must fail the check");
         assert_eq!(
-            expected_migration_count(),
-            oxploy_infra::db::migrations::Migrator::migrations().len(),
+            err.to_string(),
+            format!("{}/{expected} migrations applied", expected - 1),
+            "doctor must report the real applied count against the real Migrator length"
+        );
+
+        // Ahead: two rows the Migrator never produces (a database migrated by
+        // a newer binary, read by an older one).
+        db.execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "INSERT INTO seaql_migrations (version, applied_at) \
+             VALUES ('m9999_test_probe', 0), ('m9998_test_probe', 0)"
+                .to_owned(),
+        ))
+        .await
+        .expect("test must be able to plant unknown migration rows");
+        let err = check_migrations(&url).await.expect_err("unknown migrations must fail the check");
+        assert_eq!(
+            err.to_string(),
+            format!("{}/{expected} migrations applied", expected + 1),
+            "doctor must flag an over-migrated database, not just a stale one"
         );
     }
 

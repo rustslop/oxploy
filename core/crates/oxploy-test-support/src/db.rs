@@ -30,6 +30,20 @@ static SCHEMA_SEQ: AtomicU64 = AtomicU64::new(0);
 ///
 /// Panics if the shared Postgres cannot be reached.
 pub async fn create_empty_schema() -> DatabaseConnection {
+    create_empty_schema_with_url().await.0
+}
+
+/// A fresh, **empty** schema on the shared Postgres, plus the URL that
+/// reaches it.
+///
+/// The URL carries the same `search_path` pinning as the returned connection,
+/// so code under test that connects by URL string (the CLI's `doctor` and
+/// `migrate`, for example) lands in this schema and not another test's.
+///
+/// # Panics
+///
+/// Panics if the shared Postgres cannot be reached.
+async fn create_empty_schema_with_url() -> (DatabaseConnection, String) {
     let base = containers::shared_database_url().await;
     let schema = format!("t_{}_{}", std::process::id(), SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed));
 
@@ -50,7 +64,23 @@ pub async fn create_empty_schema() -> DatabaseConnection {
     let separator = if base.contains('?') { '&' } else { '?' };
     let url = format!("{base}{separator}options=-c%20search_path%3D{schema}");
 
-    sea_orm::Database::connect(&url).await.expect("failed to connect to test schema")
+    let db = sea_orm::Database::connect(&url).await.expect("failed to connect to test schema");
+    (db, url)
+}
+
+/// Create a fully migrated Postgres test database and the URL that reaches
+/// it.
+///
+/// Same as [`create_test_db`], for code under test that connects by URL
+/// string instead of sharing the connection.
+///
+/// # Panics
+///
+/// Panics if the shared Postgres cannot be reached or a migration fails.
+pub async fn create_test_db_with_url() -> (DatabaseConnection, String) {
+    let (db, url) = create_empty_schema_with_url().await;
+    containers::run_migrations(&db).await;
+    (db, url)
 }
 
 /// Create a fully migrated Postgres test database: a fresh schema on the

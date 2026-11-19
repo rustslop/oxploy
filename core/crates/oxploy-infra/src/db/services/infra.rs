@@ -1960,20 +1960,38 @@ pub async fn find_ai_custom_providers(
 
 /// Replace an organization's custom AI provider list (upstream
 /// `saveCustomAiProviders`). Other metadata keys are preserved.
+///
+/// The read-modify-write of the `metadata` JSON blob runs inside a
+/// transaction that holds the row with `SELECT ... FOR UPDATE`, so a
+/// concurrent writer of another metadata key (or another save of this list)
+/// is serialized against us instead of being clobbered by a whole-column
+/// overwrite. Metadata that is present but neither empty nor a JSON object
+/// is refused rather than silently reset to `{}` — the read path stays
+/// tolerant, the write path must not destroy bytes it could not read.
 #[instrument(skip(db, providers), fields(org_id = %org_id, count = providers.len()))]
 pub async fn save_ai_custom_providers(
     db: &DatabaseConnection,
     org_id: &str,
     providers: &[AiCustomProvider],
 ) -> Result<Vec<AiCustomProvider>, DbErr> {
+    let txn = db.begin().await?;
     let org = organization::Entity::find_by_id(org_id.to_owned())
-        .one(db)
+        .lock_exclusive()
+        .one(&txn)
         .await?
         .ok_or_else(|| DbErr::RecordNotFound(format!("organization {org_id} not found")))?;
 
-    let mut metadata: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(org.metadata.as_deref().unwrap_or("{}"))
-            .unwrap_or_else(|_| serde_json::Map::new());
+    let mut metadata: serde_json::Map<String, serde_json::Value> = match org.metadata.as_deref() {
+        None | Some("") => serde_json::Map::new(),
+        Some(raw) => match serde_json::from_str::<serde_json::Value>(raw) {
+            Ok(serde_json::Value::Object(map)) => map,
+            Ok(_) | Err(_) => {
+                return Err(DbErr::Json(format!(
+                    "organization {org_id} metadata is not a JSON object; refusing to overwrite it"
+                )));
+            }
+        },
+    };
     metadata.insert(
         AI_PROVIDERS_METADATA_KEY.to_owned(),
         serde_json::to_value(providers).map_err(|e| DbErr::Json(e.to_string()))?,
@@ -1982,7 +2000,8 @@ pub async fn save_ai_custom_providers(
 
     let mut active: organization::ActiveModel = org.into();
     active.metadata = Set(Some(metadata_json));
-    active.update(db).await?;
+    active.update(&txn).await?;
+    txn.commit().await?;
     Ok(providers.to_vec())
 }
 

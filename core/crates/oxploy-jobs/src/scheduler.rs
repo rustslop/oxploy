@@ -18,13 +18,16 @@
 //! `tokio-cron-scheduler` 0.15 snapshots that zone's UTC offset at
 //! registration, a DST watchdog re-registers the tz-aware crons when the
 //! zone's current offset moves (see [`JobScheduler::refresh_tz_aware_crons`]).
+//! The sweep and the API's live remove/upsert paths serialize on the
+//! scheduler's mutation lock, so a schedule deleted while a sweep runs can
+//! never be re-registered from the sweep's snapshot.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::Utc;
 use sea_orm::DatabaseConnection;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tokio_cron_scheduler::{Job, JobScheduler as InnerScheduler, JobSchedulerError};
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
@@ -66,6 +69,13 @@ pub struct JobScheduler {
     /// Maps schedule key (`schedule_id`, `backup:{id}`, `cleanup:{server}`)
     /// to its live registration for live management and DST re-registration.
     job_ids: Arc<RwLock<HashMap<String, TrackedJob>>>,
+    /// Serializes every mutation of the tracked map and the inner scheduler
+    /// (the DST sweep, the API's live remove/upsert paths) against each
+    /// other. The sweep re-registers crons from a database snapshot, so
+    /// without this a remove landing between its read and its add
+    /// resurrects the deleted schedule as a live cron that no later sweep
+    /// retires (final audit 4).
+    mutation_lock: Mutex<()>,
     /// Shared DB handle for job dispatch.
     db: DatabaseConnection,
     /// Docker client for container exec operations.
@@ -99,6 +109,7 @@ impl JobScheduler {
         Ok(Self {
             inner,
             job_ids: Arc::new(RwLock::new(HashMap::new())),
+            mutation_lock: Mutex::new(()),
             db,
             docker,
             data_dir: data_dir.to_string(),
@@ -110,6 +121,8 @@ impl JobScheduler {
     /// Call once at startup after construction.
     #[instrument(skip(self))]
     pub async fn load_from_db(&self) -> Result<usize, JobError> {
+        let _mutations = self.mutation_lock.lock().await;
+
         let schedules = find_enabled_schedules(&self.db).await.map_err(JobError::Database)?;
 
         let count = schedules.len();
@@ -128,13 +141,15 @@ impl JobScheduler {
 
         // Scheduled backups (databases-backups task 3): backup rows carry
         // their own cron + enabled flag, separate from the schedule table.
-        match self.register_backup_crons().await {
+        match self.register_backup_crons_inner().await {
             Ok(n) => info!(backup_crons = n, "registered scheduled backups"),
             Err(e) => warn!(error = %e, "failed to register scheduled backups"),
         }
 
         // Rolling-JSON monitoring sampler (servers-monitoring task 4):
         // 5-minute cadence matches the 288-point/24h retention window.
+        // Needs no mutation lock: the sampler is not tracked in `job_ids`,
+        // so no sweep or remove path ever touches it.
         if let Err(e) = self.register_monitoring_cron().await {
             warn!(error = %e, "failed to register monitoring sampler cron");
         }
@@ -183,6 +198,13 @@ impl JobScheduler {
     /// [`Self::upsert_backup_cron`]) are honored.
     #[instrument(skip(self))]
     pub async fn register_backup_crons(&self) -> Result<usize, JobError> {
+        let _mutations = self.mutation_lock.lock().await;
+        self.register_backup_crons_inner().await
+    }
+
+    /// The body of [`Self::register_backup_crons`]; caller holds the
+    /// mutation lock.
+    async fn register_backup_crons_inner(&self) -> Result<usize, JobError> {
         let rows = find_scheduled_backups(&self.db).await?;
 
         let count = rows.len();
@@ -201,13 +223,15 @@ impl JobScheduler {
 
     /// Add or update a backup cron at runtime (called from backup CRUD).
     ///
-    /// Disabled backups or empty schedules just remove the cron.
+    /// Disabled backups or empty schedules just remove the cron. Serialized
+    /// against the DST sweep by the mutation lock.
     #[instrument(skip(self))]
     pub async fn upsert_backup_cron(
         &self,
         record: &oxploy_infra::db::entities::backup::Model,
     ) -> Result<(), JobError> {
-        self.remove_backup_cron(&record.backup_id).await.ok();
+        let _mutations = self.mutation_lock.lock().await;
+        self.remove_job_key(&format!("backup:{}", record.backup_id)).await.ok();
         if record.enabled.unwrap_or(false) && !record.schedule.is_empty() {
             self.add_backup_cron(record).await?;
         }
@@ -215,9 +239,11 @@ impl JobScheduler {
     }
 
     /// Remove a backup cron at runtime (called from backup delete).
+    /// Serialized against the DST sweep by the mutation lock.
     #[instrument(skip(self))]
     pub async fn remove_backup_cron(&self, backup_id: &str) -> Result<(), JobError> {
-        self.remove_schedule(&format!("backup:{backup_id}")).await
+        let _mutations = self.mutation_lock.lock().await;
+        self.remove_job_key(&format!("backup:{backup_id}")).await
     }
 
     /// Register one backup row as a cron job keyed `backup:{id}`.
@@ -292,8 +318,10 @@ impl JobScheduler {
     ///
     /// Call once at startup after `start()`. Idempotent:
     /// [`Self::register_cleanup_job`] upserts by `cleanup:{server_id}` key.
+    /// Serialized against the DST sweep by the mutation lock.
     #[instrument(skip(self))]
     pub async fn register_cleanup_crons(&self) -> Result<usize, JobError> {
+        let _mutations = self.mutation_lock.lock().await;
         let targets = self.cleanup_targets().await?;
         self.register_cleanup_crons_for(&targets).await
     }
@@ -349,7 +377,7 @@ impl JobScheduler {
         // PLT-019: the nightly cleanup fires on the instance timezone's clock.
         let tz = resolve_instance_timezone(&self.db).await;
 
-        self.remove_schedule(&format!("cleanup:{server_id}")).await.ok();
+        self.remove_job_key(&format!("cleanup:{server_id}")).await.ok();
 
         let job = Job::new_async_tz(
             normalize_cron_expression(cron_expr).as_ref(),
@@ -484,29 +512,40 @@ impl JobScheduler {
     /// Add or update a schedule at runtime.
     ///
     /// Removes the existing job (if any) and re-registers with the current
-    /// cron expression. Call this from the schedule CRUD API.
+    /// cron expression. Call this from the schedule CRUD API. Serialized
+    /// against the DST sweep by the mutation lock.
     #[instrument(skip(self))]
     pub async fn upsert_schedule(
         &self,
         schedule: &oxploy_infra::db::entities::schedule::Model,
     ) -> Result<(), JobError> {
-        self.remove_schedule(&schedule.schedule_id).await.ok();
+        let _mutations = self.mutation_lock.lock().await;
+        self.remove_job_key(&schedule.schedule_id).await.ok();
         if schedule.enabled {
             self.add_schedule(schedule).await?;
         }
         Ok(())
     }
 
-    /// Remove a schedule's cron job at runtime.
+    /// Remove a schedule's cron job at runtime. Serialized against the DST
+    /// sweep by the mutation lock, so a remove can never land inside the
+    /// sweep's read→add window and be resurrected from its snapshot.
     #[instrument(skip(self))]
-    #[allow(clippy::significant_drop_tightening)]
     pub async fn remove_schedule(&self, schedule_id: &str) -> Result<(), JobError> {
-        let tracked = self.job_ids.write().await.remove(schedule_id);
+        let _mutations = self.mutation_lock.lock().await;
+        self.remove_job_key(schedule_id).await
+    }
+
+    /// The body of [`Self::remove_schedule`]; caller holds the mutation
+    /// lock (or is otherwise serialized against every other mutation).
+    #[allow(clippy::significant_drop_tightening)]
+    async fn remove_job_key(&self, key: &str) -> Result<(), JobError> {
+        let tracked = self.job_ids.write().await.remove(key);
         if let Some(tracked) = tracked {
             self.inner.remove(&tracked.job_id).await.map_err(|e| {
                 JobError::Other(format!("failed to remove cron job {}: {e}", tracked.job_id))
             })?;
-            info!(schedule_id, job_id = %tracked.job_id, "removed cron job");
+            info!(key, job_id = %tracked.job_id, "removed cron job");
         }
         Ok(())
     }
@@ -519,18 +558,29 @@ impl JobScheduler {
     /// UTC offset snapshotted when the job was registered, not against the
     /// live zone — so after a DST transition every tz-aware cron fires an
     /// hour off until it is re-registered, and only a user edit of that one
-    /// schedule triggers a re-registration. This sweep compares each
-    /// tracked registration against the zone's current pair and, when any
-    /// differ, registers replacements FIRST and retires the stale jobs
-    /// after: a failure part-way (bad cron, database hiccup) leaves the old
-    /// jobs live and stale, and the next sweep retries.
+    /// schedule triggers a re-registration. This sweep converges the live
+    /// crons towards the database, one key at a time:
     ///
-    /// Keys whose source row no longer qualifies (schedule disabled, backup
-    /// disabled, cleanup turned off) are retired so a sweep converges.
+    /// - a tracked key whose registration pair is stale (or a qualifying
+    ///   row with NO tracked key — its API notify failed) gets a fresh job
+    ///   registered FIRST, the stale job retired after, so a failure
+    ///   part-way (bad cron, database hiccup) leaves the old jobs live and
+    ///   the next sweep retries;
+    /// - a tracked key whose source row no longer qualifies (schedule
+    ///   disabled or deleted, backup disabled, cleanup turned off) is
+    ///   retired — even when nothing is stale, so a phantom resurrected by
+    ///   an older interleaving cannot outlive one sweep.
     ///
-    /// Returns how many crons were (re-)registered; `Ok(0)` means nothing
-    /// was stale and nothing was touched. The watchdog in
-    /// [`Self::spawn_dst_watchdog`] runs this on a fixed cadence.
+    /// The whole sweep holds the mutation lock, so it cannot interleave
+    /// with the API's live remove/upsert paths: without that, a remove
+    /// landing between the sweep's database read and its add re-inserted
+    /// the just-deleted schedule as a live cron under a current
+    /// registration that no later sweep would retire (final audit 4).
+    ///
+    /// Returns how many crons were (re-)registered; `Ok(0)` means no cron
+    /// was registered or swapped (retirements may still have happened).
+    /// The watchdog in [`Self::spawn_dst_watchdog`] runs this on a fixed
+    /// cadence.
     ///
     /// # Errors
     ///
@@ -538,12 +588,14 @@ impl JobScheduler {
     /// enabled schedules or scheduled backups could not be read) — the live
     /// crons are left exactly as they were.
     pub async fn refresh_tz_aware_crons(&self) -> Result<usize, JobError> {
+        // Serialize against the API's live remove/upsert paths and other
+        // sweeps: this method re-registers crons from a database snapshot,
+        // so a remove landing between the read and the add would resurrect
+        // the deleted schedule as a live cron.
+        let _mutations = self.mutation_lock.lock().await;
+
         let tz = resolve_instance_timezone(&self.db).await;
         let current = ZoneRegistration::at(tz, Utc::now());
-
-        if !self.job_ids.read().await.values().any(|t| t.registered != current) {
-            return Ok(0);
-        }
 
         // Read every category before touching any live job, so a failed
         // read aborts with the existing crons untouched (still firing at
@@ -552,16 +604,32 @@ impl JobScheduler {
         let backups = find_scheduled_backups(&self.db).await?;
         let cleanup_targets = self.cleanup_targets().await?;
 
-        // The pre-sweep registrations, for retirement below. The adds use
-        // fresh uuids, so a swapped map entry never collides with these.
+        // Every key that qualifies for a live cron right now.
+        let mut fresh_keys: HashSet<String> = HashSet::new();
+        fresh_keys.extend(schedules.iter().map(|s| s.schedule_id.clone()));
+        fresh_keys.extend(backups.iter().map(|b| format!("backup:{}", b.backup_id)));
+        fresh_keys.extend(cleanup_targets.iter().map(|id| format!("cleanup:{id}")));
+
+        // The pre-sweep registrations, for retirement below and for the
+        // per-key staleness decisions above. The adds use fresh uuids, so a
+        // swapped map entry never collides with these.
         let pre_sweep: HashMap<String, TrackedJob> = self.job_ids.read().await.clone();
 
-        // Register replacements first: each add swaps the tracked entry for
-        // its key to a fresh job under the current pair. A failed add keeps
-        // the old job live (its entry still compares stale, so the next
-        // sweep retries it).
+        // Register replacements first, per key: only a key that is missing
+        // (its notify never arrived) or stale gets a fresh job — a key
+        // already under the current pair keeps its live job, so one stale
+        // cron no longer re-registers the whole map. A failed add keeps the
+        // old job live (its entry still compares stale, so the next sweep
+        // retries it).
+        let needs_work = |key: &str, pre_sweep: &HashMap<String, TrackedJob>| {
+            pre_sweep.get(key).is_none_or(|t| t.registered != current)
+        };
+
         let mut count = 0usize;
         for schedule in &schedules {
+            if !needs_work(&schedule.schedule_id, &pre_sweep) {
+                continue;
+            }
             if let Err(e) = self.add_schedule(schedule).await {
                 warn!(
                     schedule_id = %schedule.schedule_id,
@@ -573,6 +641,10 @@ impl JobScheduler {
             }
         }
         for record in &backups {
+            let key = format!("backup:{}", record.backup_id);
+            if !needs_work(&key, &pre_sweep) {
+                continue;
+            }
             if let Err(e) = self.add_backup_cron(record).await {
                 warn!(
                     backup_id = %record.backup_id,
@@ -583,7 +655,12 @@ impl JobScheduler {
                 count += 1;
             }
         }
-        match self.register_cleanup_crons_for(&cleanup_targets).await {
+        let stale_cleanup: Vec<String> = cleanup_targets
+            .iter()
+            .filter(|id| needs_work(&format!("cleanup:{id}"), &pre_sweep))
+            .cloned()
+            .collect();
+        match self.register_cleanup_crons_for(&stale_cleanup).await {
             Ok(n) => count += n,
             Err(e) => warn!(error = %e, "failed to re-register cleanup crons"),
         }
@@ -591,11 +668,8 @@ impl JobScheduler {
         // Then retire: the pre-sweep inner job of every key the sweep
         // replaced, and any tracked key whose source row no longer
         // qualifies (it was not replaced and nothing should keep firing).
-        let mut fresh_keys: HashSet<String> = HashSet::new();
-        fresh_keys.extend(schedules.iter().map(|s| s.schedule_id.clone()));
-        fresh_keys.extend(backups.iter().map(|b| format!("backup:{}", b.backup_id)));
-        fresh_keys.extend(cleanup_targets.iter().map(|id| format!("cleanup:{id}")));
-
+        // This pass runs even when nothing was re-registered, so a phantom
+        // under a current pair still converges.
         let mut retired: Vec<(String, Uuid)> = Vec::new();
         {
             let mut job_ids = self.job_ids.write().await;
@@ -616,12 +690,14 @@ impl JobScheduler {
             }
         }
 
-        info!(
-            timezone = %tz,
-            re_registered = count,
-            retired = retired.len(),
-            "re-registered tz-aware crons after a zone/offset change"
-        );
+        if count > 0 || !retired.is_empty() {
+            info!(
+                timezone = %tz,
+                re_registered = count,
+                retired = retired.len(),
+                "converged tz-aware crons after a zone/offset or database change"
+            );
+        }
         Ok(count)
     }
 
@@ -1252,6 +1328,126 @@ mod tz_refresh_tests {
         let after = tracked(&scheduler, &key).await.expect("schedule still registered");
         assert_ne!(after.job_id, before.job_id);
         assert_eq!(after.registered.tz, chrono_tz::Asia::Tokyo);
+    }
+
+    /// Final audit 4, the phantom: the sweep re-registered crons from a DB
+    /// snapshot with no coordination against the API's live remove path, so
+    /// a schedule deleted between the sweep's read and its add came back as
+    /// a live cron under a CURRENT zone registration — and every later
+    /// sweep early-returned `Ok(0)` before its retirement pass could run,
+    /// so the phantom kept exec'ing its captured shell command until
+    /// process restart. This pins the post-race state exactly (a tracked
+    /// entry under the current pair whose source row is gone): a sweep must
+    /// retire it even though nothing is stale.
+    #[tokio::test]
+    async fn a_sweep_retires_phantoms_even_when_nothing_is_stale() {
+        use oxploy_infra::db::entities::schedule;
+        use sea_orm::EntityTrait;
+
+        let (scheduler, key) = scheduler_with_one_schedule("Europe/Paris").await;
+
+        // The API's DELETE handler removes the DB row first
+        // (routers/schedule.rs), then notifies the scheduler; in the race
+        // the notify lost to the sweep's re-registration, leaving exactly
+        // this state: a tracked entry under the CURRENT pair whose row is
+        // gone.
+        schedule::Entity::delete_by_id(key.clone())
+            .exec(&scheduler.db)
+            .await
+            .expect("delete schedule row");
+        let phantom = tracked(&scheduler, &key).await.expect("still tracked after the row delete");
+        assert_eq!(
+            phantom.registered,
+            ZoneRegistration::at(chrono_tz::Europe::Paris, Utc::now()),
+            "precondition: the phantom's registration is current, so nothing is stale"
+        );
+
+        assert_eq!(scheduler.refresh_tz_aware_crons().await.unwrap(), 0);
+        assert!(
+            tracked(&scheduler, &key).await.is_none(),
+            "a tracked cron whose source row is gone must be retired even when nothing is stale"
+        );
+        assert!(scheduler.job_ids.read().await.is_empty());
+    }
+
+    /// A qualifying row with NO tracked registration (its API notify
+    /// failed, or an earlier sweep's add for it failed) must be registered
+    /// by a sweep even when nothing tracked is stale — the old code
+    /// early-returned over an empty or non-stale map and never healed the
+    /// missing cron.
+    #[tokio::test]
+    async fn a_sweep_registers_qualifying_rows_missing_from_the_map() {
+        let db = create_test_db().await;
+        seed_settings(&db, Some("Europe/Paris"), false).await;
+        seed_schedule(&db, "sch-never-notified").await;
+        let scheduler = scheduler_with(db).await;
+
+        assert_eq!(
+            scheduler.refresh_tz_aware_crons().await.unwrap(),
+            1,
+            "the qualifying row with no live cron must be registered by the sweep"
+        );
+        assert!(
+            tracked(&scheduler, "sch-never-notified").await.is_some(),
+            "the schedule the API's notify never reached must be live again"
+        );
+    }
+
+    /// Final audit 4, the race itself: the sweep re-registers from a
+    /// database snapshot, so a remove landing between its read and its add
+    /// resurrected the deleted schedule. The mutation lock is the
+    /// coordination point — while it is held (an API mutation in flight),
+    /// neither a sweep nor a removal may run, and once they do run around a
+    /// deleted row the key must end up gone in either order.
+    #[tokio::test]
+    async fn the_sweep_and_live_removals_serialize_through_the_mutation_lock() {
+        use oxploy_infra::db::entities::schedule;
+        use sea_orm::EntityTrait;
+
+        let (scheduler, key) = scheduler_with_one_schedule("Europe/Paris").await;
+        let scheduler = Arc::new(scheduler);
+
+        // Make the tracked registration stale so the sweep has real work.
+        let july = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
+        scheduler.job_ids.write().await.get_mut(&key).unwrap().registered =
+            ZoneRegistration::at(chrono_tz::Europe::Paris, july);
+
+        // Hold the lock exactly like an in-flight API mutation does.
+        let hold = scheduler.mutation_lock.lock().await;
+        let sweeper = {
+            let scheduler = Arc::clone(&scheduler);
+            tokio::spawn(async move { scheduler.refresh_tz_aware_crons().await })
+        };
+        let remover = {
+            let scheduler = Arc::clone(&scheduler);
+            let key = key.clone();
+            tokio::spawn(async move { scheduler.remove_schedule(&key).await })
+        };
+
+        // Give both far more time than an uncontended pass needs, then
+        // require neither finished: each must be parked on the lock.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert!(!sweeper.is_finished(), "the sweep must wait for an in-flight API mutation");
+        assert!(!remover.is_finished(), "a removal must wait for an in-flight API mutation");
+
+        // The API's DELETE lands while the mutation is still in flight
+        // (routers/schedule.rs removes the row before notifying).
+        schedule::Entity::delete_by_id(key.clone()).exec(&scheduler.db).await.unwrap();
+        drop(hold);
+
+        // Whichever of the two ran first, the deleted schedule is gone and
+        // stays gone: the sweep's snapshot read happens under the lock, so
+        // it can no longer re-add a key the removal already removed.
+        sweeper.await.unwrap().unwrap();
+        remover.await.unwrap().unwrap();
+        assert!(
+            tracked(&scheduler, &key).await.is_none(),
+            "a schedule deleted during the sweep's window must not survive, in either order"
+        );
+        assert!(
+            scheduler.refresh_tz_aware_crons().await.unwrap() == 0,
+            "and a follow-up sweep finds nothing left to do"
+        );
     }
 
     /// A schedule that stops qualifying between sweeps is retired by the

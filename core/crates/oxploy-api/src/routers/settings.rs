@@ -161,6 +161,7 @@ pub async fn update_settings(
     if let Some(traefik_dashboard) = body.traefik_dashboard {
         active.traefik_dashboard = Set(traefik_dashboard);
     }
+    let timezone_in_request = instance_timezone.is_some();
     if let Some(instance_timezone) = instance_timezone {
         active.instance_timezone = Set(Some(instance_timezone));
     }
@@ -172,6 +173,14 @@ pub async fn update_settings(
         oxploy_infra::db::services::core::update_web_server_settings(&state.db, active).await?
     };
 
+    // A zone just persisted must reach the live crons in this same request:
+    // schedule responses resolve the new zone per request, so leaving the
+    // crons on the old registration would diverge displayed and actual fire
+    // times until the 15-minute DST watchdog sweeps (final audit fix).
+    if timezone_in_request {
+        notify_scheduler_timezone_refresh(&state).await;
+    }
+
     Ok(Json(SettingsResponse {
         server_ip: updated.server_ip,
         host: updated.host,
@@ -181,6 +190,24 @@ pub async fn update_settings(
         traefik_dashboard: Some(updated.traefik_dashboard),
         instance_timezone: effective_instance_timezone(updated.instance_timezone.as_deref()),
     }))
+}
+
+/// Re-register the live tz-aware crons under the instance zone just written
+/// (see [`update_settings`]).
+///
+/// Mirrors the schedule CRUD's notify helpers: the settings row is already
+/// saved, so a failed refresh only costs the old registration until the DST
+/// watchdog's next sweep — it must never fail the PATCH.
+async fn notify_scheduler_timezone_refresh(state: &AppState) {
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.refresh_tz_aware_crons().await
+    {
+        tracing::warn!(
+            error = %e,
+            "failed to re-register tz-aware crons after a timezone change — the DST watchdog \
+             will retry"
+        );
+    }
 }
 
 /// Response listing supported build types.

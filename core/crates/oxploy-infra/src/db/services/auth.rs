@@ -5,8 +5,8 @@
 
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, DeleteResult, EntityTrait,
-    QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, DeleteResult,
+    EntityTrait, QueryFilter, QueryOrder, Set,
 };
 use tracing::instrument;
 use ulid::Ulid;
@@ -27,9 +27,14 @@ use crate::db::entities::{account, api_key, member, session, two_factor, user};
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the insert fails (e.g. unique constraint on `email`).
+///
+/// Runs on whatever connection it is given — a bare pool or an open
+/// transaction — so callers that pair the user row with more inserts
+/// (SCIM provisioning joins an org membership) can keep the whole create
+/// atomic.
 #[instrument(skip_all)]
 pub async fn create_user(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     email: String,
     is_admin: bool,
 ) -> Result<user::Model, DbErr> {

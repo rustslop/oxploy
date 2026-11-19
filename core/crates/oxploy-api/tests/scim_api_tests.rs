@@ -188,6 +188,94 @@ async fn scim_create_user_with_non_email_user_name_is_rejected() {
     );
 }
 
+/// Install a BEFORE INSERT trigger on `member` that makes every
+/// membership insert fail at the database level — the same mid-apply
+/// injection technique the conformance suite uses for the group
+/// atomicity tests, aimed here at the second statement of
+/// `scim_create_user`.
+async fn install_boom_on_member_insert(state: &AppState) {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE FUNCTION scim_boom_insert() RETURNS trigger LANGUAGE plpgsql AS $fn$ \
+             BEGIN RAISE EXCEPTION 'injected membership failure'; END $fn$"
+                .to_owned(),
+        ))
+        .await
+        .unwrap();
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE TRIGGER scim_boom_insert BEFORE INSERT ON member \
+             FOR EACH ROW EXECUTE FUNCTION scim_boom_insert()"
+                .to_owned(),
+        ))
+        .await
+        .unwrap();
+}
+
+/// Remove the injected membership failure so a later request in the same
+/// test can succeed.
+async fn drop_boom_on_member_insert(state: &AppState) {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "DROP TRIGGER scim_boom_insert ON member".to_owned(),
+        ))
+        .await
+        .unwrap();
+}
+
+/// Final-audit bug: SCIM user creation was not atomic — `create_user`
+/// committed, then `insert_member_row` ran outside any transaction, so a
+/// failed membership insert stranded a user row with no member row. The
+/// IdP could never recover on its own: re-creating hits the 409 (the
+/// email already exists), `GET /Users` cannot see the user (the list is
+/// member-scoped), and `DELETE /Users/{id}` answers 403 (the in-org
+/// check needs the missing member row) — the account is permanently
+/// wedged via SCIM. The create must be all-or-nothing: a database
+/// failure on the membership insert rolls the user row back too, and
+/// the retry after the failure is a fresh 201.
+#[tokio::test]
+async fn scim_create_user_rolls_the_user_back_when_the_membership_insert_fails() {
+    use oxploy_infra::db::entities::member;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let state = bound_scim_state().await;
+    install_boom_on_member_insert(&state).await;
+
+    let (status, _location, body) = post_user(&state, r#"{"userName":"stranded@acme.com"}"#).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert!(
+        oxploy_infra::db::services::auth::find_user_by_email(&state.db, "stranded@acme.com")
+            .await
+            .unwrap()
+            .is_none(),
+        "a failed membership insert must not strand the user row"
+    );
+
+    // The wedged state's clearest symptom, exercised directly: once the
+    // failure is gone the same POST must be a fresh 201 — the orphaned
+    // email used to force a 409 on this retry.
+    drop_boom_on_member_insert(&state).await;
+    let (status, _location, body) = post_user(&state, r#"{"userName":"stranded@acme.com"}"#).await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+
+    let user = find_user_by_email(&state.db, "stranded@acme.com").await;
+    let member_row = member::Entity::find()
+        .filter(member::Column::OrganizationId.eq("org-acme"))
+        .filter(member::Column::UserId.eq(&user.id))
+        .one(&state.db)
+        .await
+        .unwrap();
+    assert!(member_row.is_some(), "the retry must leave a real membership");
+}
+
 /// The bearer gate: without a valid SCIM token the protocol surface is
 /// closed (this is what makes the provider-token lookup part of the
 /// contract under test, not a precondition assumed).

@@ -327,6 +327,13 @@ fn validate_provisioning_user_name(user_name: &str) -> Result<(), ApiError> {
 /// The user is joined to the provider organization as a plain member —
 /// group/role assignment moves them later — so the provider's own queries
 /// can see what it provisioned.
+///
+/// The user row, the optional ban and the membership insert run in ONE
+/// transaction (final-audit fix): `create_user` used to commit first and
+/// the membership insert ran bare, so a failed insert stranded a user row
+/// with no member row — re-creating hit the 409, the member-scoped list
+/// could not see them, and deprovisioning answered 403 for a non-member,
+/// wedging the account permanently via SCIM.
 #[instrument(skip_all)]
 pub async fn scim_create_user(
     State(state): State<AppState>,
@@ -345,20 +352,35 @@ pub async fn scim_create_user(
         return Err(ApiError::Conflict(format!("user {} already exists", req.user_name)));
     }
 
-    let user =
-        oxploy_infra::db::services::auth::create_user(&state.db, req.user_name.clone(), false)
-            .await?;
-    let user = if req.active == Some(false) {
-        use oxploy_infra::db::entities::user;
-        let mut active: user::ActiveModel = user.into();
-        active.banned = Set(Some(true));
-        // RFC 7644 §3.3: the 201 must reflect the created resource, so the
-        // response is built from the post-update model, not the pre-ban one.
-        active.update(&state.db).await?
-    } else {
-        user
+    let txn = state.db.begin().await?;
+    let created = async {
+        let user =
+            oxploy_infra::db::services::auth::create_user(&txn, req.user_name.clone(), false)
+                .await?;
+        let user = if req.active == Some(false) {
+            use oxploy_infra::db::entities::user;
+            let mut active: user::ActiveModel = user.into();
+            active.banned = Set(Some(true));
+            // RFC 7644 §3.3: the 201 must reflect the created resource, so the
+            // response is built from the post-update model, not the pre-ban one.
+            active.update(&txn).await?
+        } else {
+            user
+        };
+        insert_member_row(&txn, &org_id, &user.id, "member").await?;
+        Ok::<_, ApiError>(user)
+    }
+    .await;
+    let user = match created {
+        Ok(user) => {
+            txn.commit().await?;
+            user
+        }
+        Err(err) => {
+            txn.rollback().await?;
+            return Err(err);
+        }
     };
-    insert_member_row(&state.db, &org_id, &user.id, "member").await?;
 
     let resource = scim_user_from(user);
     let mut out = HeaderMap::new();

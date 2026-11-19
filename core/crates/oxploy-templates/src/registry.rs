@@ -20,6 +20,12 @@ use crate::processors::CompleteTemplate;
 use crate::{TemplateError, TemplateResult};
 
 /// Default template registry (Oxploy-hosted, upstream-compatible layout).
+///
+/// The host is not deployed yet, so every fetch against this default fails
+/// today. Deployments override it with `OXPLOY_TEMPLATES_REGISTRY`
+/// (`AppConfig::templates_registry_url`), and the API answers an
+/// unreachable registry with an upstream error instead of an empty catalog
+/// (TPL-012).
 pub const DEFAULT_REGISTRY_URL: &str = "https://templates.oxploy.com";
 
 /// Fetch timeout (upstream uses 10 s).

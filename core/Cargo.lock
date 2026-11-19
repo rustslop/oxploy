@@ -4448,6 +4448,7 @@ dependencies = [
  "oxploy-monitoring",
  "oxploy-notifications",
  "oxploy-proxy",
+ "oxploy-templates",
  "oxploy-test-support",
  "oxploy-traefik",
  "rand 0.9.5",

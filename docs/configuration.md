@@ -14,6 +14,7 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | serve | --data-dir | OXPLOY_DATA_DIR | /var/lib/oxploy | - | Data directory |
 | serve | --admin-dir | OXPLOY_ADMIN_DIR | - | - | Admin SPA directory |
 | serve | --admin-url | OXPLOY_ADMIN_URL | http://localhost:3000 | - | Public URL of the admin UI (for password-reset links, CORS, etc.) |
+| serve | --templates-registry | OXPLOY_TEMPLATES_REGISTRY | https://templates.oxploy.com | - | Base URL of the remote template registry (meta.json + blueprints layout). The default host is not deployed yet, so point this at any layout-compatible registry to get a remote catalog (TPL-012) |
 | serve | --no-setup | - | false | - | Skip infrastructure verification (for docker-compose dev) |
 | serve | --allow-default-secret | OXPLOY_ALLOW_DEFAULT_SECRET | false | - | Explicit opt-in to boot with the default session secret (J-2) |
 | serve | --help | - | - | - | Print help (see more with '--help') |

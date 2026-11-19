@@ -19,6 +19,12 @@ pub struct AppConfig {
     pub admin_dir: std::path::PathBuf,
     /// Public URL of the admin UI (used for password-reset links, CORS, etc.).
     pub admin_url: String,
+    /// Base URL of the remote template registry (`meta.json` +
+    /// `blueprints/{id}/…` layout). Registry-backed compose endpoints read
+    /// this instead of the compiled-in default, so an operator can point the
+    /// catalog at any layout-compatible registry — the shipped default host
+    /// is not deployed yet (TPL-012).
+    pub templates_registry_url: String,
 }
 
 impl Default for AppConfig {
@@ -29,6 +35,7 @@ impl Default for AppConfig {
             data_dir: "/var/lib/oxploy".into(),
             admin_dir: std::path::PathBuf::from("/usr/local/share/oxploy/admin"),
             admin_url: "http://localhost:3000".into(),
+            templates_registry_url: oxploy_templates::registry::DEFAULT_REGISTRY_URL.to_owned(),
         }
     }
 }

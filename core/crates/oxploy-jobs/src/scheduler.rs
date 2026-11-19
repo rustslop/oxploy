@@ -377,7 +377,12 @@ impl JobScheduler {
         // PLT-019: the nightly cleanup fires on the instance timezone's clock.
         let tz = resolve_instance_timezone(&self.db).await;
 
-        self.remove_job_key(&format!("cleanup:{server_id}")).await.ok();
+        // A previous registration that cannot be removed fails the upsert:
+        // `.ok()` here silently kept the old cron live and untracked while
+        // the fresh job was added, so nightly cleanup ran twice (final
+        // audit). `remove_job_key` keeps the old entry tracked on failure,
+        // so the next sweep retries the removal.
+        self.remove_job_key(&format!("cleanup:{server_id}")).await?;
 
         let job = Job::new_async_tz(
             normalize_cron_expression(cron_expr).as_ref(),
@@ -538,13 +543,20 @@ impl JobScheduler {
 
     /// The body of [`Self::remove_schedule`]; caller holds the mutation
     /// lock (or is otherwise serialized against every other mutation).
+    ///
+    /// Drops the tracked entry only AFTER the inner scheduler confirms the
+    /// removal: a failed `inner.remove` leaves the job live, and a live but
+    /// untracked cron can never be retired again (the DST sweep retires by
+    /// uuid). Removing the map entry first turned any inner failure into
+    /// exactly that leak (final audit).
     #[allow(clippy::significant_drop_tightening)]
     async fn remove_job_key(&self, key: &str) -> Result<(), JobError> {
-        let tracked = self.job_ids.write().await.remove(key);
+        let tracked = self.job_ids.read().await.get(key).copied();
         if let Some(tracked) = tracked {
             self.inner.remove(&tracked.job_id).await.map_err(|e| {
                 JobError::Other(format!("failed to remove cron job {}: {e}", tracked.job_id))
             })?;
+            self.job_ids.write().await.remove(key);
             info!(key, job_id = %tracked.job_id, "removed cron job");
         }
         Ok(())
@@ -1255,6 +1267,221 @@ mod tz_refresh_tests {
         let second = tracked(&scheduler, "cleanup:local").await.expect("cleanup job still tracked");
         assert_ne!(second.job_id, first.job_id, "re-registration swaps the inner job");
         assert_eq!(scheduler.job_ids.read().await.len(), 1, "exactly one cleanup job key");
+    }
+
+    /// The reproducible stand-in for the rare in-memory `inner.remove`
+    /// failure the final audit describes: the stock `SimpleMetadataStore`
+    /// cannot fail a delete at all (it ignores even unknown uuids), so a
+    /// removal that fails while the job stays live has to come from a
+    /// metadata store that refuses deletes. Everything else behaves like
+    /// the simple store.
+    mod unremovable_jobs {
+        use std::collections::HashSet;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::{Arc, Mutex};
+
+        use chrono::{DateTime, Utc};
+        use tokio_cron_scheduler::job::job_data::{JobAndNextTick, JobStoredData};
+        use tokio_cron_scheduler::store::{DataStore, InitStore, MetaDataStorage};
+        use tokio_cron_scheduler::{
+            JobScheduler as InnerScheduler, JobSchedulerError, SimpleJobCode,
+            SimpleNotificationCode, SimpleNotificationStore,
+        };
+        use uuid::Uuid;
+
+        /// The uuids the inner scheduler holds live (added, never removed).
+        pub type LiveSet = Arc<Mutex<HashSet<Uuid>>>;
+
+        /// Metadata store that records every added uuid and refuses every
+        /// delete, so `inner.remove` deterministically fails while the job
+        /// stays live.
+        #[derive(Debug, Default)]
+        struct UnremovableJobStore {
+            live: LiveSet,
+            inited: bool,
+        }
+
+        impl DataStore<JobStoredData> for UnremovableJobStore {
+            fn get(
+                &mut self,
+                _id: Uuid,
+            ) -> Pin<
+                Box<dyn Future<Output = Result<Option<JobStoredData>, JobSchedulerError>> + Send>,
+            > {
+                Box::pin(async move { Ok(None) })
+            }
+
+            fn add_or_update(
+                &mut self,
+                data: JobStoredData,
+            ) -> Pin<Box<dyn Future<Output = Result<(), JobSchedulerError>> + Send>> {
+                let live = Arc::clone(&self.live);
+                Box::pin(async move {
+                    if let Some(id) = data.id.as_ref() {
+                        live.lock().expect("live-set lock").insert(Uuid::from_u128(id.as_u128()));
+                    }
+                    Ok(())
+                })
+            }
+
+            fn delete(
+                &mut self,
+                _guid: Uuid,
+            ) -> Pin<Box<dyn Future<Output = Result<(), JobSchedulerError>> + Send>> {
+                // The failure this store exists to reproduce: the delete
+                // fails and the uuid STAYS in the live set.
+                Box::pin(async move { Err(JobSchedulerError::CantRemove) })
+            }
+        }
+
+        impl InitStore for UnremovableJobStore {
+            fn init(
+                &mut self,
+            ) -> Pin<Box<dyn Future<Output = Result<(), JobSchedulerError>> + Send>> {
+                self.inited = true;
+                Box::pin(async move { Ok(()) })
+            }
+
+            fn inited(
+                &mut self,
+            ) -> Pin<Box<dyn Future<Output = Result<bool, JobSchedulerError>> + Send>> {
+                let inited = self.inited;
+                Box::pin(async move { Ok(inited) })
+            }
+        }
+
+        impl MetaDataStorage for UnremovableJobStore {
+            fn list_next_ticks(
+                &mut self,
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<JobAndNextTick>, JobSchedulerError>> + Send>>
+            {
+                Box::pin(async move { Ok(Vec::new()) })
+            }
+
+            fn set_next_and_last_tick(
+                &mut self,
+                _guid: Uuid,
+                _next_tick: Option<DateTime<Utc>>,
+                _last_tick: Option<DateTime<Utc>>,
+            ) -> Pin<Box<dyn Future<Output = Result<(), JobSchedulerError>> + Send>> {
+                Box::pin(async move { Ok(()) })
+            }
+
+            fn time_till_next_job(
+                &mut self,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<Option<std::time::Duration>, JobSchedulerError>>
+                        + Send,
+                >,
+            > {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+
+        /// The inner scheduler wrapped around [`UnremovableJobStore`], plus
+        /// its live uuid set.
+        pub async fn inner_with_unremovable_deletes() -> (InnerScheduler, LiveSet) {
+            let store = UnremovableJobStore::default();
+            let live = Arc::clone(&store.live);
+            let inner = InnerScheduler::new_with_storage_and_code(
+                Box::new(store),
+                Box::new(SimpleNotificationStore::default()),
+                Box::new(SimpleJobCode::default()),
+                Box::new(SimpleNotificationCode::default()),
+                10,
+            )
+            .await
+            .expect("build inner scheduler with the unremovable store");
+            (inner, live)
+        }
+    }
+
+    /// A scheduler whose inner scheduler refuses every removal, wired to a
+    /// real test database so cleanup targets resolve exactly like in
+    /// production. Returns the inner scheduler's live uuid set.
+    async fn scheduler_with_unremovable_jobs(
+        db: DatabaseConnection,
+    ) -> (JobScheduler, unremovable_jobs::LiveSet) {
+        let (inner, live) = unremovable_jobs::inner_with_unremovable_deletes().await;
+        let scheduler = JobScheduler {
+            inner,
+            job_ids: Arc::new(RwLock::new(HashMap::new())),
+            mutation_lock: Mutex::new(()),
+            db,
+            docker: DockerClient::connect_without_daemon().unwrap(),
+            data_dir: "/tmp".to_string(),
+        };
+        (scheduler, live)
+    }
+
+    /// Final audit 5, the leak: `register_cleanup_job` swallowed the previous
+    /// registration's removal error with `.ok()` — and `remove_job_key` had
+    /// already dropped the tracked entry — so a failed `inner.remove` left
+    /// the OLD cleanup cron live and untracked while the fresh registration
+    /// was added, and nightly cleanup ran twice (old + new). The
+    /// re-registration must fail loudly, keep the old job tracked (the DST
+    /// sweep retires by uuid) and add nothing.
+    #[tokio::test]
+    async fn a_failed_removal_fails_the_cleanup_reregistration_and_adds_nothing() {
+        let db = create_test_db().await;
+        seed_settings(&db, None, true).await;
+        let (scheduler, live) = scheduler_with_unremovable_jobs(db).await;
+
+        // First registration has nothing to remove, so it succeeds.
+        assert_eq!(scheduler.register_cleanup_crons().await.unwrap(), 1);
+        let first = tracked(&scheduler, "cleanup:local").await.expect("cleanup job tracked");
+        assert!(
+            live.lock().unwrap().contains(&first.job_id),
+            "precondition: the old job is live in the inner scheduler"
+        );
+
+        // What a settings reload and every DST sweep run: the previous job
+        // can now NOT be removed.
+        let reregistration = scheduler.register_cleanup_crons().await;
+        assert!(
+            reregistration.is_err(),
+            "the failed removal must surface — `.ok()` here silently accepted the leak"
+        );
+        assert_eq!(
+            tracked(&scheduler, "cleanup:local").await.map(|t| t.job_id),
+            Some(first.job_id),
+            "the un-removable job must stay tracked so the next sweep can retry retiring it"
+        );
+        assert_eq!(
+            live.lock().unwrap().len(),
+            1,
+            "no fresh registration may be added while the old job cannot be removed"
+        );
+    }
+
+    /// Final audit 5, the other half: `remove_job_key` dropped the map entry
+    /// BEFORE `inner.remove` succeeded, so any failed removal leaked the live
+    /// job as untracked — nothing could ever retire it again. The tracked
+    /// entry must survive a failed removal.
+    #[tokio::test]
+    async fn a_failed_removal_keeps_the_cron_tracked_for_the_next_sweep() {
+        let db = create_test_db().await;
+        seed_settings(&db, None, true).await;
+        let (scheduler, live) = scheduler_with_unremovable_jobs(db).await;
+
+        assert_eq!(scheduler.register_cleanup_crons().await.unwrap(), 1);
+        let first = tracked(&scheduler, "cleanup:local").await.expect("cleanup job tracked");
+
+        assert!(
+            scheduler.remove_schedule("cleanup:local").await.is_err(),
+            "the inner remove failure must surface to the API caller"
+        );
+        assert_eq!(
+            tracked(&scheduler, "cleanup:local").await.map(|t| t.job_id),
+            Some(first.job_id),
+            "the map entry must be dropped only after the inner scheduler confirms the removal"
+        );
+        assert!(
+            live.lock().unwrap().contains(&first.job_id),
+            "the live job is still firing — it must not become untracked"
+        );
     }
 
     /// A scheduler with one enabled schedule plus its tracked registration,

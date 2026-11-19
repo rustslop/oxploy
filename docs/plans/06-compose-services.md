@@ -41,7 +41,7 @@
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
 | TPL-001 | Template engine with variables and helpers | D | ✅ | `core/crates/oxploy-templates/src/processors.rs`; 127 tests | — |
-| TPL-002 | Dokploy registry fetch | D | ✅ | `core/crates/oxploy-templates/src/registry.rs:20` | — |
+| TPL-002 | Dokploy registry fetch | D | ✅ | `core/crates/oxploy-templates/src/registry.rs` (meta.json + blueprints fetch, id validation, logo data-URLs; 145 lib tests). The shipped default host is not deployed — the URL is configurable and unavailability is honest since TPL-012 | — |
 | TPL-003 | List, preview, deploy, import | D | ✅ | `GET /templates`, `POST /compose/templates/deploy`, `POST /compose/import` | — |
 | TPL-004 | Template bookmarks | D | ✅ | `POST /users/me/bookmarks/{template_id}` | — |
 | TPL-005 | Coolify magic variables | C | ❌ | `SERVICE_FQDN_*`, `SERVICE_URL_*`, `SERVICE_PASSWORD_*`, `SERVICE_USER_*`, `SERVICE_BASE64_*`; nothing parses these | P06.S03 |
@@ -50,7 +50,8 @@
 | TPL-008 | Detect databases inside a service, for backups | C | ❌ | Coolify `ServiceDatabase`; compose backups need manual setup | P06.S05 |
 | TPL-009 | Catalog refresh | C | ❌ | Coolify `PullTemplatesFromCDN` | P06.S04 |
 | TPL-010 | Template search and categories | DC | 🟡 | Tags exist: `GET /compose/templates/tags`; no category filter | P06.S04 |
-| TPL-011 | Offline catalog | O | ❌ | Dokploy templates need network access, so a failed fetch means an empty list | P06.S04 |
+| TPL-011 | Offline catalog | O | ❌ | Dokploy templates need network access, so a failed fetch answers an upstream error or serves only the local `{data_dir}/templates` catalog (TPL-012); the bundled offline catalog is the missing part | P06.S04 |
+| TPL-012 | Template registry URL is configurable; unavailability is honest | O | ✅ | `OXPLOY_TEMPLATES_REGISTRY` / `--templates-registry` (clap, default `DEFAULT_REGISTRY_URL`; `AppConfig::templates_registry_url` in `core/crates/oxploy-api/src/state.rs`) now sets the registry base URL for every registry-backed compose endpoint — list, tags, preview, deploy (+logo) and `POST /compose/ai/suggest`. The shipped default host `templates.oxploy.com` is not deployed (`getent hosts templates.oxploy.com` exits 2 while `oxploy.com` resolves in the same sandbox), so the rebrand had left every install fetching a dead host and answering the failure with fake success: `GET /compose/templates` returned `200 {"templates": []}` from the typically absent local catalog and `get_tags` returned `{"tags": []}` (final audit, reddened first on exactly those bodies). Now an unreachable registry with nothing local to serve answers `502` problem+json naming the registry URL and the override (`ApiError::Upstream`); a present `{data_dir}/templates` catalog still serves the list (pre-existing fallback, kept and pinned); the deploy path already errored properly and still does. Proven on real Postgres (shared 127.0.0.1:55432 via `OXPLOY_TEST_DATABASE_URL`, `KACHE_BLAZE=false`): `cargo test -p oxploy-api --test templates_registry_tests` 4/4 — unreachable registry answers 502 on list and tags, the local-catalog fallback still answers 200 with its entries, and an in-test fake registry proves list, tags and preview fetch the *configured* URL (its `/meta.json` and `/blueprints/wordpress/docker-compose.yml` are hit and its compose comes back); `cargo test -p oxploy-cli` 107/107 including the flag default and `--templates-registry` parse plus the `config_reference` guard over the regenerated `docs/configuration.md`; `cargo test -p oxploy-templates` 145/145; guards re-run: `dokploy_name_tests` 3/3, `no_fake_success_tests` 11/11, `ai_api_tests` 8/8, `toolchain_tests` 6/6, `plan_evidence_tests` 2/2; `cargo clippy -p oxploy-templates -p oxploy-api -p oxploy-cli --all-targets -- -D warnings` and `cargo fmt --all -- --check` clean. Not fixed here: the default host itself — deploying `templates.oxploy.com` is outside the repo, so until it exists a remote catalog requires the override, and a bundled offline catalog remains TPL-011's gap under P06.S04 | — |
 
 ## Steps
 
@@ -115,3 +116,12 @@
 - **Acceptance:** A privileged service is refused under the policy with a clear reason. An adopted project can be redeployed. A stack with a named volume gets `422` on move.
 - **Verify:** `just e2e compose_policy compose_adopt compose_move`
 - **Size:** M
+
+### P06.S08 — Honest template registry unavailability
+- **Features:** TPL-012
+- **Depends on:** nothing
+- **Files:** `core/crates/oxploy-api/src/routers/compose.rs`, `core/crates/oxploy-api/src/state.rs`, `core/crates/oxploy-cli/src/serve.rs`
+- **Do:** Make the remote template registry base URL configurable (`--templates-registry` / `OXPLOY_TEMPLATES_REGISTRY`, clap default `DEFAULT_REGISTRY_URL` — the Oxploy host is not deployed yet, see REP-004) and read it from `AppConfig` in every registry-backed compose endpoint. Stop faking success when it cannot be reached: the list endpoint answers 502 unless a local `{data_dir}/templates` catalog can serve the request, and tags answer 502 instead of an empty array. Regenerate `docs/configuration.md`.
+- **Acceptance:** With an unreachable registry and no local catalog, list and tags return an upstream error naming the registry URL and the override; with a local catalog present, the list still serves it; list, tags and preview all fetch the configured URL, and the flag/env default matches `DEFAULT_REGISTRY_URL`.
+- **Verify:** `cargo test -p oxploy-api --test templates_registry_tests && cargo test -p oxploy-cli`
+- **Size:** S

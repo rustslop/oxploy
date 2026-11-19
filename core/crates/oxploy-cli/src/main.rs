@@ -338,6 +338,8 @@ fn live_config_report() -> String {
         .unwrap_or_else(|| "postgres://oxploy:oxploy@localhost:5432/oxploy (default)".to_owned());
     let data_dir = env_raw("OXPLOY_DATA_DIR").unwrap_or_else(|| config.data_dir.clone());
     let admin_url = env_raw("OXPLOY_ADMIN_URL").unwrap_or_else(|| config.admin_url.clone());
+    let templates_registry = env_raw("OXPLOY_TEMPLATES_REGISTRY")
+        .unwrap_or_else(|| config.templates_registry_url.clone());
     let admin_dir = crate::serve::resolve_admin_dir(env_raw("OXPLOY_ADMIN_DIR").as_deref());
     let proxy = env_raw("OXPLOY_PROXY").unwrap_or_else(|| "traefik".to_owned());
     let (web, ssl, http3) = crate::setup::traefik_ports();
@@ -363,6 +365,10 @@ fn live_config_report() -> String {
         "  data_dir          {data_dir}                (OXPLOY_DATA_DIR / --data-dir)"
     );
     let _ = writeln!(out, "  admin_url         {admin_url}      (OXPLOY_ADMIN_URL)");
+    let _ = writeln!(
+        out,
+        "  templates_registry {templates_registry}   (OXPLOY_TEMPLATES_REGISTRY / --templates-registry; default host not deployed yet)"
+    );
     let _ = writeln!(out, "  admin_dir         {}", admin_dir.display());
     let _ = writeln!(
         out,
@@ -392,6 +398,10 @@ fn live_config_report() -> String {
         "    OXPLOY_DATA_DIR          Data directory (serve default /var/lib/oxploy; setup/containers use /etc/oxploy)"
     );
     let _ = writeln!(out, "    OXPLOY_ADMIN_URL         Public admin URL for links/CORS");
+    let _ = writeln!(
+        out,
+        "    OXPLOY_TEMPLATES_REGISTRY  Base URL of the remote template registry (default host not deployed yet)"
+    );
     let _ = writeln!(out, "    OXPLOY_ADMIN_DIR         Admin SPA static directory");
     let _ = writeln!(out, "    OXPLOY_PROXY             Reverse proxy: traefik (default) | caddy");
     let _ = writeln!(out, "    DOCKER_HOST              Docker daemon endpoint (bollard)");

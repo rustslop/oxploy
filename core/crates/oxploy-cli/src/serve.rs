@@ -30,6 +30,15 @@ pub struct ServeArgs {
     /// Public URL of the admin UI (for password-reset links, CORS, etc.).
     #[arg(long, env = "OXPLOY_ADMIN_URL", default_value = "http://localhost:3000")]
     pub admin_url: String,
+    /// Base URL of the remote template registry (meta.json + blueprints
+    /// layout). The default host is not deployed yet, so point this at any
+    /// layout-compatible registry to get a remote catalog (TPL-012).
+    #[arg(
+        long,
+        env = "OXPLOY_TEMPLATES_REGISTRY",
+        default_value = oxploy_templates::registry::DEFAULT_REGISTRY_URL
+    )]
+    pub templates_registry: String,
     /// Skip infrastructure verification (for docker-compose dev).
     #[arg(long)]
     pub no_setup: bool,
@@ -117,6 +126,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         data_dir: args.data_dir.clone(),
         admin_dir,
         admin_url: args.admin_url.clone(),
+        templates_registry_url: args.templates_registry.clone(),
     };
 
     tracing::info!(
@@ -429,8 +439,18 @@ mod tests {
         assert_eq!(args.secret, "change-me-in-production");
         assert_eq!(args.data_dir, "/var/lib/oxploy");
         assert_eq!(args.admin_url, "http://localhost:3000");
+        // TPL-012: the registry default is the compiled-in Oxploy host
+        // (not deployed yet — overridable precisely because of that).
+        assert_eq!(args.templates_registry, oxploy_templates::registry::DEFAULT_REGISTRY_URL);
         assert!(args.admin_dir.is_none());
         assert!(!args.no_setup);
+    }
+
+    #[test]
+    fn serve_args_templates_registry_flag_via_cli() {
+        let args = parse_serve(&["--templates-registry", "http://registry.internal:8080"])
+            .expect("should parse");
+        assert_eq!(args.templates_registry, "http://registry.internal:8080");
     }
 
     #[test]
@@ -476,6 +496,7 @@ mod tests {
             data_dir: "/tmp".to_owned(),
             admin_dir: None,
             admin_url: "http://localhost:3000".to_owned(),
+            templates_registry: oxploy_templates::registry::DEFAULT_REGISTRY_URL.to_owned(),
             no_setup: false,
             allow_default_secret: allow,
         }

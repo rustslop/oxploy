@@ -1541,11 +1541,8 @@ pub async fn templates(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
-    match oxploy_templates::registry::fetch_templates_list(
-        oxploy_templates::registry::DEFAULT_REGISTRY_URL,
-    )
-    .await
-    {
+    let registry_url = state.config.templates_registry_url.clone();
+    match oxploy_templates::registry::fetch_templates_list(&registry_url).await {
         Ok(remote) => {
             let templates: Vec<serde_json::Value> =
                 remote.iter().filter_map(|t| serde_json::to_value(t).ok()).collect();
@@ -1553,9 +1550,27 @@ pub async fn templates(
         }
         Err(e) => {
             tracing::warn!(error = %e, "template registry unreachable, using local catalog");
+            // The local catalog below is the designed fallback; when it has
+            // nothing to serve, an empty 200 would pass the registry outage
+            // off as an empty marketplace (TPL-012), so surface it instead.
+            return match local_catalog(&state) {
+                Ok(templates) if !templates.is_empty() => {
+                    Ok(Json(serde_json::json!({ "templates": templates })))
+                }
+                _ => Err(ApiError::Upstream(format!(
+                    "template registry {registry_url} is unreachable ({e}) and no local \
+                     catalog exists under {}/templates; point OXPLOY_TEMPLATES_REGISTRY at a \
+                     reachable registry or provide a local catalog there",
+                    state.config.data_dir
+                ))),
+            };
         }
     }
+}
 
+/// Read the local template catalog from `{data_dir}/templates/*.json` —
+/// the fallback when the remote registry cannot be reached.
+fn local_catalog(state: &AppState) -> Result<Vec<serde_json::Value>, ApiError> {
     let templates_dir = std::path::PathBuf::from(&state.config.data_dir).join("templates");
     let mut templates = Vec::new();
 
@@ -1573,10 +1588,12 @@ pub async fn templates(
         }
     }
 
-    Ok(Json(serde_json::json!({"templates": templates})))
+    Ok(templates)
 }
 
-/// Get tags for a template from the remote registry (local fallback: empty).
+/// Get tags for a template from the remote registry. A template absent
+/// from a reachable registry's list has no tags; an unreachable registry
+/// is an upstream error, never a silent empty list (TPL-012).
 #[derive(Debug, Deserialize)]
 pub struct GetTagsParams {
     pub template_id: Option<String>,
@@ -1585,7 +1602,7 @@ pub struct GetTagsParams {
 #[instrument(skip_all)]
 pub async fn get_tags(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Query(params): Query<GetTagsParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
@@ -1594,15 +1611,18 @@ pub async fn get_tags(
         return Ok(Json(serde_json::json!({ "tags": [], "templateId": null })));
     };
 
-    let tags = oxploy_templates::registry::fetch_templates_list(
-        oxploy_templates::registry::DEFAULT_REGISTRY_URL,
-    )
-    .await
-    .ok()
-    .and_then(|list| {
-        list.into_iter().find(|t| t.id == template_id).map(|t| serde_json::json!(t.tags))
-    })
-    .unwrap_or_else(|| serde_json::json!([]));
+    let registry_url = state.config.templates_registry_url.clone();
+    let list =
+        oxploy_templates::registry::fetch_templates_list(&registry_url).await.map_err(|e| {
+            ApiError::Upstream(format!(
+                "template registry {registry_url} is unreachable ({e}); point \
+                 OXPLOY_TEMPLATES_REGISTRY at a reachable registry"
+            ))
+        })?;
+    let tags = list
+        .into_iter()
+        .find(|t| t.id == template_id)
+        .map_or_else(|| serde_json::json!([]), |t| serde_json::json!(t.tags));
 
     Ok(Json(serde_json::json!({
         "tags": tags,
@@ -1689,7 +1709,7 @@ pub async fn preview_template(
         oxploy_templates::registry::read_template_compose_file(
             template_id,
             &cache_dir,
-            oxploy_templates::registry::DEFAULT_REGISTRY_URL,
+            &state.config.templates_registry_url,
         )
         .await
         .map_err(|e| ApiError::NotFound(format!("template {template_id}: {e}")))?
@@ -1746,7 +1766,7 @@ pub async fn deploy_template(
     let (resolved, processed, icon) = if let Some(template_id) = body.template_id.as_deref() {
         let files = oxploy_templates::registry::fetch_template_files(
             template_id,
-            oxploy_templates::registry::DEFAULT_REGISTRY_URL,
+            &state.config.templates_registry_url,
         )
         .await
         .map_err(|e| ApiError::NotFound(format!("template {template_id}: {e}")))?;
@@ -1761,7 +1781,7 @@ pub async fn deploy_template(
 
         let icon = oxploy_templates::registry::fetch_template_logo(
             template_id,
-            oxploy_templates::registry::DEFAULT_REGISTRY_URL,
+            &state.config.templates_registry_url,
         )
         .await;
         (resolved, Some(processed), icon)
@@ -2008,7 +2028,7 @@ pub struct AiSuggestRequest {
 #[instrument(skip_all)]
 pub async fn ai_suggest(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Json(body): Json<AiSuggestRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
@@ -2017,11 +2037,14 @@ pub async fn ai_suggest(
     let terms: Vec<&str> =
         prompt.split_whitespace().filter(|w| w.len() > 2).collect::<Vec<_>>().clone();
 
-    let templates = oxploy_templates::registry::fetch_templates_list(
-        oxploy_templates::registry::DEFAULT_REGISTRY_URL,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("template registry unavailable: {e}")))?;
+    let registry_url = state.config.templates_registry_url.clone();
+    let templates =
+        oxploy_templates::registry::fetch_templates_list(&registry_url).await.map_err(|e| {
+            ApiError::Upstream(format!(
+                "template registry {registry_url} is unreachable ({e}); point \
+                 OXPLOY_TEMPLATES_REGISTRY at a reachable registry"
+            ))
+        })?;
 
     let mut suggestions = Vec::new();
     for template in templates {

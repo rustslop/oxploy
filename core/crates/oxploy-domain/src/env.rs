@@ -317,9 +317,7 @@ impl<'a> EnvResolver<'a> {
                 let var_name = cap
                     .get(1)
                     .or_else(|| cap.get(2))
-                    .map(|m| m.as_str())
-                    .unwrap_or_default()
-                    .to_owned();
+                    .map_or_else(String::new, |m| m.as_str().to_owned());
                 let lookup_key = format!("legacy:{var_name}");
                 if global_seen.contains(&lookup_key) {
                     return Err(DomainError::CircularEnvReference { name: var_name });

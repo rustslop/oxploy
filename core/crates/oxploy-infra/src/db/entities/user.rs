@@ -93,7 +93,7 @@ pub struct Model {
     pub onboarding_completed_at: Option<DateTime>,
 }
 
-#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+/// This table relates to no other entity.
+pub type Relation = super::no_relation::NoRelation;
 
 impl ActiveModelBehavior for ActiveModel {}

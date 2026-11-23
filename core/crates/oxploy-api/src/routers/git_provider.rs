@@ -337,7 +337,7 @@ async fn spawn_deploys_for_apps(
         let db = state.db.clone();
         let docker = state.docker.clone();
         let event_bus = state.event_bus.clone();
-        let dep_id = deployment.deployment_id.clone();
+        let dep_id = deployment.deployment_id;
         let evt_app_name = app_name.clone();
         tokio::spawn(async move {
             event_bus
@@ -490,7 +490,7 @@ pub(crate) async fn spawn_matching_previews(
             internal_port: app.preview_port,
             is_preview: true,
             preview_deployment_id: Some(preview.preview_deployment_id.clone()),
-            log_path: deployment.log_path.clone(),
+            log_path: deployment.log_path,
             ssh_key_path: None,
             git_token: None,
             gitea_url: None,

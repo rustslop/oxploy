@@ -19,7 +19,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/hmziqrs/oxploy"
 
@@ -82,7 +82,6 @@ futures-util = "0.3"
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 tower = { version = "0.5.3", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "limit", "fs", "compression-gzip"] }
-hyper = { version = "1", features = ["full"] }
 http = "1"
 
 # ORM & Database
@@ -101,7 +100,6 @@ russh-sftp = "2"
 
 # Job queue
 apalis = "0.7"
-apalis-postgres = "0.7"
 
 # Auth & crypto
 argon2 = "0.5"
@@ -125,7 +123,6 @@ anyhow = "1"
 # Logging & metrics
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-prometheus = "0.13"
 
 # ID generation
 ulid = { version = "1", features = ["serde"] }
@@ -155,9 +152,6 @@ utoipa-swagger-ui = { version = "9", features = ["axum"] }
 # CLI
 clap = { version = "4", features = ["derive", "env"] }
 
-# Config
-figment = { version = "0.10", features = ["env", "toml"] }
-
 # Cron
 tokio-cron-scheduler = "0.15"
 croner = "3"
@@ -168,9 +162,6 @@ sysinfo = "0.33"
 
 # Bytes
 bytes = "1"
-
-# PTY
-portable-pty = "0.9"
 
 # Rate limiting
 tower_governor = "0.8"
@@ -211,9 +202,6 @@ uuid = { version = "1", features = ["v4"] }
 # Crypto helpers (HMAC-SHA256 for JWT signing)
 hmac = "0.12"
 sha2 = "0.10"
-
-# Glob
-globset = "0.4"
 
 # Dev / Test
 rstest = "0.24"

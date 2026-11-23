@@ -1029,11 +1029,10 @@ async fn resolve_service_networks(
         let Some(service_name) = entry.get("serviceName").and_then(|v| v.as_str()) else {
             continue;
         };
-        let ids: Vec<String> = entry
-            .get("networkIds")
-            .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
+        let ids: Vec<String> =
+            entry.get("networkIds").and_then(|v| v.as_array()).map_or_default(|arr| {
+                arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+            });
         let names = ids
             .iter()
             .filter_map(|id| rows.iter().find(|n| &n.network_id == id).map(|n| n.name.clone()))
@@ -2330,7 +2329,7 @@ fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_
             .and_then(|t| t.as_str())
             .unwrap_or_default()
             .to_owned();
-        let mut params = mapping.clone();
+        let mut params = mapping;
         params.remove(serde_yaml::Value::String("type".to_owned()));
 
         let rewritten = if type_tag == "custom" {
@@ -2369,7 +2368,7 @@ fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_
 fn camel_case_tls(tls: &serde_yaml::Mapping) -> serde_yaml::Mapping {
     let mut out = serde_yaml::Mapping::new();
     for (k, v) in tls {
-        let key = k.as_str().map(str::to_owned).unwrap_or_default();
+        let key = k.as_str().map_or_default(str::to_owned);
         match key.as_str() {
             "enabled" => {}
             "cert_resolver" => {
@@ -2389,7 +2388,7 @@ fn camel_case_tls(tls: &serde_yaml::Mapping) -> serde_yaml::Mapping {
 fn camel_case_keys(mapping: serde_yaml::Mapping) -> serde_yaml::Mapping {
     let mut out = serde_yaml::Mapping::new();
     for (k, v) in mapping {
-        let key = k.as_str().map(str::to_owned).unwrap_or_default();
+        let key = k.as_str().map_or_default(str::to_owned);
         let renamed = match key.as_str() {
             "custom_response_headers" => "customResponseHeaders".to_owned(),
             "source_range" => "sourceRange".to_owned(),

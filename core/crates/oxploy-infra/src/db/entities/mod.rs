@@ -38,6 +38,7 @@ pub mod mongo;
 pub mod mount;
 pub mod mysql;
 pub mod network;
+pub mod no_relation;
 pub mod notification;
 pub mod ntfy;
 pub mod organization;

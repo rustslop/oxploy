@@ -163,20 +163,18 @@ impl BitbucketClient {
 
         let description = v.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned());
 
-        let clone_links = v
-            .get("links")
-            .and_then(|l| l.get("clone"))
-            .and_then(|c| c.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        let name = item.get("name")?.as_str()?.to_owned();
-                        let href = item.get("href")?.as_str()?.to_owned();
-                        Some(CloneLink { name, href })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let clone_links =
+            v.get("links").and_then(|l| l.get("clone")).and_then(|c| c.as_array()).map_or_default(
+                |arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let name = item.get("name")?.as_str()?.to_owned();
+                            let href = item.get("href")?.as_str()?.to_owned();
+                            Some(CloneLink { name, href })
+                        })
+                        .collect()
+                },
+            );
 
         Ok(RepoInfo { full_name, private, main_branch, description, clone_links })
     }
@@ -238,7 +236,7 @@ impl BitbucketClient {
                     .get("links")
                     .and_then(|l| l.get("clone"))
                     .and_then(|c| c.as_array())
-                    .map(|arr| {
+                    .map_or_default(|arr| {
                         arr.iter()
                             .map(|link| {
                                 let name =
@@ -248,8 +246,7 @@ impl BitbucketClient {
                                 CloneLink { name: name.to_owned(), href: href.to_owned() }
                             })
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
 
                 RepoInfo { full_name, private, main_branch, description, clone_links }
             })

@@ -504,23 +504,21 @@ fn build_complete_template(
     }
 
     // Parse domains from config
-    let domains: Vec<oxploy_templates::processors::DomainConfig> = raw
-        .get("config")
-        .and_then(|c| c.get("domains"))
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    Some(oxploy_templates::processors::DomainConfig {
-                        service_name: item.get("serviceName")?.as_str()?.to_owned(),
-                        port: u16::try_from(item.get("port")?.as_u64()?).ok()?,
-                        path: item.get("path").and_then(|v| v.as_str()).map(String::from),
-                        host: item.get("host").and_then(|v| v.as_str()).map(String::from),
+    let domains: Vec<oxploy_templates::processors::DomainConfig> =
+        raw.get("config").and_then(|c| c.get("domains")).and_then(|v| v.as_array()).map_or_default(
+            |arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        Some(oxploy_templates::processors::DomainConfig {
+                            service_name: item.get("serviceName")?.as_str()?.to_owned(),
+                            port: u16::try_from(item.get("port")?.as_u64()?).ok()?,
+                            path: item.get("path").and_then(|v| v.as_str()).map(String::from),
+                            host: item.get("host").and_then(|v| v.as_str()).map(String::from),
+                        })
                     })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+                    .collect()
+            },
+        );
 
     // Parse env from config
     let env = raw

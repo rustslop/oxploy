@@ -636,15 +636,11 @@ impl AiClient {
         if !status.is_success() {
             return Err(ApiError::Upstream(format!("AI provider returned {status}")));
         }
-        let models = body
-            .pointer("/data")
-            .and_then(|d| d.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let models = body.pointer("/data").and_then(|d| d.as_array()).map_or_default(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(str::to_owned))
+                .collect()
+        });
         Ok(models)
     }
 

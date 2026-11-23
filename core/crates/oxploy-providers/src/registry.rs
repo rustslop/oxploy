@@ -127,11 +127,9 @@ impl RegistryClient {
             reason: e.to_string(),
         })?;
 
-        let tags = v
-            .get("tags")
-            .and_then(|t| t.as_array())
-            .map(|arr| arr.iter().filter_map(|item| item.as_str().map(|s| s.to_owned())).collect())
-            .unwrap_or_default();
+        let tags = v.get("tags").and_then(|t| t.as_array()).map_or_default(|arr| {
+            arr.iter().filter_map(|item| item.as_str().map(|s| s.to_owned())).collect()
+        });
 
         Ok(tags)
     }
@@ -176,27 +174,23 @@ impl RegistryClient {
             size: c.get("size").and_then(|s| s.as_u64()).unwrap_or(0),
         });
 
-        let layers = v
-            .get("layers")
-            .and_then(|l| l.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .map(|item| ManifestLayer {
-                        media_type: item
-                            .get("mediaType")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or_default()
-                            .to_owned(),
-                        digest: item
-                            .get("digest")
-                            .and_then(|d| d.as_str())
-                            .unwrap_or_default()
-                            .to_owned(),
-                        size: item.get("size").and_then(|s| s.as_u64()).unwrap_or(0),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let layers = v.get("layers").and_then(|l| l.as_array()).map_or_default(|arr| {
+            arr.iter()
+                .map(|item| ManifestLayer {
+                    media_type: item
+                        .get("mediaType")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    digest: item
+                        .get("digest")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    size: item.get("size").and_then(|s| s.as_u64()).unwrap_or(0),
+                })
+                .collect()
+        });
 
         // Parse tags for manifest lists.
         let tags = v

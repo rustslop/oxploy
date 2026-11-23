@@ -441,7 +441,7 @@ pub fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, se
             .and_then(|t| t.as_str())
             .unwrap_or_default()
             .to_owned();
-        let mut params = mapping.clone();
+        let mut params = mapping;
         params.remove(serde_yaml::Value::String("type".to_owned()));
 
         let rewritten = if type_tag == "custom" {
@@ -477,7 +477,7 @@ pub fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, se
 fn camel_case_tls(tls: &serde_yaml::Mapping) -> serde_yaml::Mapping {
     let mut out = serde_yaml::Mapping::new();
     for (k, v) in tls {
-        let key = k.as_str().map(str::to_owned).unwrap_or_default();
+        let key = k.as_str().map_or_default(str::to_owned);
         match key.as_str() {
             "enabled" => {}
             "cert_resolver" => {
@@ -497,7 +497,7 @@ fn camel_case_tls(tls: &serde_yaml::Mapping) -> serde_yaml::Mapping {
 fn camel_case_keys(mapping: serde_yaml::Mapping) -> serde_yaml::Mapping {
     let mut out = serde_yaml::Mapping::new();
     for (k, v) in mapping {
-        let key = k.as_str().map(str::to_owned).unwrap_or_default();
+        let key = k.as_str().map_or_default(str::to_owned);
         let renamed = match key.as_str() {
             "custom_response_headers" => "customResponseHeaders".to_owned(),
             "source_range" => "sourceRange".to_owned(),

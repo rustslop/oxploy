@@ -15,7 +15,7 @@ pub struct Model {
     pub message_thread_id: Option<String>,
 }
 
-#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+/// This table relates to no other entity.
+pub type Relation = super::no_relation::NoRelation;
 
 impl ActiveModelBehavior for ActiveModel {}

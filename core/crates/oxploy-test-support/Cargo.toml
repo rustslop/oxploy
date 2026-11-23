@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 oxploy-infra = { path = "../oxploy-infra" }
@@ -12,7 +13,6 @@ sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
-wiremock = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -16,13 +16,14 @@
 | TST-002 | Provider tests against fake HTTP servers | O | ✅ | `core/crates/oxploy-providers/tests/client_github.rs`, `core/crates/oxploy-providers/tests/webhook_github.rs` | — |
 | TST-003 | Integration tests run on real Postgres | O | ✅ | `oxploy-test-support` defaults to Postgres (one testcontainer per test binary, one schema per test, `OXPLOY_TEST_DATABASE_URL` override); SQLite helpers and the `test-sqlite` feature are gone — a grep over `core/crates` finds SQLite only in the LibSQL backup/restore product code and in history comments. Re-proven on HEAD (2026-11-18, after the P00 final-audit commits) against the local real Postgres 16.4: `cargo test -p oxploy-test-support` 37 (35+2), `-p oxploy-infra` 121+3+1 ignored, `-p oxploy-api` 1185 across 16 binaries, `-p oxploy-jobs` 181+3 ignored, all green with no `/var/run/docker.sock` on the machine — so `AppState::new_test` is daemon-free in practice — and the three tests previously blocked by SQLite still run (compose create/find, domain listing, compose `project_id` filter). The default testcontainers path and a CI run are split to TST-011 / P01.S06 (blocked on Docker and push access). Round-2 honesty re-audit (2026-11-19): the whole Postgres-backed suite re-ran green against the shared 127.0.0.1:55432 server with still no Docker socket — `cargo test -p oxploy-test-support` 37 (35+2), `-p oxploy-infra` 131 lib + 3 + 1 passed/1 ignored (the lib has grown via the final-audit commits since the 121 above), `-p oxploy-jobs` 186 + 3 ignored (was 181), and `-p oxploy-api` 1254 across 20 cargo binaries (1060 lib + all 18 integration files, each run individually, + doc; the 2026-11-18 count of 1185/16 was 14 integration files + lib + doc — the dated claim is exact for its tree); the SQLite grep still finds SQLite only in the LibSQL backup/restore product code and comments (`KACHE_BLAZE=false` throughout) | — |
 | TST-004 | Migrations tested on Postgres in CI | O | 🟡 | `migration_schema_tests.rs` runs every migration up, then all the way down and up (`Migrator::refresh`), and compares all 68 entities with the live schema in both directions, plus the master-upgrade test added by the P00.S04 audit. Re-proven on real Postgres on HEAD (2026-11-18): 2/2 green with all 68 entity files listed in `entity_columns!`, and a deliberate `project.drift_probe` entity column (no migration) reddened both tests with "entity column project.drift_probe has no live counterpart", then was reverted. Locally complete; only the CI execution remains, and it waits on P01.S06 (push access) | P01.S06 |
-| TST-005 | E2E runner on Docker-in-Docker | O | ❌ | Only a throwaway smoke script exists: `scripts/smoke.sh` | P01.S02 |
+| TST-005 | E2E runner on Docker-in-Docker | O | 🟡 | The runner exists: `core/crates/oxploy-e2e` and a `just e2e` recipe. It ran on the Docker test bed (software-emulated VM), through `just e2e` with `OXPLOY_E2E_SSH`: `just e2e doctor` passed (10 checks in 95 s), and `just e2e smoke` ran every check of `scripts/smoke.sh` in 14 min 53 s with 45 passed, 1 failed and 5 known bugs; after each run `docker ps -a` listed no `oxploy-e2e` container, also after the failed run. The one failure was in the runner, not the product: `GET /backups/{id}/files` answers `files` and the client expected a page. That is fixed and held by a unit test, but the fixed runner has not run on Docker again because the test bed went down. So the acceptance, `just e2e smoke` passing, is not proven: that is TST-012. Without a daemon: `cargo test -p oxploy-e2e` passes 45 tests and ignores the one that needs Docker | P01.S07 |
 | TST-006 | Core E2E scenario suite | O | ❌ | Scenarios are listed under P01.S03 | P01.S03 |
 | TST-007 | Two-node E2E for remote servers | O | ❌ | Needed to prove P03; nothing exists | P01.S04 |
 | TST-008 | Admin to API contract tests | O | 🟡 | One guard exists: `admin/tests/settings-routes-guard.test.ts` | P16.S02 |
 | TST-009 | Plan coverage check | O | ✅ | `scripts/check_plan.py` | — |
 | TST-010 | Admin browser tests | O | 🟡 | 8 specs in `admin/e2e/auth.spec.ts` and siblings; not run in CI | P01.S05 |
 | TST-011 | Testcontainers default path, and the Postgres suites in CI | O | ❌ | The default testcontainers provisioning (no `OXPLOY_TEST_DATABASE_URL` override) needs a Docker daemon, and a CI run needs push access (REP-022) — neither exists on the authoring machine; the URL-override path against real Postgres is the proven one (TST-003) | P01.S06 |
+| TST-012 | E2E runner passes on the Docker test bed | O | ❌ | `just e2e smoke` has not passed end to end on the final runner. The last run on the test bed (software-emulated VM) was before the fix for the backup file list, and the failure-path test in `core/crates/oxploy-e2e/tests/teardown.rs` has never run against a daemon. `scripts/smoke.sh` is deleted only after that green run (TST-005) | P01.S07 |
 
 ## Steps
 
@@ -43,6 +44,7 @@
 - **Acceptance:** `just e2e smoke` passes on a clean machine with only Docker installed. Containers are removed afterwards, even on failure.
 - **Verify:** `just e2e smoke && docker ps -a | grep -c oxploy-e2e` prints 0.
 - **Size:** L
+- **Blocked:** docker: the test bed went down after the first runs, so `just e2e smoke` has not passed on the final runner; that run is P01.S07
 
 ### P01.S03 — Write the core scenarios
 - **Features:** TST-006
@@ -91,3 +93,13 @@
 - **Verify:** CI job logs for `cargo test --workspace`, plus a local run with the override unset.
 - **Size:** S
 - **Blocked:** push: the CI run needs write access to the origin repo (REP-022)
+
+### P01.S07 — Prove the E2E runner on the Docker test bed
+- **Features:** TST-005, TST-012
+- **Depends on:** P01.S02
+- **Files:** `core/crates/oxploy-e2e/src/scenarios/smoke.rs`, `core/crates/oxploy-e2e/tests/teardown.rs`, `scripts/smoke.sh`
+- **Do:** Split out of P01.S02, which ran out of Docker: the test bed went down after its first runs. With the Docker test bed up, run `just e2e smoke` on the final runner and record its line. Run the failure path too, `cargo test -p oxploy-e2e --test teardown -- --ignored`, and confirm the daemon holds no `oxploy-e2e` container after a passing and after a failing run. Then delete `scripts/smoke.sh`: it stayed only because it was the end-to-end check that was proven, and move every reference to `just e2e smoke`.
+- **Acceptance:** `just e2e smoke` passes on a clean machine with only Docker installed. Containers are removed afterwards, after a passing run and after a failing one.
+- **Verify:** `just e2e smoke && docker ps -a | grep -c oxploy-e2e` prints 0, and `cd core && cargo test -p oxploy-e2e --test teardown -- --ignored` passes.
+- **Size:** S
+- **Blocked:** docker: the test bed is down (`tb status` printed `docker=down` from 2026-11-23 15:40); bringing it up is the owner's decision

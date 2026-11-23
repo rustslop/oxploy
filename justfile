@@ -1,11 +1,14 @@
 # Oxploy development commands
 
+# The cargo every recipe runs. Set CARGO to use another one: a wrapper, or
+# `cargo +nightly`. The toolchain itself is pinned in core/rust-toolchain.toml.
+cargo := env("CARGO", "cargo")
 # Run all dev servers
 dev:
     #!/usr/bin/env bash
     set -m
     (cd website && bun run dev) &
-    (cd core && cargo run -p oxploy-cli -- serve --no-setup) &
+    (cd core && {{cargo}} run -p oxploy-cli -- serve --no-setup) &
     cd admin && bun run dev
 
 # Run specific components
@@ -13,7 +16,7 @@ dev-website:
     cd website && bun run dev
 
 dev-core:
-    cd core && cargo run -p oxploy-cli -- serve
+    cd core && {{cargo}} run -p oxploy-cli -- serve
 
 dev-admin:
     cd admin && bun run dev
@@ -24,11 +27,11 @@ dev-docker:
 
 # Provision infrastructure (Docker Swarm + Traefik/Caddy + Postgres)
 setup proxy="traefik":
-    cd core && cargo run -p oxploy-cli -- setup --proxy {{proxy}}
+    cd core && {{cargo}} run -p oxploy-cli -- setup --proxy {{proxy}}
 
 # Initial admin setup
 setup-admin:
-    cd core && cargo run -p oxploy-cli -- setup-admin
+    cd core && {{cargo}} run -p oxploy-cli -- setup-admin
 
 # Install all dependencies
 install:
@@ -42,7 +45,7 @@ build-admin:
     cd admin && bun run build
 
 build-core:
-    cd core && cargo build --release
+    cd core && {{cargo}} build --release
 
 build-website:
     cd website && bun run build
@@ -51,19 +54,64 @@ build-website:
 test: test-core test-admin
 
 test-core:
-    cd core && cargo test --workspace
+    cd core && {{cargo}} test --workspace
 
 test-admin:
     cd admin && bun run test
 
+# End-to-end scenarios on a throwaway Docker-in-Docker host (P01.S02).
+#   just e2e              every scenario
+#   just e2e smoke        only the named ones
+# OXPLOY_BIN tests that binary instead of building oxploy-cli.
+# OXPLOY_E2E_SSH runs the scenarios on another machine: a command prefix that
+# runs what follows over SSH, for a Docker host that is not this one. The
+# runner's own OXPLOY_E2E_* settings are passed on to it.
+e2e *scenarios:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${OXPLOY_BIN:-}" ]; then
+        (cd core && {{cargo}} build -p oxploy-cli -p oxploy-e2e)
+        build_cli=1
+    else
+        (cd core && {{cargo}} build -p oxploy-e2e)
+        build_cli=0
+    fi
+    target="$(cd core && {{cargo}} metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+    if [ -z "$target" ]; then
+        echo "e2e: cannot find cargo's target directory" >&2
+        exit 2
+    fi
+    runner="$target/debug/oxploy-e2e"
+    if [ "$build_cli" = 1 ]; then
+        OXPLOY_BIN="$target/debug/oxploy"
+    fi
+    if [ -n "${OXPLOY_E2E_SSH:-}" ]; then
+        # The runner's own settings travel with it, so a run over there is configured like one here.
+        settings=" "
+        quote="'"
+        for name in OXPLOY_E2E_WORK_ROOT OXPLOY_E2E_KEEP_WORK_DIR OXPLOY_E2E_IMAGE_DIND OXPLOY_E2E_IMAGE_POSTGRES OXPLOY_E2E_IMAGE_S3; do
+            if [ -n "${!name+x}" ]; then
+                case "${!name}" in *"$quote"*) echo "e2e: $name must not contain a single quote" >&2; exit 2 ;; esac
+                settings="$settings $name='${!name}'"
+            fi
+        done
+        # Both binaries go to the same path over there, through a pipe: any ssh command prefix works, and no scp or rsync is needed.
+        for bin in "$OXPLOY_BIN" "$runner"; do
+            dir="$(dirname "$bin")"
+            $OXPLOY_E2E_SSH "mkdir -p '$dir' && cat > '$bin.new' && chmod +x '$bin.new' && mv -f '$bin.new' '$bin'" < "$bin"
+        done
+        exec $OXPLOY_E2E_SSH "env$settings OXPLOY_BIN='$OXPLOY_BIN' '$runner' {{scenarios}}"
+    fi
+    OXPLOY_BIN="$OXPLOY_BIN" exec "$runner" {{scenarios}}
+
 # Code quality
 check:
-    cd core && cargo clippy --workspace --all-targets -- -D warnings
-    cd core && cargo fmt --check
+    cd core && {{cargo}} clippy --workspace --all-targets -- -D warnings
+    cd core && {{cargo}} fmt --check
     cd admin && bun run check
 
 fmt:
-    cd core && cargo fmt
+    cd core && {{cargo}} fmt
 
 # Database migrations
 mup:

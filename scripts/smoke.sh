@@ -16,6 +16,9 @@
 #   FIXED a known bug has gone: remove its workaround and update the docs
 #
 # This is a stopgap until the E2E crate lands (P01.S02), which replaces it.
+# The E2E crate has its checks now: `just e2e smoke`. This script stays until
+# that scenario has passed on the Docker test bed (P01.S07), because it is the
+# end-to-end check that is proven today.
 set -u
 
 BIN="$(cd "$(dirname "${OXPLOY_BIN:-core/target/debug/oxploy}")" && pwd)/$(basename "${OXPLOY_BIN:-core/target/debug/oxploy}")"

@@ -40,7 +40,7 @@ ignore = [
     { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill is unmaintained (folded into core long ago); transitive via heapless <- postcard <- phonenumber's build script, no fixed release exists" },
     { id = "RUSTSEC-2026-0441", reason = "pin-utils is unmaintained; transitive via aws-smithy-http 0.64.1, part of the AWS SDK set held at its 2026-10-01 release train (see the section header). Retest at the quarterly toolchain update" },
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained; it is serde_yaml's backend and serde_yaml 0.9 is itself deprecated. Oxploy-api uses it directly; replacing it is a code change tracked as a follow-up" },
-    { id = "RUSTSEC-2026-0183", reason = "git2 Remote::list() UB; oxploy's only git2 usage (oxploy-infra/src/git/operations.rs) never calls it (verified by grep)" },
+    { id = "RUSTSEC-2026-0183", reason = "git2 Remote::list() UB; neither place that uses git2 (oxploy-infra/src/git/operations.rs, and the E2E sample repository in oxploy-e2e/src/git.rs) ever calls it (verified by grep)" },
     { id = "RUSTSEC-2026-0184", reason = "git2 blame-hunk Signature UB; oxploy never uses git2's blame API (verified by grep)" },
     # Vulnerability-class advisories: no fixed version reachable. The AWS SDK
     # family is held at its 2026-10-01 release train (see the section header);

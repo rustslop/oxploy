@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 107 | 56 | 6 | 45 | 52% |
 | Temps | 128 | 34 | 4 | 90 | 27% |
 | Ployer | 38 | 20 | 5 | 13 | 53% |
-| Oxploy engineering (O) | 72 | 37 | 15 | 20 | 51% |
+| Oxploy engineering (O) | 73 | 37 | 16 | 20 | 51% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -39,7 +39,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 14 | 25 | 22 | 2 | 1 | 88% | 3 | — |
-| P01 | [Test harness](plans/01-test-harness.md) | 6 | 11 | 4 | 3 | 4 | 36% | 21 | P00 |
+| P01 | [Test harness](plans/01-test-harness.md) | 7 | 12 | 4 | 4 | 4 | 33% | 22 | P00 |
 | P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 18 | 2 | 6 | 10 | 11% | 30 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 18 | 2 | 3 | 13 | 11% | 35 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 9 | 36 | 7 | 3 | 26 | 19% | 50 | P00, P01, P02, P03 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 642 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 643 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

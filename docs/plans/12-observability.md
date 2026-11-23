@@ -40,7 +40,7 @@
 - **Features:** OBS-006, OBS-007, OBS-008
 - **Depends on:** P03.S01
 - **Refs:** `ref/dokploy/apps/monitoring`, `ref/coolify/app/Actions/Server/StartSentinel.php`, `ref/coolify/app/Jobs/CheckAndStartSentinelJob.php`, `ref/temps/crates/temps-node-agent`
-- **Do:** Per [D-04](../decisions.md#locked-decisions), build `oxploy-agent`: a small static Rust binary and container that samples host and container metrics, buffers locally and pushes them to the panel over HTTPS with a per-server token. A push design works through NAT and needs no open port. Install, upgrade and remove through `ServerContext`. The agent is optional: every other feature works without it. Komodo's and Pier's agent code is copyleft and is not used.
+- **Do:** Per [D-04](../decisions.md#locked-decisions), build `oxploy-agent`: a small static Rust binary and container that samples host and container metrics, buffers locally and pushes them to the panel over HTTPS with a per-server token. A push design works through NAT and needs no open port. Install, upgrade and remove through `ServerContext`. The agent is optional: every other feature works without it. Komodo's and Pier's agent code is copyleft and is not used. A draft of the token endpoint is on `implementation` (P00.S07).
 - **Acceptance:** With the agent on node B, its CPU and memory appear within 60 seconds. Stopping the panel for 5 minutes loses no samples, within the buffer limit. A revoked token gets 401.
 - **Verify:** `just e2e two_node_agent_metrics`
 - **Size:** L
@@ -49,7 +49,7 @@
 - **Features:** OBS-009, OBS-010
 - **Depends on:** P12.S01
 - **Refs:** `ref/coolify/app/Services/SentinelMetricsClient.php`, `ref/coolify/app/Services/FleetMetricsAggregator.php`
-- **Do:** Store per-container history with retention, in a compact form with a size cap. Add a fleet endpoint that returns totals and per-server values. Plain tables only in the UI for now.
+- **Do:** Store per-container history with retention, in a compact form with a size cap. Add a fleet endpoint that returns totals and per-server values. Plain tables only in the UI for now. Drafts of the container and server metrics routes are on `implementation` (P00.S07).
 - **Acceptance:** A container's history survives restarts. Storage stays under its cap in a soak test.
 - **Verify:** `just e2e container_metrics_history`
 - **Size:** M
@@ -57,7 +57,7 @@
 ### P12.S03 — Panel metrics, overview and schedule history
 - **Features:** OBS-013, OBS-020, OBS-022
 - **Depends on:** P02.S03
-- **Do:** Add an authenticated Prometheus endpoint with request, job and queue metrics, or remove the dependency if it is not worth it. Split the overview into the three upstream views. Add a `schedule_execution` table, written for each run, with output truncated at a limit.
+- **Do:** Add an authenticated Prometheus endpoint with request, job and queue metrics, or remove the dependency if it is not worth it. Split the overview into the three upstream views. Add a `schedule_execution` table, written for each run, with output truncated at a limit. `prometheus_endpoint.rs` and `collector.rs` from P00.S07 are the starting point; add the token gate and a queue-depth metric.
 - **Acceptance:** `/metrics` needs a token and reports queue depth. A schedule run leaves a row with its output.
 - **Verify:** `just e2e panel_metrics schedule_history`
 - **Size:** S

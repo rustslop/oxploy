@@ -62,7 +62,7 @@
 ### P02.S04 — Queue API
 - **Features:** JOB-003, JOB-009
 - **Depends on:** P02.S03
-- **Do:** Add `GET /deployments/queue` filtered by server and application. Make `clean-queues`, `clear-deployments` and `clean-deployment-queue` act on real rows: they cancel queued jobs and never touch running ones.
+- **Do:** Add `GET /deployments/queue` filtered by server and application. Make `clean-queues`, `clear-deployments` and `clean-deployment-queue` act on real rows: they cancel queued jobs and never touch running ones. The listing exists on `implementation` (P00.S07): `queue_list` and `list_by_type` in `oxploy-api/src/routers/deployment.rs`.
 - **Acceptance:** A queued job appears in the listing and disappears after clean-queues. A running job is unaffected.
 - **Verify:** `just e2e queue_api`
 - **Size:** S
@@ -71,7 +71,7 @@
 - **Features:** JOB-006, JOB-007, JOB-008
 - **Depends on:** P02.S03
 - **Refs:** `ref/coolify/app/Jobs/CancelSupersededDeploymentJob.php`, `ref/coolify/app/Enums/CancelPreviousDeployments.php`
-- **Do:** Queued job: mark cancelled. Running job: set `cancel_requested`, and have the worker poll it and kill the build process or container, then clean up the temp dirs. P03.S02 extends this to remote servers. Add a per-application setting for superseding: `never`, `queued_only`, `queued_and_running`.
+- **Do:** Queued job: mark cancelled. Running job: set `cancel_requested`, and have the worker poll it and kill the build process or container, then clean up the temp dirs. P03.S02 extends this to remote servers. Add a per-application setting for superseding: `never`, `queued_only`, `queued_and_running`. Keep the behaviour list and the 30 test cases of `cancel.rs` on `implementation` (P00.S07); do not port the code.
 - **Acceptance:** Cancelling mid-build stops the process within 10 seconds, leaves the previous version serving, and leaves no orphan container.
 - **Verify:** `just e2e deploy_cancel`
 - **Size:** M

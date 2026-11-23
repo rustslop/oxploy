@@ -166,7 +166,7 @@
 - **Features:** DCK-004, DCK-007, DCK-011, DCK-014
 - **Depends on:** P03.S04, P00.S07
 - **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/docker-volume.ts`, `ref/dokploy/apps/dokploy/server/api/routers/network.ts`
-- **Do:** Add the volume file browser using a short-lived helper container, with paths contained. Add network inspect and a recreate that refuses when containers are attached. Add the remaining container lookups. Take or rewrite cluster upload after the P00.S07 review.
+- **Do:** Add the volume file browser using a short-lived helper container, with paths contained. Add network inspect and a recreate that refuses when containers are attached. Add the remaining container lookups. Take `upload.rs` and the cluster upload validation from P00.S07, the container lookups by app, label, service and stack (`oxploy-api/src/routers/docker.rs` on `implementation`), and network inspect, connect, disconnect and prune (`oxploy-api/src/routers/network.rs`).
 - **Acceptance:** A file written through the volume browser is visible in the container. A traversal path gets 400. Recreate on a network in use gets 409.
 - **Verify:** `just e2e docker_tools`
 - **Size:** M
@@ -190,7 +190,7 @@
 ### P11.S13 — Swarm resources
 - **Features:** DCK-018, DCK-019, DCK-020
 - **Depends on:** P03.S04
-- **Do:** Add routes for image history, Buildx prune, Swarm stacks, services, tasks and node updates, plus configs and secrets. Docker configs and secrets are immutable, so a rotate creates a new version, updates the services using it, and removes the old one.
+- **Do:** Add routes for image history, Buildx prune, Swarm stacks, services, tasks and node updates, plus configs and secrets. Docker configs and secrets are immutable, so a rotate creates a new version, updates the services using it, and removes the old one. `implementation` (P00.S07) has the node, service and task routes, `swarm_tasks.rs`, `swarm_resources.rs`, the `swarm_resources` router and `add_manager` to take, re-homed through `ServerContext`.
 - **Acceptance:** Rotating a secret updates a test service with no manual steps, and the old version is gone. Draining a node moves its tasks.
 - **Verify:** `just e2e swarm_resources`
 - **Size:** M

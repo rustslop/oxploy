@@ -140,6 +140,17 @@ pub struct SaveGitProvider {
     pub custom_git_build_path: String,
 }
 
+/// `PATCH /applications/{id}`: only the fields a scenario sets are sent.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct UpdateApplication {
+    /// CPU limit in cores, as the admin form takes it: `0.5`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_limit: Option<String>,
+    /// Memory limit in megabytes, as the admin form takes it: `256`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_limit: Option<String>,
+}
+
 /// `POST /domains`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CreateDomain {
@@ -261,6 +272,15 @@ pub struct Health {
     pub status: String,
 }
 
+/// An environment of a project, as `GET /projects/{id}/environments` lists them.
+#[derive(Debug, Default, Deserialize)]
+pub struct ProjectEnvironment {
+    /// Identifier.
+    pub id: String,
+    /// Name.
+    pub name: String,
+}
+
 /// A project.
 #[derive(Debug, Default, Deserialize)]
 pub struct Project {
@@ -288,6 +308,12 @@ pub struct Application {
     pub name: String,
     /// The environment it belongs to.
     pub environment_id: String,
+    /// Service name; also the Docker service name with `oxploy-` in front.
+    pub app_name: Option<String>,
+    /// CPU limit in cores, as it was saved.
+    pub cpu_limit: Option<String>,
+    /// Memory limit in megabytes, as it was saved.
+    pub memory_limit: Option<String>,
 }
 
 /// `GET /applications/{id}/environment`.
@@ -300,7 +326,10 @@ pub struct Environment {
 /// One deployment.
 #[derive(Debug, Default, Deserialize)]
 pub struct Deployment {
-    /// `running`, `done`, `error`, ...
+    /// Identifier.
+    #[serde(alias = "deploymentId")]
+    pub deployment_id: Option<String>,
+    /// `running`, `done`, `error`, `cancelled`, ...
     pub status: Option<String>,
     /// When it was created.
     pub created_at: String,
@@ -334,6 +363,26 @@ pub struct Notification {
 pub struct NotificationChannel {
     /// Whether application deploys are sent.
     pub app_deploy: bool,
+}
+
+/// `POST /organizations/{id}/invitations`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Invitation {
+    /// Where the invited user accepts; its `token` is the invitation itself.
+    pub invite_url: String,
+}
+
+/// One member of an organization, as `GET /organizations/{id}/members` lists them.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Member {
+    /// The membership's identifier, which its permissions are under.
+    pub id: String,
+    /// The user it is.
+    pub user_id: String,
+    /// `owner`, `admin` or `member`.
+    pub role: String,
+    /// The user's email, when the server knows it.
+    pub email: Option<String>,
 }
 
 /// One answer from the server: its status and its body.
@@ -382,6 +431,14 @@ pub fn session_cookie(set_cookie: &str) -> Option<&str> {
         .find(|(name, _)| *name == SESSION_COOKIE)
         .map(|(_, value)| value)
         .filter(|value| !value.is_empty())
+}
+
+/// The token of an invitation, out of the URL the server answers with:
+/// `.../accept-invitation?token=<token>`. `None` when there is none.
+#[must_use]
+pub fn invitation_token(invite_url: &str) -> Option<&str> {
+    let (_, query) = invite_url.split_once('?')?;
+    query.split('&').find_map(|pair| pair.strip_prefix("token=")).filter(|token| !token.is_empty())
 }
 
 /// The deployment with the latest `created_at`, as the smoke script's `sorted(...)[-1]`.
@@ -574,6 +631,15 @@ impl ApiClient {
         self.get_decoded("projects").await
     }
 
+    /// `GET /projects/{id}/environments`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached, or does not answer a page.
+    pub async fn environments(&self, project: &str) -> Result<Page<ProjectEnvironment>, E2eError> {
+        self.get_decoded(&format!("projects/{project}/environments")).await
+    }
+
     /// `POST /applications`.
     ///
     /// # Errors
@@ -606,6 +672,19 @@ impl ApiClient {
         patch: Value,
     ) -> Result<Response, E2eError> {
         self.change(Method::PATCH, &format!("applications/{id}"), patch).await
+    }
+
+    /// `PATCH /applications/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached, or does not answer the application.
+    pub async fn patch_application(
+        &self,
+        id: &str,
+        update: &UpdateApplication,
+    ) -> Result<Application, E2eError> {
+        self.change_decoded(Method::PATCH, &format!("applications/{id}"), update).await
     }
 
     /// `POST /applications/{id}/save-environment`.
@@ -831,10 +910,11 @@ impl ApiClient {
             .await
     }
 
+    /// `GET /backups/{id}/files`: the files of one backup.
     ///
     /// # Errors
     ///
-    /// When the server cannot be reached, or does not answer a page.
+    /// When the server cannot be reached, or does not answer the file list.
     pub async fn backup_files(&self, id: &str) -> Result<BackupFiles, E2eError> {
         self.get_decoded(&format!("backups/{id}/files")).await
     }
@@ -900,6 +980,76 @@ impl ApiClient {
     /// When the server cannot be reached, or does not answer the server.
     pub async fn create_server(&self, server: &CreateServer) -> Result<Id, E2eError> {
         self.change_decoded(Method::POST, "servers", &server).await
+    }
+
+    /// `PATCH path` with a JSON body, to change something no typed method covers.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn patch(&self, path: &str, body: Value) -> Result<Response, E2eError> {
+        self.send(Method::PATCH, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
+    }
+
+    /// `GET /organizations/{id}/members`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached, or does not answer a list.
+    pub async fn members(&self, organization_id: &str) -> Result<Vec<Member>, E2eError> {
+        self.get_decoded(&format!("organizations/{organization_id}/members")).await
+    }
+
+    /// `POST /organizations/{id}/invitations`: ask `email` to join as `role`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached, or does not answer the invitation.
+    pub async fn invite(
+        &self,
+        organization_id: &str,
+        email: &str,
+        role: &str,
+    ) -> Result<Invitation, E2eError> {
+        self.change_decoded(
+            Method::POST,
+            &format!("organizations/{organization_id}/invitations"),
+            json!({ "email": email, "role": role }),
+        )
+        .await
+    }
+
+    /// `POST /auth/accept-invitation`: the invited user joins the organization.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn accept_invitation(&self, token: &str, email: &str) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            "auth/accept-invitation",
+            json!({ "token": token, "email": email }),
+        )
+        .await
+    }
+
+    /// `PATCH /organizations/{id}/members/{member_id}/permissions`, so the
+    /// member may touch these projects and no others.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn restrict_member_to_projects(
+        &self,
+        organization_id: &str,
+        member_id: &str,
+        projects: &[String],
+    ) -> Result<Response, E2eError> {
+        self.patch(
+            &format!("organizations/{organization_id}/members/{member_id}/permissions"),
+            json!({ "accessed_projects": projects }),
+        )
+        .await
     }
 
     /// `GET /settings/openapi`: the OpenAPI document.
@@ -1074,6 +1224,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn patching_limits_sends_exactly_what_was_set_and_reads_the_application_back() {
+        let (base, first) = fake_api(vec![(
+            StatusCode::OK,
+            None,
+            r#"{"id":"a1","name":"whoami","app_name":"whoami","environment_id":"e1","source_type":"docker","application_status":"running","cpu_limit":"0.5","memory_limit":"256"}"#,
+        )])
+        .await;
+        let client = ApiClient::anonymous(&base).unwrap();
+        let application = client
+            .patch_application(
+                "a1",
+                &UpdateApplication {
+                    cpu_limit: Some("0.5".to_owned()),
+                    memory_limit: Some("256".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                application.app_name.as_deref(),
+                application.cpu_limit.as_deref(),
+                application.memory_limit.as_deref()
+            ),
+            (Some("whoami"), Some("0.5"), Some("256"))
+        );
+        // Nothing is sent that the scenario did not set: an empty patch must not blank the app.
+        let (base, seen) = fake_api(vec![(
+            StatusCode::OK,
+            None,
+            r#"{"id":"a1","name":"whoami","environment_id":"e1"}"#,
+        )])
+        .await;
+        ApiClient::anonymous(&base)
+            .unwrap()
+            .patch_application("a1", &UpdateApplication::default())
+            .await
+            .unwrap();
+        let first = first.lock().await;
+        assert_eq!(
+            (first[0].method.as_str(), first[0].path.as_str(), first[0].body.as_str()),
+            ("PATCH", "/api/v1/applications/a1", r#"{"cpu_limit":"0.5","memory_limit":"256"}"#)
+        );
+        let seen = seen.lock().await;
+        assert_eq!(
+            (seen[0].method.as_str(), seen[0].path.as_str(), seen[0].body.as_str()),
+            ("PATCH", "/api/v1/applications/a1", "{}")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_members_access_is_narrowed_through_the_permissions_route() {
+        let (base, seen) = fake_api(vec![
+            (StatusCode::OK, None, r#"[{"id":"m1","organization_id":"o1","user_id":"u1","role":"member","email":"member@example.com","is_default":true,"created_at":"2026-11-23T20:00:00Z"}]"#),
+            (StatusCode::OK, None, r#"{"ok":true}"#),
+        ])
+        .await;
+        let client = ApiClient::anonymous(&base).unwrap();
+        let members = client.members("o1").await.unwrap();
+        assert_eq!(
+            (members[0].id.as_str(), members[0].email.as_deref()),
+            ("m1", Some("member@example.com"))
+        );
+        let response =
+            client.restrict_member_to_projects("o1", "m1", &["p1".to_owned()]).await.unwrap();
+        assert_eq!(response.code(), 200);
+        let seen = seen.lock().await;
+        assert_eq!(seen[0].path, "/api/v1/organizations/o1/members");
+        assert_eq!(
+            (seen[1].method.as_str(), seen[1].path.as_str(), seen[1].body.as_str()),
+            (
+                "PATCH",
+                "/api/v1/organizations/o1/members/m1/permissions",
+                r#"{"accessed_projects":["p1"]}"#
+            )
+        );
+    }
+
+    #[test]
+    fn a_deployment_is_known_by_its_id_under_either_spelling() {
+        let snake: Deployment = serde_json::from_str(
+            r#"{"deployment_id":"d1","status":"done","created_at":"2026-11-23 12:00:00"}"#,
+        )
+        .unwrap();
+        let camel: Deployment = serde_json::from_str(
+            r#"{"deploymentId":"d1","status":"running","created_at":"2026-11-23 12:00:01"}"#,
+        )
+        .unwrap();
+        assert_eq!(snake.deployment_id.as_deref(), Some("d1"));
+        assert_eq!(camel.deployment_id.as_deref(), Some("d1"));
+        assert_eq!(newest(&[snake, camel]).unwrap().status.as_deref(), Some("running"));
+    }
+
+    #[tokio::test]
     async fn an_unexpected_status_comes_back_as_the_status_and_the_problem() {
         let (base, _) = fake_api(vec![(
             StatusCode::FORBIDDEN,
@@ -1113,6 +1357,49 @@ mod tests {
     }
 
     #[test]
+    fn an_invitation_token_is_read_out_of_the_url_the_server_answers() {
+        assert_eq!(
+            invitation_token("http://127.0.0.1:3000/accept-invitation?token=abc.def"),
+            Some("abc.def")
+        );
+        assert_eq!(invitation_token("http://x/accept-invitation?a=1&token=t&b=2"), Some("t"));
+        assert_eq!(invitation_token("http://x/accept-invitation?notthe=1"), None);
+        assert_eq!(invitation_token("http://x/accept-invitation?token="), None, "no token at all");
+        assert_eq!(invitation_token("http://x/accept-invitation"), None);
+    }
+
+    #[tokio::test]
+    async fn a_member_is_invited_and_joins_through_the_invitation_routes() {
+        let (base, seen) = fake_api(vec![
+            (StatusCode::OK, None, r#"{"invitation":{"id":"h1","email":"m@example.com","status":"pending"},"invite_url":"http://127.0.0.1:3000/accept-invitation?token=tok.1"}"#),
+            (StatusCode::OK, None, r#"{"ok":true,"organization_id":"o1"}"#),
+        ])
+        .await;
+        let client = ApiClient::anonymous(&base).unwrap();
+        let invitation = client.invite("o1", "m@example.com", "member").await.unwrap();
+        let token = invitation_token(&invitation.invite_url).unwrap();
+        let response = client.accept_invitation(token, "m@example.com").await.unwrap();
+        assert_eq!(response.code(), 200);
+        let seen = seen.lock().await;
+        assert_eq!(
+            (seen[0].method.as_str(), seen[0].path.as_str(), seen[0].body.as_str()),
+            (
+                "POST",
+                "/api/v1/organizations/o1/invitations",
+                r#"{"email":"m@example.com","role":"member"}"#
+            )
+        );
+        assert_eq!(
+            (seen[1].method.as_str(), seen[1].path.as_str(), seen[1].body.as_str()),
+            (
+                "POST",
+                "/api/v1/auth/accept-invitation",
+                r#"{"email":"m@example.com","token":"tok.1"}"#
+            )
+        );
+    }
+
+    #[test]
     fn the_session_cookie_is_read_from_the_host_prefixed_cookie_only() {
         let set = "__Host-oxploy_session=abc.def; Path=/; Secure; HttpOnly; SameSite=Lax";
         assert_eq!(session_cookie(set), Some("abc.def"));
@@ -1124,6 +1411,7 @@ mod tests {
     #[test]
     fn the_newest_deployment_is_the_one_created_last() {
         let deployment = |created_at: &str, status: &str| Deployment {
+            deployment_id: Some(format!("d-{created_at}")),
             created_at: created_at.to_owned(),
             status: Some(status.to_owned()),
         };

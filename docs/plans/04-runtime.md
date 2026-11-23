@@ -48,15 +48,16 @@
 | RUN-034 | Mark running manually | D | ✅ | `POST /applications/{id}/mark-running` | — |
 | RUN-035 | Deployment success means the container is running | DC | ❌ | Live: a container that exits at once still reports `done` with replicas `0/1` | P04.S03 |
 | RUN-036 | Pause and unpause containers and stacks | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/deployment.rs`, `ref/komodo/client/core/rs/src/api/execute/stack.rs`. `unpause` only appears in a watcher today: `core/crates/oxploy-monitoring/src/container_watcher.rs` | P04.S09 |
+| RUN-037 | Saved CPU and memory limits are returned by the API | DC | ❌ | `PATCH /applications/{id}` takes `cpu_limit` and `memory_limit` and the entity stores them, but `ApplicationResponse` has neither field, so no answer carries them, and the admin form, which prefills from them, shows them empty after every reload. Found by the `app_limits_applied` scenario on the Docker test bed (P01.S03): the PATCH answered 200 and the application read back without them | P04.S01 |
 
 ## Steps
 
 ### P04.S01 — Apply all stored Swarm settings
-- **Features:** DBS-016, RUN-007, RUN-009, RUN-010, RUN-011, RUN-012, RUN-013, RUN-014, RUN-015, RUN-016, RUN-017, RUN-018, RUN-019
+- **Features:** DBS-016, RUN-007, RUN-009, RUN-010, RUN-011, RUN-012, RUN-013, RUN-014, RUN-015, RUN-016, RUN-017, RUN-018, RUN-019, RUN-037
 - **Depends on:** P03.S02
 - **Files:** `core/crates/oxploy-jobs/src/deploy.rs`
 - **Refs:** `ref/dokploy/packages/server/src/utils/docker/utils.ts`
-- **Do:** Extract a pure function `build_service_spec(app, mounts, ports, networks) -> ServiceSpec` from `create_or_update_swarm_service`. Read every column above, and use today's hardcoded values only when a column is empty. Reject malformed JSON at save time with a `422`, not at deploy time. Convert CPU strings to nano-CPUs and memory strings to bytes in `oxploy-domain`. Do the same for database services, so limits apply there too. Snapshot-test the output for a full and an empty app. `implementation` (P00.S07) shows the shapes to parse: the deploy fields and JSON parsers in `oxploy-jobs/src/deploy.rs`, and mounts scoped by service type in `oxploy-api/src/routers/mount.rs`.
+- **Do:** Extract a pure function `build_service_spec(app, mounts, ports, networks) -> ServiceSpec` from `create_or_update_swarm_service`. Read every column above, and use today's hardcoded values only when a column is empty. Reject malformed JSON at save time with a `422`, not at deploy time. Convert CPU strings to nano-CPUs and memory strings to bytes in `oxploy-domain`: the strings are in the units the admin form labels, cores (`0.5`) and megabytes (`256`), and `app_limits_applied` sends those and expects 500000000 NanoCPUs and 268435456 bytes on the running task. Do the same for database services, so limits apply there too. Return `cpu_limit` and `memory_limit` in an application's answer (RUN-037): the admin form prefills from them, and no answer carries them today. Snapshot-test the output for a full and an empty app. `implementation` (P00.S07) shows the shapes to parse: the deploy fields and JSON parsers in `oxploy-jobs/src/deploy.rs`, and mounts scoped by service type in `oxploy-api/src/routers/mount.rs`.
 - **Acceptance:** `docker service inspect` shows each configured value. An empty app produces today's defaults. Malformed JSON returns 422.
 - **Verify:** `cargo test -p oxploy-jobs build_service_spec && just e2e app_limits_applied`
 - **Size:** L

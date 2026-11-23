@@ -1,6 +1,7 @@
 //! One clean environment for a scenario: the throwaway containers, the server
 //! process, and the clients the scenario talks to.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use std::time::Duration;
 use bollard::Docker;
 use rand::RngCore;
 use reqwest::Client;
+use serde_json::Value;
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
 
@@ -43,6 +45,12 @@ const SHUTDOWN: Duration = Duration::from_secs(20);
 
 /// How many lines of the server log a failed run prints.
 const LOG_LINES: usize = 80;
+
+/// How many lines of a failed command's error a check line repeats.
+const STDERR_LINES: usize = 3;
+
+/// How many characters of each of those lines.
+const STDERR_LINE_CHARS: usize = 160;
 
 /// Where the runner finds things.
 #[derive(Debug, Clone)]
@@ -159,6 +167,18 @@ fn tail(path: &Path, lines: usize) -> Vec<String> {
     text.lines().skip(skip).map(without_colour_codes).collect()
 }
 
+/// The last lines of what a command wrote to stderr, on one line, each cut
+/// short: enough to say why it failed, little enough to read.
+fn stderr_tail(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let skip = text.lines().count().saturating_sub(STDERR_LINES);
+    text.lines()
+        .skip(skip)
+        .map(|line| without_colour_codes(line).chars().take(STDERR_LINE_CHARS).collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 /// A line without its terminal colour codes. The server writes them; a dump
 /// must read the same in a CI log or a file as it does on a terminal.
 fn without_colour_codes(line: &str) -> String {
@@ -202,6 +222,7 @@ pub struct Env {
     postgres_port: Option<u16>,
     sink: Option<Sink>,
     git: Option<GitServer>,
+    repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
     admin: Option<ApiClient>,
     admin_email: String,
@@ -236,6 +257,7 @@ impl Env {
             postgres_port: None,
             sink: None,
             git: None,
+            repos: HashMap::new(),
             server: None,
             admin: None,
             admin_email: "admin@example.com".to_owned(),
@@ -322,6 +344,12 @@ impl Env {
         self.checks.need(label, value)
     }
 
+    /// Stop the scenario here: what comes next would report false results.
+    /// The `ABORT` line says why.
+    pub fn abort(&self, reason: impl std::fmt::Display) -> Failure {
+        self.checks.abort(reason.to_string())
+    }
+
     /// An identifier the server has to give. Without it the scenario cannot go
     /// on, and the `ABORT` line says why there is none.
     pub fn need_id(&self, what: &str, answer: Result<String, E2eError>) -> Result<String, Failure> {
@@ -346,10 +374,30 @@ impl Env {
         self.sink.as_ref().map_or_else(String::new, Sink::url)
     }
 
-    /// Where the server under test clones from, with a trailing slash.
+    /// Where the server under test clones the repository with a Dockerfile
+    /// from.
     #[must_use]
     pub fn git_url(&self) -> String {
-        self.git.as_ref().map_or_else(String::new, GitServer::url)
+        self.git_url_of(crate::git::DOCKERFILE_REPO)
+    }
+
+    /// Where the server under test clones the repository `name` from.
+    #[must_use]
+    pub fn git_url_of(&self, name: &str) -> String {
+        self.git.as_ref().map_or_else(String::new, |git| git.url(name))
+    }
+
+    /// A repository, to add a commit to it while the server is not looking.
+    #[must_use]
+    pub fn git_repo(&self, name: &str) -> Option<Arc<GitRepo>> {
+        self.repos.get(name).cloned()
+    }
+
+    /// The log the server under test writes for the deploys of one application.
+    #[must_use]
+    pub fn deployment_log(&self, application_id: &str) -> String {
+        let log = self.data_dir.join("deployments").join(application_id).join("log");
+        std::fs::read_to_string(log).unwrap_or_default()
     }
 
     /// The S3 server, as the server under test reaches it.
@@ -365,6 +413,12 @@ impl Env {
     #[must_use]
     pub fn sink_count(&self, needle: &str) -> usize {
         self.sink.as_ref().map_or(0, |sink| sink.count_containing(needle))
+    }
+
+    /// Every JSON body posted to the webhook sink, in the order they arrived.
+    #[must_use]
+    pub fn sink_json(&self) -> Vec<Value> {
+        self.sink.as_ref().map_or_else(Vec::new, Sink::json_bodies)
     }
 
     /// The proxy's address: send a request here with a `Host` header to reach an application.
@@ -416,10 +470,40 @@ impl Env {
 
     /// `GET http://<proxy>/` with `Host: host`: the status, or 0 when nothing answered.
     pub async fn route(&self, host: &str) -> u16 {
+        self.fetch(host).await.status
+    }
+
+    /// `GET http://<proxy>/` with `Host: host`: the status and the body.
+    pub async fn fetch(&self, host: &str) -> Answer {
         let Some(traefik) = self.traefik else {
-            return 0;
+            return Answer::default();
         };
-        route_once(&self.http, traefik, host).await
+        fetch_once(&self.http, traefik, host).await
+    }
+
+    /// Ask the proxy until `host` answers `expected`, or `rounds` times, two
+    /// seconds apart. Returns what it answers in the end: the proxy picks a
+    /// new route up a moment after the config is written.
+    pub async fn wait_route(&self, host: &str, expected: u16, rounds: usize) -> u16 {
+        self.wait_route_every(host, expected, rounds, Duration::from_secs(2)).await
+    }
+
+    async fn wait_route_every(
+        &self,
+        host: &str,
+        expected: u16,
+        rounds: usize,
+        pause: Duration,
+    ) -> u16 {
+        let mut status = self.route(host).await;
+        for _ in 0..rounds {
+            if status == expected {
+                break;
+            }
+            sleep(pause).await;
+            status = self.route(host).await;
+        }
+        status
     }
 
     // ---- the proxy and the daemons ----
@@ -467,6 +551,39 @@ impl Env {
     /// When the throwaway Docker host cannot be asked.
     pub async fn service_names(&self) -> Result<Vec<String>, Failure> {
         Ok(crate::docker::service_names(self.dd()?).await?)
+    }
+
+    /// Every service, container, volume and network on the daemon the product
+    /// uses whose name contains `needle`, each with its kind.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn objects_named(&self, needle: &str) -> Result<Vec<String>, Failure> {
+        Ok(crate::docker::inventory(self.dd()?).await?.named(needle))
+    }
+
+    /// Ask [`Env::objects_named`] until nothing carries `needle`, or `rounds`
+    /// times, two seconds apart. Returns what is left in the end: Swarm
+    /// removes a service's containers a moment after the service.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn wait_until_gone(
+        &self,
+        needle: &str,
+        rounds: usize,
+    ) -> Result<Vec<String>, Failure> {
+        let mut left = self.objects_named(needle).await?;
+        for _ in 0..rounds {
+            if left.is_empty() {
+                break;
+            }
+            sleep(Duration::from_secs(2)).await;
+            left = self.objects_named(needle).await?;
+        }
+        Ok(left)
     }
 
     /// The id of the first running container whose name contains `name`.
@@ -718,7 +835,14 @@ impl Env {
         Ok(())
     }
 
-    /// `pg_isready` in the Postgres container, as the smoke script ran it.
+    /// Whether the harness's Postgres takes connections over TCP.
+    ///
+    /// Over TCP, on purpose. The image's entrypoint runs a temporary server
+    /// on its Unix socket alone while it sets the database up, and
+    /// `pg_isready` on the socket answers yes during that phase. The next
+    /// step connects over TCP and lands in the gap: on the Docker test bed
+    /// that failed `oxploy migrate` once in thirteen environments, before
+    /// any scenario had started.
     async fn postgres_ready(&self) -> bool {
         let Some(host) = &self.host else {
             return false;
@@ -729,14 +853,37 @@ impl Env {
         else {
             return false;
         };
-        crate::docker::exec(host, &container, &[], &["pg_isready", "-U", "oxploy"])
-            .await
-            .is_ok_and(|result| result.succeeded())
+        crate::docker::exec(
+            host,
+            &container,
+            &[],
+            &["pg_isready", "-h", "127.0.0.1", "-U", "oxploy"],
+        )
+        .await
+        .is_ok_and(|result| result.succeeded())
+    }
+
+    /// The Git repositories the runner writes for every environment.
+    fn sample_repos(&self) -> Result<Vec<(/* name */ &'static str, Arc<GitRepo>)>, E2eError> {
+        Ok(vec![
+            (
+                crate::git::DOCKERFILE_REPO,
+                Arc::new(GitRepo::init(&self.work_dir.join(crate::git::DOCKERFILE_REPO))?),
+            ),
+            (
+                crate::git::NIXPACKS_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::NIXPACKS_REPO),
+                    &[(crate::git::PAGE, crate::git::FIRST_PAGE)],
+                )?),
+            ),
+        ])
     }
 
     async fn start_local_servers(&mut self) -> Result<(), Failure> {
-        let repo = GitRepo::init(&self.work_dir.join("repo"))?;
-        self.git = Some(GitServer::start(Arc::new(repo)).await?);
+        let repos = self.sample_repos()?;
+        self.repos = repos.iter().map(|(name, repo)| ((*name).to_owned(), repo.clone())).collect();
+        self.git = Some(GitServer::start(&repos).await?);
         self.sink = Some(Sink::start().await?);
         Ok(())
     }
@@ -754,28 +901,39 @@ impl Env {
         ]
     }
 
-    async fn oxploy(&self, args: &[&str]) -> Result<std::process::ExitStatus, E2eError> {
-        let status = Command::new(&self.options.oxploy_bin)
+    async fn oxploy(&self, args: &[&str]) -> Result<std::process::Output, E2eError> {
+        Ok(Command::new(&self.options.oxploy_bin)
             .args(args)
             .envs(self.product_env())
             .output()
-            .await?
-            .status;
-        Ok(status)
+            .await?)
     }
 
-    /// Run an `oxploy` command and record whether it succeeded.
+    /// `text` with the database's password out of it: a command's error may
+    /// repeat the URL it was given.
+    fn redacted(&self, text: &str) -> String {
+        text.replace(
+            &self.postgres_url(),
+            &self.postgres_url().replacen("oxploy:oxploy@", "oxploy:****@", 1),
+        )
+    }
+
+    /// Run an `oxploy` command and record whether it succeeded. A failure
+    /// says what the command said, or the reason would stay in a log nobody
+    /// reads on a green run.
     async fn product_check(&mut self, label: &str, args: &[&str]) -> Result<(), Failure> {
-        let code = match self.oxploy(args).await {
-            Ok(status) => status
-                .code()
-                .map_or_else(|| String::from("<killed by a signal>"), |code| code.to_string()),
+        let output = match self.oxploy(args).await {
+            Ok(output) => output,
             Err(error) => return Err(Failure::new(format!("{label}: {error}"))),
         };
-        let succeeded = code == "0";
-        self.checks.is(label, succeeded, || format!("exit code {code}"));
-        if !succeeded {
-            return Err(Failure::new(format!("{label}: exit code {code}")));
+        let code = output
+            .status
+            .code()
+            .map_or_else(|| String::from("<killed by a signal>"), |code| code.to_string());
+        let why = format!("exit code {code}: {}", self.redacted(&stderr_tail(&output.stderr)));
+        self.checks.is(label, code == "0", || why.clone());
+        if code != "0" {
+            return Err(Failure::new(format!("{label}: {why}")));
         }
         Ok(())
     }
@@ -798,8 +956,15 @@ impl Env {
     }
 
     async fn start_server(&mut self) -> Result<(), Failure> {
+        self.spawn_server()?;
+        self.wait_healthy("server boots and reports healthy").await
+    }
+
+    /// Start the server under test on the environment's port. The log is
+    /// appended to, so it holds every life of the server.
+    fn spawn_server(&mut self) -> Result<(), Failure> {
         let log = self.work_dir.join("server.log");
-        let out = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&log)?;
+        let out = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
         let err = out.try_clone()?;
         let bind = format!("127.0.0.1:{}", self.api_port);
         let data = self.data_dir.display().to_string();
@@ -823,7 +988,12 @@ impl Env {
             .kill_on_drop(true)
             .spawn()?;
         self.server = Some(child);
-        // Thirty seconds, as the smoke script allowed.
+        Ok(())
+    }
+
+    /// Wait until the server answers its health check, and record whether it
+    /// does. Thirty seconds, as the smoke script allowed.
+    async fn wait_healthy(&mut self, label: &str) -> Result<(), Failure> {
         self.wait_for(30, Duration::from_secs(1), || async {
             let Ok(api) = self.anonymous() else {
                 return false;
@@ -835,8 +1005,29 @@ impl Env {
             Ok(health) => health.status,
             Err(error) => format!("<no health answer: {error}>"),
         };
-        self.checks.eq("server boots and reports healthy", status.as_str(), "ok");
+        self.checks.eq(label, status.as_str(), "ok");
         Ok(())
+    }
+
+    /// Kill the server under test at once, as `kill -9` does: it gets no
+    /// chance to finish what it was doing. Returns whether there was a
+    /// server to kill.
+    pub async fn kill_server(&mut self) -> bool {
+        let Some(mut server) = self.server.take() else {
+            return false;
+        };
+        server.kill().await.is_ok()
+    }
+
+    /// Start the server again after [`Env::kill_server`], on the same port,
+    /// database and data directory, and record whether it comes back.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be started.
+    pub async fn restart_server(&mut self) -> Result<(), Failure> {
+        self.spawn_server()?;
+        self.wait_healthy("the server comes back after it was killed").await
     }
 
     async fn create_admin(&mut self) -> Result<(), Failure> {
@@ -949,19 +1140,139 @@ impl Env {
     }
 }
 
+/// What one request through the proxy got back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// The status, or 0 when nothing answered in time.
+    pub status: u16,
+    /// The body, empty when nothing answered in time.
+    pub body: String,
+}
+
+/// `GET http://<proxy>/` with `Host: host`: the status and the body.
+pub async fn fetch_once(http: &Client, proxy: SocketAddr, host: &str) -> Answer {
+    let answer = async {
+        let response = http
+            .get(format!("http://{proxy}/"))
+            .header(reqwest::header::HOST, host)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        Ok::<_, reqwest::Error>(Answer { status, body: response.text().await? })
+    }
+    .await;
+    answer.unwrap_or_default()
+}
+
 /// `GET http://<proxy>/` with `Host: host`: the status, or 0 when nothing answered in time.
 pub async fn route_once(http: &Client, proxy: SocketAddr, host: &str) -> u16 {
-    http.get(format!("http://{proxy}/"))
-        .header(reqwest::header::HOST, host)
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-        .map_or(0, |response| response.status().as_u16())
+    fetch_once(http, proxy, host).await.status
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A stand-in for the proxy on a loopback port. It answers each request
+    /// with the next response, or the last one again, and keeps what it was
+    /// asked.
+    async fn fake_proxy(
+        responses: Vec<(u16, &'static str)>,
+    ) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let kept = asked.clone();
+        tokio::spawn(async move {
+            let mut n = 0_usize;
+            loop {
+                n += 1;
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !head.ends_with(b"\r\n\r\n")
+                    && stream.read(&mut byte).await.is_ok_and(|read| read == 1)
+                {
+                    head.push(byte[0]);
+                }
+                kept.lock().unwrap().push(String::from_utf8_lossy(&head).to_string());
+                let (status, body) = responses[(n - 1).min(responses.len() - 1)];
+                let answer = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (addr, asked)
+    }
+
+    #[tokio::test]
+    async fn a_request_through_the_proxy_comes_back_with_its_status_and_body() {
+        let (proxy, asked) =
+            fake_proxy(vec![(404, "404 page not found"), (200, "<h1>oxploy-e2e</h1>")]).await;
+        let http = Client::new();
+        let missed = fetch_once(&http, proxy, "app.e2e.test").await;
+        let served = fetch_once(&http, proxy, "app.e2e.test").await;
+        assert_eq!((missed.status, missed.body.as_str()), (404, "404 page not found"));
+        assert_eq!(served, Answer { status: 200, body: "<h1>oxploy-e2e</h1>".to_owned() });
+        assert_eq!(route_once(&http, proxy, "app.e2e.test").await, 200);
+
+        // Nothing answers on port 9: that is a 0, not a panic.
+        let dead = "127.0.0.1:9".parse::<SocketAddr>().unwrap();
+        assert_eq!(fetch_once(&http, dead, "app.e2e.test").await, Answer::default());
+
+        // Every request carried the host the route is chosen by.
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        for request in &asked {
+            assert!(request.starts_with("GET / HTTP/1.1\r\n"), "{request}");
+            assert!(request.to_lowercase().contains("host: app.e2e.test\r\n"), "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_route_is_waited_for_until_it_answers_what_was_expected() {
+        let (out, _) = Out::buffer();
+        let options = Options::stand_in();
+        let mut env = Env::new(&options, out).unwrap();
+        // No proxy port: nothing can answer.
+        assert_eq!(env.route("app.e2e.test").await, 0);
+        assert_eq!(env.fetch("app.e2e.test").await, Answer::default());
+
+        let (proxy, _) = fake_proxy(vec![(503, ""), (200, "up")]).await;
+        env.traefik = Some(proxy);
+        assert_eq!(env.wait_route_every("app.e2e.test", 200, 5, Duration::ZERO).await, 200);
+        // The stand-in keeps answering 200, so a 404 never comes: the last answer is returned.
+        assert_eq!(env.wait_route_every("app.e2e.test", 404, 3, Duration::ZERO).await, 200);
+    }
+
+    #[tokio::test]
+    async fn there_is_no_server_to_kill_before_one_was_started() {
+        let (out, _) = Out::buffer();
+        let options = Options::stand_in();
+        let mut env = Env::new(&options, out).unwrap();
+        assert!(!env.kill_server().await, "nothing was started, so nothing was killed");
+    }
+
+    #[test]
+    fn the_deployment_log_is_the_file_the_server_writes_for_an_application() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options { work_root: dir.path().join("runs"), ..Options::stand_in() };
+        let (out, _) = Out::buffer();
+        let env = Env::new(&options, out).unwrap();
+        assert_eq!(env.deployment_log("a1"), "", "no application deployed, no log");
+
+        let log = env.data_dir.join("deployments").join("a1").join("log");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "--- Deployment started for app ---\nCloned repository to /tmp/x\n")
+            .unwrap();
+        assert!(env.deployment_log("a1").starts_with("--- Deployment started for app ---"));
+    }
 
     #[test]
     fn the_work_root_stays_outside_tmp() {
@@ -1017,6 +1328,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tail(&log, 80), ["2026-11-23T14:25:21Z ERROR response failed", "plain"]);
+    }
+
+    #[test]
+    fn a_failed_command_says_what_it_said_in_its_last_lines() {
+        let stderr = b"\x1b[2m2026-11-23T21:00:00Z\x1b[0m \x1b[31mERROR\x1b[0m connecting\nerror: failed to connect\ncaused by: connection refused (os error 111)\n";
+        assert_eq!(
+            stderr_tail(stderr),
+            "2026-11-23T21:00:00Z ERROR connecting | error: failed to connect | caused by: connection refused (os error 111)"
+        );
+        assert_eq!(stderr_tail(b"one\ntwo\nthree\nfour\n"), "two | three | four");
+        assert_eq!(stderr_tail(b""), "");
+        assert_eq!(stderr_tail(&[b'x'; 200]), "x".repeat(STDERR_LINE_CHARS));
+    }
+
+    #[test]
+    fn a_redacted_error_no_longer_carries_the_database_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options { work_root: dir.path().join("runs"), ..Options::stand_in() };
+        let (out, _) = Out::buffer();
+        let mut env = Env::new(&options, out).unwrap();
+        env.postgres_port = Some(55432);
+        let said = format!("could not connect to {}", env.postgres_url());
+        assert_eq!(
+            env.redacted(&said),
+            "could not connect to postgres://oxploy:****@127.0.0.1:55432/oxploy"
+        );
+        assert_eq!(env.redacted("no url here"), "no url here");
     }
 
     #[test]

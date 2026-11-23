@@ -70,6 +70,11 @@ Compose, nothing else. Until P01.S07 has let it pass on the Docker test bed,
 another machine, set `OXPLOY_E2E_SSH` to a command prefix that runs commands
 there; `core/crates/oxploy-e2e/README.md` has the rest.
 
+`just e2e` with no name also runs the core scenarios of P01.S03, each in
+its own clean environment. Four of them wait for a feature that is not
+built yet and print `IGNORED, waits for <step>`; `just e2e --ignored NAME`
+runs one to see what it says today.
+
 ## Code
 
 See the [engineering rules](docs/engineering.md) for the Rust, API, security and test rules, and [architecture](docs/architecture.md) for the crate map.

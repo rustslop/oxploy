@@ -1,29 +1,97 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! WebSocket authentication enforcement tests.
 //!
-//! Verifies that all six WebSocket endpoints reject unauthenticated connections
-//! with HTTP 401, and accept connections with a valid session cookie or
+//! Verifies that all six WebSocket endpoints reject connections without
+//! credentials or with bad ones, with HTTP 401, and complete the upgrade
+//! (`101 Switching Protocols`) for a valid session cookie or a
 //! `Sec-WebSocket-Protocol: bearer.{api_key}` header.
 //!
 //! Salvaged from the `implementation` branch in P00.S07 and adapted to
-//! `master`: the `user` entity gained `onboarding_completed_at`, the API-key
-//! `prefix` column holds the first 8 chars of the key body (not the full
-//! `oxploy_…` string), and on axum 0.8 a `tower::ServiceExt::oneshot` request
-//! carries no `OnUpgrade` state, so a passing auth gate surfaces as
-//! `426 Upgrade Required` ("no upgrade state was present") instead of `101`.
-//! The accept-tests therefore assert the gate was passed (101 on a real
-//! connection, 426 in this harness, 5xx if the backend is down) — an auth
-//! failure would still be a 401 and fail the assertion.
+//! `master`: the `user` entity gained `onboarding_completed_at`, and the
+//! API-key `prefix` column holds the first 8 chars of the key body (not the
+//! full `oxploy_…` string).
+//!
+//! Every handshake is a real one. The WS router is served by `axum::serve`
+//! on a `TcpListener` and the client is a raw `TcpStream` that reads the
+//! status line. The first version sent the upgrade through
+//! `tower::ServiceExt::oneshot`, which cannot upgrade on axum 0.8, and read
+//! any of 101, 426 or a 5xx as "the gate was passed"; a handler that
+//! answered 500 to a valid user passed as accepted.
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use std::str::FromStr as _;
+use std::time::Duration;
+
+use axum::http::StatusCode;
 use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Build a `Router<()>` suitable for `tower::ServiceExt::oneshot`.
+/// How long the router may take to answer one handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Build the WS router on its own, without the layers `app` puts around it.
 fn ws_router(state: AppState) -> axum::Router {
     routers::build_ws_router(state.clone()).with_state(state)
+}
+
+/// What a handshake presents as credentials.
+enum Credential {
+    /// No cookie and no subprotocol header.
+    Absent,
+    /// `Cookie: __Host-oxploy_session=<token>`.
+    SessionCookie(String),
+    /// `Sec-WebSocket-Protocol: bearer.<api_key>`.
+    BearerApiKey(String),
+}
+
+/// The status code of a raw HTTP/1.1 response, or its first line when that
+/// is not a status line.
+fn status_code(response: &[u8]) -> Result<StatusCode, String> {
+    let first_line = response.split(|byte| *byte == b'\r').next().unwrap_or_default();
+    let first_line = String::from_utf8_lossy(first_line);
+    StatusCode::from_str(first_line.split(' ').nth(1).unwrap_or_default())
+        .map_err(|error| format!("{first_line:?} is not an HTTP status line: {error}"))
+}
+
+/// Serve the WS router on a real socket, send it one WebSocket upgrade
+/// request for `uri`, and return the status code of the handshake response.
+async fn handshake(state: AppState, uri: &str, credential: Credential) -> StatusCode {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server =
+        tokio::spawn(async move { axum::serve(listener, ws_router(state)).await.unwrap() });
+
+    let credential_header = match credential {
+        Credential::Absent => String::new(),
+        Credential::SessionCookie(token) => format!("Cookie: __Host-oxploy_session={token}\r\n"),
+        Credential::BearerApiKey(api_key) => {
+            format!("Sec-WebSocket-Protocol: bearer.{api_key}\r\n")
+        }
+    };
+    let request = format!(
+        "GET {uri} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+         {credential_header}\r\n"
+    );
+
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let head = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        while !response.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            response.extend_from_slice(&chunk[..read]);
+        }
+    })
+    .await;
+    server.abort();
+    head.expect("the WS router did not finish a handshake response in time");
+    status_code(&response).expect("the WS router did not answer with HTTP")
 }
 
 /// Create a test AppState with the core schema and a pre-registered admin user.
@@ -143,55 +211,20 @@ async fn insert_api_key(db: &sea_orm::DatabaseConnection) -> String {
     raw_key.to_string()
 }
 
-/// Send a GET request with WebSocket upgrade headers (no auth).
+/// Send a WebSocket upgrade request with no credentials.
 async fn ws_upgrade_no_auth(state: AppState, uri: &str) -> StatusCode {
-    let app = ws_router(state);
-    let req = Request::builder()
-        .method("GET")
-        .uri(uri)
-        .header("upgrade", "websocket")
-        .header("connection", "Upgrade")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .header("sec-websocket-version", "13")
-        .body(Body::empty())
-        .unwrap();
-    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
-    resp.status()
+    handshake(state, uri, Credential::Absent).await
 }
 
-/// Send a GET request with WebSocket upgrade headers and a valid session cookie.
+/// Send a WebSocket upgrade request with a session cookie.
 async fn ws_upgrade_with_cookie(state: AppState, uri: &str, token: &str) -> StatusCode {
-    let app = ws_router(state);
-    let req = Request::builder()
-        .method("GET")
-        .uri(uri)
-        .header("upgrade", "websocket")
-        .header("connection", "Upgrade")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .header("sec-websocket-version", "13")
-        .header("cookie", format!("__Host-oxploy_session={token}"))
-        .body(Body::empty())
-        .unwrap();
-    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
-    resp.status()
+    handshake(state, uri, Credential::SessionCookie(token.to_owned())).await
 }
 
-/// Send a GET request with WebSocket upgrade headers and API key via
+/// Send a WebSocket upgrade request with an API key in
 /// Sec-WebSocket-Protocol.
 async fn ws_upgrade_with_bearer(state: AppState, uri: &str, api_key: &str) -> StatusCode {
-    let app = ws_router(state);
-    let req = Request::builder()
-        .method("GET")
-        .uri(uri)
-        .header("upgrade", "websocket")
-        .header("connection", "Upgrade")
-        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .header("sec-websocket-version", "13")
-        .header("sec-websocket-protocol", format!("bearer.{api_key}"))
-        .body(Body::empty())
-        .unwrap();
-    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
-    resp.status()
+    handshake(state, uri, Credential::BearerApiKey(api_key.to_owned())).await
 }
 
 // =========================================================================
@@ -249,12 +282,7 @@ async fn ws_terminal_accepts_session_cookie() {
     let state = make_state().await;
     let token = insert_session(&state.db).await;
     let status = ws_upgrade_with_cookie(state, "/ws/terminal?server_id=local", &token).await;
-    assert!(
-        status == StatusCode::SWITCHING_PROTOCOLS
-            || status == StatusCode::UPGRADE_REQUIRED
-            || status.is_server_error(),
-        "expected 101, 426 (auth passed; no upgrade state under oneshot) or 5xx, got {status}"
-    );
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
 }
 
 #[tokio::test]
@@ -263,12 +291,7 @@ async fn ws_deployment_logs_accepts_session_cookie() {
     let token = insert_session(&state.db).await;
     let status =
         ws_upgrade_with_cookie(state, "/ws/listen-deployment/test-deploy-id", &token).await;
-    assert!(
-        status == StatusCode::SWITCHING_PROTOCOLS
-            || status == StatusCode::UPGRADE_REQUIRED
-            || status.is_server_error(),
-        "expected 101, 426 (auth passed; no upgrade state under oneshot) or 5xx, got {status}"
-    );
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
 }
 
 #[tokio::test]
@@ -276,12 +299,7 @@ async fn ws_drawer_logs_accepts_session_cookie() {
     let state = make_state().await;
     let token = insert_session(&state.db).await;
     let status = ws_upgrade_with_cookie(state, "/ws/drawer-logs?path=test.log", &token).await;
-    assert!(
-        status == StatusCode::SWITCHING_PROTOCOLS
-            || status == StatusCode::UPGRADE_REQUIRED
-            || status.is_server_error(),
-        "expected 101, 426 (auth passed; no upgrade state under oneshot) or 5xx, got {status}"
-    );
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
 }
 
 // =========================================================================
@@ -293,12 +311,7 @@ async fn ws_terminal_accepts_api_key_bearer() {
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
     let status = ws_upgrade_with_bearer(state, "/ws/terminal?server_id=local", &api_key).await;
-    assert!(
-        status == StatusCode::SWITCHING_PROTOCOLS
-            || status == StatusCode::UPGRADE_REQUIRED
-            || status.is_server_error(),
-        "expected 101, 426 (auth passed; no upgrade state under oneshot) or 5xx, got {status}"
-    );
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
 }
 
 #[tokio::test]
@@ -306,12 +319,7 @@ async fn ws_container_logs_accepts_api_key_bearer() {
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
     let status = ws_upgrade_with_bearer(state, "/ws/docker-container-logs/abc123", &api_key).await;
-    assert!(
-        status == StatusCode::SWITCHING_PROTOCOLS
-            || status == StatusCode::UPGRADE_REQUIRED
-            || status.is_server_error(),
-        "expected 101, 426 (auth passed; no upgrade state under oneshot) or 5xx, got {status}"
-    );
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
 }
 
 #[tokio::test]
@@ -320,12 +328,7 @@ async fn ws_container_terminal_accepts_api_key_bearer() {
     let api_key = insert_api_key(&state.db).await;
     let status =
         ws_upgrade_with_bearer(state, "/ws/docker-container-terminal/abc123", &api_key).await;
-    assert!(
-        status == StatusCode::SWITCHING_PROTOCOLS
-            || status == StatusCode::UPGRADE_REQUIRED
-            || status.is_server_error(),
-        "expected 101, 426 (auth passed; no upgrade state under oneshot) or 5xx, got {status}"
-    );
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
 }
 
 #[tokio::test]
@@ -334,12 +337,7 @@ async fn ws_deployment_logs_accepts_api_key_bearer() {
     let api_key = insert_api_key(&state.db).await;
     let status =
         ws_upgrade_with_bearer(state, "/ws/listen-deployment/test-deploy-id", &api_key).await;
-    assert!(
-        status == StatusCode::SWITCHING_PROTOCOLS
-            || status == StatusCode::UPGRADE_REQUIRED
-            || status.is_server_error(),
-        "expected 101, 426 (auth passed; no upgrade state under oneshot) or 5xx, got {status}"
-    );
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
 }
 
 #[tokio::test]
@@ -348,12 +346,7 @@ async fn ws_container_stats_accepts_api_key_bearer() {
     let api_key = insert_api_key(&state.db).await;
     let status =
         ws_upgrade_with_bearer(state, "/ws/listen-docker-stats-monitoring/abc123", &api_key).await;
-    assert!(
-        status == StatusCode::SWITCHING_PROTOCOLS
-            || status == StatusCode::UPGRADE_REQUIRED
-            || status.is_server_error(),
-        "expected 101, 426 (auth passed; no upgrade state under oneshot) or 5xx, got {status}"
-    );
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
 }
 
 #[tokio::test]
@@ -361,12 +354,7 @@ async fn ws_drawer_logs_accepts_api_key_bearer() {
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
     let status = ws_upgrade_with_bearer(state, "/ws/drawer-logs?path=test.log", &api_key).await;
-    assert!(
-        status == StatusCode::SWITCHING_PROTOCOLS
-            || status == StatusCode::UPGRADE_REQUIRED
-            || status.is_server_error(),
-        "expected 101, 426 (auth passed; no upgrade state under oneshot) or 5xx, got {status}"
-    );
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
 }
 
 // =========================================================================

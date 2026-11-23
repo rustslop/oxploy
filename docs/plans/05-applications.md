@@ -183,7 +183,7 @@
 - **Features:** APP-015
 - **Depends on:** P05.S05
 - **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/patch.ts`
-- **Do:** Add routes that keep a working copy per app: ensure repo, list directories, read a file, save an edited file as a patch, mark a file for deletion, toggle a patch, clean repos. Contain all paths with `SafePath`. The eight routes exist on `implementation` (P00.S07) and can be taken with their tests.
+- **Do:** Add routes that keep a working copy per app: ensure repo, list directories, read a file, save an edited file as a patch, mark a file for deletion, toggle a patch, clean repos. Contain all paths with `SafePath`. The seven routes exist on `implementation` (P00.S07) with no tests of their own, so write them when taking the code.
 - **Acceptance:** Edit a file through the API, and the next deploy includes the change. A traversal path returns 400.
 - **Verify:** `just e2e patch_workflow`
 - **Size:** M

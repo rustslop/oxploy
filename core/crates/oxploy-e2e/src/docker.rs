@@ -17,7 +17,7 @@ use bollard::models::{
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
     ListContainersOptionsBuilder, ListNetworksOptionsBuilder, ListServicesOptionsBuilder,
-    ListTasksOptionsBuilder, RemoveContainerOptionsBuilder,
+    ListTasksOptionsBuilder, ListVolumesOptionsBuilder, RemoveContainerOptionsBuilder,
 };
 use futures_util::StreamExt;
 
@@ -347,10 +347,12 @@ pub struct TaskLine {
     pub state: String,
     /// Why it is not there yet, when it is not.
     pub error: String,
+    /// The CPU and memory limits on this task's own spec.
+    pub limits: Option<Limit>,
 }
 
 /// What the checks read from one service.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ServiceDetails {
     /// How many of its tasks are running.
     pub running: usize,
@@ -360,6 +362,8 @@ pub struct ServiceDetails {
     pub limits: Option<Limit>,
     /// The environment of its containers.
     pub env: Vec<String>,
+    /// The image its containers run.
+    pub image: Option<String>,
     /// Its tasks.
     pub tasks: Vec<TaskLine>,
 }
@@ -371,13 +375,120 @@ impl ServiceDetails {
         format!("{}/{}", self.running, self.active)
     }
 
-    /// Whether a CPU or a memory limit is set.
+    /// Whether a CPU or a memory limit is set on the task template.
     #[must_use]
     pub fn has_limits(&self) -> bool {
         self.limits
             .as_ref()
             .is_some_and(|limit| limit.nano_cpus.is_some() || limit.memory_bytes.is_some())
     }
+
+    /// Whether every running task carries exactly these CPU and memory
+    /// limits; otherwise, which task does not, and what it carries instead.
+    pub fn running_tasks_have_limits(&self, expected: &Limit) -> Result<(), String> {
+        let running: Vec<&TaskLine> =
+            self.tasks.iter().filter(|task| task.state == "running").collect();
+        if running.is_empty() {
+            return Err(format!("no task is running ({} replicas)", self.replicas()));
+        }
+        for task in running {
+            match &task.limits {
+                None => return Err(format!("task {} has no limits", task.name)),
+                Some(limit)
+                    if limit.nano_cpus != expected.nano_cpus
+                        || limit.memory_bytes != expected.memory_bytes =>
+                {
+                    return Err(format!(
+                        "task {} has {} NanoCPUs and {} bytes of memory",
+                        task.name,
+                        limit.nano_cpus.map_or_else(|| "no".to_owned(), |value| value.to_string()),
+                        limit
+                            .memory_bytes
+                            .map_or_else(|| "no".to_owned(), |value| value.to_string())
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Everything on a daemon that has a name, for a check that something left
+/// nothing behind.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Inventory {
+    /// The Swarm services.
+    pub services: Vec<String>,
+    /// The containers, stopped ones included; the daemon's leading slash is off.
+    pub containers: Vec<String>,
+    /// The named volumes.
+    pub volumes: Vec<String>,
+    /// The networks.
+    pub networks: Vec<String>,
+}
+
+impl Inventory {
+    /// Every service, container, volume and network whose name contains
+    /// `needle`, each with its kind: `service oxploy-whoami`.
+    #[must_use]
+    pub fn named(&self, needle: &str) -> Vec<String> {
+        [
+            ("service", &self.services),
+            ("container", &self.containers),
+            ("volume", &self.volumes),
+            ("network", &self.networks),
+        ]
+        .into_iter()
+        .flat_map(|(kind, names)| {
+            names
+                .iter()
+                .filter(|name| name.contains(needle))
+                .map(move |name| format!("{kind} {name}"))
+        })
+        .collect()
+    }
+}
+
+/// List every service, container, volume and network on a daemon.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn inventory(docker: &Docker) -> Result<Inventory, E2eError> {
+    let services =
+        docker.list_services(Some(ListServicesOptionsBuilder::default().build())).await?;
+    let containers = docker
+        .list_containers(Some(ListContainersOptionsBuilder::default().all(true).build()))
+        .await?;
+    let volumes = docker.list_volumes(Some(ListVolumesOptionsBuilder::default().build())).await?;
+    let networks =
+        docker.list_networks(Some(ListNetworksOptionsBuilder::default().build())).await?;
+    Ok(Inventory {
+        services: services
+            .into_iter()
+            .filter_map(|service| service.spec.and_then(|spec| spec.name))
+            .collect(),
+        containers: containers
+            .into_iter()
+            .map(|container| {
+                container
+                    .names
+                    .and_then(|names| names.first().cloned())
+                    .or(container.id)
+                    .unwrap_or_default()
+                    .trim_start_matches('/')
+                    .to_owned()
+            })
+            .collect(),
+        volumes: volumes
+            .volumes
+            .unwrap_or_default()
+            .into_iter()
+            .map(|volume| volume.name)
+            .collect(),
+        networks: networks.into_iter().filter_map(|network| network.name).collect(),
+    })
 }
 
 async fn tasks(docker: &Docker, service: &str) -> Result<Vec<bollard::models::Task>, E2eError> {
@@ -398,12 +509,19 @@ pub async fn service(docker: &Docker, name: &str) -> Result<Option<ServiceDetail
         Err(error) if is_not_found(&error) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let mut details =
-        ServiceDetails { running: 0, active: 0, limits: None, env: Vec::new(), tasks: Vec::new() };
+    let mut details = ServiceDetails {
+        running: 0,
+        active: 0,
+        limits: None,
+        env: Vec::new(),
+        image: None,
+        tasks: Vec::new(),
+    };
     if let Some(template) = service.spec.as_ref().and_then(|spec| spec.task_template.as_ref()) {
         details.limits = template.resources.as_ref().and_then(|resources| resources.limits.clone());
-        details.env =
-            template.container_spec.as_ref().and_then(|spec| spec.env.clone()).unwrap_or_default();
+        let container = template.container_spec.as_ref();
+        details.env = container.and_then(|spec| spec.env.clone()).unwrap_or_default();
+        details.image = container.and_then(|spec| spec.image.clone());
     }
     for task in tasks(docker, name).await? {
         let state = task.status.as_ref().and_then(|status| status.state);
@@ -436,6 +554,11 @@ fn task_line(service: &str, task: &Task) -> TaskLine {
         desired: lowercase(task.desired_state),
         state: lowercase(state),
         error: task.status.as_ref().and_then(|status| status.err.clone()).unwrap_or_default(),
+        limits: task
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.resources.as_ref())
+            .and_then(|resources| resources.limits.clone()),
     }
 }
 
@@ -611,6 +734,7 @@ mod tests {
                 pids: None,
             }),
             env: vec!["PATH=/usr/bin".to_owned()],
+            image: Some("traefik/whoami:v1.10".to_owned()),
             tasks: Vec::new(),
         };
         assert_eq!(details.replicas(), "1/0");
@@ -634,12 +758,100 @@ mod tests {
         };
         assert_eq!(task_line("oxploy-whoami", &task).name, "oxploy-whoami.1.abc");
         assert_eq!(task_line("oxploy-whoami", &task).desired, "running");
+        assert_eq!(task_line("oxploy-whoami", &task).limits, None, "no spec, no limits");
         // The Docker 29.10.0 daemon of the test bed listed its tasks without a name.
         task.name = None;
         task.id = Some("0123456789abcdef".to_owned());
         let line = task_line("oxploy-whoami", &task);
         assert_eq!(line.name, "oxploy-whoami.1.01234567");
         assert_eq!(line.state, "");
+    }
+
+    #[test]
+    fn a_service_without_tasks_reads_as_zero_replicas() {
+        let details = ServiceDetails::default();
+        assert_eq!(details.replicas(), "0/0");
+        assert!(!details.has_limits());
+        assert_eq!(details.image, None);
+    }
+
+    /// One task as the daemon lists it, turned into the line the checks read.
+    fn task_named(name: &str, state: TaskState, limits: Option<Limit>) -> TaskLine {
+        task_line(
+            "oxploy-app",
+            &Task {
+                name: Some(name.to_owned()),
+                desired_state: Some(TaskState::RUNNING),
+                status: Some(bollard::models::TaskStatus {
+                    state: Some(state),
+                    ..Default::default()
+                }),
+                spec: Some(bollard::models::TaskSpec {
+                    resources: Some(bollard::models::TaskSpecResources {
+                        limits,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Task::default()
+            },
+        )
+    }
+
+    #[test]
+    fn the_limits_are_read_off_the_running_tasks_themselves() {
+        let expected =
+            Limit { nano_cpus: Some(500_000_000), memory_bytes: Some(268_435_456), pids: None };
+        let mut details = ServiceDetails {
+            tasks: vec![
+                task_named("oxploy-app.1.old", TaskState::SHUTDOWN, None),
+                task_named("oxploy-app.1.new", TaskState::RUNNING, Some(expected.clone())),
+            ],
+            ..ServiceDetails::default()
+        };
+        // The task that is on its way out does not count: what runs is what the limits must be on.
+        assert_eq!(details.running_tasks_have_limits(&expected), Ok(()));
+
+        details.tasks =
+            vec![task_named("oxploy-app.1.new", TaskState::STARTING, Some(expected.clone()))];
+        assert_eq!(
+            details.running_tasks_have_limits(&expected),
+            Err("no task is running (0/0 replicas)".to_owned())
+        );
+
+        details.tasks = vec![task_named("oxploy-app.1.new", TaskState::RUNNING, None)];
+        assert_eq!(
+            details.running_tasks_have_limits(&expected),
+            Err("task oxploy-app.1.new has no limits".to_owned())
+        );
+
+        // Limits on the template alone are not limits on the task.
+        details.limits = Some(expected.clone());
+        details.tasks = vec![task_named(
+            "oxploy-app.1.new",
+            TaskState::RUNNING,
+            Some(Limit { nano_cpus: None, memory_bytes: Some(1024), pids: None }),
+        )];
+        assert_eq!(
+            details.running_tasks_have_limits(&expected),
+            Err("task oxploy-app.1.new has no NanoCPUs and 1024 bytes of memory".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_inventory_names_what_carries_the_needle_with_its_kind() {
+        let inventory = Inventory {
+            services: vec!["oxploy-whoami".to_owned(), "oxploy-network".to_owned()],
+            containers: vec!["oxploy-whoami.1.abc".to_owned(), "oxploy-e2e-run1-dind".to_owned()],
+            volumes: vec!["whoami-data".to_owned()],
+            networks: vec!["oxploy-network".to_owned(), "ingress".to_owned()],
+        };
+        assert_eq!(
+            inventory.named("whoami"),
+            ["service oxploy-whoami", "container oxploy-whoami.1.abc", "volume whoami-data",]
+        );
+        assert_eq!(inventory.named("nothing"), Vec::<String>::new());
+        assert_eq!(Inventory::default().named(""), Vec::<String>::new());
     }
 
     #[test]

@@ -9,6 +9,7 @@ use axum::extract::Request;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -58,6 +59,12 @@ impl Sink {
         self.bodies().iter().filter(|body| body.contains(needle)).count()
     }
 
+    /// Every body that is JSON, parsed, in the order they arrived.
+    #[must_use]
+    pub fn json_bodies(&self) -> Vec<Value> {
+        self.bodies().iter().filter_map(|body| serde_json::from_str(body).ok()).collect()
+    }
+
     /// Stop the sink and forget what it received.
     pub async fn stop(mut self) {
         if let Some(server) = self.server.take() {
@@ -103,6 +110,28 @@ mod tests {
                 "{\"type\":\"database_backup\",\"n\":2}\n",
             ]
         );
+        sink.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_json_body_is_also_read_as_json_so_a_check_can_name_its_fields() {
+        let sink = Sink::start().await.unwrap();
+        let http = reqwest::Client::new();
+        for body in [
+            r#"{"title":"App Deploy","body":"Application \"whoami\" deployed successfully","severity":"info","timestamp":"2026-11-23T20:00:00+00:00","fields":{"app":"whoami","event":"app_deploy","image":"traefik/whoami:v1.10"}}"#,
+            "not json at all",
+            "whoami, in plain text",
+        ] {
+            http.post(format!("{}/hook", sink.url())).body(body).send().await.unwrap();
+        }
+        let json = sink.json_bodies();
+        assert_eq!(json.len(), 1, "what is not JSON is not a JSON body");
+        assert_eq!(json[0]["title"], "App Deploy");
+        assert_eq!(json[0]["fields"]["app"], "whoami");
+        assert_eq!(json[0]["fields"]["event"], "app_deploy");
+        // Counting by text sees every body, JSON or not.
+        assert_eq!(sink.bodies().len(), 3);
+        assert_eq!(sink.count_containing("whoami"), 2);
         sink.stop().await;
     }
 

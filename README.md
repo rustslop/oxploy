@@ -12,7 +12,7 @@ A self-hosted deployment platform in Rust: every feature of [Dokploy](https://do
 | `admin/` | Svelte web UI, served as static files by the binary |
 | `website/` | Marketing site (Astro), separate from the product |
 | `docs/` | [Master plan](docs/README.md), sub-plans, decisions, evidence |
-| `core/crates/oxploy-e2e/` | End-to-end runner: `just e2e` (P01.S02) |
+| `core/crates/oxploy-e2e/` | End-to-end runner and scenarios: `just e2e` (P01.S02, P01.S03) |
 | `scripts/` | Plan checker, live smoke test, reference sync |
 | `ref/` | Reference projects, ignored by git. Get them with `scripts/sync_refs.sh` |
 

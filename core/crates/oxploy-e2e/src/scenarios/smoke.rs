@@ -7,6 +7,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use super::steps::{
+    DATABASE_DEPLOY, DB_PASSWORD, WHOAMI, command_refused, command_works, deploy_database,
+    pg_ready, psql, s3_answers,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::future::BoxFuture;
@@ -21,98 +25,6 @@ use crate::api::{
 };
 use crate::env::{Env, route_once};
 
-/// An image that answers every request with its headers: small, and it needs no build.
-const WHOAMI: &str = "traefik/whoami:v1.10";
-
-/// The password of every database the scenario deploys.
-const DB_PASSWORD: &str = "S3cretPw1";
-
-/// How long a request that deploys a database may take: it pulls an image.
-const DATABASE_DEPLOY: Duration = Duration::from_secs(120);
-
-/// What the sections hand on to each other.
-#[derive(Debug, Default)]
-struct State {
-    project: String,
-    app: String,
-    git_app: String,
-    environment_id: String,
-    organization: String,
-    notification: String,
-}
-
-/// Wait until a command in the container named `name` exits 0; the check passes when it does.
-async fn command_works(
-    env: &mut Env,
-    label: &str,
-    name: &str,
-    cmd: &[&str],
-) -> Result<(), Failure> {
-    let variables = Vec::new();
-    let works = env
-        .wait_for(60, Duration::from_secs(3), || async {
-            env.exec_in(name, &variables, cmd).await.is_ok_and(|result| result.succeeded())
-        })
-        .await;
-    env.is(label, works, || format!("the command in {name} did not exit 0 within 3 minutes"));
-    Ok(())
-}
-
-/// The check passes when the command does not exit 0: the server refused it.
-async fn command_refused(
-    env: &mut Env,
-    label: &str,
-    name: &str,
-    cmd: &[&str],
-) -> Result<(), Failure> {
-    let variables = Vec::new();
-    let outcome = env.exec_in(name, &variables, cmd).await;
-    let refused = matches!(&outcome, Ok(result) if !result.succeeded());
-    // The command line carries a password, so a failure says what went wrong without repeating it.
-    let detail = match &outcome {
-        Err(error) => format!("the command could not be run: {error}"),
-        Ok(result) => format!(
-            "exit code {}",
-            result.exit_code.map_or_else(|| String::from("none"), |code| code.to_string())
-        ),
-    };
-    env.is(label, refused, || detail);
-    Ok(())
-}
-
-/// `psql` inside the application's Postgres, as its user: what the query prints.
-async fn psql(env: &Env, sql: &str) -> Result<String, Failure> {
-    let result = env
-        .exec_in(
-            "pg1",
-            &[format!("PGPASSWORD={DB_PASSWORD}")],
-            &["psql", "-U", "app", "-d", "app", "-Atc", sql],
-        )
-        .await?;
-    Ok(result.stdout.trim_end().to_owned())
-}
-
-async fn pg_ready(env: &Env) -> bool {
-    env.exec_in("pg1", &[], &["pg_isready", "-U", "app"])
-        .await
-        .is_ok_and(|result| result.succeeded())
-}
-
-/// Create a managed database and deploy it.
-async fn deploy_database(
-    env: &Env,
-    api: &ApiClient,
-    kind: DatabaseKind,
-    request: &CreateDatabase,
-) -> Result<String, Failure> {
-    let id = env.need_id(
-        &format!("{} id", kind.as_str()),
-        api.create_database(kind, request).await.map(|answer| answer.id),
-    )?;
-    let _ = api.deploy_database(kind, &id, Duration::from_secs(300)).await;
-    Ok(id)
-}
-
 /// Ask the LibSQL database from inside the shared network, with or without credentials.
 async fn sqlcall(env: &Env, authorization: Option<&str>) -> String {
     const STATEMENT: &str = r#"--post-data={"requests":[{"type":"execute","stmt":{"sql":"select 1"}},{"type":"close"}]}"#;
@@ -124,6 +36,17 @@ async fn sqlcall(env: &Env, authorization: Option<&str>) -> String {
     }
     cmd.push("http://li1:8080/v2/pipeline");
     env.run_once("oxploy-network", "alpine:3", &cmd, &[]).await.unwrap_or_default()
+}
+
+/// What the sections hand on to each other.
+#[derive(Debug, Default)]
+struct State {
+    project: String,
+    app: String,
+    git_app: String,
+    environment_id: String,
+    organization: String,
+    notification: String,
 }
 
 /// Every check, in the order the smoke script ran them.
@@ -380,15 +303,15 @@ async fn backup_and_restore(
     )?;
     let _ = api.deploy_database(DatabaseKind::Postgres, &pg, DATABASE_DEPLOY).await;
     // The database takes a while to accept connections the first time.
-    let _ = env.wait_for(40, Duration::from_secs(3), || pg_ready(env)).await;
+    let _ = env.wait_for(40, Duration::from_secs(3), || pg_ready(env, "pg1")).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let _ = psql(env, "create table t(x int); insert into t values (42);").await;
+    let _ = psql(env, "pg1", "create table t(x int); insert into t values (42);").await;
     let _ = api.rebuild_postgres(&pg, DATABASE_DEPLOY).await;
     tokio::time::sleep(Duration::from_secs(12)).await;
-    let _ = env.wait_for(30, Duration::from_secs(3), || pg_ready(env)).await;
+    let _ = env.wait_for(30, Duration::from_secs(3), || pg_ready(env, "pg1")).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let value = psql(env, "select x from t").await?;
-    env.eq("Postgres data survives a rebuild", value.as_str(), "42");
+    let value = psql(env, "pg1", "select x from t").await?;
+    env.eq("Postgres data survives a rebuild", value.stdout.trim_end(), "42");
 
     let s3 = env.s3_url();
     let http = env.http();
@@ -448,17 +371,13 @@ async fn backup_and_restore(
         Err(error) => format!("the answer was not a file list: {error}"),
         Ok(files) => format!("expected '1', got '{}'", files.total),
     });
-    let _ = psql(env, "delete from t").await;
+    let _ = psql(env, "pg1", "delete from t").await;
     let _ = api.restore_backup(&backup, DATABASE_DEPLOY).await;
     tokio::time::sleep(Duration::from_secs(15)).await;
-    let value = psql(env, "select x from t").await?;
-    env.eq("restore brings the data back", value.as_str(), "42");
+    let value = psql(env, "pg1", "select x from t").await?;
+    env.eq("restore brings the data back", value.stdout.trim_end(), "42");
     env.eq("backup event reaches the webhook", env.sink_count("database_backup"), 1);
     Ok(())
-}
-
-async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {
-    http.get(format!("{s3}/")).timeout(Duration::from_secs(2)).send().await.is_ok()
 }
 
 async fn notifications(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Failure> {

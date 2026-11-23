@@ -30,7 +30,7 @@ fn suffix_root_networks(spec: &mut ComposeSpecification, suffix: &str) -> HashMa
 
     for (name, def) in networks {
         if name == OXPLOY_NETWORK {
-            new_networks.insert(name.clone(), def);
+            new_networks.insert(name, def);
             continue;
         }
         let new_name = add_suffix(&name, suffix);

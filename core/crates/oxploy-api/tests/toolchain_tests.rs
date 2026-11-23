@@ -26,10 +26,10 @@
 use std::fs;
 use std::path::PathBuf;
 
-/// The stable release P00.S08 pinned (2026-11-06). Update this constant,
-/// `core/rust-toolchain.toml`, `core/Cargo.toml` and the pins in
-/// `.github/workflows/ci.yml` together, then `cargo update`.
-const EXPECTED_TOOLCHAIN: &str = "1.99.1";
+/// The current stable release (2026-11-23; `rustup check` offers nothing
+/// newer). Update this constant, `core/rust-toolchain.toml`, `core/Cargo.toml`
+/// and the pins in `.github/workflows/ci.yml` together, then `cargo update`.
+const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 
 /// How many `allow`/`expect` suppression attributes `core/crates` carried
 /// when P00.S08 bumped to 1.99.1. Every new attribute must displace an old

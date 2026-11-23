@@ -226,8 +226,7 @@ async fn deploy_mysql_impl(
     let port_bindings: Vec<(u16, u16, &str)> = item
         .external_port
         .and_then(|p| u16::try_from(p).ok())
-        .map(|p| vec![(p, INTERNAL_PORT, "tcp")])
-        .unwrap_or_default();
+        .map_or_default(|p| vec![(p, INTERNAL_PORT, "tcp")]);
     let binds = vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)];
     #[allow(clippy::redundant_clone)]
     match state

@@ -252,7 +252,7 @@ pub async fn fetch_template_logo(template_id: &str, base_url: &str) -> Option<St
         return None;
     }
 
-    let extension = template.logo.rsplit('.').next().map(str::to_lowercase).unwrap_or_default();
+    let extension = template.logo.rsplit('.').next().map_or_default(str::to_lowercase);
     let mime = content_type
         .filter(|c| c.starts_with("image/"))
         .or_else(|| logo_mime_type(&extension).map(str::to_owned))?;

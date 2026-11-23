@@ -522,8 +522,7 @@ pub async fn security_audit<E: ProcessExecutor>(
     let ufw = executor
         .exec("ufw status 2>/dev/null | head -1")
         .await
-        .map(|o| o.stdout.trim().to_string())
-        .unwrap_or_default();
+        .map_or_default(|o| o.stdout.trim().to_string());
     let firewall_active = ufw.contains("active");
     let firewall_detail = if ufw.is_empty() { "ufw not available".to_string() } else { ufw };
 

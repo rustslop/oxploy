@@ -83,7 +83,7 @@ pub fn reqwest_to_provider_error(provider: &str, err: reqwest::Error) -> Provide
         if code == 404 {
             return ProviderError::NotFound {
                 provider: provider.to_owned(),
-                resource: err.url().map(|u| u.to_string()).unwrap_or_default(),
+                resource: err.url().map_or_default(|u| u.to_string()),
             };
         }
         if code == 429 {

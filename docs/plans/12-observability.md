@@ -22,7 +22,7 @@
 | OBS-010 | Fleet-wide metrics | C | ❌ | Coolify `FleetMetricsAggregator` and `Fleet/Metrics` | P12.S02 |
 | OBS-011 | Access logs and request tracking | D | ✅ | `core/crates/oxploy-api/src/routers/monitoring.rs:241`; `POST /settings/requests/toggle` | — |
 | OBS-012 | Log retention and cleanup | D | ✅ | `GET /settings/log-cleanup` | — |
-| OBS-013 | Prometheus endpoint for Oxploy | O | ❌ | `prometheus` is an unused dependency: `core/Cargo.toml:128`. No `/metrics` route for the panel | P12.S03 |
+| OBS-013 | Prometheus endpoint for Oxploy | O | ❌ | `prometheus` was an unused workspace dependency until P00.S08 removed the declaration on 2026-11-23 (cargo 1.100 flagged it; add it back here with the route). No `/metrics` route for the panel | P12.S03 |
 | OBS-014 | Log drain: Axiom | C | ❌ | Coolify `logdrain_axiom_*` | P12.S04 |
 | OBS-015 | Log drain: New Relic | C | ❌ | Coolify `logdrain_newrelic_*` | P12.S04 |
 | OBS-016 | Log drain: CloudWatch | C | ❌ | Coolify `logdrain_cloudwatch_*` | P12.S04 |

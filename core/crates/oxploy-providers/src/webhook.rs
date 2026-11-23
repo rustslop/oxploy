@@ -142,7 +142,7 @@ pub fn push_changed_files(provider: GitProvider, payload: &serde_json::Value) ->
             .get("push")
             .and_then(|p| p.get("changes"))
             .and_then(|c| c.as_array())
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(|change| {
                         change
@@ -159,33 +159,22 @@ pub fn push_changed_files(provider: GitProvider, payload: &serde_json::Value) ->
                     })
                     .flatten()
                     .collect()
-            })
-            .unwrap_or_default();
+            });
     }
 
     // GitHub / GitLab / Gitea share the commits[].{added,modified,removed} shape.
-    payload
-        .get("commits")
-        .and_then(|c| c.as_array())
-        .map(|commits| {
-            commits
-                .iter()
-                .flat_map(|commit| {
-                    ["added", "modified", "removed"].into_iter().flat_map(|key| {
-                        commit
-                            .get(key)
-                            .and_then(|v| v.as_array())
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|f| f.as_str().map(str::to_owned))
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default()
+    payload.get("commits").and_then(|c| c.as_array()).map_or_default(|commits| {
+        commits
+            .iter()
+            .flat_map(|commit| {
+                ["added", "modified", "removed"].into_iter().flat_map(|key| {
+                    commit.get(key).and_then(|v| v.as_array()).map_or_default(|arr| {
+                        arr.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect::<Vec<_>>()
                     })
                 })
-                .collect()
-        })
-        .unwrap_or_default()
+            })
+            .collect()
+    })
 }
 
 /// Extract the head commit message from a push webhook payload.

@@ -163,8 +163,7 @@ pub(crate) async fn shape_problem_json(
     let (mut parts, body) = res.into_parts();
     let original = axum::body::to_bytes(body, REJECTION_DETAIL_LIMIT)
         .await
-        .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
-        .unwrap_or_default();
+        .map_or_default(|b| String::from_utf8_lossy(&b).trim().to_owned());
     let mut detail: String = original.chars().take(REJECTION_DETAIL_LIMIT).collect();
     if detail.is_empty() {
         parts.status.canonical_reason().unwrap_or("request rejected").clone_into(&mut detail);

@@ -1105,9 +1105,9 @@ pub async fn get_cloud_ips(
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let ips: Vec<String> = std::env::var("OXPLOY_CLOUD_IPS")
-        .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
-        .unwrap_or_default();
+    let ips: Vec<String> = std::env::var("OXPLOY_CLOUD_IPS").map_or_default(|v| {
+        v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+    });
     Ok(Json(serde_json::json!({ "ips": ips })))
 }
 

@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 107 | 56 | 6 | 45 | 52% |
 | Temps | 128 | 34 | 4 | 90 | 27% |
 | Ployer | 38 | 20 | 5 | 13 | 53% |
-| Oxploy engineering (O) | 72 | 36 | 16 | 20 | 50% |
+| Oxploy engineering (O) | 72 | 37 | 15 | 20 | 51% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -38,7 +38,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 | Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 14 | 25 | 21 | 3 | 1 | 84% | 5 | — |
+| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 14 | 25 | 22 | 2 | 1 | 88% | 3 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 6 | 11 | 4 | 3 | 4 | 36% | 21 | P00 |
 | P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 18 | 2 | 6 | 10 | 11% | 30 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 18 | 2 | 3 | 13 | 11% | 35 | P00, P01, P02 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 644 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 642 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 
@@ -205,7 +205,7 @@ When you finish a step: update its feature rows, then run `python3 scripts/check
 
 | Cadence | Task |
 |---|---|
-| Quarterly (next: 2027-02) | Update the Rust toolchain to current stable, per [D-18](decisions.md#d18-keep-the-rust-stack): bump `channel` in `core/rust-toolchain.toml`, `rust-version` in `core/Cargo.toml` and the `toolchain:` pins in `.github/workflows/ci.yml`, then `cargo update` and fix any new clippy findings. `core/crates/oxploy-api/tests/toolchain_tests.rs` fails until all the pins agree, and pins the `allow`-attribute baseline so a bump cannot buy silence. While updating, retest the AWS-SDK advisory ignores in `core/deny.toml` and `core/.cargo/audit.toml` — the SDK is held back by AWS release mixing (the set `cargo update` picks freely does not compile, and the next release conflicts with russh), not by the toolchain (found in P00.S08) |
+| Quarterly (next: 2027-02) | Update the Rust toolchain to current stable, per [D-18](decisions.md#d18-keep-the-rust-stack): bump `channel` in `core/rust-toolchain.toml`, `rust-version` in `core/Cargo.toml`, the `toolchain:` pins in `.github/workflows/ci.yml`, the `FROM rust:` base tag in `core/Dockerfile` and `EXPECTED_TOOLCHAIN` in `core/crates/oxploy-api/tests/toolchain_tests.rs` together, then `cargo update` and fix any new clippy findings. The test is red until all the pins agree, and it pins the `allow`-attribute baseline so a bump cannot buy silence. `cargo update` on its own does not keep the AWS SDK compiling: hold it at the release train named in the `[advisories]` header of `core/deny.toml`, then retest the AWS-SDK advisory ignores there and in `core/.cargo/audit.toml`. The SDK is held back by its own release mixing and by russh, not by the toolchain (found in P00.S08) |
 
 ## All docs
 

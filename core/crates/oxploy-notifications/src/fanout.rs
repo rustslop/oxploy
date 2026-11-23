@@ -297,16 +297,11 @@ pub async fn register_and_send(
                 .await
                 .map_err(|e| NotificationError::config("custom", e.to_string()))?
                 .ok_or_else(|| NotificationError::config("custom", "custom config not found"))?;
-            let headers = row
-                .headers
-                .as_ref()
-                .and_then(|h| h.as_object())
-                .map(|obj| {
-                    obj.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let headers = row.headers.as_ref().and_then(|h| h.as_object()).map_or_default(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                    .collect()
+            });
             dispatcher.register_webhook(name, row.endpoint, headers)?;
             NotificationChannel::Webhook
         }

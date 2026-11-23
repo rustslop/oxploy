@@ -463,8 +463,7 @@ pub async fn generate_traefik_me_domain_route(
     let server_ip = if let Some(server_id) = &body.server_id {
         oxploy_infra::db::services::core::find_server_by_id(&state.db, server_id)
             .await?
-            .map(|s| s.ip_address)
-            .unwrap_or_default()
+            .map_or_default(|s| s.ip_address)
     } else {
         oxploy_infra::db::entities::web_server_settings::Entity::find()
             .one(&state.db)

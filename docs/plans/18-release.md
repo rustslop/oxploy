@@ -38,6 +38,7 @@
 - **Acceptance:** A tag publishes signed images for both architectures. A known-vulnerable dependency fails CI.
 - **Verify:** `cosign verify` on a test tag.
 - **Size:** M
+- **Blocked:** push: building and signing the release image needs a pushed tag, a registry login and cosign, and this account is read-only (REP-022)
 
 ### P18.S03 — Performance budget
 - **Features:** REL-004

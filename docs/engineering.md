@@ -23,6 +23,16 @@ A feature is ✅ only when all of these are true:
 
 If you find a bug or a missing upstream feature along the way, add a row. Do not leave it in a chat or a TODO comment.
 
+### Blocked steps
+
+A step can need something the machine doing the work does not have: Docker, push access, a server. When only part of a step is stuck, finish the rest and move the stuck part into a new small step with its own row. Then mark the step that is stuck with one line in its plan section:
+
+```markdown
+- **Blocked:** docker: the E2E runner has never run against a real Docker daemon
+```
+
+The category comes first (`docker`, `push`, `stashes`, `hardware`), so a change can be matched to the steps it unblocks. `scripts/check_plan.py` ignores the line. `python3 scripts/next_steps.py` lists the `ready` steps, the `blocked` ones with their reason, and the `relaxed` ones: steps that wait only on blocked steps, so they can be built ahead of them and re-verified later.
+
 ## Rust
 
 - `#![deny(unsafe_code)]` in every crate.
@@ -85,6 +95,10 @@ python3 scripts/check_plan.py          # validate the plan
 
 ```bash
 python3 scripts/check_plan.py --write  # regenerate the scoreboard
+```
+
+```bash
+python3 scripts/next_steps.py          # ready, blocked and relaxed steps
 ```
 
 ```bash

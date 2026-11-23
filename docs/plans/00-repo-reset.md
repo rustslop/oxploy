@@ -157,6 +157,7 @@ Decisions were made by reading each file on `origin/implementation` against `mas
 - **Acceptance:** Those PRs are observed red, per job, and green.
 - **Verify:** `gh pr checks` output for both PRs.
 - **Size:** S
+- **Blocked:** push: opening pull requests needs write access to the origin repo, and this account is read-only (REP-022). The workflow has never run on GitHub
 
 ### P00.S11 — Make the feature gate compile and stay exercised
 - **Features:** REP-023
@@ -165,6 +166,7 @@ Decisions were made by reading each file on `origin/implementation` against `mas
 - **Acceptance:** `cargo check --workspace --features billing` passes, and CI exercises the billing feature in every PR.
 - **Verify:** `cd core && cargo clippy --workspace --all-targets --features billing -- -D warnings`
 - **Size:** S
+- **Blocked:** push: watching the billing CI job run needs a pushed branch, and this account is read-only (REP-022)
 
 ### P00.S12 — Keep plan citations runnable
 - **Features:** REP-024

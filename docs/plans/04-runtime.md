@@ -56,7 +56,7 @@
 - **Depends on:** P03.S02
 - **Files:** `core/crates/oxploy-jobs/src/deploy.rs`
 - **Refs:** `ref/dokploy/packages/server/src/utils/docker/utils.ts`
-- **Do:** Extract a pure function `build_service_spec(app, mounts, ports, networks) -> ServiceSpec` from `create_or_update_swarm_service`. Read every column above, and use today's hardcoded values only when a column is empty. Reject malformed JSON at save time with a `422`, not at deploy time. Convert CPU strings to nano-CPUs and memory strings to bytes in `oxploy-domain`. Do the same for database services, so limits apply there too. Snapshot-test the output for a full and an empty app.
+- **Do:** Extract a pure function `build_service_spec(app, mounts, ports, networks) -> ServiceSpec` from `create_or_update_swarm_service`. Read every column above, and use today's hardcoded values only when a column is empty. Reject malformed JSON at save time with a `422`, not at deploy time. Convert CPU strings to nano-CPUs and memory strings to bytes in `oxploy-domain`. Do the same for database services, so limits apply there too. Snapshot-test the output for a full and an empty app. `implementation` (P00.S07) shows the shapes to parse: the deploy fields and JSON parsers in `oxploy-jobs/src/deploy.rs`, and mounts scoped by service type in `oxploy-api/src/routers/mount.rs`.
 - **Acceptance:** `docker service inspect` shows each configured value. An empty app produces today's defaults. Malformed JSON returns 422.
 - **Verify:** `cargo test -p oxploy-jobs build_service_spec && just e2e app_limits_applied`
 - **Size:** L

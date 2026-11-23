@@ -57,7 +57,7 @@
 - **Features:** IAM-008, IAM-009, IAM-031
 - **Depends on:** P01.S01
 - **Files:** `core/crates/oxploy-auth/tests/rbac_matrix.rs`
-- **Do:** Generate a route table from the router. Fail a test if any non-public route has no permission check, using a checked-in allow-list of public routes. Run the matrix as owner, admin, member, and member with scoped access. Make every list and get filter by organization and resource access, and return 404, not 403, for another organization's IDs. Add environment-level access tiers.
+- **Do:** Generate a route table from the router. Fail a test if any non-public route has no permission check, using a checked-in allow-list of public routes. Run the matrix as owner, admin, member, and member with scoped access. Make every list and get filter by organization and resource access, and return 404, not 403, for another organization's IDs. Add environment-level access tiers. `assign_permissions`, the `can_access_to_*` flags and the server list for permission assignment on `implementation` (P00.S07) show the shape to rebuild on HEAD's permission resolver.
 - **Acceptance:** A new route with no permission check fails CI. A scoped member sees only allowed projects. No cross-org read succeeds in any route.
 - **Verify:** `cargo test -p oxploy-api rbac_ && just e2e rbac_denied`
 - **Size:** L
@@ -74,7 +74,7 @@
 - **Features:** IAM-022, IAM-026, IAM-027, IAM-030
 - **Depends on:** P14.S01
 - **Refs:** `ref/coolify/app/Actions/User/DeleteUserAccount.php`, `ref/coolify/app/Actions/Team/DeleteTeam.php`
-- **Do:** Add account deletion with an emailed code, blocked for sole owners until ownership transfers. Team deletion lists the resources to be removed, and requires a typed confirm. Add a registration toggle: when off, invitations still work and the first admin can still register. Add force-password-reset: on next login, the user can do nothing else until they change it.
+- **Do:** Add account deletion with an emailed code, blocked for sole owners until ownership transfers. Team deletion lists the resources to be removed, and requires a typed confirm. Add a registration toggle: when off, invitations still work and the first admin can still register. Add force-password-reset: on next login, the user can do nothing else until they change it. `create_user_with_credentials` on `implementation` (P00.S07) covers the admin-created user once registration is off.
 - **Acceptance:** A sole owner cannot delete their account. Deletion removes sessions and tokens. Disabled registration returns 403, and invites still succeed.
 - **Verify:** `cargo test -p oxploy-api account_lifecycle_`
 - **Size:** M
@@ -141,7 +141,7 @@
 ### P14.S11 — Stronger authentication
 - **Features:** IAM-035, IAM-036, IAM-037
 - **Depends on:** P14.S01
-- **Do:** Generate a setup token at install, print it once, and require it for the first admin, so nobody else can claim a fresh panel. Add an optional password or 2FA re-check on delete and on other destructive actions. Add a browser approval flow for the CLI.
+- **Do:** Generate a setup token at install, print it once, and require it for the first admin, so nobody else can claim a fresh panel. Add an optional password or 2FA re-check on delete and on other destructive actions. Add a browser approval flow for the CLI. `is_first_run` and `create_admin_user` on `implementation` (P00.S07), with their five tests, are the precondition.
 - **Acceptance:** Registering the first admin without the token gets `403`. A delete without the re-check gets `403` when the setting is on. A CLI login completes through a browser approval, and an unapproved session times out.
 - **Verify:** `just e2e setup_token step_up cli_login`
 - **Size:** M

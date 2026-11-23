@@ -49,7 +49,7 @@
 - **Features:** BAK-009
 - **Depends on:** P08.S01, P03.S03
 - **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/volume-backups.ts`, `ref/coolify/app/Jobs/VolumeBackupJob.php`
-- **Do:** Add update, run now and restore-with-logs. Stop the container while copying if the setting requires it, and always restart it, even after a failure.
+- **Do:** Add update, run now and restore-with-logs. Stop the container while copying if the setting requires it, and always restart it, even after a failure. `run_volume_backup_manually` and `restore_volume_backup_with_logs` on `implementation` (P00.S07) are the starting point.
 - **Acceptance:** A volume backed up and restored has matching checksums. A failure during backup still restarts the container.
 - **Verify:** `just e2e volume_backup_restore`
 - **Size:** M

@@ -33,6 +33,7 @@
 | PRX-019 | Proxy watchdog: restart and alert when it stops answering | P | ❌ | `ref/pier/crates/pier-core/src/proxy/watchdog.rs` | P09.S11 |
 | PRX-020 | Rebuild every route from the database | PY | ❌ | `ref/ployer/crates/ployer-api/src/services/caddy_reconcile.rs` | P09.S11 |
 | PRX-021 | Discover routes from an existing Traefik | T | ❌ | `ref/temps/crates/temps-traefik-discovery` | P09.S11 |
+| PRX-022 | Add path prefix | D | ❌ | Upstream's `createPathMiddlewares` builds `addPrefix` next to `stripPrefix` (`ref/dokploy/packages/server/src/utils/traefik/middleware.ts`); HEAD's `TraefikMiddleware` has `StripPrefix` and no add-prefix. A draft with tests is on `implementation` (P00.S07) | P09.S03 |
 
 ### Domains and certificates
 
@@ -93,10 +94,10 @@
 - **Size:** M
 
 ### P09.S03 — Per-app routing options
-- **Features:** PRX-014, PRX-015, PRX-016
+- **Features:** PRX-014, PRX-015, PRX-016, PRX-022
 - **Depends on:** P09.S01
-- **Do:** Add these three settings per application, in both proxies' config generation, with snapshot tests of the generated output.
-- **Acceptance:** Each option's effect is visible in a real HTTP request: a 301 for force HTTPS, a redirect for www, and `Content-Encoding: gzip`.
+- **Do:** Add these four settings per application, in both proxies' config generation, with snapshot tests of the generated output. The add-prefix builder on `implementation` (P00.S07) is a starting point.
+- **Acceptance:** Each option's effect is visible in a real HTTP request: a 301 for force HTTPS, a redirect for www, and `Content-Encoding: gzip`. A request under an added prefix reaches the app.
 - **Verify:** `just e2e domain_routing_options`
 - **Size:** S
 
@@ -111,7 +112,7 @@
 ### P09.S05 — Domain and certificate gaps
 - **Features:** DOM-005, DOM-007, DOM-013
 - **Depends on:** P09.S01
-- **Do:** Add `POST /domains/{id}/toggle` and `PATCH /certificates/{id}`. Both rewrite live proxy config. Add a per-server wildcard domain used to generate default URLs, with `traefik.me` as the fallback.
+- **Do:** Add `POST /domains/{id}/toggle` and `PATCH /certificates/{id}`. Both rewrite live proxy config. Add a per-server wildcard domain used to generate default URLs, with `traefik.me` as the fallback. `update_certificate` on `implementation` (P00.S07) is the starting point.
 - **Acceptance:** A disabled domain returns 404 from the proxy, and works again once re-enabled. A replaced certificate is what gets served.
 - **Verify:** `just e2e domain_toggle certificate_update`
 - **Size:** S

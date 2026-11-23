@@ -130,7 +130,7 @@
 - **Features:** SRC-006
 - **Depends on:** P02.S03
 - **Refs:** `ref/dokploy/packages/server/src/utils/builders/drop.ts`
-- **Do:** Replace the fake handler with a multipart `POST /applications/{id}/upload`. Limit the size with a setting (default 500 MB), reject path traversal and symlinks during extraction, extract to a job temp dir, then run the normal build path.
+- **Do:** Replace the fake handler with a multipart `POST /applications/{id}/upload`. Limit the size with a setting (default 500 MB), reject path traversal and symlinks during extraction, extract to a job temp dir, then run the normal build path. `upload.rs` on `implementation` (P00.S07) carries 40 traversal, zip-slip, symlink and null-byte cases to take with it.
 - **Acceptance:** A zip deploys. Tests reject `../` entries, symlinks that escape, and oversize uploads.
 - **Verify:** `cargo test -p oxploy-infra upload_ && just e2e app_zip_upload`
 - **Size:** M
@@ -183,7 +183,7 @@
 - **Features:** APP-015
 - **Depends on:** P05.S05
 - **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/patch.ts`
-- **Do:** Add routes that keep a working copy per app: ensure repo, list directories, read a file, save an edited file as a patch, mark a file for deletion, toggle a patch, clean repos. Contain all paths with `SafePath`.
+- **Do:** Add routes that keep a working copy per app: ensure repo, list directories, read a file, save an edited file as a patch, mark a file for deletion, toggle a patch, clean repos. Contain all paths with `SafePath`. The eight routes exist on `implementation` (P00.S07) and can be taken with their tests.
 - **Acceptance:** Edit a file through the API, and the next deploy includes the change. A traversal path returns 400.
 - **Verify:** `just e2e patch_workflow`
 - **Size:** M

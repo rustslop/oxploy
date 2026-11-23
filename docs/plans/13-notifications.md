@@ -67,7 +67,7 @@
 - **Features:** NTF-023, NTF-024, NTF-026
 - **Depends on:** P13.S01
 - **Refs:** `ref/dokploy/packages/server/src/utils/notifications/utils.ts`, `ref/coolify/app/Notifications/Channels/SendsTelegram.php`
-- **Do:** Add the email provider listing. Check the three native formats against each service's current documentation, then fix them and pin with snapshots. Add per-event Telegram thread ids.
+- **Do:** Add the email provider listing. Check the three native formats against each service's current documentation, then fix them and pin with snapshots. Add per-event Telegram thread ids. `get_email_providers` on `implementation` (P00.S07) is the starting point.
 - **Acceptance:** Snapshot tests match documented payloads. A message reaches the configured thread in a fake Telegram server.
 - **Verify:** `cargo test -p oxploy-notifications channels`
 - **Size:** S

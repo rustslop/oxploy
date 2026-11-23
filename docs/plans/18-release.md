@@ -26,7 +26,7 @@
 ### P18.S01 — Security review
 - **Features:** REL-001
 - **Depends on:** P17.S02
-- **Do:** Write a threat model covering: a user who controls an app, a leaked token, a hostile Git repo, a hostile compose file, a compromised remote server, SSRF through webhooks and notification URLs, and the Docker socket. Test each. Focus on command injection in Git URLs and branch names, compose escape through bind mounts, path traversal, tenant isolation, and secrets in logs. Get an outside review if the budget allows.
+- **Do:** Write a threat model covering: a user who controls an app, a leaked token, a hostile Git repo, a hostile compose file, a compromised remote server, SSRF through webhooks and notification URLs, and the Docker socket. Test each. Focus on command injection in Git URLs and branch names, compose escape through bind mounts, path traversal, tenant isolation, and secrets in logs. Get an outside review if the budget allows. `ws_rate_limit.rs` from P00.S07 is a per-IP WebSocket connection limiter with 16 tests; take it, with its wiring, when the review reaches WebSocket abuse.
 - **Acceptance:** Each threat has a written mitigation and a test, or an accepted risk signed off by the owner. No open critical or high findings.
 - **Verify:** `cargo test --workspace security_`
 - **Size:** L

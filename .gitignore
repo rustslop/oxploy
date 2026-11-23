@@ -38,3 +38,6 @@ __visual_parity__/
 ref/
 
 .kache.toml*
+
+# Python bytecode from scripts/next_steps.py importing check_plan
+__pycache__/

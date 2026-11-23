@@ -24,6 +24,7 @@
 | TST-010 | Admin browser tests | O | 🟡 | 8 specs in `admin/e2e/auth.spec.ts` and siblings; not run in CI | P01.S05 |
 | TST-011 | Testcontainers default path, and the Postgres suites in CI | O | ❌ | The default testcontainers provisioning (no `OXPLOY_TEST_DATABASE_URL` override) needs a Docker daemon, and a CI run needs push access (REP-022) — neither exists on the authoring machine; the URL-override path against real Postgres is the proven one (TST-003) | P01.S06 |
 | TST-012 | E2E runner passes on the Docker test bed | O | ❌ | `just e2e smoke` has not passed end to end on the final runner. The last run on the test bed (software-emulated VM) was before the fix for the backup file list, and the failure-path test in `core/crates/oxploy-e2e/tests/teardown.rs` has never run against a daemon. `scripts/smoke.sh` is deleted only after that green run (TST-005) | P01.S07 |
+| TST-013 | The E2E runner's two lint allowances are gone | O | ❌ | `no_allow_attributes_were_added_by_the_toolchain_bump` in `core/crates/oxploy-api/tests/toolchain_tests.rs` is red: it counts 243 `allow`/`expect` attributes under `core/crates` against a baseline of 241, and `cargo test -p oxploy-api --test toolchain_tests` fails 1 of 6 on HEAD (run 2026-11-23 in the P00.S07 verification pass). The count is 241 at `f0f5650` and at `bee7258` and 243 at `76bdf88` (P01.S02), which added `#[allow(clippy::needless_pass_by_value)]` on `Checks::eq` in `core/crates/oxploy-e2e/src/checks.rs` and `#[allow(clippy::literal_string_with_formatting_args)]` on `database_credentials` in `core/crates/oxploy-e2e/src/scenarios/smoke.rs`, each with a reason comment and without moving the baseline | P01.S08 |
 
 ## Steps
 
@@ -103,3 +104,12 @@
 - **Verify:** `just e2e smoke && docker ps -a | grep -c oxploy-e2e` prints 0, and `cd core && cargo test -p oxploy-e2e --test teardown -- --ignored` passes.
 - **Size:** S
 - **Blocked:** docker: the test bed is down (`tb status` printed `docker=down` from 2026-11-23 15:40); bringing it up is the owner's decision
+
+### P01.S08 — Remove the E2E runner's two lint allowances
+- **Features:** TST-013
+- **Depends on:** P01.S02
+- **Files:** `core/crates/oxploy-e2e/src/checks.rs`, `core/crates/oxploy-e2e/src/scenarios/smoke.rs`
+- **Do:** Fix both findings in code so the two `#[allow(...)]` attributes go away: `Checks::eq` can take its two values by reference, and the MongoDB shell command in `database_credentials` can be written so it no longer reads as a format string. The baseline in `toolchain_tests.rs` stays at 241; P00.S13 says it may not grow. This needs no Docker.
+- **Acceptance:** `core/crates` counts 241 `allow`/`expect` attributes again, and `cd core && cargo clippy -p oxploy-e2e --all-targets -- -D warnings` is clean.
+- **Verify:** `cd core && cargo test -p oxploy-api --test toolchain_tests`
+- **Size:** S

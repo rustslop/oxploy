@@ -90,3 +90,4 @@
 - **Acceptance:** The suites pass with no `OXPLOY_TEST_DATABASE_URL` override, and a CI run of the Postgres suites is green.
 - **Verify:** CI job logs for `cargo test --workspace`, plus a local run with the override unset.
 - **Size:** S
+- **Blocked:** docker: the testcontainers default path needs a Docker daemon. push: the CI run needs write access to the origin repo (REP-022)

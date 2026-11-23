@@ -99,6 +99,7 @@ COPY core/crates/oxploy-monitoring/Cargo.toml crates/oxploy-monitoring/Cargo.tom
 COPY core/crates/oxploy-notifications/Cargo.toml crates/oxploy-notifications/Cargo.toml
 COPY core/crates/oxploy-templates/Cargo.toml crates/oxploy-templates/Cargo.toml
 COPY core/crates/oxploy-test-support/Cargo.toml crates/oxploy-test-support/Cargo.toml
+COPY core/crates/oxploy-e2e/Cargo.toml crates/oxploy-e2e/Cargo.toml
 
 # Create dummy source files for dependency caching
 RUN mkdir -p crates/oxploy-cli/src && echo "fn main() {}" > crates/oxploy-cli/src/main.rs && \
@@ -114,7 +115,8 @@ RUN mkdir -p crates/oxploy-cli/src && echo "fn main() {}" > crates/oxploy-cli/sr
     mkdir -p crates/oxploy-monitoring/src && touch crates/oxploy-monitoring/src/lib.rs && \
     mkdir -p crates/oxploy-notifications/src && touch crates/oxploy-notifications/src/lib.rs && \
     mkdir -p crates/oxploy-templates/src && touch crates/oxploy-templates/src/lib.rs && \
-    mkdir -p crates/oxploy-test-support/src && touch crates/oxploy-test-support/src/lib.rs
+    mkdir -p crates/oxploy-test-support/src && touch crates/oxploy-test-support/src/lib.rs && \
+    mkdir -p crates/oxploy-e2e/src && touch crates/oxploy-e2e/src/lib.rs && echo "fn main() {}" > crates/oxploy-e2e/src/main.rs
 
 RUN cargo build --release -p oxploy-cli 2>/dev/null || true
 

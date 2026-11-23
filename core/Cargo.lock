@@ -4385,6 +4385,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxploy-e2e"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bollard",
+ "clap",
+ "futures-util",
+ "git2",
+ "hex",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "ulid",
+ "url",
+]
+
+[[package]]
 name = "oxploy-infra"
 version = "0.1.0"
 dependencies = [

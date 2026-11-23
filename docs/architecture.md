@@ -47,7 +47,7 @@ Where the code is today, and where it needs to go. For the reasoning, see [decis
 | `oxploy-notifications` | 12 channels, fan-out | 3,700 | Events, throttling (P13) |
 | `oxploy-templates` | Template engine and registry | 2,898 | Magic variables, catalog (P06) |
 | `oxploy-test-support` | Test fixtures | 1,637 | Real Postgres (P01) |
-| *new* `oxploy-e2e` | End-to-end scenarios | | P01.S02 |
+| `oxploy-e2e` | End-to-end runner and scenarios (`just e2e`) | 5,298 | Green run on the Docker test bed (P01.S07), scenarios for every feature (P01.S03) |
 | *new* `oxploy-cloud` | Hetzner, Vultr, DigitalOcean, Hostinger | | P11.S07 |
 | *new* `oxploy-agent` | Optional metrics agent | | P12.S01 |
 

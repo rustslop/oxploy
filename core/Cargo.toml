@@ -15,6 +15,7 @@ members = [
     "crates/oxploy-templates",
     "crates/oxploy-traefik",
     "crates/oxploy-test-support",
+    "crates/oxploy-e2e",
 ]
 
 [workspace.package]

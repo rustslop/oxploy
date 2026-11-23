@@ -62,6 +62,14 @@ Without Docker, point them at any live Postgres instead:
 Tests that build an `AppState` no longer require a daemon at all; tests that
 actually exercise Docker still do.
 
+The E2E runner (P01.S02) is in `core/crates/oxploy-e2e`: `just e2e smoke` runs
+the checks of `scripts/smoke.sh` on a throwaway Docker-in-Docker host and
+removes every container afterwards. It needs Docker and the Docker CLI with
+Compose, nothing else. Until P01.S07 has let it pass on the Docker test bed,
+`scripts/smoke.sh` stays the end-to-end check to run. When the Docker host is
+another machine, set `OXPLOY_E2E_SSH` to a command prefix that runs commands
+there; `core/crates/oxploy-e2e/README.md` has the rest.
+
 ## Code
 
 See the [engineering rules](docs/engineering.md) for the Rust, API, security and test rules, and [architecture](docs/architecture.md) for the crate map.

@@ -616,6 +616,7 @@ async fn multi_server(env: &mut Env, api: &ApiClient, state: &State) -> Result<(
             ip_address: "203.0.113.10".to_owned(),
             port: Some(22),
             username: "root".to_owned(),
+            ssh_key_id: None,
             organization_id: state.organization.clone(),
         })
         .await

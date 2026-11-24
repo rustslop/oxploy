@@ -18,9 +18,14 @@ use tokio::time::{sleep, timeout};
 
 use crate::api::ApiClient;
 use crate::api::newest;
+use crate::api::{
+    CreateOrganization, CreateServer, GenerateSshKey, Organization, Prerequisites, Response, SshKey,
+};
 use crate::checks::Checks;
 use crate::docker::{ExecResult, ServiceDetails, Throwaway};
 use crate::git::{GitRepo, GitServer};
+use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
+use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
 use crate::report::Out;
 use crate::sink::Sink;
 use crate::{E2eError, Failure};
@@ -51,6 +56,15 @@ const STDERR_LINES: usize = 3;
 
 /// How many characters of each of those lines.
 const STDERR_LINE_CHARS: usize = 160;
+
+/// How long one attempt to reach a daemon or a port of node B may take. It
+/// is reached on a bridge network, where an unreachable address is not
+/// refused but simply never answers.
+const PROBE: Duration = Duration::from_secs(3);
+
+/// Why a node cannot be asked for: the scenario did not ask for it.
+const NOT_TWO_NODES: &str =
+    "node B was not started; register the scenario with Scenario::two_nodes";
 
 /// Where the runner finds things.
 #[derive(Debug, Clone)]
@@ -202,6 +216,42 @@ fn required_port(container: &Throwaway, port: u16) -> Result<SocketAddr, Failure
     })
 }
 
+/// Whether `attempt` succeeded within [`PROBE`]; one still waiting then did
+/// not.
+async fn answers<T, E: std::fmt::Debug>(attempt: impl Future<Output = Result<T, E>>) -> bool {
+    timeout(PROBE, attempt).await.is_ok_and(|result| result.is_ok())
+}
+
+/// A request the next steps need answered. Whether the server did answer is
+/// a check, and its line says what it answered when it did not.
+async fn asked(
+    checks: &mut Checks,
+    what: &str,
+    request: impl Future<Output = Result<Response, E2eError>>,
+) -> Result<Response, Failure> {
+    let answer = match request.await {
+        Ok(answer) => answer,
+        Err(error) => {
+            checks.fail(what, format!("{error}"));
+            return Err(Failure::new(format!("{what}: {error}")));
+        }
+    };
+    let accepted = (200..300).contains(&answer.code());
+    checks.is(what, accepted, || answer.problem());
+    if accepted { Ok(answer) } else { Err(Failure::new(format!("{what}: {}", answer.problem()))) }
+}
+
+/// Node B once it is up.
+#[derive(Debug, Clone)]
+struct Remote {
+    /// How to reach it.
+    node: RemoteNode,
+    /// Its own daemon, asked directly.
+    docker: Docker,
+    /// Its id at the API, once it is registered as a remote server.
+    server_id: Option<String>,
+}
+
 /// A clean environment. [`Env::up`] brings it here and installs the product
 /// into it; [`Env::teardown`] removes every trace of it.
 #[derive(Debug)]
@@ -216,6 +266,9 @@ pub struct Env {
     host: Option<Docker>,
     inner: Option<Docker>,
     dind: Option<SocketAddr>,
+    /// The network of the run, the test network, when there is a node B.
+    network: Option<String>,
+    remote: Option<Remote>,
     traefik: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
@@ -225,6 +278,8 @@ pub struct Env {
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
     admin: Option<ApiClient>,
+    /// The admin's user id, which an organization names as its owner.
+    admin_id: Option<String>,
     admin_email: String,
     admin_password: String,
     data_key: String,
@@ -251,6 +306,8 @@ impl Env {
             host: None,
             inner: None,
             dind: None,
+            network: None,
+            remote: None,
             traefik: None,
             s3: None,
             api_port: free_port()?,
@@ -260,6 +317,7 @@ impl Env {
             repos: HashMap::new(),
             server: None,
             admin: None,
+            admin_id: None,
             admin_email: "admin@example.com".to_owned(),
             admin_password: "Sm0ke-Test-Passw0rd!".to_owned(),
             data_key: random_hex(32),
@@ -295,6 +353,63 @@ impl Env {
     #[must_use]
     pub fn inner(&self) -> Option<&Docker> {
         self.inner.as_ref()
+    }
+
+    /// The daemon of `node`, to ask it directly and not take the product's
+    /// word for what is there: node A's is the daemon the product under test
+    /// uses, node B's the one the product reaches over SSH.
+    ///
+    /// # Errors
+    ///
+    /// When the node is not up: node A before the environment is, node B
+    /// when the scenario did not ask for it with
+    /// [`Scenario::two_nodes`](crate::runner::Scenario::two_nodes).
+    pub fn node(&self, node: Node) -> Result<&Docker, Failure> {
+        match node {
+            Node::A => self.dd(),
+            Node::B => self
+                .remote
+                .as_ref()
+                .map(|remote| &remote.docker)
+                .ok_or_else(|| Failure::new(NOT_TWO_NODES)),
+        }
+    }
+
+    /// Node B as the API knows it: its id is what a resource's `server_id`
+    /// names. `None` when the environment has one node.
+    #[must_use]
+    pub fn remote_server(&self) -> Option<RemoteServer> {
+        let remote = self.remote.as_ref()?;
+        Some(RemoteServer { id: remote.server_id.clone()?, address: remote.node.address })
+    }
+
+    /// What each node's Docker holds whose name contains `needle`, asked from
+    /// each node's own daemon: where something landed.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node B, or a daemon cannot be asked.
+    pub async fn where_is(&self, needle: &str) -> Result<Placement, Failure> {
+        // Node B first: when it is missing, that is what the scenario needs to hear.
+        let b = crate::docker::inventory(self.node(Node::B)?).await?;
+        let a = crate::docker::inventory(self.node(Node::A)?).await?;
+        Ok(Placement::new(a.named(needle), b.named(needle)))
+    }
+
+    /// Record whether `needle` exists on `node` and not on the other one,
+    /// each node asked directly. The line of a failure says what each node
+    /// holds. Returns whether it does.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node B, or a daemon cannot be asked.
+    pub async fn assert_only_on(&mut self, needle: &str, node: Node) -> Result<bool, Failure> {
+        let placed = self.where_is(needle).await?;
+        let held = placed.only_on(needle, node);
+        let label =
+            format!("{needle} exists on {} and not on {}", node.name(), node.other().name());
+        self.is(&label, held.is_ok(), || placed.describe());
+        Ok(held.is_ok())
     }
 
     // ---- checks ----
@@ -648,6 +763,18 @@ impl Env {
             .ok_or_else(|| Failure::new("the throwaway Docker daemon never answered"))
     }
 
+    fn host(&self) -> Result<&Docker, Failure> {
+        self.host.as_ref().ok_or_else(|| Failure::new("no Docker daemon was ever reached"))
+    }
+
+    fn node_b(&self) -> Result<&Remote, Failure> {
+        self.remote.as_ref().ok_or_else(|| Failure::new(NOT_TWO_NODES))
+    }
+
+    fn node_b_mut(&mut self) -> Result<&mut Remote, Failure> {
+        self.remote.as_mut().ok_or_else(|| Failure::new(NOT_TWO_NODES))
+    }
+
     // ---- waiting ----
 
     /// Ask `probe` until it says yes, or `rounds` times, `pause` apart.
@@ -715,13 +842,16 @@ impl Env {
     // ---- bring up ----
 
     /// Bring the environment up: the containers, then a clean install of the
-    /// product in the Docker-in-Docker host, then the admin account. Every
-    /// step that is a product check is recorded as one.
+    /// product in the Docker-in-Docker host, then the admin account. With
+    /// [`Topology::TwoNodes`], node B comes up on the test network after the
+    /// containers, and is registered as a remote server through the API once
+    /// there is an admin. Every step that is a product check is recorded as
+    /// one.
     ///
     /// # Errors
     ///
     /// When any step fails. What was started is left for [`Env::teardown`].
-    pub async fn up(&mut self) -> Result<(), Failure> {
+    pub async fn up(&mut self, topology: Topology) -> Result<(), Failure> {
         self.out.line(format!("== Starting throwaway environment in {}", self.work_dir.display()));
         std::fs::create_dir_all(&self.data_dir)?;
         if !self.options.oxploy_bin.is_file() {
@@ -733,10 +863,18 @@ impl Env {
         let docker = crate::docker::connect(&self.options.docker_host).await?;
         self.host = Some(docker.clone());
         self.start_containers(&docker).await?;
+        let two_nodes = topology == Topology::TwoNodes;
+        if two_nodes {
+            self.start_node_b(&docker).await?;
+        }
         self.wait_for_daemons().await?;
         self.start_local_servers().await?;
         self.install().await?;
         self.create_admin().await?;
+        if two_nodes {
+            self.check_node_b().await?;
+            self.register_remote_server().await?;
+        }
         Ok(())
     }
 
@@ -744,7 +882,7 @@ impl Env {
         // The same path inside and outside: the proxy, which runs in the
         // Docker-in-Docker host, reads the config the server writes out here.
         let data = self.data_dir.display().to_string();
-        // Swarm, its network and every service live in here, so the host's own Docker is only asked for these three containers.
+        // Swarm, its network and every service live in here, so the host's own Docker is only asked for these three containers, and for node B and the test network when there is one.
         let dind = crate::docker::start(
             docker,
             &crate::docker::Spec {
@@ -757,6 +895,7 @@ impl Env {
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
                 ports: vec![DIND_PORT, WEB_PORT],
+                network: None,
             },
         )
         .await?;
@@ -779,6 +918,7 @@ impl Env {
                 privileged: false,
                 binds: Vec::new(),
                 ports: vec![POSTGRES_PORT],
+                network: None,
             },
         )
         .await?;
@@ -796,6 +936,7 @@ impl Env {
                 privileged: false,
                 binds: Vec::new(),
                 ports: vec![S3_PORT],
+                network: None,
             },
         )
         .await?;
@@ -804,10 +945,52 @@ impl Env {
         Ok(())
     }
 
+    /// Bring node B up on the test network: a second Docker-in-Docker host
+    /// that also runs `sshd`. It publishes no port, so that network is the
+    /// only place it answers.
+    ///
+    /// # Errors
+    ///
+    /// When the image cannot be built or the container cannot be started, or
+    /// it reports no address on the network.
+    async fn start_node_b(&mut self, docker: &Docker) -> Result<(), Failure> {
+        let network = crate::nodes::test_network(&self.run_id);
+        crate::docker::create_network(docker, &network, &self.run_id).await?;
+        self.network = Some(network.clone());
+        let image = crate::docker::ensure_sshd_image(docker, &self.options.image_dind).await?;
+        if image.built {
+            self.out.line(format!(
+                "built {}: {} with OpenSSH's server added, the first time on this daemon",
+                image.name, self.options.image_dind
+            ));
+        }
+        let spec = crate::nodes::node_b_spec(&self.run_id, &network, &image.name);
+        let remote = crate::docker::start(docker, &spec).await?;
+        self.note_started(&remote);
+        let address = remote.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", remote.name))
+        })?;
+        let daemon = crate::docker::connect_inner(SocketAddr::new(address, DIND_PORT))?;
+        self.remote = Some(Remote {
+            node: RemoteNode { name: remote.name, address },
+            docker: daemon,
+            server_id: None,
+        });
+        Ok(())
+    }
+
     fn note_started(&self, container: &Throwaway) {
+        let mut ports: Vec<(u16, String)> =
+            container.ports.iter().map(|(port, addr)| (*port, addr.to_string())).collect();
+        ports.sort_unstable();
         let ports: Vec<String> =
-            container.ports.iter().map(|(port, addr)| format!("{port} on {addr}")).collect();
-        self.out.line(format!("started {} ({})", container.name, ports.join(", ")));
+            ports.into_iter().map(|(port, addr)| format!("{port} on {addr}")).collect();
+        let where_ = match (ports.is_empty(), container.address) {
+            (false, _) => ports.join(", "),
+            (true, Some(address)) => format!("no port published, {address} on its network"),
+            (true, None) => String::from("no port published"),
+        };
+        self.out.line(format!("started {} ({})", container.name, where_));
     }
 
     async fn wait_for_daemons(&mut self) -> Result<(), Failure> {
@@ -815,12 +998,16 @@ impl Env {
             Failure::new("the Docker-in-Docker container reported no daemon port")
         })?;
         let mut inner = None;
+        let mut remote = Ok(true);
         for _ in 0..STARTUP_TRIES {
             if let Ok(client) = crate::docker::connect_inner(dind)
                 && client.ping().await.is_ok()
                 && self.postgres_ready().await
             {
                 inner = Some(client);
+            }
+            remote = self.node_b_answers().await;
+            if inner.is_some() && remote == Ok(true) {
                 break;
             }
             sleep(Duration::from_secs(2)).await;
@@ -832,7 +1019,270 @@ impl Env {
                 STARTUP_TRIES * 2
             )));
         }
+        if let Err(what) = remote {
+            let network = self.network.as_deref().unwrap_or("<no network>");
+            return Err(Failure::new(format!(
+                "node B did not answer in {} seconds: {what}. It publishes no port, so it is reached at its address on the test network {network}: the Docker host has to be able to route to its own bridge networks, as Docker on Linux can",
+                STARTUP_TRIES * 2
+            )));
+        }
         Ok(())
+    }
+
+    /// Whether node B's `sshd` takes connections and its daemon answers; for
+    /// an environment of one node, yes.
+    async fn node_b_answers(&self) -> Result<bool, String> {
+        let Some(remote) = &self.remote else {
+            return Ok(true);
+        };
+        let mut missing = Vec::new();
+        if !answers(remote.docker.ping()).await {
+            missing.push(format!(
+                "its Docker daemon does not answer at {}:{}",
+                remote.node.address, DIND_PORT
+            ));
+        }
+        if !answers(tokio::net::TcpStream::connect(remote.node.ssh())).await {
+            missing.push(format!("its sshd does not take connections at {}", remote.node.ssh()));
+        }
+        if missing.is_empty() { Ok(true) } else { Err(missing.join(" and ")) }
+    }
+
+    /// Record what has to hold of node B in every two-node environment: it
+    /// answers, and only on the test network.
+    ///
+    /// # Errors
+    ///
+    /// When node B or its container cannot be asked.
+    async fn check_node_b(&mut self) -> Result<(), Failure> {
+        self.checks.section("Node B");
+        let (name, address, ssh) = {
+            let remote = self.node_b()?;
+            (remote.node.name.clone(), remote.node.address, remote.node.ssh())
+        };
+        let daemon = answers(self.node_b()?.docker.ping()).await;
+        self.checks.is("node B's Docker daemon answers on the test network", daemon, || {
+            format!("no answer at {address}:{DIND_PORT}")
+        });
+        let takes = answers(tokio::net::TcpStream::connect(ssh)).await;
+        self.checks.is("node B's sshd takes connections on the test network", takes, || {
+            format!("no connection at {ssh}")
+        });
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let settings = crate::docker::network_settings(self.host()?, &name).await?;
+        let (published, networks) = crate::docker::reachable_at(&settings);
+        self.checks.is("node B publishes no port", published.is_empty(), || {
+            format!("published on the host: {}", published.join(", "))
+        });
+        self.is("node B is on the test network alone", networks == [network], || {
+            networks.join(", ")
+        });
+        Ok(())
+    }
+
+    /// Register node B as a remote server through the API, as an operator
+    /// does: the server generates a key pair, the public half goes onto node
+    /// B, and the server's row for node B carries the key's id. It ends by
+    /// asking the server to reach node B over SSH, which is what a
+    /// registration is for. That it cannot today is reported as a known bug
+    /// of P03.S01.
+    ///
+    /// # Errors
+    ///
+    /// When the server refuses a step.
+    async fn register_remote_server(&mut self) -> Result<(), Failure> {
+        self.checks.section("Remote server");
+        let api = self.api()?;
+        // A server has to name an organization. A clean install has none until its first project is made, and its admin is a member of none, so the environment takes the first one the product has, or makes the one the first project would make, with the admin as its owner.
+        let first = match api.organizations().await {
+            Ok(page) => page
+                .data
+                .into_iter()
+                .find(|organization| !organization.id.is_empty())
+                .map(|organization| organization.id),
+            Err(error) => {
+                return Err(
+                    self.abort(format!("the server did not list its organizations: {error}"))
+                );
+            }
+        };
+        let organization = if let Some(id) = first {
+            id
+        } else {
+            let owner = self
+                .checks
+                .need("the admin's user id", self.admin_id.clone().filter(|id| !id.is_empty()))?;
+            let made = asked(
+                &mut self.checks,
+                "the server makes an organization for node B's server",
+                api.post_typed(
+                    "organizations",
+                    &CreateOrganization {
+                        name: "Default Organization".to_owned(),
+                        owner_id: owner,
+                    },
+                ),
+            )
+            .await?;
+            made.decode::<Organization>()?.id
+        };
+
+        // `POST /ssh-keys` keeps the public half of a key only, so a pair the server makes itself is the only kind that has a private half.
+        let made = asked(
+            &mut self.checks,
+            "the server generates a key for node B",
+            api.post_typed(
+                "ssh-keys/generate",
+                &GenerateSshKey {
+                    name: REMOTE_ROLE.to_owned(),
+                    organization_id: Some(organization.clone()),
+                },
+            ),
+        )
+        .await?;
+        let key: SshKey = made.decode()?;
+        let key = self.checks.need(
+            "the generated key's public half",
+            (!key.id.is_empty() && !key.public_key.is_empty()).then_some(key),
+        )?;
+        self.authorize_on_node_b(&key.public_key).await?;
+
+        let address = self.node_b()?.node.address;
+        let registered = asked(
+            &mut self.checks,
+            "node B is registered as a remote server",
+            api.post_typed(
+                "servers",
+                &CreateServer {
+                    name: REMOTE_ROLE.to_owned(),
+                    ip_address: address.to_string(),
+                    port: Some(i32::from(SSH_PORT)),
+                    username: SSH_USER.to_owned(),
+                    ssh_key_id: Some(key.id),
+                    organization_id: organization,
+                },
+            ),
+        )
+        .await?;
+        let server: crate::api::Id = registered.decode()?;
+        let server =
+            self.checks.need("remote server id", (!server.id.is_empty()).then_some(server.id))?;
+        self.node_b_mut()?.server_id = Some(server.clone());
+
+        // What the registration is for: the server logs in to node B with the key, and runs a command there. It cannot today, so a refusal is a known bug and not a failure: the rest of a two-node scenario does not depend on it. The answer is read raw, so that the line carries the server's own words.
+        let version =
+            crate::docker::daemon_version(&self.node_b()?.docker).await.unwrap_or_default();
+        let answer = api.get(&format!("servers/{server}/prerequisites")).await?;
+        let accepted = (200..300).contains(&answer.code());
+        let why = if accepted { String::new() } else { format!("; {}", self.why_no_login().await) };
+        let said = answer.problem();
+        self.checks.known_bug(
+            || format!("the server cannot log in to node B with the key it generated: {said}{why}"),
+            "P03.S01",
+            !accepted,
+            "the server's key",
+        );
+        if accepted {
+            let report: Prerequisites = answer.decode()?;
+            self.checks.is(
+                "the server's report of node B names node B's Docker daemon",
+                report.docker_version.contains(&version),
+                || {
+                    format!(
+                        "it says '{}'; node B's daemon is version {version}",
+                        report.docker_version
+                    )
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// What the server left behind when it could not log in to node B, from
+    /// which the reason can be read: how it stored the key's private half,
+    /// and whether it got as far as trusting node B's host key. It logs in
+    /// with a key only after decoding the private half, so a connection that
+    /// never happened was refused before that.
+    async fn why_no_login(&self) -> String {
+        let address = self
+            .node_b()
+            .map_or_else(|_| String::from("<no node B>"), |remote| remote.node.ssh().to_string());
+        let trusted =
+            std::fs::read_to_string(self.data_dir.join("known_hosts")).unwrap_or_default();
+        let handshake = if trusted.contains(&address) {
+            format!("it trusted node B's host key at {address}, so it got as far as the handshake")
+        } else {
+            format!(
+                "it never trusted node B's host key at {address}, so it did not get as far as a connection"
+            )
+        };
+        format!("{}; {handshake}", self.stored_key_mark().await)
+    }
+
+    /// How the server stored the private half of node B's key, read from the
+    /// environment's own Postgres: its first four characters and nothing
+    /// more. `enc:` is the mark of an encrypted value; a key in the clear
+    /// begins with `----`.
+    async fn stored_key_mark(&self) -> String {
+        let unread = String::from("the private half it stored could not be read");
+        let Ok(host) = self.host() else {
+            return unread;
+        };
+        let postgres = format!("oxploy-e2e-{}-postgres", self.run_id);
+        let read = [
+            "psql",
+            "-h",
+            "127.0.0.1",
+            "-U",
+            "oxploy",
+            "-d",
+            "oxploy",
+            "-Atc",
+            "select left(private_key, 4) from ssh_key",
+        ];
+        match crate::docker::exec(host, &postgres, &[], &read).await {
+            Ok(result) if result.succeeded() => format!(
+                "the private half it stored begins with '{}', {}",
+                result.stdout.trim(),
+                if result.stdout.trim() == "enc:" {
+                    "the mark of an encrypted value"
+                } else {
+                    "not the mark of an encrypted value"
+                }
+            ),
+            _ => unread,
+        }
+    }
+
+    /// Put a public key on node B, as an operator does on a new server: into
+    /// `root`'s `authorized_keys`. It is public, and travels in the
+    /// environment of one `exec`, never on a command line.
+    ///
+    /// # Errors
+    ///
+    /// When the key cannot be put there.
+    async fn authorize_on_node_b(&mut self, public_key: &str) -> Result<(), Failure> {
+        const INSTALL: &str = "printf '%s\\n' \"$OXPLOY_E2E_PUBLIC_KEY\" >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys";
+        let (host, name) = (self.host()?.clone(), self.node_b()?.node.name.clone());
+        let installed = crate::docker::exec(
+            &host,
+            &name,
+            &[format!("OXPLOY_E2E_PUBLIC_KEY={public_key}")],
+            &["sh", "-c", INSTALL],
+        )
+        .await;
+        let on = installed.as_ref().is_ok_and(ExecResult::succeeded);
+        self.checks.is("the generated public key is on node B", on, || match &installed {
+            Err(error) => format!("the command in {name} could not be run: {error}"),
+            Ok(result) => {
+                format!("exit code {:?}: {}", result.exit_code, result.output().trim_end())
+            }
+        });
+        if on {
+            Ok(())
+        } else {
+            Err(Failure::new(format!("the generated public key is not on node B ({name})")))
+        }
     }
 
     /// Whether the harness's Postgres takes connections over TCP.
@@ -1037,6 +1487,11 @@ impl Env {
             anonymous.admin_setup(&self.admin_email, &self.admin_password, "admin").await?;
         let code = response.code();
         self.checks.eq("admin setup", code, 200);
+        self.admin_id = response
+            .decode::<crate::api::AdminSetup>()
+            .ok()
+            .map(|setup| setup.user_id)
+            .filter(|id| !id.is_empty());
 
         let admin = self
             .checks
@@ -1072,13 +1527,39 @@ impl Env {
             None => self.out.line("(the throwaway Docker daemon never answered)"),
             Some(docker) => match crate::docker::service_ps(docker).await {
                 Ok(lines) if lines.is_empty() => self.out.line("(no services)"),
-                Ok(lines) => self.lines(&lines),
+                Ok(lines) => self.lines(lines.iter().map(String::as_str)),
                 Err(error) => self.out.line(format!("(docker service ps failed: {error})")),
             },
         }
+        let Some(remote) = &self.remote else {
+            return;
+        };
+        self.out.line("---- node B: docker service ps ----");
+        match crate::docker::service_ps(&remote.docker).await {
+            Ok(lines) if lines.is_empty() => self.out.line("(no services)"),
+            Ok(lines) => self.lines(lines.iter().map(String::as_str)),
+            Err(error) => self.out.line(format!("(docker service ps failed: {error})")),
+        }
+        let name = &remote.node.name;
+        let Ok(host) = self.host() else {
+            return;
+        };
+        self.out.line("---- node B: what its sshd said ----");
+        let sshd_log =
+            crate::docker::exec(host, name, &[], &["tail", "-n", &LOG_LINES.to_string(), SSHD_LOG])
+                .await;
+        match sshd_log {
+            Ok(result) => self.lines(result.stdout.lines()),
+            Err(error) => self.out.line(format!("(the sshd log could not be read: {error})")),
+        }
+        self.out.line("---- node B: its container log ----");
+        match crate::docker::logs(host, name, LOG_LINES).await {
+            Ok(text) => self.lines(text.lines()),
+            Err(error) => self.out.line(format!("(the container log could not be read: {error})")),
+        }
     }
 
-    fn lines(&self, lines: &[String]) {
+    fn lines<'a>(&self, lines: impl IntoIterator<Item = &'a str>) {
         for line in lines {
             self.out.line(line);
         }
@@ -1105,22 +1586,30 @@ impl Env {
         match &self.host {
             None => self.out.line("== Teardown removed 0 container(s): no daemon was ever reached"),
             Some(docker) => {
-                let (removed, failures) = crate::docker::remove_run(docker, &self.run_id).await;
+                let (removed, networks, failures) =
+                    crate::docker::remove_run(docker, &self.run_id).await;
                 let names = removed.join(", ");
                 let list = if names.is_empty() { String::new() } else { format!(": {names}") };
                 self.out.line(format!(
-                    "== Teardown removed {} container(s){}",
+                    "== Teardown removed {} container(s) and {} network(s){}",
                     removed.len(),
+                    networks.len(),
                     list
                 ));
                 problems.extend(failures);
-                match crate::docker::leftovers(docker, &self.run_id).await {
-                    Ok(leftover) if leftover.is_empty() => {}
-                    Ok(leftover) => {
-                        problems.push(format!("still on the daemon: {}", leftover.join(", ")));
-                    }
-                    Err(error) => {
-                        problems.push(format!("could not look for leftover containers: {error}"));
+                let left = [
+                    ("containers", crate::docker::leftovers(docker, &self.run_id).await),
+                    ("networks", crate::docker::leftover_networks(docker, &self.run_id).await),
+                ];
+                for (what, leftover) in left {
+                    match leftover {
+                        Ok(leftover) if leftover.is_empty() => {}
+                        Ok(leftover) => {
+                            problems.push(format!("still on the daemon: {}", leftover.join(", ")));
+                        }
+                        Err(error) => {
+                            problems.push(format!("could not look for leftover {what}: {error}"));
+                        }
                     }
                 }
             }
@@ -1257,6 +1746,19 @@ mod tests {
         let options = Options::stand_in();
         let mut env = Env::new(&options, out).unwrap();
         assert!(!env.kill_server().await, "nothing was started, so nothing was killed");
+    }
+
+    #[tokio::test]
+    async fn a_second_node_that_was_never_started_cannot_be_asked() {
+        let (out, _) = Out::buffer();
+        let options = Options::stand_in();
+        let env = Env::new(&options, out).unwrap();
+        assert_eq!(env.remote_server(), None, "one node: no remote server was registered");
+        let missing = "node B was not started; register the scenario with Scenario::two_nodes";
+        assert_eq!(env.node(Node::B).unwrap_err().message, missing);
+        assert_eq!(env.where_is("oxploy-app").await.unwrap_err().message, missing);
+        // Node A is there as ever; its daemon only answers once the environment is up.
+        assert!(env.node(Node::A).is_err());
     }
 
     #[test]

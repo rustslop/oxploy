@@ -261,8 +261,83 @@ pub struct CreateServer {
     pub port: Option<i32>,
     /// SSH user.
     pub username: String,
+    /// The key the server reaches it with; the id `POST /ssh-keys` answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_key_id: Option<String>,
     /// The organization that owns it.
     pub organization_id: String,
+}
+
+/// `POST /ssh-keys/generate`: the server makes a key pair with `ssh-keygen`
+/// and keeps the private half encrypted.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct GenerateSshKey {
+    /// Name.
+    pub name: String,
+    /// The organization that owns it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<String>,
+}
+
+/// What `POST /ssh-keys` and `POST /ssh-keys/generate` answer about a key.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SshKey {
+    /// Identifier.
+    pub id: String,
+    /// The public half, as it goes into `authorized_keys`.
+    pub public_key: String,
+}
+
+/// One of the checks of a prerequisites report.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PrerequisiteCheck {
+    /// Its name: `docker`, `swarm`, `dirs`, ...
+    pub name: String,
+    /// Whether it passed.
+    pub passed: bool,
+    /// What the check saw.
+    pub detail: String,
+}
+
+/// `GET /servers/{id}/prerequisites`: what the server found on a remote
+/// node when it ran its checks there over SSH.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Prerequisites {
+    /// `docker --version` on the node.
+    pub docker_version: String,
+    /// Whether Swarm runs there.
+    pub swarm_active: bool,
+    /// The checks, each with what it saw.
+    pub checks: Vec<PrerequisiteCheck>,
+}
+
+/// An organization, as `GET /organizations` lists them.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Organization {
+    /// Identifier.
+    pub id: String,
+    /// Name.
+    pub name: String,
+}
+
+/// `POST /organizations`. It names the owner; the caller is not made a member.
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateOrganization {
+    /// Name.
+    pub name: String,
+    /// The user who owns it.
+    pub owner_id: String,
+}
+
+/// `POST /admin/setup`: the first admin.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AdminSetup {
+    /// The admin's user id.
+    pub user_id: String,
+    /// The admin's email.
+    pub email: String,
+    /// Whether the user is an admin.
+    pub is_admin: bool,
 }
 
 /// `GET /health`.
@@ -982,6 +1057,49 @@ impl ApiClient {
         self.change_decoded(Method::POST, "servers", &server).await
     }
 
+    /// `POST path` with a typed body. The answer keeps its status and its
+    /// body, which the methods that decode lose: for a request whose refusal
+    /// has to be reported as the server worded it.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn post_typed<T: Serialize + Sync>(
+        &self,
+        path: &str,
+        body: &T,
+    ) -> Result<Response, E2eError> {
+        self.change(Method::POST, path, body).await
+    }
+
+    /// `POST /servers/{id}/test`: whether the server's SSH port takes a
+    /// TCP connection.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn test_server(&self, id: &str) -> Result<Response, E2eError> {
+        self.change(Method::POST, &format!("servers/{id}/test"), json!({})).await
+    }
+
+    /// `POST /servers/{id}/validate`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn validate_server(&self, id: &str) -> Result<Response, E2eError> {
+        self.change(Method::POST, &format!("servers/{id}/validate"), json!({})).await
+    }
+
+    /// `GET /organizations`: every organization, the first page.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached, or does not answer a page.
+    pub async fn organizations(&self) -> Result<Page<Organization>, E2eError> {
+        self.get_decoded("organizations").await
+    }
+
     /// `PATCH path` with a JSON body, to change something no typed method covers.
     ///
     /// # Errors
@@ -1299,6 +1417,222 @@ mod tests {
                 "/api/v1/organizations/o1/members/m1/permissions",
                 r#"{"accessed_projects":["p1"]}"#
             )
+        );
+    }
+
+    /// One request the stand-in saw: its method, path and body.
+    fn request(seen: &Seen) -> (String, String, String) {
+        (seen.method.clone(), seen.path.clone(), seen.body.clone())
+    }
+
+    #[tokio::test]
+    async fn a_remote_server_is_registered_with_the_key_the_server_generated() {
+        let (base, seen) = fake_api(vec![
+            (
+                StatusCode::OK,
+                None,
+                r#"{"id":"k1","name":"node-b","description":null,"public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1N5 e2e","last_used_at":null,"created_at":"2026-11-24T00:00:00Z"}"#,
+            ),
+            (
+                StatusCode::OK,
+                None,
+                r#"{"id":"s1","name":"node-b","ip_address":"172.18.0.2","port":22,"username":"root","status":"active","server_type":"deploy","organization_id":"o1","created_at":"2026-11-24T00:00:00Z","updated_at":"2026-11-24T00:00:00Z"}"#,
+            ),
+            (
+                StatusCode::OK,
+                None,
+                r#"{"id":"s2","name":"remote","ip_address":"203.0.113.10","port":22,"username":"root","status":"active","server_type":"deploy","organization_id":"o1","created_at":"2026-11-24T00:00:00Z","updated_at":"2026-11-24T00:00:00Z"}"#,
+            ),
+        ])
+        .await;
+        let client = ApiClient::anonymous(&base).unwrap();
+        // The answer keeps its status: a server that has no `ssh-keygen` refuses this, in its own words.
+        let made = client
+            .post_typed(
+                "ssh-keys/generate",
+                &GenerateSshKey {
+                    name: "node-b".to_owned(),
+                    organization_id: Some("o1".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(made.code(), 200);
+        let key: SshKey = made.decode().unwrap();
+        assert_eq!(
+            (key.id.as_str(), key.public_key.as_str()),
+            ("k1", "ssh-ed25519 AAAAC3NzaC1lZDI1N5 e2e")
+        );
+
+        let registered = client
+            .post_typed(
+                "servers",
+                &CreateServer {
+                    name: "node-b".to_owned(),
+                    ip_address: "172.18.0.2".to_owned(),
+                    port: Some(22),
+                    username: "root".to_owned(),
+                    ssh_key_id: Some(key.id.clone()),
+                    organization_id: "o1".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(registered.code(), 200);
+        let server: Id = registered.decode().unwrap();
+        assert_eq!(server.id, "s1");
+
+        // A server with no key sends no key field: an empty id is not one.
+        let server = client
+            .create_server(&CreateServer {
+                name: "remote".to_owned(),
+                ip_address: "203.0.113.10".to_owned(),
+                port: Some(22),
+                username: "root".to_owned(),
+                ssh_key_id: None,
+                organization_id: "o1".to_owned(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(server.id, "s2");
+
+        let seen = seen.lock().await;
+        assert_eq!(
+            request(&seen[0]),
+            (
+                "POST".to_owned(),
+                "/api/v1/ssh-keys/generate".to_owned(),
+                r#"{"name":"node-b","organization_id":"o1"}"#.to_owned()
+            )
+        );
+        assert_eq!(
+            request(&seen[1]),
+            (
+                "POST".to_owned(),
+                "/api/v1/servers".to_owned(),
+                r#"{"name":"node-b","ip_address":"172.18.0.2","port":22,"username":"root","ssh_key_id":"k1","organization_id":"o1"}"#
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            request(&seen[2]),
+            (
+                "POST".to_owned(),
+                "/api/v1/servers".to_owned(),
+                r#"{"name":"remote","ip_address":"203.0.113.10","port":22,"username":"root","organization_id":"o1"}"#
+                    .to_owned()
+            )
+        );
+    }
+
+    /// A clean install has no organization until its first project, and its
+    /// admin is a member of none. A server has to name one, so the harness
+    /// takes the first the product has, or makes the one the first project
+    /// would make, with the admin as its owner.
+    #[tokio::test]
+    async fn an_organization_is_listed_or_made_with_the_admin_as_its_owner() {
+        let (base, seen) = fake_api(vec![
+            (
+                StatusCode::OK,
+                None,
+                r#"{"data":[{"id":"o1","name":"Default Organization","slug":null,"logo":null,"owner_id":"u1","default_role":null}],"page":1,"per_page":10,"total":1,"total_pages":1}"#,
+            ),
+            (
+                StatusCode::OK,
+                None,
+                r#"{"id":"o2","name":"Default Organization","slug":null,"logo":null,"owner_id":"u1","default_role":null}"#,
+            ),
+            (
+                StatusCode::OK,
+                None,
+                r#"{"user_id":"u1","email":"admin@example.com","is_admin":true}"#,
+            ),
+        ])
+        .await;
+        let client = ApiClient::anonymous(&base).unwrap();
+        let page = client.organizations().await.unwrap();
+        assert_eq!(
+            (page.data[0].id.as_str(), page.data[0].name.as_str()),
+            ("o1", "Default Organization")
+        );
+
+        let made = client
+            .post_typed(
+                "organizations",
+                &CreateOrganization {
+                    name: "Default Organization".to_owned(),
+                    owner_id: "u1".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        let organization: Organization = made.decode().unwrap();
+        assert_eq!(organization.id, "o2");
+
+        let setup =
+            client.admin_setup("admin@example.com", "Sm0ke-Test-Passw0rd!", "admin").await.unwrap();
+        let setup: AdminSetup = setup.decode().unwrap();
+        assert_eq!(setup.user_id, "u1");
+
+        let seen = seen.lock().await;
+        assert_eq!(
+            request(&seen[1]),
+            (
+                "POST".to_owned(),
+                "/api/v1/organizations".to_owned(),
+                r#"{"name":"Default Organization","owner_id":"u1"}"#.to_owned()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn what_the_server_says_about_a_remote_node_is_read_as_it_answered_it() {
+        let (base, seen) = fake_api(vec![
+            (
+                StatusCode::OK,
+                None,
+                r#"{"docker_version":"Docker version 29.10.0, build fdd4b8e","swarm_active":false,"disk_available":"68 GB","memory_available":"1500000 kB","checks":[{"name":"docker","passed":true,"detail":"Docker version 29.10.0, build fdd4b8e"}]}"#,
+            ),
+            (
+                StatusCode::OK,
+                None,
+                r#"{"ok":true,"connected":true,"message":"Successfully connected to 172.18.0.2:22"}"#,
+            ),
+            (
+                StatusCode::OK,
+                None,
+                r#"{"ssh":true,"docker":null,"valid":false,"message":"SSH to 172.18.0.2:22 was checked"}"#,
+            ),
+        ])
+        .await;
+        let client = ApiClient::anonymous(&base).unwrap();
+
+        // The report of a command the server ran on the node, over SSH. It is
+        // read raw, so that a refusal keeps the server's words.
+        let answer = client.get("servers/s1/prerequisites").await.unwrap();
+        assert_eq!(answer.code(), 200);
+        let report: Prerequisites = answer.decode().unwrap();
+        assert_eq!(report.docker_version, "Docker version 29.10.0, build fdd4b8e");
+        assert!(!report.swarm_active);
+        assert_eq!(report.checks.len(), 1);
+        assert_eq!((report.checks[0].name.as_str(), report.checks[0].passed), ("docker", true));
+
+        // The two answer a JSON document of their own: the scenario reads what it needs.
+        let tested = client.test_server("s1").await.unwrap();
+        assert_eq!(tested.decode::<Value>().unwrap()["connected"], true);
+        let validated = client.validate_server("s1").await.unwrap();
+        assert_eq!(validated.decode::<Value>().unwrap()["valid"], false);
+
+        let seen = seen.lock().await;
+        assert_eq!(
+            seen.iter()
+                .map(|entry| (entry.method.as_str(), entry.path.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("GET", "/api/v1/servers/s1/prerequisites"),
+                ("POST", "/api/v1/servers/s1/test"),
+                ("POST", "/api/v1/servers/s1/validate"),
+            ]
         );
     }
 

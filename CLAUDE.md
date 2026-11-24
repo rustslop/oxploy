@@ -75,6 +75,11 @@ its own clean environment. Four of them wait for a feature that is not
 built yet and print `IGNORED, waits for <step>`; `just e2e --ignored NAME`
 runs one to see what it says today.
 
+A scenario can ask for a second node, a remote server reached over SSH:
+`just e2e two_node_smoke` proves that topology (P01.S04). Those scenarios
+need `ssh-keygen` on the machine, because the product generates the
+server's key with it.
+
 ## Code
 
 See the [engineering rules](docs/engineering.md) for the Rust, API, security and test rules, and [architecture](docs/architecture.md) for the crate map.

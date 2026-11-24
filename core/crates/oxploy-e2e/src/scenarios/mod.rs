@@ -1,9 +1,10 @@
 //! Every scenario the runner knows.
 //!
 //! After `doctor` and `smoke` come the twelve scenarios of P01.S03, each
-//! with its own file, in the order its table lists them. A scenario for a
-//! feature that is not built yet is registered with [`Scenario::waiting`],
-//! which names the plan step that enables it.
+//! with its own file, in the order its table lists them, and then the
+//! scenarios of the plans after it. A scenario for a feature that is not
+//! built yet is registered with [`Scenario::waiting`], which names the plan
+//! step that enables it.
 
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
@@ -20,6 +21,7 @@ pub mod notification_on_deploy;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
+pub mod two_node_smoke;
 
 use crate::runner::Scenario;
 
@@ -101,12 +103,18 @@ pub fn all() -> Vec<Scenario> {
             "P14.S01",
             rbac_denied::run,
         ),
+        Scenario::two_nodes(
+            "two_node_smoke",
+            "The two-node topology: a remote node on the test network, registered over the API, and which node holds a service",
+            two_node_smoke::run,
+        ),
     ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nodes::Topology;
     use std::path::PathBuf;
 
     /// The scenario table of P01.S03, in its order.
@@ -167,6 +175,7 @@ mod tests {
         assert_eq!(names.len(), unique.len(), "a name is used twice: {names:?}");
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
+        expected.push("two_node_smoke");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -213,7 +222,7 @@ mod tests {
 
         let core: Vec<Scenario> = all()
             .into_iter()
-            .filter(|scenario| !matches!(scenario.name, "doctor" | "smoke"))
+            .filter(|scenario| !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke"))
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");
         for (scenario, (name, proves)) in core.iter().zip(rows) {
@@ -223,5 +232,19 @@ mod tests {
                 "what `{name}` proves in the plan and in the runner"
             );
         }
+    }
+
+    /// P01.S04 names its scenario in its Verify line, and the runner has it:
+    /// one that must pass, on both nodes.
+    #[test]
+    fn the_two_node_scenario_is_the_verify_command_of_its_step() {
+        let section = step_section("P01.S04").expect("docs/plans has the step P01.S04");
+        assert!(section.contains("- **Verify:** `just e2e two_node_smoke`"), "{section}");
+        let scenario = all()
+            .into_iter()
+            .find(|scenario| scenario.name == "two_node_smoke")
+            .expect("the runner has no scenario two_node_smoke");
+        assert_eq!(scenario.waits_for, None, "it has to pass today");
+        assert_eq!(scenario.topology, Topology::TwoNodes);
     }
 }

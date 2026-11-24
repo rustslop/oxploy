@@ -1,23 +1,27 @@
-//! Docker helpers for two daemons.
+//! Docker helpers for the daemons of a run.
 //!
-//! The host's daemon runs the throwaway containers. The one inside
-//! `docker:dind` is the daemon the product under test uses. Everything goes
-//! through the Docker API: the runner never shells out to a `docker` CLI.
+//! The host's daemon runs the throwaway containers and the test network. The
+//! one inside `docker:dind` is node A, the daemon the product under test uses
+//! as its local server; the one inside the second Docker-in-Docker container
+//! is node B. Everything goes through the Docker API: the runner never shells
+//! out to a `docker` CLI.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use bollard::Docker;
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::{
-    ContainerCreateBody, EndpointSettings, HostConfig, Limit, NetworkSettings, NetworkingConfig,
-    PortBinding, Task, TaskState,
+    BuildInfo, ContainerCreateBody, EndpointSettings, HostConfig, Limit, NetworkCreateRequest,
+    NetworkSettings, NetworkingConfig, PortBinding, ServiceSpec, ServiceSpecMode,
+    ServiceSpecModeReplicated, SwarmInitRequest, Task, TaskSpec, TaskSpecContainerSpec, TaskState,
 };
 use bollard::query_parameters::{
-    AttachContainerOptionsBuilder, CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
-    ListContainersOptionsBuilder, ListNetworksOptionsBuilder, ListServicesOptionsBuilder,
-    ListTasksOptionsBuilder, ListVolumesOptionsBuilder, RemoveContainerOptionsBuilder,
+    AttachContainerOptionsBuilder, BuildImageOptionsBuilder, CreateContainerOptionsBuilder,
+    CreateImageOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
+    ListNetworksOptionsBuilder, ListServicesOptionsBuilder, ListTasksOptionsBuilder,
+    ListVolumesOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
 };
 use futures_util::StreamExt;
 
@@ -32,6 +36,12 @@ pub const DEFAULT_DOCKER_HOST: &str = "unix:///var/run/docker.sock";
 
 /// How long a connection to a daemon may stay idle before it fails.
 const DAEMON_TIMEOUT_SECS: u64 = 120;
+
+/// How many lines of a build's output its failure repeats.
+const BUILD_LINES: usize = 6;
+
+/// The port a Swarm manager listens on, and the one it tells the others.
+const SWARM_PORT: u16 = 2377;
 
 /// The filter that selects exactly the containers of one run.
 #[must_use]
@@ -74,6 +84,26 @@ fn is_not_found(error: &bollard::errors::Error) -> bool {
     matches!(error, bollard::errors::Error::DockerResponseServerError { status_code: 404, .. })
 }
 
+/// Whether a daemon refused to speak of services because it is in no Swarm.
+/// It has none then, which is an answer and not an error: node B has no
+/// Swarm until something starts one there.
+fn is_no_swarm(error: &bollard::errors::Error) -> bool {
+    matches!(
+        error,
+        bollard::errors::Error::DockerResponseServerError { status_code: 503, message }
+            if message.contains("not a swarm manager")
+    )
+}
+
+/// The services of a daemon, and none for one that is in no Swarm.
+async fn services(docker: &Docker) -> Result<Vec<bollard::models::Service>, E2eError> {
+    match docker.list_services(Some(ListServicesOptionsBuilder::default().build())).await {
+        Ok(services) => Ok(services),
+        Err(error) if is_no_swarm(&error) => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// A Docker enum in the words the daemon and the CLI use: `running`, `active`.
 fn lowercase<T: std::fmt::Debug>(value: Option<T>) -> String {
     value.map_or_else(String::new, |value| format!("{value:?}").to_lowercase())
@@ -98,6 +128,10 @@ pub struct Spec<'a> {
     pub binds: Vec<String>,
     /// The container ports to publish, each on a free loopback port.
     pub ports: Vec<u16>,
+    /// The one network it is attached to, when it publishes no port: its
+    /// ports are reached on that network alone. `None` is the daemon's
+    /// default network.
+    pub network: Option<&'a str>,
 }
 
 /// A started throwaway container.
@@ -107,6 +141,69 @@ pub struct Throwaway {
     pub name: String,
     /// Where the runner reaches each published port.
     pub ports: HashMap<u16, SocketAddr>,
+    /// Its address on [`Spec::network`], for a container that has one.
+    pub address: Option<IpAddr>,
+}
+
+/// The address a container has on `network`, from what the daemon reports
+/// once it has started.
+#[must_use]
+pub fn network_address(settings: &NetworkSettings, network: &str) -> Option<IpAddr> {
+    settings.networks.as_ref()?.get(network)?.ip_address.as_deref()?.parse().ok()
+}
+
+/// What the daemon reports about a container's network: where its ports are
+/// published and which networks it is on.
+///
+/// # Errors
+///
+/// When there is no such container, or the daemon cannot be asked.
+pub async fn network_settings(
+    docker: &Docker,
+    container: &str,
+) -> Result<NetworkSettings, E2eError> {
+    let inspect = docker.inspect_container(container, None::<InspectContainerOptions>).await?;
+    inspect.network_settings.ok_or_else(|| {
+        E2eError::Other(format!("container {container} reports no network settings"))
+    })
+}
+
+/// Where a container can be reached from, from what the daemon reports: the
+/// ports it publishes on the host, and the networks it is on.
+#[must_use]
+pub fn reachable_at(
+    settings: &NetworkSettings,
+) -> (/* published */ Vec<String>, /* networks */ Vec<String>) {
+    let mut published: Vec<String> = settings.ports.as_ref().map_or_else(Vec::new, |ports| {
+        ports
+            .iter()
+            .filter(|(_, bindings)| bindings.as_ref().is_some_and(|bindings| !bindings.is_empty()))
+            .map(|(port, _)| port.clone())
+            .collect()
+    });
+    let mut networks: Vec<String> = settings
+        .networks
+        .as_ref()
+        .map_or_else(Vec::new, |networks| networks.keys().cloned().collect());
+    published.sort_unstable();
+    networks.sort_unstable();
+    (published, networks)
+}
+
+/// The last `lines` lines a container wrote, stdout and stderr together.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn logs(docker: &Docker, container: &str, lines: usize) -> Result<String, E2eError> {
+    let options =
+        LogsOptionsBuilder::default().tail(&lines.to_string()).stdout(true).stderr(true).build();
+    let mut stream = docker.logs(container, Some(options));
+    let mut text = String::new();
+    while let Some(chunk) = stream.next().await {
+        text.push_str(&chunk?.to_string());
+    }
+    Ok(text)
 }
 
 /// Pull `image` unless the daemon already has it, as `docker run` does.
@@ -160,6 +257,9 @@ pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eErr
             )
         })
         .collect();
+    let networking_config = spec.network.map(|network| NetworkingConfig {
+        endpoints_config: Some(HashMap::from([(network.to_owned(), EndpointSettings::default())])),
+    });
     let config = ContainerCreateBody {
         image: Some(spec.image.to_owned()),
         env: (!spec.env.is_empty()).then(|| spec.env.clone()),
@@ -171,6 +271,7 @@ pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eErr
             port_bindings: (!bindings.is_empty()).then_some(bindings),
             ..HostConfig::default()
         }),
+        networking_config,
         ..ContainerCreateBody::default()
     };
     let options = CreateContainerOptionsBuilder::default().name(&name).build();
@@ -178,19 +279,60 @@ pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eErr
     docker
         .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
         .await?;
-    let inspect = docker
-        .inspect_container(&created.id, None::<bollard::query_parameters::InspectContainerOptions>)
-        .await?;
-    let settings = inspect
-        .network_settings
-        .as_ref()
-        .ok_or_else(|| E2eError::Other(format!("container {name} reports no network settings")))?;
+    let reported = network_settings(docker, &created.id).await?;
+    let settings = &reported;
     let ports = spec
         .ports
         .iter()
         .filter_map(|port| Some((*port, published_port(settings, *port)?)))
         .collect();
-    Ok(Throwaway { name, ports })
+    let address = spec.network.and_then(|network| network_address(settings, network));
+    Ok(Throwaway { name, ports, address })
+}
+
+/// Node B's image on a daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshdImage {
+    /// Its name.
+    pub name: String,
+    /// Whether the daemon had to build it. It does once: the build needs the
+    /// Alpine package mirror, as pulling the base image needs Docker Hub.
+    pub built: bool,
+}
+
+/// The image node B runs ([`crate::nodes::sshd_image`]), built on the daemon
+/// when it lacks it.
+///
+/// It is the Docker-in-Docker image with OpenSSH's server added, one
+/// `apk add`. The daemon needs the Alpine package mirror for that build, as
+/// it needs Docker Hub to pull an image it lacks; starting node B needs
+/// nothing from outside.
+///
+/// # Errors
+///
+/// When the image cannot be built, saying what the build said last.
+pub async fn ensure_sshd_image(docker: &Docker, dind: &str) -> Result<SshdImage, E2eError> {
+    let name = crate::nodes::sshd_image(dind);
+    if docker.inspect_image(&name).await.is_ok() {
+        return Ok(SshdImage { name, built: false });
+    }
+    let context = crate::nodes::build_context(dind)?;
+    let options =
+        BuildImageOptionsBuilder::default().dockerfile("Dockerfile").t(&name).rm(true).build();
+    let body = bollard::body_full(axum::body::Bytes::from(context));
+    let mut said = Vec::new();
+    let mut events = docker.build_image(options, None, Some(body));
+    while let Some(BuildInfo { stream, .. }) = events.next().await.transpose()? {
+        said.extend(stream.map(|line| line.trim_end().to_owned()));
+    }
+    let last: Vec<String> = said.iter().rev().take(BUILD_LINES).rev().cloned().collect();
+    match docker.inspect_image(&name).await {
+        Ok(_) => Ok(SshdImage { name, built: true }),
+        Err(error) => Err(E2eError::Other(format!(
+            "building {name} failed: {error}; the build said: {}",
+            last.join(" | ")
+        ))),
+    }
 }
 
 /// The output of one command run inside a container.
@@ -415,7 +557,7 @@ impl ServiceDetails {
 }
 
 /// Everything on a daemon that has a name, for a check that something left
-/// nothing behind.
+/// nothing behind. A daemon in no Swarm holds no services.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inventory {
     /// The Swarm services.
@@ -456,8 +598,7 @@ impl Inventory {
 ///
 /// When the daemon cannot be asked.
 pub async fn inventory(docker: &Docker) -> Result<Inventory, E2eError> {
-    let services =
-        docker.list_services(Some(ListServicesOptionsBuilder::default().build())).await?;
+    let services = services(docker).await?;
     let containers = docker
         .list_containers(Some(ListContainersOptionsBuilder::default().all(true).build()))
         .await?;
@@ -506,7 +647,8 @@ async fn tasks(docker: &Docker, service: &str) -> Result<Vec<bollard::models::Ta
 pub async fn service(docker: &Docker, name: &str) -> Result<Option<ServiceDetails>, E2eError> {
     let service = match docker.inspect_service(name, None).await {
         Ok(service) => service,
-        Err(error) if is_not_found(&error) => return Ok(None),
+        // No such service, or no services at all: a daemon in no Swarm has none.
+        Err(error) if is_not_found(&error) || is_no_swarm(&error) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let mut details = ServiceDetails {
@@ -568,9 +710,11 @@ fn task_line(service: &str, task: &Task) -> TaskLine {
 ///
 /// When the daemon cannot be asked.
 pub async fn service_names(docker: &Docker) -> Result<Vec<String>, E2eError> {
-    let services =
-        docker.list_services(Some(ListServicesOptionsBuilder::default().build())).await?;
-    Ok(services.into_iter().filter_map(|service| service.spec.and_then(|spec| spec.name)).collect())
+    Ok(services(docker)
+        .await?
+        .into_iter()
+        .filter_map(|service| service.spec.and_then(|spec| spec.name))
+        .collect())
 }
 
 /// `docker service ps` for every service: one line per task.
@@ -665,17 +809,55 @@ pub async fn leftovers(docker: &Docker, run_id: &str) -> Result<Vec<String>, E2e
         .collect())
 }
 
-/// Remove every container of a run, with its volumes. Returns the names
-/// removed and the removals that failed; it goes on after a failure so one
-/// stuck container cannot hide the others.
-pub async fn remove_run(docker: &Docker, run_id: &str) -> (Vec<String>, Vec<String>) {
+/// The names of the networks of a run that are still on the daemon.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn leftover_networks(docker: &Docker, run_id: &str) -> Result<Vec<String>, E2eError> {
+    let options = ListNetworksOptionsBuilder::default().filters(&label_filter(run_id)).build();
+    Ok(docker
+        .list_networks(Some(options))
+        .await?
+        .into_iter()
+        .filter_map(|network| network.name)
+        .collect())
+}
+
+/// Create the test network of a run, labelled like its containers.
+///
+/// # Errors
+///
+/// When the daemon cannot create the network.
+pub async fn create_network(docker: &Docker, name: &str, run_id: &str) -> Result<(), E2eError> {
+    docker
+        .create_network(NetworkCreateRequest {
+            name: name.to_owned(),
+            driver: Some("bridge".to_owned()),
+            labels: Some(HashMap::from([(RUN_LABEL.to_owned(), run_id.to_owned())])),
+            ..NetworkCreateRequest::default()
+        })
+        .await?;
+    Ok(())
+}
+
+/// Remove everything of a run from the daemon: its containers, with their
+/// volumes, then its networks.
+///
+/// A network is in use while a container of the run is on it, so it goes
+/// last. Returns the names removed, of containers and of networks, and the
+/// removals that failed; it goes on after a failure so one stuck container
+/// cannot hide the others.
+pub async fn remove_run(docker: &Docker, run_id: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut removed = Vec::new();
+    let mut networks = Vec::new();
     let mut failures = Vec::new();
     let listed = match leftovers(docker, run_id).await {
         Ok(names) => names,
         Err(error) => {
             return (
                 removed,
+                networks,
                 vec![format!("could not list the containers of run {run_id}: {error}")],
             );
         }
@@ -692,12 +874,174 @@ pub async fn remove_run(docker: &Docker, run_id: &str) -> (Vec<String>, Vec<Stri
             Err(error) => failures.push(format!("could not remove {name}: {error}")),
         }
     }
-    (removed, failures)
+    let left = match leftover_networks(docker, run_id).await {
+        Ok(left) => left,
+        Err(error) => {
+            failures.push(format!("could not list the networks of run {run_id}: {error}"));
+            return (removed, networks, failures);
+        }
+    };
+    for name in left {
+        match docker.remove_network(&name).await {
+            Ok(()) => networks.push(name),
+            Err(error) => failures.push(format!("could not remove network {name}: {error}")),
+        }
+    }
+    (removed, networks, failures)
+}
+
+/// Start Swarm on a daemon that has none, as `docker swarm init` does, telling
+/// the node's own address on `advertise`. A daemon that is in a Swarm already
+/// is left as it is.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked, or will not start Swarm.
+pub async fn init_swarm(docker: &Docker, advertise: IpAddr) -> Result<(), E2eError> {
+    if swarm_state(docker).await? == "active" {
+        return Ok(());
+    }
+    docker
+        .init_swarm(SwarmInitRequest {
+            listen_addr: Some(format!("0.0.0.0:{SWARM_PORT}")),
+            advertise_addr: Some(format!("{advertise}:{SWARM_PORT}")),
+            ..SwarmInitRequest::default()
+        })
+        .await?;
+    Ok(())
+}
+
+/// `docker service create --name NAME IMAGE`: one task, which the daemon
+/// pulls the image for.
+///
+/// # Errors
+///
+/// When the daemon cannot create the service.
+pub async fn create_service(docker: &Docker, name: &str, image: &str) -> Result<(), E2eError> {
+    docker
+        .create_service(
+            ServiceSpec {
+                name: Some(name.to_owned()),
+                task_template: Some(TaskSpec {
+                    container_spec: Some(TaskSpecContainerSpec {
+                        image: Some(image.to_owned()),
+                        ..TaskSpecContainerSpec::default()
+                    }),
+                    ..TaskSpec::default()
+                }),
+                mode: Some(ServiceSpecMode {
+                    replicated: Some(ServiceSpecModeReplicated { replicas: Some(1) }),
+                    ..ServiceSpecMode::default()
+                }),
+                ..ServiceSpec::default()
+            },
+            None,
+        )
+        .await?;
+    Ok(())
+}
+
+/// The daemon's own version, as `docker version --format '{{.Server.Version}}'` prints it.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn daemon_version(docker: &Docker) -> Result<String, E2eError> {
+    Ok(docker.version().await?.version.unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_on_a_network_is_reached_at_the_address_it_got_there() {
+        let settings = NetworkSettings {
+            networks: Some(HashMap::from([(
+                "oxploy-e2e-run1".to_owned(),
+                EndpointSettings {
+                    ip_address: Some("172.18.0.2".to_owned()),
+                    ..EndpointSettings::default()
+                },
+            )])),
+            ..NetworkSettings::default()
+        };
+        assert_eq!(
+            network_address(&settings, "oxploy-e2e-run1"),
+            Some("172.18.0.2".parse::<IpAddr>().unwrap())
+        );
+        // Another network, no address, or none yet: nothing to reach.
+        assert_eq!(network_address(&settings, "bridge"), None);
+        assert_eq!(network_address(&NetworkSettings::default(), "oxploy-e2e-run1"), None);
+        let starting = NetworkSettings {
+            networks: Some(HashMap::from([(
+                "oxploy-e2e-run1".to_owned(),
+                EndpointSettings::default(),
+            )])),
+            ..NetworkSettings::default()
+        };
+        assert_eq!(network_address(&starting, "oxploy-e2e-run1"), None);
+    }
+
+    #[test]
+    fn a_container_that_publishes_nothing_is_reached_on_its_network_only() {
+        let binding = Some(vec![PortBinding {
+            host_ip: Some("127.0.0.1".to_owned()),
+            host_port: Some("41001".to_owned()),
+        }]);
+        // Node B: the image exposes two ports, and neither is published; it is on the test network alone.
+        let node_b = NetworkSettings {
+            ports: Some(HashMap::from([
+                ("2375/tcp".to_owned(), None),
+                ("2376/tcp".to_owned(), None),
+            ])),
+            networks: Some(HashMap::from([(
+                "oxploy-e2e-run1".to_owned(),
+                EndpointSettings::default(),
+            )])),
+            ..NetworkSettings::default()
+        };
+        let (published, networks) = reachable_at(&node_b);
+        assert_eq!(published, Vec::<String>::new());
+        assert_eq!(networks, ["oxploy-e2e-run1"]);
+        // Node A: two ports on the host's loopback, on the daemon's default network.
+        let node_a = NetworkSettings {
+            ports: Some(HashMap::from([
+                ("80/tcp".to_owned(), binding.clone()),
+                ("2375/tcp".to_owned(), binding),
+                ("2376/tcp".to_owned(), None),
+            ])),
+            networks: Some(HashMap::from([
+                ("bridge".to_owned(), EndpointSettings::default()),
+                ("oxploy-e2e-run1".to_owned(), EndpointSettings::default()),
+            ])),
+            ..NetworkSettings::default()
+        };
+        let (published, networks) = reachable_at(&node_a);
+        assert_eq!(published, ["2375/tcp", "80/tcp"]);
+        assert_eq!(networks, ["bridge", "oxploy-e2e-run1"]);
+        assert_eq!(
+            reachable_at(&NetworkSettings::default()),
+            (Vec::<String>::new(), Vec::<String>::new())
+        );
+    }
+
+    /// Node B has no Swarm until something starts one there. Asking what it
+    /// holds must then answer "no services", as `docker ps` would, and not
+    /// refuse the whole question.
+    #[test]
+    fn a_daemon_without_swarm_holds_no_services_rather_than_refusing() {
+        let refusal =
+            |status_code: u16, message: &str| bollard::errors::Error::DockerResponseServerError {
+                status_code,
+                message: message.to_owned(),
+            };
+        let not_a_manager = "This node is not a swarm manager. Use \"docker swarm init\" or \"docker swarm join\" to connect this node to swarm and try again.";
+        assert!(is_no_swarm(&refusal(503, not_a_manager)));
+        // The same status for another reason is not that, and neither is another status with these words: both are reported.
+        assert!(!is_no_swarm(&refusal(503, "node is unhealthy")));
+        assert!(!is_no_swarm(&refusal(404, not_a_manager)));
+    }
 
     #[test]
     fn the_label_filter_selects_exactly_one_run() {

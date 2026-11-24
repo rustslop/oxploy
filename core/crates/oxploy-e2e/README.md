@@ -2,14 +2,18 @@
 
 End-to-end scenarios for Oxploy on a throwaway Docker-in-Docker host
 (P01.S02, feature TST-005). Its scenarios are the core suite of P01.S03
-(TST-006), and the plans after it add theirs.
+(TST-006), and the plans after it add theirs. A scenario can also ask for a
+second node, a remote server reached over SSH (P01.S04, TST-007): see "Two
+nodes" below.
 
 ## What the runner does
 
 For every scenario, the runner:
 
 1. starts three containers on the Docker daemon it can reach, labelled
-   `oxploy-e2e.run=<run id>`: `docker:dind`, Postgres and an S3 server;
+   `oxploy-e2e.run=<run id>`: `docker:dind`, Postgres and an S3 server. A
+   scenario that asks for two nodes gets a fourth, node B, on a network of
+   the run's own;
 2. writes two Git repositories and serves them, and starts a webhook sink,
    both on loopback;
 3. installs the real `oxploy` binary into the Docker-in-Docker host
@@ -21,7 +25,8 @@ For every scenario, the runner:
 
 Swarm, the shared network and every service the product deploys live inside
 the `docker:dind` container. The host's own daemon is only asked for the
-three throwaway containers, and they are gone when the run ends.
+three throwaway containers, and for node B and its network when a scenario
+asks for them. All of it is gone when the run ends.
 
 ## Run it
 
@@ -40,6 +45,14 @@ It needs nothing from the machine but Docker:
   The product under test shells out to `docker compose`, so this is a
   requirement of the product, not of the runner.
 
+Two more belong to the scenarios with two nodes only:
+
+- `ssh-keygen`, on the machine the product runs on. The product generates a
+  server's key with it, so this too is a requirement of the product.
+- Docker on Linux, on that same machine. Node B publishes no port and is
+  reached at its address on a bridge network, which the daemon's own host
+  can route to.
+
 There is no other prerequisite. The Git repository a build clones is written
 and served by the runner itself (libgit2 over smart HTTP), and the webhook
 sink is a task in the runner process: no `git`, `python`, `openssl` or
@@ -47,8 +60,12 @@ sink is a task in the runner process: no `git`, `python`, `openssl` or
 
 The host daemon pulls `docker:29-dind`, `postgres:16-alpine` and
 `chrislusf/seaweedfs:latest` when it lacks them (`minio/minio` no longer
-pulls from Docker Hub). Inside the Docker-in-Docker host the product pulls
-what it deploys.
+pulls from Docker Hub). For a scenario with two nodes it also builds
+`oxploy-e2e/dind-sshd:29-dind` when it lacks that: the Docker-in-Docker image
+with OpenSSH's server added, in a `Dockerfile` of two lines. The build needs
+the Alpine package mirror, once per daemon; starting node B needs nothing
+from outside. Inside the Docker-in-Docker hosts the product pulls what it
+deploys.
 
 ## Scenarios
 
@@ -68,6 +85,7 @@ what it deploys.
 | `notification_on_deploy` | A deploy reaches the webhook sink | Passes |
 | `crash_recovery` | Killing the server mid-deploy leaves no stuck state and the queue resumes | Waits for P02.S06 |
 | `rbac_denied` | A restricted member gets 403 on another project | Waits for P14.S01 |
+| `two_node_smoke` | The two-node topology: a remote node on the test network, registered over the API, and which node holds a service | Passes, with 4 known bugs. 25 checks in 138 to 151 seconds on the Docker test bed (software-emulated VM). |
 
 The twelve scenarios after `smoke` are the table of P01.S03, in its order,
 one file each. What each "Passes" rests on is in that plan's TST-006 row:
@@ -75,11 +93,13 @@ the last three runs of `just e2e` on the Docker test bed (software-emulated
 VM), 32 to 35 minutes in all, all green; in the last `doctor` passed its 10
 checks in 89 seconds and `smoke` its 46 in 831.
 The S3 server of the harness is SeaweedFS, so `backup_restore_postgres`
-backs up to S3 and not to MinIO itself.
+backs up to S3 and not to MinIO itself. `two_node_smoke` is the scenario of
+P01.S04; "Two nodes" below says what it has around it.
 
-Five product bugs are reported on purpose in `smoke` and do not fail the
-run. Each `BUG` line names the plan step that fixes it. When one of them is
-gone the line says `FIXED`: make it a real check then.
+Five product bugs are reported on purpose in `smoke` and four in
+`two_node_smoke`, and do not fail the run. Each `BUG` line names the plan
+step that fixes it. When one of them is gone the line says `FIXED`: make it
+a real check then.
 
 A scenario for a feature that is not built yet is registered with
 `Scenario::waiting`: it is printed as `IGNORED, waits for <step>` and not
@@ -151,6 +171,65 @@ managed database failed with `database "app" does not exist`, and once in
 thirteen environments `oxploy migrate` could not connect and no scenario
 started.
 
+## Two nodes
+
+A scenario registered with `Scenario::two_nodes` runs on two nodes. Node A
+is the `docker:dind` container every environment has, the host the product
+calls its local server. Node B is a second Docker-in-Docker container that
+also runs `sshd`, and the product reaches it over SSH as a remote server.
+
+- Node B is on one network, `oxploy-e2e-<run id>`, and on no other. It
+  publishes no port, so that network is the only place its `sshd` and its
+  daemon answer. The runner and the product reach it at the address the
+  daemon gave it there, and the run says which: `started
+  oxploy-e2e-<run id>-remote (no port published, 172.18.0.2 on its network)`.
+- Its `sshd` makes itself a host key when the container starts, and lets
+  `root` in with a key, never with a password.
+- Before the scenario starts, the runner registers node B through the API as
+  an operator would. The server generates a key pair
+  (`POST /ssh-keys/generate`); the runner puts the public half into node B's
+  `authorized_keys`; the server's row for node B (`POST /servers`) carries
+  the key's id. A clean install has no organization and its admin is a
+  member of none, so the runner takes the first organization there is, or
+  makes the one the first project would make. Each step is a check, under
+  `Node B` and `Remote server`.
+- The last of those steps asks the server to reach node B over SSH
+  (`GET /servers/{id}/prerequisites`). The product cannot do that today, so
+  it is a known bug of P03.S01 and does not fail the run.
+
+Besides what every scenario has:
+
+- `env.remote_server()`: node B's id at the API, which is a resource's
+  `server_id`. `None` on one node.
+- `env.node(Node::A)` and `env.node(Node::B)`: each node's own daemon, for
+  the functions of `oxploy_e2e::docker`. Nothing is asked of the product
+  about what is where. A daemon that is in no Swarm holds no services:
+  asking it is not an error.
+- `env.where_is(needle)`: what each node's Docker holds whose name contains
+  `needle`, as a `Placement`.
+- `env.assert_only_on(needle, node)`: the acceptance of P01.S04. One check
+  that records "`needle` exists on node B and not on node A", and says what
+  each node holds when it is not so. `Placement::only_on` asks the same
+  without recording a check, for the line of a known bug.
+
+```rust
+env.assert_only_on(&app.service(), Node::B).await?;
+```
+
+`two_node_smoke` shows that the helper can be trusted, with a service on
+each node. One is deployed locally by the product: the helper finds it on
+node A alone, and refuses it for node B. The other the harness starts on
+node B itself, through node B's own daemon: Swarm first, then the service
+`oxploy-seed`, which the helper finds on node B alone, its task container
+included. What the product cannot do with a remote server today are its four
+known bugs: it cannot log in to node B with the key it generated (P03.S01),
+`validate` does not vouch for a healthy remote server (P03.S01), a key
+stored by its public half cannot log in either (P03.S01), and an application
+assigned to a remote server deploys to the local host (P03.S02).
+
+When a run fails, the diagnostics also print what node B's daemon, `sshd`
+and container said.
+
 ## Output
 
 One line per check, as the smoke script printed them:
@@ -173,8 +252,10 @@ throwaway host, then tears down. The exit code is 0 when everything passed,
 
 Every container of a run carries the label `oxploy-e2e.run=<run id>`. Teardown
 removes them by that label, with their volumes, looks again to make sure
-none is left, and fails the scenario if one is. It also stops the server,
-the Git server and the sink, and removes the run's work directory.
+none is left, and fails the scenario if one is. The network of a two-node
+run carries the same label and goes the same way, after the containers: a
+network in use is not removed. Teardown also stops the server, the Git
+server and the sink, and removes the run's work directory.
 
 Ctrl-C stops the scenario that runs and tears its environment down; a second
 Ctrl-C ends the runner at once. A runner killed with `SIGKILL` cannot clean
@@ -223,9 +304,10 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 
 | File | What it holds |
 |---|---|
-| `src/env.rs` | The environment: bring up, install, teardown, the checks a scenario records, and the waits. |
+| `src/env.rs` | The environment: bring up, node B and its registration, install, teardown, the checks a scenario records, and the waits. |
 | `src/api.rs` | The typed API client. Its request structs send only the fields a scenario sets. |
-| `src/docker.rs` | The Docker API calls for both daemons: throwaway containers, `exec`, `run --rm`, services and tasks. |
+| `src/docker.rs` | The Docker API calls for the daemons of a run: throwaway containers, the test network, node B's image, `exec`, `run --rm`, services and tasks. |
+| `src/nodes.rs` | The two-node topology: which nodes there are, what node B runs when it starts, its image and the build context that makes it, and where something is (`Placement`). |
 | `src/git.rs` | The sample repositories and their smart-HTTP server. |
 | `src/sink.rs` | The webhook sink. |
 | `src/checks.rs` | The check log. |
@@ -238,10 +320,15 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-70 tests need no Docker: the check log, the runner's selection and outcome
-handling, the scenario registry against the plan, the API client against a
-stand-in server on loopback (including the backup file list in the shape
-the server answers it), the Git server against a real libgit2 client (two
+88 tests need no Docker: the check log, the runner's selection, outcome
+handling and topologies, the scenario registry against the plan, the
+placement helper (a service on node B and not on node A, and the three ways
+that is not so), what node B runs when it starts, the image it runs and the
+build context that makes it, a container's reachability from what the daemon
+reports, a daemon that is in no Swarm, the API client against a stand-in
+server on loopback (including the backup file list in the shape the server
+answers it, a remote server registered with a key the server generated, and
+an organization listed or made), the Git server against a real libgit2 client (two
 repositories by name, a commit that moves the branch, the history in every
 pack), the sink, the request loop, what a request through the proxy brings
 back, what a failed `oxploy` command repeats of its error, and the units
@@ -271,8 +358,11 @@ pub async fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 ```
 
 Return `Ok(())` and let the failed checks speak, or `Err` when the scenario
-cannot go on. A scenario that must wait for another plan step is registered
-with `Scenario::waiting(name, about, "P04.S01", run)`, and the test
+cannot go on. A scenario that needs node B is registered with
+`Scenario::two_nodes(name, about, run)`: the runner brings node B up and
+registers it before `run` starts. A scenario that must wait for another plan
+step is registered with `Scenario::waiting(name, about, "P04.S01", run)`, and
+the test
 `a_scenario_that_waits_names_the_step_whose_verify_runs_it` has to name it
 too. The `about` is what the plan's table says the scenario proves, word
 for word: `the_runner_has_exactly_the_scenarios_of_the_step_table` compares

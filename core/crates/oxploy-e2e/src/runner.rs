@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::Failure;
 use crate::env::{Env, Options};
+use crate::nodes::Topology;
 use crate::report::Out;
 
 /// What one scenario does with its clean environment.
@@ -26,6 +27,8 @@ pub struct Scenario {
     pub about: &'static str,
     /// The plan step that makes it pass, when that step is not done yet.
     pub waits_for: Option<&'static str>,
+    /// How many nodes its environment has.
+    pub topology: Topology,
     /// Its checks.
     pub run: ScenarioFn,
 }
@@ -34,7 +37,14 @@ impl Scenario {
     /// A scenario that must pass.
     #[must_use]
     pub const fn runnable(name: &'static str, about: &'static str, run: ScenarioFn) -> Self {
-        Self { name, about, waits_for: None, run }
+        Self { name, about, waits_for: None, topology: Topology::OneNode, run }
+    }
+
+    /// A scenario that must pass and needs node B: the runner brings node B
+    /// up and registers it as a remote server before the scenario starts.
+    #[must_use]
+    pub const fn two_nodes(name: &'static str, about: &'static str, run: ScenarioFn) -> Self {
+        Self { name, about, waits_for: None, topology: Topology::TwoNodes, run }
     }
 
     /// A scenario for a feature that is not built yet. It exists and fails
@@ -46,7 +56,7 @@ impl Scenario {
         waits_for: &'static str,
         run: ScenarioFn,
     ) -> Self {
-        Self { name, about, waits_for: Some(waits_for), run }
+        Self { name, about, waits_for: Some(waits_for), topology: Topology::OneNode, run }
     }
 }
 
@@ -197,7 +207,7 @@ async fn run_one(scenario: &Scenario, options: &Options, out: &Out, stop: &Notif
     // `env`, which is torn down below on every path.
     let result = {
         let attempt = async {
-            env.up().await?;
+            env.up(scenario.topology).await?;
             (scenario.run)(&mut env).await
         };
         tokio::pin!(attempt);
@@ -355,6 +365,27 @@ mod tests {
         for known in ["doctor", "smoke", "app_limits_applied"] {
             assert!(error.contains(known), "{error}");
         }
+    }
+
+    #[test]
+    fn a_scenario_says_how_many_nodes_it_needs() {
+        let mut nodes = Vec::new();
+        for scenario in [
+            Scenario::runnable("doctor", "one node", green),
+            Scenario::waiting("app_limits_applied", "waits", "P04.S01", green),
+            Scenario::two_nodes("two_node_smoke", "two nodes", green),
+        ] {
+            assert_eq!(scenario.waits_for.is_some(), scenario.name == "app_limits_applied");
+            nodes.push((scenario.name, scenario.topology));
+        }
+        assert_eq!(
+            nodes,
+            [
+                ("doctor", Topology::OneNode),
+                ("app_limits_applied", Topology::OneNode),
+                ("two_node_smoke", Topology::TwoNodes),
+            ]
+        );
     }
 
     #[test]

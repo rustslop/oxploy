@@ -19,6 +19,7 @@ pub mod checks;
 pub mod docker;
 pub mod env;
 pub mod git;
+pub mod nodes;
 pub mod report;
 pub mod runner;
 pub mod scenarios;

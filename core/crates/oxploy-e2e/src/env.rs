@@ -22,7 +22,7 @@ use crate::api::{
     CreateOrganization, CreateServer, GenerateSshKey, Organization, Prerequisites, Response, SshKey,
 };
 use crate::checks::Checks;
-use crate::docker::{ExecResult, ServiceDetails, Throwaway};
+use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
 use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
@@ -752,6 +752,16 @@ impl Env {
     /// When the throwaway Docker host cannot be asked.
     pub async fn container(&self, name: &str) -> Result<Option<String>, Failure> {
         Ok(crate::docker::container_id(self.dd()?, name).await?)
+    }
+
+    /// What became of the containers whose name contains `name`: running, stopped (with the exit
+    /// code and the last line written), or none.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn container_exit(&self, name: &str) -> Result<ContainerExit, Failure> {
+        Ok(crate::docker::container_exit(self.dd()?, name).await?)
     }
 
     /// `docker exec` in the first running container whose name contains `name`.

@@ -13,9 +13,10 @@ use bollard::Docker;
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::{
-    BuildInfo, ContainerCreateBody, EndpointSettings, HostConfig, Limit, NetworkCreateRequest,
-    NetworkSettings, NetworkingConfig, PortBinding, ServiceSpec, ServiceSpecMode,
-    ServiceSpecModeReplicated, SwarmInitRequest, Task, TaskSpec, TaskSpecContainerSpec, TaskState,
+    BuildInfo, ContainerCreateBody, ContainerSummaryStateEnum, EndpointSettings, HostConfig, Limit,
+    NetworkCreateRequest, NetworkSettings, NetworkingConfig, PortBinding, ServiceSpec,
+    ServiceSpecMode, ServiceSpecModeReplicated, SwarmInitRequest, Task, TaskSpec,
+    TaskSpecContainerSpec, TaskState,
 };
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, BuildImageOptionsBuilder, CreateContainerOptionsBuilder,
@@ -782,6 +783,53 @@ pub async fn container_id(docker: &Docker, name: &str) -> Result<Option<String>,
         .into_iter()
         .next()
         .and_then(|container| container.id))
+}
+
+/// What became of the containers whose name contains the name that was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContainerExit {
+    /// One is there and has not stopped: running, created or restarting.
+    Running,
+    /// One stopped: its exit code and the last line it wrote.
+    Stopped(i64, String),
+    /// There is none, running or not.
+    Missing,
+}
+
+/// `docker ps -a --filter name=...` for one name, and for a container that stopped its exit code and
+/// its last log line.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn container_exit(docker: &Docker, name: &str) -> Result<ContainerExit, E2eError> {
+    let options = ListContainersOptionsBuilder::default()
+        .all(true)
+        .filters(&HashMap::from([("name".to_owned(), vec![name.to_owned()])]))
+        .build();
+    let Some(container) = docker
+        .list_containers(Some(options))
+        .await?
+        .into_iter()
+        .find(|container| container.id.is_some())
+    else {
+        return Ok(ContainerExit::Missing);
+    };
+    if !matches!(
+        container.state,
+        None | Some(
+            ContainerSummaryStateEnum::EXITED
+                | ContainerSummaryStateEnum::DEAD
+                | ContainerSummaryStateEnum::REMOVING
+        )
+    ) {
+        return Ok(ContainerExit::Running);
+    }
+    let id = container.id.unwrap_or_default();
+    let details = docker.inspect_container(&id, None).await?;
+    let code = details.state.and_then(|state| state.exit_code).unwrap_or_default();
+    let last = logs(docker, &id, 1).await.unwrap_or_default();
+    Ok(ContainerExit::Stopped(code, last.trim().to_owned()))
 }
 
 /// The names of the containers of a run that are still on the daemon. The

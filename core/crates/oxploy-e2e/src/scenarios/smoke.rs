@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::steps::{
-    DATABASE_DEPLOY, DB_PASSWORD, WHOAMI, command_refused, command_works, deploy_database,
-    pg_ready, psql, s3_answers,
+    DATABASE_DEPLOY, DB_PASSWORD, WHOAMI, accepted, command_refused, command_works,
+    deploy_database, pg_ready, psql, s3_answers,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -301,7 +301,8 @@ async fn backup_and_restore(
         .await
         .map(|answer| answer.id),
     )?;
-    let _ = api.deploy_database(DatabaseKind::Postgres, &pg, DATABASE_DEPLOY).await;
+    let response = api.deploy_database(DatabaseKind::Postgres, &pg, DATABASE_DEPLOY).await?;
+    accepted("deploy of postgres", &response)?;
     // The database takes a while to accept connections the first time.
     let _ = env.wait_for(40, Duration::from_secs(3), || pg_ready(env, "pg1")).await;
     tokio::time::sleep(Duration::from_secs(3)).await;

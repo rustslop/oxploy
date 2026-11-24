@@ -80,6 +80,13 @@ A scenario can ask for a second node, a remote server reached over SSH:
 need `ssh-keygen` on the machine, because the product generates the
 server's key with it.
 
+The admin's browser suite (P01.S05) is in `admin/e2e`: one smoke per page
+group. `cd admin && bunx playwright test` starts an E2E stack for the specs
+itself, through `just e2e --stack`, so it needs Docker, `just` and
+Playwright's browser (`bunx playwright install`) and nothing else. A step
+of P17 runs its own page group the same way, for example
+`bunx playwright test compose`.
+
 ## Code
 
 See the [engineering rules](docs/engineering.md) for the Rust, API, security and test rules, and [architecture](docs/architecture.md) for the crate map.

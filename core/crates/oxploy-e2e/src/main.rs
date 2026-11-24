@@ -1,4 +1,4 @@
-//! The E2E runner: `oxploy-e2e [SCENARIO]...`.
+//! The E2E runner: `oxploy-e2e [SCENARIO]...`, and `oxploy-e2e --stack`.
 //!
 //! `just e2e` builds it with the `oxploy` binary and runs it. It needs
 //! nothing from the machine but a Docker daemon; see the crate's README.
@@ -14,6 +14,7 @@ use oxploy_e2e::env::Options;
 use oxploy_e2e::report::Out;
 use oxploy_e2e::runner;
 use oxploy_e2e::scenarios;
+use oxploy_e2e::{signal, stack};
 use tokio::sync::Notify;
 
 #[derive(Parser)]
@@ -24,6 +25,7 @@ use tokio::sync::Notify;
 )]
 struct Cli {
     /// The scenarios to run. All of them when none is named.
+    #[arg(conflicts_with = "stack")]
     scenario: Vec<String>,
 
     /// List the scenarios and exit.
@@ -34,6 +36,11 @@ struct Cli {
     /// expected to fail until that step is done.
     #[arg(long)]
     ignored: bool,
+
+    /// Keep one clean environment up for a browser suite instead of running
+    /// a scenario, until its standard input closes or a signal comes.
+    #[arg(long, conflicts_with_all = ["list", "ignored"])]
+    stack: bool,
 }
 
 #[tokio::main]
@@ -63,44 +70,62 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    let out = Out::stdout();
+
+    if cli.stack {
+        std::process::exit(stack::hold(&options, &out).await);
+    }
 
     // One interrupt stops the scenario that runs and tears its environment down; a second ends the runner at once.
     let stop = Arc::new(Notify::new());
     tokio::spawn(watch_signals(stop.clone()));
 
-    let out = Out::stdout();
     let outcomes = runner::run_all(&selected, cli.ignored, &options, &out, &stop).await;
     out.line(runner::final_line(&outcomes));
     std::process::exit(runner::exit_code(&outcomes));
 }
 
 async fn watch_signals(stop: Arc<Notify>) {
-    interrupt().await;
+    signal::signal().await;
     stop.notify_one();
-    interrupt().await;
+    signal::signal().await;
     std::process::exit(130);
 }
 
-/// Resolve at the next Ctrl-C or SIGTERM.
-async fn interrupt() {
-    #[cfg(unix)]
-    {
-        let terminate = async {
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(mut signal) => {
-                    signal.recv().await;
-                }
-                Err(_) => std::future::pending::<()>().await,
-            }
-        };
-        // Both arms are cancel safe: a signal that arrives while nothing waits for it stays queued.
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            () = terminate => {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn the_stack_flag_stands_alone() {
+        let parsed = Cli::try_parse_from(["oxploy-e2e", "--stack"]);
+        assert!(
+            parsed
+                .is_ok_and(|cli| cli.stack && cli.scenario.is_empty() && !cli.list && !cli.ignored)
+        );
+        // A stack is not a scenario, and is not listed or forced like one.
+        for args in [
+            ["--stack", "smoke"],
+            ["smoke", "--stack"],
+            ["--stack", "--list"],
+            ["--stack", "--ignored"],
+        ] {
+            let command = std::iter::once("oxploy-e2e").chain(args);
+            assert!(Cli::try_parse_from(command).is_err(), "{args:?} was accepted");
         }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
+
+    #[test]
+    fn without_the_flag_the_scenarios_are_as_before() {
+        let parsed = Cli::try_parse_from(["oxploy-e2e", "smoke", "doctor", "--ignored"]);
+        assert!(
+            parsed
+                .is_ok_and(|cli| !cli.stack && cli.scenario == ["smoke", "doctor"] && cli.ignored)
+        );
+        assert!(
+            Cli::try_parse_from(["oxploy-e2e"])
+                .is_ok_and(|cli| !cli.stack && cli.scenario.is_empty())
+        );
     }
 }

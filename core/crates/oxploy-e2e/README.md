@@ -4,7 +4,9 @@ End-to-end scenarios for Oxploy on a throwaway Docker-in-Docker host
 (P01.S02, feature TST-005). Its scenarios are the core suite of P01.S03
 (TST-006), and the plans after it add theirs. A scenario can also ask for a
 second node, a remote server reached over SSH (P01.S04, TST-007): see "Two
-nodes" below.
+nodes" below. With `--stack` it keeps one environment up for the admin's
+browser suite instead of running a scenario (P01.S05, TST-010): see "A stack
+for the browser suite".
 
 ## What the runner does
 
@@ -34,6 +36,7 @@ asks for them. All of it is gone when the run ends.
 just e2e            # every scenario
 just e2e smoke      # only the named ones
 just e2e --list     # what there is  (same as `cargo run -p oxploy-e2e -- --list`)
+just e2e --stack    # one clean environment, kept up for the browser suite
 ```
 
 `just e2e` builds the `oxploy` binary and the runner, then runs the runner.
@@ -52,6 +55,11 @@ Two more belong to the scenarios with two nodes only:
 - Docker on Linux, on that same machine. Node B publishes no port and is
   reached at its address on a bridge network, which the daemon's own host
   can route to.
+
+One belongs to `--stack` only: `bun`, to build the admin SPA that the
+stack's server serves. The browser itself is Playwright's, and the suite
+installs it (`cd admin && bunx playwright install`), as on any machine that
+runs the suite.
 
 There is no other prerequisite. The Git repository a build clones is written
 and served by the runner itself (libgit2 over smart HTTP), and the webhook
@@ -230,6 +238,48 @@ assigned to a remote server deploys to the local host (P03.S02).
 When a run fails, the diagnostics also print what node B's daemon, `sshd`
 and container said.
 
+## A stack for the browser suite
+
+`just e2e --stack` does what the runner does for a scenario, and then holds
+the environment instead of running checks against it. It is what
+`cd admin && bunx playwright test` starts in place of a web server
+(`admin/playwright.config.ts`), so that the admin's specs run against the
+real product: the server under test, its Postgres and the admin SPA it
+serves, on a clean install with Swarm and the proxy up.
+
+1. The environment comes up as for any scenario, and the admin is created.
+2. Through the API, the stack makes a project, `browser`, with an
+   application, a compose and a Postgres in it. None is deployed: the pages
+   have to render with nothing running, and the scenarios prove deploys.
+3. The server under test serves the built admin SPA, from
+   `OXPLOY_E2E_ADMIN_DIR`. Two checks see to it: its page answers, and the
+   script the page starts with is served. Without a built SPA the product
+   answers 200 with a notice instead, which a browser would show and no
+   suite could run on.
+4. One line says that the stack is ready, and what a browser needs to know:
+
+   ```
+   OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com password=… project=browser application=browser-app compose=browser-compose database=browser-db
+   ```
+
+   The regex in the Playwright config reads each field by its name, and keeps
+   it in the environment for the specs (`admin/e2e/stack.ts`).
+5. The stack stays up until the suite lets go of it, and is then removed as
+   after a scenario. The exit code is 0 when nothing was left behind.
+   Playwright that is done sends SIGTERM to the stack's process group, which
+   ends the stack on the machine it runs on. Over `OXPLOY_E2E_SSH` the same
+   signal ends the ssh session, and what reaches the stack is the end of its
+   standard input: that ends it too. By hand, Ctrl-C does.
+
+The server under test listens on a free loopback port, and the stack's line
+says so. When the browser is on another machine from the stack, as it is
+where `OXPLOY_E2E_SSH` runs the stack on the Docker host, set
+`OXPLOY_E2E_BIND` to an address the browser can reach, port and all: the
+server listens there, and the line still names it at `127.0.0.1:<port>`,
+which is where the browser finds it once that port is forwarded. With
+`OXPLOY_E2E_SSH`, the recipe also brings the built SPA to the same path on
+the other machine.
+
 ## Output
 
 One line per check, as the smoke script printed them:
@@ -280,6 +330,8 @@ proxy and makes every domain answer 404.
 | `OXPLOY_E2E_IMAGE_DIND` | `docker:29-dind` | The Docker-in-Docker image. |
 | `OXPLOY_E2E_IMAGE_POSTGRES` | `postgres:16-alpine` | The Postgres image. |
 | `OXPLOY_E2E_IMAGE_S3` | `chrislusf/seaweedfs:latest` | The S3 server image. |
+| `OXPLOY_E2E_ADMIN_DIR` | unset | The built admin SPA, which the server under test serves. `just e2e --stack` sets it. |
+| `OXPLOY_E2E_BIND` | unset | Where the server under test listens instead of a free loopback port, such as `0.0.0.0:20080`, for a browser on another machine. |
 
 Two more belong to `just e2e`:
 
@@ -308,6 +360,8 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 | `src/api.rs` | The typed API client. Its request structs send only the fields a scenario sets. |
 | `src/docker.rs` | The Docker API calls for the daemons of a run: throwaway containers, the test network, node B's image, `exec`, `run --rm`, services and tasks. |
 | `src/nodes.rs` | The two-node topology: which nodes there are, what node B runs when it starts, its image and the build context that makes it, and where something is (`Placement`). |
+| `src/stack.rs` | The stack for a browser suite (`--stack`): what it makes through the API, the line it prints when it is ready, and how long it stays up. |
+| `src/signal.rs` | Waiting for Ctrl-C or SIGTERM. |
 | `src/git.rs` | The sample repositories and their smart-HTTP server. |
 | `src/sink.rs` | The webhook sink. |
 | `src/checks.rs` | The check log. |
@@ -320,7 +374,7 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-88 tests need no Docker: the check log, the runner's selection, outcome
+96 tests need no Docker: the check log, the runner's selection, outcome
 handling and topologies, the scenario registry against the plan, the
 placement helper (a service on node B and not on node A, and the three ways
 that is not so), what node B runs when it starts, the image it runs and the
@@ -331,8 +385,11 @@ answers it, a remote server registered with a key the server generated, and
 an organization listed or made), the Git server against a real libgit2 client (two
 repositories by name, a commit that moves the branch, the history in every
 pack), the sink, the request loop, what a request through the proxy brings
-back, what a failed `oxploy` command repeats of its error, and the units
-of the resource limits.
+back, what a failed `oxploy` command repeats of its error, the units of the
+resource limits, and the stack for the browser suite: its ready line, the
+address the server under test is started with, the SPA's page told from the
+product's notice that there is none, and a stack that cannot come up. The
+runner's command line has its own two.
 
 One test needs a Docker daemon and pulls three images, so it is ignored by
 default. It is the acceptance line "containers are removed afterwards, even

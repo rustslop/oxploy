@@ -11,3 +11,20 @@ bun run check   # typecheck
 bun run test    # unit tests
 bun run build
 ```
+
+## Browser tests
+
+`e2e/` holds one Playwright smoke per page group of the SPA (P01.S05). The suite is small on purpose: the frontend is meant to stay simple, and a new page group gets one spec of its own.
+
+```bash
+bunx playwright install        # once: the browser the suite runs in
+bunx playwright test           # all of them, against a clean Oxploy the suite starts itself
+bunx playwright test compose   # the specs whose file name contains the word
+```
+
+The suite does not use the dev server. `bunx playwright test` starts the E2E stack itself, through `just e2e --stack`: a clean install of the real server on a throwaway Docker-in-Docker host, with an admin, a project and the built SPA. So it needs Docker, `just`, `cargo` (or `CARGO`) and `bun`. The specs have five minutes (`globalTimeout` in `playwright.config.ts`), and CI caps their step at the same.
+
+- `e2e/stack.ts`: where the stack is and how to sign in, from the line the runner printed when the stack was ready. A spec that is run without a stack says so.
+- `e2e/setup.ts`: signs the admin in once; every other spec starts signed in.
+- `e2e/service.ts`: opens a service's page the way a user does, from the projects page.
+- `tests/e2e-stack.test.ts`: keeps the config's regex to the line the runner prints.

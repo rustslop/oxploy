@@ -83,6 +83,13 @@ pub struct Options {
     pub image_s3: String,
     /// Keep the work directory when the run ends.
     pub keep_work_dir: bool,
+    /// The built admin SPA, which the server under test serves when this is
+    /// set. Unset, the product looks for it where it does for anyone.
+    pub admin_dir: Option<PathBuf>,
+    /// Where the server under test listens, when that must not be a free
+    /// loopback port: one a browser on another machine can reach. The runner
+    /// itself reaches the server on loopback all the same.
+    pub bind: Option<SocketAddr>,
 }
 
 impl Options {
@@ -119,6 +126,8 @@ impl Options {
             image_postgres: env_or("OXPLOY_E2E_IMAGE_POSTGRES", "postgres:16-alpine"),
             image_s3: env_or("OXPLOY_E2E_IMAGE_S3", "chrislusf/seaweedfs:latest"),
             keep_work_dir: std::env::var_os("OXPLOY_E2E_KEEP_WORK_DIR").is_some(),
+            admin_dir: std::env::var_os("OXPLOY_E2E_ADMIN_DIR").map(PathBuf::from),
+            bind: bind(std::env::var("OXPLOY_E2E_BIND").ok().as_deref())?,
         })
     }
 
@@ -135,12 +144,28 @@ impl Options {
             image_postgres: String::new(),
             image_s3: String::new(),
             keep_work_dir: false,
+            admin_dir: None,
+            bind: None,
         }
     }
 }
 
 fn env_or(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
+}
+
+/// `OXPLOY_E2E_BIND`: nothing when it is unset, and an address with a port
+/// when it is one.
+pub(crate) fn bind(value: Option<&str>) -> Result<Option<SocketAddr>, E2eError> {
+    value.map_or(Ok(None), |value| {
+        value.parse::<SocketAddr>().ok().filter(|addr| addr.port() != 0).map(Some).ok_or_else(
+            || {
+                E2eError::Other(format!(
+                    "OXPLOY_E2E_BIND '{value}' is not an address with a port, such as 0.0.0.0:3000"
+                ))
+            },
+        )
+    })
 }
 
 fn home_dir() -> Result<PathBuf, E2eError> {
@@ -310,7 +335,8 @@ impl Env {
             remote: None,
             traefik: None,
             s3: None,
-            api_port: free_port()?,
+            // The port is the bind's when there is one: the server cannot be reached at another.
+            api_port: options.bind.map_or_else(free_port, |addr| Ok(addr.port()))?,
             postgres_port: None,
             sink: None,
             git: None,
@@ -477,10 +503,17 @@ impl Env {
 
     // ---- addresses ----
 
+    /// Where a browser on this machine reaches the server under test: its
+    /// SPA and its API, whatever address it was told to listen on.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.api_port)
+    }
+
     /// The root of the API, with a trailing slash.
     #[must_use]
     pub fn api_base(&self) -> String {
-        format!("http://127.0.0.1:{}/api/v1/", self.api_port)
+        format!("{}/api/v1/", self.url())
     }
 
     /// Where the server under test reaches the webhook sink.
@@ -556,6 +589,12 @@ impl Env {
     #[must_use]
     pub fn admin_password(&self) -> &str {
         &self.admin_password
+    }
+
+    /// The email that admin logs in with.
+    #[must_use]
+    pub fn admin_email(&self) -> &str {
+        &self.admin_email
     }
 
     // ---- clients ----
@@ -1416,18 +1455,8 @@ impl Env {
         let log = self.work_dir.join("server.log");
         let out = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
         let err = out.try_clone()?;
-        let bind = format!("127.0.0.1:{}", self.api_port);
-        let data = self.data_dir.display().to_string();
         let child = Command::new(&self.options.oxploy_bin)
-            .args([
-                "serve",
-                "--bind",
-                &bind,
-                "--data-dir",
-                &data,
-                "--admin-url",
-                &format!("http://{bind}"),
-            ])
+            .args(self.server_args())
             .envs(self.product_env())
             // Warnings only: the log is dumped when a run fails, and it must stay short enough to read.
             .env("RUST_LOG", "warn")
@@ -1439,6 +1468,30 @@ impl Env {
             .spawn()?;
         self.server = Some(child);
         Ok(())
+    }
+
+    /// What the server under test is started with. It listens where
+    /// [`Options::bind`] says and nowhere else, and is still reached on
+    /// loopback: that is where the runner talks to it, and what it takes for
+    /// the public address of its admin UI.
+    pub(crate) fn server_args(&self) -> Vec<String> {
+        let listen = self
+            .options
+            .bind
+            .map_or_else(|| format!("127.0.0.1:{}", self.api_port), |addr| addr.to_string());
+        let mut args = vec![
+            "serve".to_owned(),
+            "--bind".to_owned(),
+            listen,
+            "--data-dir".to_owned(),
+            self.data_dir.display().to_string(),
+            "--admin-url".to_owned(),
+            self.url(),
+        ];
+        if let Some(admin_dir) = &self.options.admin_dir {
+            args.extend(["--admin-dir".to_owned(), admin_dir.display().to_string()]);
+        }
+        args
     }
 
     /// Wait until the server answers its health check, and record whether it

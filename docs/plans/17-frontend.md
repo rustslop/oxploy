@@ -42,6 +42,7 @@
 | UI-021 | Remove fake UI | O | 🟡 | The upload tab shows "unavailable"; other tabs may do the same | P17.S02 |
 | UI-023 | Variable tabs load saved values, so saving does not wipe them | O | 🟡 | `admin/src/lib/pages/project/ApplicationDetail.svelte`, `admin/src/lib/pages/project/ComposeDetail.svelte`. Typechecked and unit-tested, and the API route is tested. Not clicked through | P17.S09 |
 | UI-022 | Pages for the Rust reference features: builds, groups, terminals, alert history | KPTY | ❌ | No pages yet. Plans P20 to P26 each add their own table and form | P17.S11 |
+| UI-024 | The built admin SPA renders in a browser | O | 🟡 | Until P01.S05 the production build was a blank page: `manualChunks` in `admin/vite.config.ts` split the vendors into four chunks that import each other in a cycle, and Chromium stopped on `Cannot access 'Es' before initialization`. Nothing had loaded the built SPA in a browser: the old Playwright config used the dev server, and no scenario opens one. The split is gone, and Rollup's own chunking stands in. Measured in headless Chromium with the built files from a static server: the first page pulls 12 scripts, 688 KiB uncompressed, and shows the sign-in page; with the split it pulled 5 scripts, 1,405 KiB, and showed nothing. The suite's sign-in then passed against the product. Not done: on a clean install, which is the browser suite on the E2E stack, in P01.S10 | P01.S10 |
 
 ## Steps
 

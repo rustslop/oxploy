@@ -23,7 +23,9 @@ pub mod nodes;
 pub mod report;
 pub mod runner;
 pub mod scenarios;
+pub mod signal;
 pub mod sink;
+pub mod stack;
 
 /// Something the harness itself could not do.
 #[derive(Debug, thiserror::Error)]

@@ -62,6 +62,8 @@ test-admin:
 # End-to-end scenarios on a throwaway Docker-in-Docker host (P01.S02).
 #   just e2e              every scenario
 #   just e2e smoke        only the named ones
+#   just e2e --stack      one clean environment, kept up for the browser suite
+#                         of admin/ (P01.S05): what `bunx playwright test` starts
 # OXPLOY_BIN tests that binary instead of building oxploy-cli.
 # OXPLOY_E2E_SSH runs the scenarios on another machine: a command prefix that
 # runs what follows over SSH, for a Docker host that is not this one. The
@@ -69,6 +71,16 @@ test-admin:
 e2e *scenarios:
     #!/usr/bin/env bash
     set -euo pipefail
+    # `just` gives a shebang recipe its arguments through interpolation alone, so they are read as written here.
+    case " {{scenarios}} " in
+        *" --stack "*) stack=1 ;;
+        *) stack=0 ;;
+    esac
+    if [ "$stack" = 1 ]; then
+        # The stack's server serves the admin SPA to the browser suite, so the SPA is built and the server is told where.
+        (cd admin && bun run build)
+        export OXPLOY_E2E_ADMIN_DIR="$PWD/admin/dist"
+    fi
     if [ -z "${OXPLOY_BIN:-}" ]; then
         (cd core && {{cargo}} build -p oxploy-cli -p oxploy-e2e)
         build_cli=1
@@ -89,7 +101,7 @@ e2e *scenarios:
         # The runner's own settings travel with it, so a run over there is configured like one here.
         settings=" "
         quote="'"
-        for name in OXPLOY_E2E_WORK_ROOT OXPLOY_E2E_KEEP_WORK_DIR OXPLOY_E2E_IMAGE_DIND OXPLOY_E2E_IMAGE_POSTGRES OXPLOY_E2E_IMAGE_S3; do
+        for name in OXPLOY_E2E_WORK_ROOT OXPLOY_E2E_KEEP_WORK_DIR OXPLOY_E2E_IMAGE_DIND OXPLOY_E2E_IMAGE_POSTGRES OXPLOY_E2E_IMAGE_S3 OXPLOY_E2E_ADMIN_DIR OXPLOY_E2E_BIND; do
             if [ -n "${!name+x}" ]; then
                 case "${!name}" in *"$quote"*) echo "e2e: $name must not contain a single quote" >&2; exit 2 ;; esac
                 settings="$settings $name='${!name}'"
@@ -100,6 +112,12 @@ e2e *scenarios:
             dir="$(dirname "$bin")"
             $OXPLOY_E2E_SSH "mkdir -p '$dir' && cat > '$bin.new' && chmod +x '$bin.new' && mv -f '$bin.new' '$bin'" < "$bin"
         done
+        if [ "$stack" = 1 ]; then
+            # So does the SPA, which replaces what was there, so that no page of an older build is left.
+            dir="$(dirname "$OXPLOY_E2E_ADMIN_DIR")"
+            name="$(basename "$OXPLOY_E2E_ADMIN_DIR")"
+            tar -C "$dir" -c "$name" | $OXPLOY_E2E_SSH "rm -rf '$OXPLOY_E2E_ADMIN_DIR' && mkdir -p '$dir' && tar -C '$dir' -x"
+        fi
         exec $OXPLOY_E2E_SSH "env$settings OXPLOY_BIN='$OXPLOY_BIN' '$runner' {{scenarios}}"
     fi
     OXPLOY_BIN="$OXPLOY_BIN" exec "$runner" {{scenarios}}

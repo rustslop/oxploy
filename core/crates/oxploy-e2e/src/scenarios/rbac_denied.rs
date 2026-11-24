@@ -61,22 +61,22 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let response = api
             .restrict_member_to_projects(&organization, &member, std::slice::from_ref(&theirs))
             .await?;
-        env.eq("the member is given access to one project only", response.code(), 200);
+        env.eq("the member is given access to one project only", &response.code(), &200);
         let restricted =
             env.need("member login cookie", env.login(MEMBER, env.admin_password()).await)?;
 
         env.section("The other project");
         let response = restricted.get(&format!("projects/{others}")).await?;
-        env.eq("another project answers 403", response.code(), 403);
+        env.eq("another project answers 403", &response.code(), &403);
         let response = restricted.get(&format!("applications/{}", app.id)).await?;
-        env.eq("an application of another project answers 403", response.code(), 403);
+        env.eq("an application of another project answers 403", &response.code(), &403);
         let response =
             restricted.post(&format!("applications/{}/deploy", app.id), json!({})).await?;
-        env.eq("deploying an application of another project answers 403", response.code(), 403);
+        env.eq("deploying an application of another project answers 403", &response.code(), &403);
 
         env.section("Its own project");
         let response = restricted.get(&format!("projects/{theirs}")).await?;
-        env.eq("the project it has access to answers 200", response.code(), 200);
+        env.eq("the project it has access to answers 200", &response.code(), &200);
         let listed: Vec<String> =
             restricted.list_projects().await?.data.into_iter().map(|project| project.id).collect();
         env.is("its project list leaves the other project out", !listed.contains(&others), || {

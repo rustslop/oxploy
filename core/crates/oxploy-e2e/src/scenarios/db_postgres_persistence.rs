@@ -38,7 +38,7 @@ async fn deploy_fresh(
         .map(|answer| answer.id),
     )?;
     let response = api.deploy_database(DatabaseKind::Postgres, &id, DATABASE_DEPLOY).await?;
-    env.eq("managed Postgres deploys", response.code(), 200);
+    env.eq("managed Postgres deploys", &response.code(), &200);
     // The database takes a while to be really up the first time.
     let ready = env.wait_for(40, Duration::from_secs(3), || pg_ready(env, NAME)).await;
     env.is("the database takes a connection and answers a query", ready, || {
@@ -83,7 +83,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // The container that holds the data now; the redeploy replaces it.
         let old_container = env.container(NAME).await?;
         let response = api.rebuild_postgres(&postgres, DATABASE_DEPLOY).await?;
-        env.eq("redeploy is accepted", response.code(), 200);
+        env.eq("redeploy is accepted", &response.code(), &200);
         let ready = env
             .wait_for(40, Duration::from_secs(3), || replaced_and_ready(env, old_container.clone()))
             .await;

@@ -34,7 +34,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .map(|notification| notification.notification_id),
         )?;
         let channel = api.get_notification(&notification).await?;
-        env.eq("a new channel receives deploys by default", channel.app_deploy, true);
+        env.eq("a new channel receives deploys by default", &channel.app_deploy, &true);
         let app = image_app(env, &api, &project, NAME, WHOAMI).await?;
 
         env.section("Notifications");

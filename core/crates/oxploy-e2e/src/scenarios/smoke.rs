@@ -108,7 +108,7 @@ async fn image_app(env: &mut Env, api: &ApiClient, state: &mut State) -> Result<
     env.eq("service reaches 1 replica", replicas.as_str(), "1/1");
     tokio::time::sleep(Duration::from_secs(4)).await;
     let code = env.route("whoami.smoke.test").await;
-    env.eq("application domain routes through Traefik", code, 200);
+    env.eq("application domain routes through Traefik", &code, &200);
     Ok(())
 }
 
@@ -133,7 +133,7 @@ async fn lifecycle(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), 
     let failures = requests
         .await
         .map_err(|error| Failure::new(format!("the request loop stopped: {error}")))?;
-    env.eq("no failed requests during a redeploy", failures, 0);
+    env.eq("no failed requests during a redeploy", &failures, &0);
     let _ = env.wait_deploy(ApplicationDeployments, &app, 30).await?;
     let _ = api.application(&app, ApplicationAction::Stop).await;
     // A task takes a while to shut down, and shows as 1/0 until it has.
@@ -143,7 +143,7 @@ async fn lifecycle(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), 
     let _ = api.application(&app, ApplicationAction::Start).await;
     tokio::time::sleep(Duration::from_secs(10)).await;
     let code = env.route("whoami.smoke.test").await;
-    env.eq("start restores service", code, 200);
+    env.eq("start restores service", &code, &200);
     Ok(())
 }
 
@@ -172,7 +172,7 @@ async fn settings(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), F
     env.eq("saved env vars can be read back", saved.as_str(), "FOO=bar");
     // A field the request does not know is rejected, never ignored.
     let response = api.patch_application_raw(&state.app, json!({ "descriptionn": "x" })).await?;
-    env.eq("a typo in a request field is rejected", response.code(), 422);
+    env.eq("a typo in a request field is rejected", &response.code(), &422);
     Ok(())
 }
 
@@ -273,7 +273,7 @@ async fn compose(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Fa
     env.eq("raw compose deploys", status.as_str(), "done");
     tokio::time::sleep(Duration::from_secs(4)).await;
     let code = env.route("stack.smoke.test").await;
-    env.eq("compose domain routes through labels", code, 200);
+    env.eq("compose domain routes through labels", &code, &200);
     Ok(())
 }
 
@@ -340,7 +340,7 @@ async fn backup_and_restore(
         .map(|answer| answer.id),
     )?;
     let response = api.test_destination(&destination).await?;
-    env.eq("S3 destination test", response.code(), 200);
+    env.eq("S3 destination test", &response.code(), &200);
     let backup = env.need_id(
         "backup id",
         api.create_backup(&CreateBackup {
@@ -362,7 +362,7 @@ async fn backup_and_restore(
     )?;
     state.notification.clone_from(&notification);
     let channel = api.get_notification(&notification).await?;
-    env.eq("a new channel receives events by default", channel.app_deploy, true);
+    env.eq("a new channel receives events by default", &channel.app_deploy, &true);
     let _ = api.run_postgres_backup(&backup, Duration::from_secs(60)).await;
     tokio::time::sleep(Duration::from_secs(12)).await;
     let listed = api.backup_files(&backup).await;
@@ -376,7 +376,7 @@ async fn backup_and_restore(
     tokio::time::sleep(Duration::from_secs(15)).await;
     let value = psql(env, "pg1", "select x from t").await?;
     env.eq("restore brings the data back", value.stdout.trim_end(), "42");
-    env.eq("backup event reaches the webhook", env.sink_count("database_backup"), 1);
+    env.eq("backup event reaches the webhook", &env.sink_count("database_backup"), &1);
     Ok(())
 }
 
@@ -390,7 +390,7 @@ async fn notifications(env: &mut Env, api: &ApiClient, state: &State) -> Result<
         format!("{arrived} events named app_deploy; at least 1 was expected")
     });
     let response = api.test_notification(&state.notification).await?;
-    env.eq("generic notification test sends", response.code(), 200);
+    env.eq("generic notification test sends", &response.code(), &200);
     // Port 9 answers nothing, so sending to it fails.
     let dead = api
         .create_custom_notification("dead", "http://127.0.0.1:9/hook")
@@ -398,7 +398,7 @@ async fn notifications(env: &mut Env, api: &ApiClient, state: &State) -> Result<
         .or_empty()
         .notification_id;
     let response = api.test_notification(&dead).await?;
-    env.eq("a failed notification test returns a failure status", response.code(), 502);
+    env.eq("a failed notification test returns a failure status", &response.code(), &502);
     Ok(())
 }
 
@@ -408,7 +408,7 @@ async fn access_control(env: &mut Env, api: &ApiClient, state: &State) -> Result
     let member = env
         .need("member login cookie", env.login("member@example.com", env.admin_password()).await)?;
     let response = member.post("projects", json!({ "name": "x" })).await?;
-    env.eq("member cannot create a project", response.code(), 403);
+    env.eq("member cannot create a project", &response.code(), &403);
     let response = member.get(&format!("applications/{}", state.app)).await?;
     env.known_bug(
         || String::from("a member with no project access can read an app by id"),
@@ -419,8 +419,8 @@ async fn access_control(env: &mut Env, api: &ApiClient, state: &State) -> Result
     Ok(())
 }
 
-// `{listDatabases:1}` is a MongoDB shell command, not a format argument.
-#[allow(clippy::literal_string_with_formatting_args)]
+const LIST_DATABASES: &str = "db.adminCommand({listDatabases:1})";
+
 async fn database_credentials(
     env: &mut Env,
     api: &ApiClient,
@@ -563,7 +563,7 @@ async fn database_credentials(
             "--authenticationDatabase",
             "admin",
             "--eval",
-            "db.adminCommand({listDatabases:1})",
+            LIST_DATABASES,
         ],
     )
     .await?;
@@ -571,7 +571,7 @@ async fn database_credentials(
         env,
         "MongoDB refuses a client with no password",
         "mo1",
-        &["mongosh", "--quiet", "--eval", "db.adminCommand({listDatabases:1})"],
+        &["mongosh", "--quiet", "--eval", LIST_DATABASES],
     )
     .await?;
 
@@ -667,10 +667,10 @@ async fn api_document(env: &mut Env, api: &ApiClient) -> Result<(), Failure> {
 async fn delete(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Failure> {
     env.section("Delete");
     let response = api.delete_application(&state.git_app).await?;
-    env.eq("application delete", response.code(), 200);
+    env.eq("application delete", &response.code(), &200);
     tokio::time::sleep(Duration::from_secs(6)).await;
     let services = env.service_names().await?;
     let left = services.iter().filter(|name| name.contains("gitapp")).count();
-    env.eq("delete removes the service", left, 0);
+    env.eq("delete removes the service", &left, &0);
     Ok(())
 }

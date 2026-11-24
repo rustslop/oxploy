@@ -24,7 +24,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Zero downtime");
         let status = deploy_and_serve(env, &api, &app).await?;
-        env.eq("the application answers before the redeploy", status, 200);
+        env.eq("the application answers before the redeploy", &status, &200);
 
         // From the redeploy's first moment until the new version is up, requests go through the proxy without a pause.
         let shared: &Env = env;
@@ -60,7 +60,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         env.eq("the redeploy ends in done", redeploy?.as_str(), "done");
         let status = env.fetch(&host).await.status;
-        env.eq("the application answers after the redeploy", status, 200);
+        env.eq("the application answers after the redeploy", &status, &200);
         Ok(())
     })
 }

@@ -17,6 +17,7 @@ use axum::http::{Request, StatusCode, header};
 use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 
@@ -189,6 +190,9 @@ async fn me_status(app: &axum::Router, cookie: &str) -> StatusCode {
 /// (RFC 7643 §3.1/§4.1) — and only the provider organization's members.
 #[tokio::test]
 async fn scim_conformance_list_users_envelope() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(2).await;
     let (status, body) = list_users(&state, "").await;
 
@@ -216,6 +220,9 @@ async fn scim_conformance_list_users_envelope() {
 /// be returned except for `totalResults`".
 #[tokio::test]
 async fn scim_conformance_pagination_count_zero_returns_total_only() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(3).await;
     let (status, body) = list_users(&state, "count=0").await;
 
@@ -234,6 +241,9 @@ async fn scim_conformance_pagination_count_zero_returns_total_only() {
 /// count SHALL be read as 0.
 #[tokio::test]
 async fn scim_conformance_pagination_windows_the_results() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(2).await;
 
     let (_, p1) = list_users(&state, "startIndex=1&count=2").await;
@@ -282,6 +292,9 @@ async fn scim_conformance_pagination_windows_the_results() {
 /// subset is a 400, never a wider or narrower match.
 #[tokio::test]
 async fn scim_conformance_filter_username_eq() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(2).await;
 
     let (status, body) = list_users_filter(&state, r#"userName eq "member0@acme.test""#).await;
@@ -309,6 +322,9 @@ async fn scim_conformance_filter_username_eq() {
 /// read.
 #[tokio::test]
 async fn scim_conformance_get_user_by_id() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(1).await;
     let (status, _, body) =
         scim_call(&state, "POST", "/scim/v2/Users", Some(r#"{"userName":"retrieved@acme.test"}"#))
@@ -342,6 +358,9 @@ async fn scim_conformance_get_user_by_id() {
 /// surface moves them later). §3.12 duplicate: `409`.
 #[tokio::test]
 async fn scim_conformance_create_user_and_duplicate() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(1).await;
 
     let (status, location, body) = scim_call(
@@ -396,6 +415,9 @@ async fn scim_conformance_create_user_and_duplicate() {
 /// gone within 30 seconds — here it is gone immediately.
 #[tokio::test]
 async fn scim_conformance_delete_user_disables_and_ends_sessions_within_30s() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(1).await;
     let (status, _, body) = scim_call(
         &state,
@@ -465,6 +487,9 @@ async fn scim_conformance_delete_user_disables_and_ends_sessions_within_30s() {
 /// refused (403/404), and an unbound provider fails closed.
 #[tokio::test]
 async fn scim_conformance_delete_user_guards() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(1).await;
 
     // Platform admin user (role "admin" on the user row).
@@ -528,6 +553,9 @@ async fn scim_conformance_delete_user_guards() {
 /// unbound provider fails closed.
 #[tokio::test]
 async fn scim_conformance_groups_list_maps_roles() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(2).await;
     let (status, _, body) = scim_call(&state, "GET", "/scim/v2/Groups", None).await;
 
@@ -570,6 +598,9 @@ async fn scim_conformance_groups_list_maps_roles() {
 /// and cannot be deleted — membership is managed with PATCH (D-13).
 #[tokio::test]
 async fn scim_conformance_group_get_and_delete_refused() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(1).await;
 
     let (status, _, body) = scim_call(&state, "GET", "/scim/v2/Groups/admin", None).await;
@@ -592,6 +623,9 @@ async fn scim_conformance_group_get_and_delete_refused() {
 /// Groups to the platform's closed role set and never fakes success.
 #[tokio::test]
 async fn scim_conformance_group_create_assigns_roles() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(1).await;
     let hire = add_user(&state, "hire@acme.test").await;
 
@@ -649,6 +683,9 @@ async fn scim_conformance_group_create_assigns_roles() {
 /// cross-tenant ids are 404, and other paths/ops are 400.
 #[tokio::test]
 async fn scim_conformance_group_patch_members() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(1).await;
     let hire = add_user(&state, "patchme@acme.test").await;
 
@@ -829,6 +866,9 @@ async fn install_boom_on_member_delete(state: &AppState, boom_user_id: &str) {
 /// handler refuses partial patches for.
 #[tokio::test]
 async fn scim_group_create_applies_all_or_nothing_when_the_db_fails_midway() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(2).await;
     let first = user_id(&state, "member0@acme.test").await;
     let boom = user_id(&state, "member1@acme.test").await;
@@ -863,6 +903,9 @@ async fn scim_group_create_applies_all_or_nothing_when_the_db_fails_midway() {
 /// partially applied patch.
 #[tokio::test]
 async fn scim_group_patch_add_applies_all_or_nothing_when_the_db_fails_midway() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(2).await;
     let first = user_id(&state, "member0@acme.test").await;
     let boom = user_id(&state, "member1@acme.test").await;
@@ -896,6 +939,9 @@ async fn scim_group_patch_add_applies_all_or_nothing_when_the_db_fails_midway() 
 /// first user's membership intact.
 #[tokio::test]
 async fn scim_group_patch_remove_applies_all_or_nothing_when_the_db_fails_midway() {
+    if skip_without_database().await {
+        return;
+    }
     let state = conformance_state(2).await;
     let first = user_id(&state, "member0@acme.test").await;
     let boom = user_id(&state, "member1@acme.test").await;
@@ -936,6 +982,9 @@ async fn scim_group_patch_remove_applies_all_or_nothing_when_the_db_fails_midway
 #[tokio::test]
 async fn scim_conformance_provider_token_is_hashed_and_works() {
     use oxploy_infra::db::entities::scim_provider;
+    if skip_without_database().await {
+        return;
+    }
 
     let state = AppState::new_test(create_test_db_core().await);
     // Platform admin + live session (same fixture shape as

@@ -18,6 +18,7 @@ use axum::http::{Request, StatusCode};
 use oxploy_api::routers;
 use oxploy_api::state::{AppConfig, AppState};
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 use sea_orm::{ActiveModelTrait, Set};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -228,6 +229,9 @@ async fn serve_registry(
 /// just empty while every fetch fails.
 #[tokio::test]
 async fn unreachable_registry_without_local_catalog_is_an_upstream_error() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = state_with_registry(UNROUTABLE_REGISTRY).await;
     let (status, body) = send(&state, "GET", "/compose/templates", None).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
@@ -242,6 +246,9 @@ async fn unreachable_registry_without_local_catalog_is_an_upstream_error() {
 /// from a template that genuinely has no tags.
 #[tokio::test]
 async fn unreachable_registry_tags_is_an_upstream_error_not_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = state_with_registry(UNROUTABLE_REGISTRY).await;
     let (status, body) =
         send(&state, "GET", "/compose/templates/tags?template_id=wordpress", None).await;
@@ -256,6 +263,9 @@ async fn unreachable_registry_tags_is_an_upstream_error_not_empty() {
 /// `{data_dir}/templates` still serves the list when the registry is down.
 #[tokio::test]
 async fn unreachable_registry_still_serves_a_present_local_catalog() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, dir) = state_with_registry(UNROUTABLE_REGISTRY).await;
     let catalog = dir.path().join("templates");
     std::fs::create_dir_all(&catalog).unwrap();
@@ -285,6 +295,9 @@ async fn unreachable_registry_still_serves_a_present_local_catalog() {
 /// deploys hitting the dead default.
 #[tokio::test]
 async fn list_tags_and_preview_use_the_configured_registry() {
+    if skip_without_database().await {
+        return;
+    }
     let fake = FakeRegistry::start().await;
     let (state, _dir) = state_with_registry(&fake.base_url()).await;
 

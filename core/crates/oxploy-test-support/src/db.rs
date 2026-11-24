@@ -7,8 +7,6 @@
 //! used to carry had already drifted from the real migrations, which is the
 //! gap TST-003/TST-004 exist to close.
 
-#![allow(clippy::expect_used)]
-
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};

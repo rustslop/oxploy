@@ -13,6 +13,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Database tests go unrun where there is no database; a CI run must fail instead.
+  OXPLOY_TEST_REQUIRE_DATABASE: 1
 
 jobs:
   check:

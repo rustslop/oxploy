@@ -284,6 +284,7 @@ mod tests {
     mod db {
         use super::*;
         use oxploy_test_support::db::create_test_db;
+        use oxploy_test_support::skip_without_database;
         use sea_orm::{ActiveModelTrait, Set};
 
         async fn settings_with_timezone(tz: Option<&str>) -> DatabaseConnection {
@@ -299,18 +300,27 @@ mod tests {
 
         #[tokio::test]
         async fn resolve_instance_timezone_reads_the_configured_value() {
+            if skip_without_database().await {
+                return;
+            }
             let db = settings_with_timezone(Some("Asia/Tokyo")).await;
             assert_eq!(resolve_instance_timezone(&db).await, chrono_tz::Asia::Tokyo);
         }
 
         #[tokio::test]
         async fn resolve_instance_timezone_defaults_to_utc_without_a_row() {
+            if skip_without_database().await {
+                return;
+            }
             let db = create_test_db().await;
             assert_eq!(resolve_instance_timezone(&db).await, chrono_tz::UTC);
         }
 
         #[tokio::test]
         async fn resolve_instance_timezone_falls_back_to_utc_on_invalid_stored_value() {
+            if skip_without_database().await {
+                return;
+            }
             let db = settings_with_timezone(Some("not a zone")).await;
             assert_eq!(resolve_instance_timezone(&db).await, chrono_tz::UTC);
         }

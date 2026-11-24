@@ -51,7 +51,11 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// 240 -> 241 (final audit): +1 for the oxploy-jobs `tz_refresh_tests`
 /// module (DST re-registration sweep, real Postgres) — same repo-standard
 /// unwrap/expect test allowance, testing real behaviour only.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 241;
+///
+/// 241 -> 242 (audit 1): +2 for the two test modules that prove a database
+/// test goes unrun where there is no database (oxploy-test-support), less the
+/// dead file-level `expect_used` allowance of its `db.rs` (the crate root has it).
+const ALLOW_ATTRIBUTE_BASELINE: usize = 242;
 
 /// The two attribute openings the scan counts. Assembled with `concat!` so
 /// this guard file does not count its own scanning code.

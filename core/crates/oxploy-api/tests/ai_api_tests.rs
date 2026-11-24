@@ -20,6 +20,7 @@ use axum::http::{Request, StatusCode};
 use oxploy_api::routers;
 use oxploy_api::state::{AppConfig, AppState};
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
     EntityTrait, QueryFilter, Set, Statement, TransactionTrait,
@@ -292,6 +293,9 @@ async fn serve(mut stream: TcpStream, hits: Arc<Mutex<Vec<Recorded>>>) -> std::i
 /// endpoint decrypted, and the enabled list reports the provider.
 #[tokio::test]
 async fn ai_custom_endpoint_works_against_fake_server() {
+    if skip_without_database().await {
+        return;
+    }
     let state = ai_state().await;
     let fake = FakeOpenAi::start().await;
     let org = new_organization(&state, "AI Org").await;
@@ -413,6 +417,9 @@ async fn ai_custom_endpoint_works_against_fake_server() {
 /// are off by default, so the enabled list starts empty.
 #[tokio::test]
 async fn ai_no_enabled_provider_sends_nothing() {
+    if skip_without_database().await {
+        return;
+    }
     let state = ai_state().await;
     let fake = FakeOpenAi::start().await;
     let org = new_organization(&state, "Quiet Org").await;
@@ -463,6 +470,9 @@ async fn ai_no_enabled_provider_sends_nothing() {
 /// verify-before-enable tools and send no user data.
 #[tokio::test]
 async fn ai_disabled_provider_rejects_explicit_ai_id() {
+    if skip_without_database().await {
+        return;
+    }
     let state = ai_state().await;
     let fake = FakeOpenAi::start().await;
     let org = new_organization(&state, "Gated Org").await;
@@ -577,6 +587,9 @@ async fn insert_member(db: &DatabaseConnection, org_id: &str, user_id: &str) {
 /// client input); platform admins keep instance-wide access.
 #[tokio::test]
 async fn ai_custom_providers_read_is_org_scoped() {
+    if skip_without_database().await {
+        return;
+    }
     let state = ai_state().await;
 
     // Org A belongs to the admin and holds a provider with an internal URL.
@@ -676,6 +689,9 @@ async fn ai_custom_providers_read_is_org_scoped() {
 /// `OXPLOY_DATA_KEY`, and an existing row keeps its old key unchanged.
 #[tokio::test]
 async fn ai_api_key_refused_when_no_encryption_key() {
+    if skip_without_database().await {
+        return;
+    }
     let mut state = ai_state().await;
     // What the server would run with if OXPLOY_DATA_KEY were unset or
     // failed to parse (state.rs resolve: both yield no key).
@@ -739,6 +755,9 @@ async fn ai_api_key_refused_when_no_encryption_key() {
 /// saveAiSettings throws FORBIDDEN for the same condition).
 #[tokio::test]
 async fn ai_custom_provider_allow_list_rejects_unknown_urls() {
+    if skip_without_database().await {
+        return;
+    }
     let state = ai_state().await;
     let fake = FakeOpenAi::start().await;
     let org = new_organization(&state, "Locked Org").await;
@@ -812,6 +831,9 @@ async fn ai_custom_provider_allow_list_rejects_unknown_urls() {
 /// instead of overwriting the column.
 #[tokio::test]
 async fn ai_custom_providers_save_preserves_concurrent_metadata_writers() {
+    if skip_without_database().await {
+        return;
+    }
     let state = ai_state().await;
     let org_id = new_organization(&state, "Metadata Race Org").await;
 
@@ -878,6 +900,9 @@ async fn ai_custom_providers_save_preserves_concurrent_metadata_writers() {
 /// overwrite must be refused.
 #[tokio::test]
 async fn ai_custom_providers_save_refuses_corrupt_metadata() {
+    if skip_without_database().await {
+        return;
+    }
     let state = ai_state().await;
     let org_id = new_organization(&state, "Corrupt Metadata Org").await;
 

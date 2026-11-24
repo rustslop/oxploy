@@ -1200,6 +1200,7 @@ mod test_support {
     use super::*;
     use crate::db::services::auth::create_user;
     use oxploy_test_support::db::create_test_db_core;
+    use oxploy_test_support::skip_without_database;
 
     /// Helper: create a user + organization pair for tests that need FK chains.
     async fn setup(db: &DatabaseConnection) -> (String, organization::Model) {
@@ -1227,6 +1228,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_organization() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (user_id, org) = setup(&db).await;
 
@@ -1244,6 +1248,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_organization_by_id_returns_none_for_nonexistent() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let found =
@@ -1253,6 +1260,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_organizations_by_owner_filters_correctly() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (user_id, _) = setup(&db).await;
 
@@ -1272,6 +1282,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_update_organization_name_and_slug() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1290,6 +1303,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_update_organization_partial_update_name_only() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1306,6 +1322,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org, project) = setup_with_project(&db).await;
 
@@ -1323,6 +1342,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_project_by_id_returns_none_for_nonexistent() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let found =
@@ -1332,6 +1354,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_all_projects_returns_empty_when_none_exist() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let all = find_all_projects(&db).await.expect("failed to list projects");
@@ -1340,6 +1365,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_all_projects_lists_all() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1352,6 +1380,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_projects_by_organization() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1370,6 +1401,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_update_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1388,6 +1422,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_delete_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1405,6 +1442,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_environment() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1420,6 +1460,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_environment_default_is_false() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1432,6 +1475,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_environments_by_project_returns_only_for_that_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org, project1) = setup_with_project(&db).await;
 
@@ -1465,6 +1511,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_environments_by_project_empty_when_none() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1478,6 +1527,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_multiple_environments_for_same_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1502,6 +1554,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_full_org_project_environment_chain() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         // 1. Create user
@@ -1555,6 +1610,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_server() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1584,6 +1642,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_servers_by_organization() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1619,6 +1680,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_application() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
         let environment = create_environment(&db, "production".into(), project.project_id)
@@ -1650,6 +1714,9 @@ mod test_support {
     /// stayed frozen at the creation value.
     #[tokio::test]
     async fn test_update_application_bumps_updated_at() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
         let environment = create_environment(&db, "production".into(), project.project_id)
@@ -1682,6 +1749,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_applications_by_environment() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
         let environment = create_environment(&db, "production".into(), project.project_id)
@@ -1705,6 +1775,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_compose() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
         let environment = create_environment(&db, "production".into(), project.project_id)
@@ -1736,6 +1809,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_deployment() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let deployment =
@@ -1758,6 +1834,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_schedule() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let schedule = create_schedule(
@@ -1786,6 +1865,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_all_schedules() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         create_schedule(

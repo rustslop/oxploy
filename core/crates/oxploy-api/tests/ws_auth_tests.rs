@@ -25,6 +25,7 @@ use axum::http::StatusCode;
 use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// How long the router may take to answer one handshake.
@@ -233,6 +234,9 @@ async fn ws_upgrade_with_bearer(state: AppState, uri: &str, api_key: &str) -> St
 
 #[tokio::test]
 async fn ws_terminal_rejects_unauthenticated() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let status = ws_upgrade_no_auth(state, "/ws/terminal?server_id=local").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -240,6 +244,9 @@ async fn ws_terminal_rejects_unauthenticated() {
 
 #[tokio::test]
 async fn ws_container_logs_rejects_unauthenticated() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let status = ws_upgrade_no_auth(state, "/ws/docker-container-logs/abc123").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -247,6 +254,9 @@ async fn ws_container_logs_rejects_unauthenticated() {
 
 #[tokio::test]
 async fn ws_container_terminal_rejects_unauthenticated() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let status = ws_upgrade_no_auth(state, "/ws/docker-container-terminal/abc123").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -254,6 +264,9 @@ async fn ws_container_terminal_rejects_unauthenticated() {
 
 #[tokio::test]
 async fn ws_deployment_logs_rejects_unauthenticated() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let status = ws_upgrade_no_auth(state, "/ws/listen-deployment/abc123").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -261,6 +274,9 @@ async fn ws_deployment_logs_rejects_unauthenticated() {
 
 #[tokio::test]
 async fn ws_container_stats_rejects_unauthenticated() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let status = ws_upgrade_no_auth(state, "/ws/listen-docker-stats-monitoring/abc123").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -268,6 +284,9 @@ async fn ws_container_stats_rejects_unauthenticated() {
 
 #[tokio::test]
 async fn ws_drawer_logs_rejects_unauthenticated() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let status = ws_upgrade_no_auth(state, "/ws/drawer-logs?path=test.log").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -279,6 +298,9 @@ async fn ws_drawer_logs_rejects_unauthenticated() {
 
 #[tokio::test]
 async fn ws_terminal_accepts_session_cookie() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let token = insert_session(&state.db).await;
     let status = ws_upgrade_with_cookie(state, "/ws/terminal?server_id=local", &token).await;
@@ -287,6 +309,9 @@ async fn ws_terminal_accepts_session_cookie() {
 
 #[tokio::test]
 async fn ws_deployment_logs_accepts_session_cookie() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let token = insert_session(&state.db).await;
     let status =
@@ -296,6 +321,9 @@ async fn ws_deployment_logs_accepts_session_cookie() {
 
 #[tokio::test]
 async fn ws_drawer_logs_accepts_session_cookie() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let token = insert_session(&state.db).await;
     let status = ws_upgrade_with_cookie(state, "/ws/drawer-logs?path=test.log", &token).await;
@@ -308,6 +336,9 @@ async fn ws_drawer_logs_accepts_session_cookie() {
 
 #[tokio::test]
 async fn ws_terminal_accepts_api_key_bearer() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
     let status = ws_upgrade_with_bearer(state, "/ws/terminal?server_id=local", &api_key).await;
@@ -316,6 +347,9 @@ async fn ws_terminal_accepts_api_key_bearer() {
 
 #[tokio::test]
 async fn ws_container_logs_accepts_api_key_bearer() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
     let status = ws_upgrade_with_bearer(state, "/ws/docker-container-logs/abc123", &api_key).await;
@@ -324,6 +358,9 @@ async fn ws_container_logs_accepts_api_key_bearer() {
 
 #[tokio::test]
 async fn ws_container_terminal_accepts_api_key_bearer() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
     let status =
@@ -333,6 +370,9 @@ async fn ws_container_terminal_accepts_api_key_bearer() {
 
 #[tokio::test]
 async fn ws_deployment_logs_accepts_api_key_bearer() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
     let status =
@@ -342,6 +382,9 @@ async fn ws_deployment_logs_accepts_api_key_bearer() {
 
 #[tokio::test]
 async fn ws_container_stats_accepts_api_key_bearer() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
     let status =
@@ -351,6 +394,9 @@ async fn ws_container_stats_accepts_api_key_bearer() {
 
 #[tokio::test]
 async fn ws_drawer_logs_accepts_api_key_bearer() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let api_key = insert_api_key(&state.db).await;
     let status = ws_upgrade_with_bearer(state, "/ws/drawer-logs?path=test.log", &api_key).await;
@@ -363,6 +409,9 @@ async fn ws_drawer_logs_accepts_api_key_bearer() {
 
 #[tokio::test]
 async fn ws_terminal_rejects_invalid_cookie() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let status = ws_upgrade_with_cookie(state, "/ws/terminal?server_id=local", "bad-token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -370,6 +419,9 @@ async fn ws_terminal_rejects_invalid_cookie() {
 
 #[tokio::test]
 async fn ws_terminal_rejects_invalid_bearer_key() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let status =
         ws_upgrade_with_bearer(state, "/ws/terminal?server_id=local", "oxploy_invalidkey0000")
@@ -379,6 +431,9 @@ async fn ws_terminal_rejects_invalid_bearer_key() {
 
 #[tokio::test]
 async fn ws_drawer_logs_rejects_invalid_cookie() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let status = ws_upgrade_with_cookie(state, "/ws/drawer-logs?path=test.log", "bad-token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);

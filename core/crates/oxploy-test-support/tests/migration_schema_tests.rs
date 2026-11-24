@@ -29,9 +29,13 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, EntityName, EntityTrait, Stat
 use sea_orm_migration::MigratorTrait;
 
 use oxploy_infra::db::migrations::Migrator;
+use oxploy_test_support::skip_without_database;
 
 #[tokio::test]
 async fn migrations_run_up_and_down_and_entities_match_the_live_schema() {
+    if skip_without_database().await {
+        return;
+    }
     // `create_test_db` starts from an empty schema and applies every
     // migration up. `refresh` then rolls every migration down and up again,
     // proving both directions of the whole suite.
@@ -63,6 +67,9 @@ impl MigratorTrait for MasterBaseline {
 
 #[tokio::test]
 async fn a_database_created_from_master_upgrades_to_the_current_schema() {
+    if skip_without_database().await {
+        return;
+    }
     let db = create_empty_schema().await;
 
     // A database as master left it. The assertions first prove the baseline

@@ -108,6 +108,12 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | Variable | Default | Description |
 |---|---|---|
 | OXPLOY_TEST_DATABASE_URL | unset (a Docker testcontainer is started instead) | Point database-backed tests at a live Postgres (oxploy-test-support) |
+| OXPLOY_TEST_REQUIRE_DATABASE | unset (such tests go unrun where there is no database) | Set to make a missing test database fail the tests instead |
+| OXPLOY_BIN | the `oxploy` built next to the runner | The binary under test (oxploy-e2e) |
+| OXPLOY_E2E_WORK_ROOT | ~/.cache/oxploy-e2e | Under it every E2E run gets its own work directory |
+| OXPLOY_E2E_KEEP_WORK_DIR | unset (the work directory goes when the run ends) | Set to any value to keep the E2E work directory |
+| OXPLOY_E2E_ADMIN_DIR | unset (the product looks for the SPA where it does for anyone) | The built admin SPA the E2E server under test serves |
+| OXPLOY_E2E_BIND | unset (a free loopback port) | Where the E2E server under test listens, such as 0.0.0.0:3000 |
 
 ## Instance settings (database, not environment)
 

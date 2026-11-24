@@ -1192,6 +1192,7 @@ mod tz_refresh_tests {
     use chrono::TimeZone;
     use oxploy_infra::docker::DockerClient;
     use oxploy_test_support::db::create_test_db;
+    use oxploy_test_support::skip_without_database;
     use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 
     async fn seed_settings(db: &DatabaseConnection, timezone: Option<&str>, cleanup: bool) {
@@ -1253,6 +1254,9 @@ mod tz_refresh_tests {
     /// duplicate them instead.
     #[tokio::test]
     async fn cleanup_crons_are_tracked_and_replaced_not_duplicated() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db().await;
         seed_settings(&db, None, true).await;
         let scheduler = scheduler_with(db).await;
@@ -1425,6 +1429,9 @@ mod tz_refresh_tests {
     /// sweep retires by uuid) and add nothing.
     #[tokio::test]
     async fn a_failed_removal_fails_the_cleanup_reregistration_and_adds_nothing() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db().await;
         seed_settings(&db, None, true).await;
         let (scheduler, live) = scheduler_with_unremovable_jobs(db).await;
@@ -1462,6 +1469,9 @@ mod tz_refresh_tests {
     /// entry must survive a failed removal.
     #[tokio::test]
     async fn a_failed_removal_keeps_the_cron_tracked_for_the_next_sweep() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db().await;
         seed_settings(&db, None, true).await;
         let (scheduler, live) = scheduler_with_unremovable_jobs(db).await;
@@ -1501,6 +1511,9 @@ mod tz_refresh_tests {
     /// re-register the cron under the fresh offset, then converge.
     #[tokio::test]
     async fn a_dst_transition_reregisters_tz_aware_crons() {
+        if skip_without_database().await {
+            return;
+        }
         let (scheduler, key) = scheduler_with_one_schedule("Europe/Paris").await;
         let paris = chrono_tz::Europe::Paris;
 
@@ -1540,6 +1553,9 @@ mod tz_refresh_tests {
     #[tokio::test]
     async fn a_timezone_settings_change_reregisters_without_a_resave() {
         use oxploy_infra::db::entities::web_server_settings;
+        if skip_without_database().await {
+            return;
+        }
 
         let (scheduler, key) = scheduler_with_one_schedule("UTC").await;
         let before = tracked(&scheduler, &key).await.expect("schedule registered at load");
@@ -1570,6 +1586,9 @@ mod tz_refresh_tests {
     async fn a_sweep_retires_phantoms_even_when_nothing_is_stale() {
         use oxploy_infra::db::entities::schedule;
         use sea_orm::EntityTrait;
+        if skip_without_database().await {
+            return;
+        }
 
         let (scheduler, key) = scheduler_with_one_schedule("Europe/Paris").await;
 
@@ -1604,6 +1623,9 @@ mod tz_refresh_tests {
     /// missing cron.
     #[tokio::test]
     async fn a_sweep_registers_qualifying_rows_missing_from_the_map() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db().await;
         seed_settings(&db, Some("Europe/Paris"), false).await;
         seed_schedule(&db, "sch-never-notified").await;
@@ -1630,6 +1652,9 @@ mod tz_refresh_tests {
     async fn the_sweep_and_live_removals_serialize_through_the_mutation_lock() {
         use oxploy_infra::db::entities::schedule;
         use sea_orm::EntityTrait;
+        if skip_without_database().await {
+            return;
+        }
 
         let (scheduler, key) = scheduler_with_one_schedule("Europe/Paris").await;
         let scheduler = Arc::new(scheduler);
@@ -1682,6 +1707,9 @@ mod tz_refresh_tests {
     #[tokio::test]
     async fn a_sweep_retires_schedules_that_no_longer_qualify() {
         use oxploy_infra::db::entities::schedule;
+        if skip_without_database().await {
+            return;
+        }
 
         let (scheduler, key) = scheduler_with_one_schedule("Europe/Paris").await;
         let paris = chrono_tz::Europe::Paris;

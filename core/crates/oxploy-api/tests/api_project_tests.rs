@@ -10,6 +10,7 @@ use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::db::create_test_db_infra;
+use oxploy_test_support::skip_without_database;
 
 /// Helper: extract body text from a response.
 async fn body_text(body: Body) -> String {
@@ -238,6 +239,9 @@ async fn create_env_via_api(state: AppState, project_id: &str, name: &str) -> St
 
 #[tokio::test]
 async fn test_create_and_get_user() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) =
         post(state.clone(), "/users", r#"{"email":"alice@example.com","password":"hunter22"}"#)
@@ -255,6 +259,9 @@ async fn test_create_and_get_user() {
 
 #[tokio::test]
 async fn test_list_users() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     post(state.clone(), "/users", r#"{"email":"a@b.com","password":"password123"}"#).await;
     post(state.clone(), "/users", r#"{"email":"c@d.com","password":"password123"}"#).await;
@@ -272,6 +279,9 @@ async fn test_list_users() {
 
 #[tokio::test]
 async fn test_update_user() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (_, body) =
         post(state.clone(), "/users", r#"{"email":"up@example.com","password":"password123"}"#)
@@ -295,6 +305,9 @@ async fn test_update_user() {
 
 #[tokio::test]
 async fn test_delete_user() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (_, body) =
         post(state.clone(), "/users", r#"{"email":"del@example.com","password":"password123"}"#)
@@ -317,6 +330,9 @@ async fn test_delete_user() {
 // core hosts schedule, infra hosts registry/ssh-key/notification/domain).
 #[tokio::test]
 async fn test_delete_missing_id_returns_404_problem_json() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     for uri in [
         "/users/01AAAAAAAAAAAAAAAAAAAAAAAA",
@@ -338,6 +354,9 @@ async fn test_delete_missing_id_returns_404_problem_json() {
 /// notifications and domains live in the infra schema, not the core one).
 #[tokio::test]
 async fn test_delete_missing_id_infra_schema_returns_404() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_infra().await;
     for uri in [
         "/registry/01AAAAAAAAAAAAAAAAAAAAAAAA",
@@ -358,6 +377,9 @@ async fn test_delete_missing_id_infra_schema_returns_404() {
 
 #[tokio::test]
 async fn test_create_organization() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
 
     let (status, body) =
@@ -381,6 +403,9 @@ async fn test_create_organization() {
 
 #[tokio::test]
 async fn test_get_organization_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, _) = get(state, "/organizations/nonexistent").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -390,6 +415,9 @@ async fn test_get_organization_not_found() {
 
 #[tokio::test]
 async fn test_list_projects_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/projects").await;
     assert_eq!(status, StatusCode::OK);
@@ -400,6 +428,9 @@ async fn test_list_projects_empty() {
 
 #[tokio::test]
 async fn test_create_and_get_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
 
@@ -422,6 +453,9 @@ async fn test_create_and_get_project() {
 
 #[tokio::test]
 async fn test_update_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Original").await;
 
@@ -434,6 +468,9 @@ async fn test_update_project() {
 
 #[tokio::test]
 async fn test_get_project_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, _) = get(state, "/projects/nonexistent").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -441,6 +478,9 @@ async fn test_get_project_not_found() {
 
 #[tokio::test]
 async fn test_delete_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
 
@@ -467,6 +507,9 @@ async fn test_delete_project() {
 
 #[tokio::test]
 async fn test_create_and_list_environments() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Env Project").await;
 
@@ -490,6 +533,9 @@ async fn test_create_and_list_environments() {
 
 #[tokio::test]
 async fn test_create_and_get_application() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "App Project").await;
 
@@ -513,6 +559,9 @@ async fn test_create_and_get_application() {
 
 #[tokio::test]
 async fn test_list_applications_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/applications").await;
     assert_eq!(status, StatusCode::OK);
@@ -523,6 +572,9 @@ async fn test_list_applications_empty() {
 
 #[tokio::test]
 async fn test_delete_application() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Del App Project").await;
 
@@ -548,6 +600,9 @@ async fn test_delete_application() {
 /// metacharacters are rejected with 400 and nothing is created.
 #[tokio::test]
 async fn test_application_create_rejects_invalid_name() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Name Guard Project").await;
 
@@ -570,6 +625,9 @@ async fn test_application_create_rejects_invalid_name() {
 /// J-22: compose names go through the same docker-argv validation.
 #[tokio::test]
 async fn test_compose_create_rejects_invalid_name() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = post(
         state.clone(),
@@ -585,6 +643,9 @@ async fn test_compose_create_rejects_invalid_name() {
 /// remove_service reports 503/404 and is skipped — the yml must still go).
 #[tokio::test]
 async fn test_application_delete_removes_traefik_dynamic_config() {
+    if skip_without_database().await {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let mut state = make_state().await;
     state.config = std::sync::Arc::new(oxploy_api::state::AppConfig {
@@ -624,6 +685,9 @@ async fn test_application_delete_removes_traefik_dynamic_config() {
 
 #[tokio::test]
 async fn test_application_deploy() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Deploy Project").await;
 
@@ -661,6 +725,9 @@ async fn daemon_reachable(client: &oxploy_infra::docker::DockerClient) -> bool {
 
 #[tokio::test]
 async fn test_application_stop_and_start() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "StartStop Project").await;
 
@@ -715,6 +782,9 @@ async fn test_application_stop_and_start() {
 /// that world.
 #[tokio::test]
 async fn stop_start_expectations_cannot_diverge_when_the_daemon_is_dead() {
+    if skip_without_database().await {
+        return;
+    }
     let mut state = make_state().await;
     state.docker = oxploy_infra::docker::DockerClient::connect_without_daemon()
         .expect("the discard-port client always constructs");
@@ -747,6 +817,9 @@ async fn stop_start_expectations_cannot_diverge_when_the_daemon_is_dead() {
 
 #[tokio::test]
 async fn test_list_servers_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/servers").await;
     assert_eq!(status, StatusCode::OK);
@@ -760,6 +833,9 @@ async fn test_list_servers_empty() {
 
 #[tokio::test]
 async fn test_create_and_get_server() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
     let (status, body) = post(
@@ -782,6 +858,9 @@ async fn test_create_and_get_server() {
 
 #[tokio::test]
 async fn test_update_server() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
     let (_, body) = post(
@@ -809,6 +888,9 @@ async fn test_update_server() {
 
 #[tokio::test]
 async fn test_delete_server() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
     let (_, body) = post(
@@ -831,6 +913,9 @@ async fn test_delete_server() {
 
 #[tokio::test]
 async fn test_get_server_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, _) = get(state, "/servers/nonexistent").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -840,6 +925,9 @@ async fn test_get_server_not_found() {
 
 #[tokio::test]
 async fn test_list_deployments() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/deployments").await;
     assert_eq!(status, StatusCode::OK);
@@ -850,6 +938,9 @@ async fn test_list_deployments() {
 
 #[tokio::test]
 async fn test_get_deployment_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, _) = get(state, "/deployments/nonexistent").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -859,6 +950,9 @@ async fn test_get_deployment_not_found() {
 
 #[tokio::test]
 async fn test_list_schedules_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/schedules").await;
     assert_eq!(status, StatusCode::OK);
@@ -874,6 +968,9 @@ async fn test_list_schedules_empty() {
 
 #[tokio::test]
 async fn test_list_registries_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_infra().await;
     let (status, body) = get(state, "/registry").await;
     assert_eq!(status, StatusCode::OK, "response body: {body}");
@@ -889,6 +986,9 @@ async fn test_list_registries_empty() {
 
 #[tokio::test]
 async fn test_list_domains_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_infra().await;
     let (status, body) = get(state, "/domains").await;
     assert_eq!(status, StatusCode::OK);
@@ -948,6 +1048,9 @@ async fn create_two_projects(state: &AppState) -> (String, String) {
 /// environments (the audit's live-reproduced leak).
 #[tokio::test]
 async fn test_environments_list_scopes_to_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (a, b) = create_two_projects(&state).await;
     let env_a = create_env_via_api(state.clone(), &a, "env-a").await;
@@ -982,6 +1085,9 @@ async fn test_environments_list_scopes_to_project() {
 /// GET /applications?project_id=A must not return project B's applications.
 #[tokio::test]
 async fn test_applications_list_scopes_to_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (a, b) = create_two_projects(&state).await;
 
@@ -1026,6 +1132,9 @@ async fn test_applications_list_scopes_to_project() {
 /// GET /projects?organization_id=org must not leak other orgs' projects.
 #[tokio::test]
 async fn test_projects_list_scopes_to_organization() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (a, _b) = create_two_projects(&state).await;
 
@@ -1062,6 +1171,9 @@ async fn test_projects_list_scopes_to_organization() {
 /// Pre-fix, the NOT NULL constraint on rollback.version made this a 500.
 #[tokio::test]
 async fn test_create_rollback_without_version_succeeds() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
 
     let (status, body) = post(state.clone(), "/rollbacks", r#"{"deployment_id":"dep-1"}"#).await;
@@ -1085,6 +1197,9 @@ async fn test_create_rollback_without_version_succeeds() {
 /// retry with the same name).
 #[tokio::test]
 async fn test_application_create_invalid_build_type_persists_nothing() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "J31 Project").await;
 
@@ -1116,6 +1231,9 @@ async fn test_application_create_invalid_build_type_persists_nothing() {
 #[tokio::test]
 async fn test_deployment_error_status_persists_error_message() {
     use oxploy_infra::db::entities::enums::DeploymentStatus;
+    if skip_without_database().await {
+        return;
+    }
 
     let state = make_state().await;
 
@@ -1161,6 +1279,9 @@ async fn test_deployment_error_status_persists_error_message() {
 /// must update the stored hash.
 #[tokio::test]
 async fn test_admin_created_user_password_allows_login_and_patch() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
 
     let (status, body) = post(
@@ -1221,6 +1342,9 @@ async fn test_admin_created_user_password_allows_login_and_patch() {
 /// never fires. J-49 spellings (5/6/7-field) are accepted.
 #[tokio::test]
 async fn test_schedule_cron_validation_rejects_bad_expressions() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
 
     for bad in ["not a cron", "* * *", "   "] {

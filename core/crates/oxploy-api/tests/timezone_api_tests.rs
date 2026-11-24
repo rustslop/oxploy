@@ -13,6 +13,7 @@ use axum::http::{Request, StatusCode};
 use oxploy_api::routers;
 use oxploy_api::state::{AppConfig, AppState};
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 use sea_orm::{ActiveModelTrait, Set};
 use serde_json::{Value, json};
 
@@ -146,6 +147,9 @@ async fn timezone_state() -> AppState {
 /// GET /settings reports the instance timezone, defaulting to UTC.
 #[tokio::test]
 async fn timezone_settings_default_to_utc_and_round_trip() {
+    if skip_without_database().await {
+        return;
+    }
     let state = timezone_state().await;
 
     let (status, body) = send(&state, "GET", "/settings", None, Some(ADMIN_TOKEN)).await;
@@ -173,6 +177,9 @@ async fn timezone_settings_default_to_utc_and_round_trip() {
 /// stored (cron would silently fall back to UTC otherwise).
 #[tokio::test]
 async fn timezone_settings_reject_unknown_zone_names() {
+    if skip_without_database().await {
+        return;
+    }
     let state = timezone_state().await;
 
     let (status, body) = send(
@@ -195,6 +202,9 @@ async fn timezone_settings_reject_unknown_zone_names() {
 /// computed from the cron expression.
 #[tokio::test]
 async fn timezone_schedule_next_run_renders_in_instance_timezone() {
+    if skip_without_database().await {
+        return;
+    }
     let state = timezone_state().await;
     let schedule_id = insert_schedule(&state.db, "0 9 * * *").await;
 
@@ -227,6 +237,9 @@ async fn timezone_schedule_next_run_renders_in_instance_timezone() {
 /// The schedule list carries the same fields as the single fetch.
 #[tokio::test]
 async fn timezone_schedule_list_carries_timezone_fields() {
+    if skip_without_database().await {
+        return;
+    }
     let state = timezone_state().await;
     insert_schedule(&state.db, "*/5 * * * *").await;
 
@@ -249,6 +262,9 @@ async fn timezone_schedule_list_carries_timezone_fields() {
 /// interval.
 #[tokio::test]
 async fn timezone_patch_reregisters_live_crons_immediately() {
+    if skip_without_database().await {
+        return;
+    }
     let mut state = timezone_state().await;
     let schedule_id = insert_schedule(&state.db, "0 9 * * *").await;
 

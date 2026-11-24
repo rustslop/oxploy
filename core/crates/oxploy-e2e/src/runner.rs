@@ -174,7 +174,7 @@ impl Outcome {
 }
 
 /// What a failure looked like once teardown had its turn.
-fn with_problems(reason: &str, problems: &[String]) -> String {
+pub(crate) fn with_problems(reason: &str, problems: &[String]) -> String {
     if problems.is_empty() {
         return reason.to_owned();
     }

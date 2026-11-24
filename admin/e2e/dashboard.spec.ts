@@ -1,47 +1,27 @@
-import { test, expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { open } from "./stack";
 
-test.beforeEach(async ({ page }) => {
-	await page.goto("/login");
-	await page.locator('input[type="email"]').fill("admin@oxploy.com");
-	await page.locator('input[type="password"]').fill("adminadmin");
-	await page.getByRole("button", { name: /login/i }).click();
-	await page.waitForURL(/\/dashboard/, { timeout: 10000 });
-});
+// What each page of the Home group is called in the sidebar, and the heading
+// it opens with. The Traefik page has a card title where the others have a
+// heading, so a sentence of its own stands in.
+const HOME: readonly (readonly [string, string])[] = [
+	["Overview", "Overview"],
+	["Deployments", "Deployments"],
+	["Schedules", "Schedules"],
+	["Requests", "Requests"],
+	["Access Logs", "Access Logs"],
+	["Traefik", "Edit the static traefik.yml"],
+];
 
-test.describe("Dashboard", () => {
-	test("dashboard shows stats cards", async ({ page }) => {
-		await expect(page.getByText(/cpu/i).first()).toBeVisible();
-		await expect(page.getByText(/projects/i).first()).toBeVisible();
-	});
-
-	test("dashboard shows navigation sidebar", async ({ page }) => {
-		await expect(page.getByRole("button", { name: /^Projects$/i }).first()).toBeVisible();
-		await expect(page.getByRole("button", { name: /^Docker$/i }).first()).toBeVisible();
-		await expect(page.getByRole("button", { name: /Monitoring/i }).first()).toBeVisible();
-	});
-
-	test("navigate to Docker page", async ({ page }) => {
-		await page.getByRole("button", { name: /^Docker$/i }).first().click();
-		await expect(page).toHaveURL(/\/dashboard\/docker/);
-	});
-
-	test("navigate to Monitoring page", async ({ page }) => {
-		await page.getByRole("button", { name: /Monitoring/i }).first().click();
-		await expect(page).toHaveURL(/\/dashboard\/monitoring/);
-	});
-
-	test("navigate to Deployments page", async ({ page }) => {
-		await page.getByRole("button", { name: /Deployments/i }).first().click();
-		await expect(page).toHaveURL(/\/dashboard\/deployments/);
-	});
-
-	test("navigate to Swarm page", async ({ page }) => {
-		await page.getByRole("button", { name: /^Swarm$/i }).first().click();
-		await expect(page).toHaveURL(/\/dashboard\/swarm/);
-	});
-
-	test("navigate to Access Logs page", async ({ page }) => {
-		await page.getByRole("button", { name: /Access Logs/i }).first().click();
-		await expect(page).toHaveURL(/\/dashboard\/access-logs/);
-	});
+test("the home pages open from the sidebar", async ({ page }) => {
+	await open(page, "dashboard");
+	await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+	for (const [item, shows] of HOME) {
+		// "Deployments" is in both groups of the sidebar: the one of Home comes first.
+		await page.getByRole("button", { name: item, exact: true }).first().click();
+		const main = page.getByRole("main");
+		const heading =
+			item === "Traefik" ? main.getByText(shows) : main.getByRole("heading", { name: shows });
+		await expect.soft(heading.first()).toBeVisible();
+	}
 });

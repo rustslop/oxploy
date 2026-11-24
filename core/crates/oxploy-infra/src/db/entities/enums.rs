@@ -2,6 +2,8 @@
 
 #![allow(missing_docs, clippy::derive_partial_eq_without_eq, clippy::doc_markdown)]
 
+use std::fmt;
+
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -339,6 +341,133 @@ pub enum GitProviderType {
     Bitbucket,
     #[sea_orm(string_value = "gitea")]
     Gitea,
+}
+
+/// Kind of a row in the `job` table: which payload it carries, and so which
+/// worker runs it (decision D-06).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "job_kind")]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    /// An application deployment: `oxploy_jobs::job::DeployJob`.
+    #[sea_orm(string_value = "deploy")]
+    Deploy,
+    /// A compose deployment: `oxploy_jobs::job::ComposeDeployJob`.
+    #[sea_orm(string_value = "compose_deploy")]
+    ComposeDeploy,
+    /// A database or compose backup: `oxploy_jobs::job::BackupJob`.
+    #[sea_orm(string_value = "backup")]
+    Backup,
+    /// A database restore: `oxploy_jobs::job::RestoreJob`.
+    #[sea_orm(string_value = "restore")]
+    Restore,
+    /// A compose volume restore: `oxploy_jobs::job::VolumeRestoreJob`.
+    #[sea_orm(string_value = "volume_restore")]
+    VolumeRestore,
+    /// A restore of the web server's own files: `oxploy_jobs::job::WebServerRestoreJob`.
+    #[sea_orm(string_value = "web_server_restore")]
+    WebServerRestore,
+    /// Docker resource cleanup on a server: `oxploy_jobs::job::CleanupJob`.
+    #[sea_orm(string_value = "cleanup")]
+    Cleanup,
+}
+
+impl JobKind {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deploy => "deploy",
+            Self::ComposeDeploy => "compose_deploy",
+            Self::Backup => "backup",
+            Self::Restore => "restore",
+            Self::VolumeRestore => "volume_restore",
+            Self::WebServerRestore => "web_server_restore",
+            Self::Cleanup => "cleanup",
+        }
+    }
+}
+
+impl fmt::Display for JobKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Status of a row in the `job` table (decision D-06).
+///
+/// The queue's transition function is the only writer of this column. It
+/// refuses every move that is not in its table, so a finished job is never
+/// reopened and a job that is not queued is never claimed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "job_status")]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    /// Waiting for a worker. `run_after` may still be in the future.
+    #[sea_orm(string_value = "queued")]
+    Queued,
+    /// Claimed: `locked_by` names the worker, which refreshes `heartbeat_at` while it runs.
+    #[sea_orm(string_value = "running")]
+    Running,
+    /// Asked to stop while running. Its worker stops it and moves it to `Cancelled`.
+    #[sea_orm(string_value = "cancel_requested")]
+    CancelRequested,
+    /// Finished without an error.
+    #[sea_orm(string_value = "done")]
+    Done,
+    /// Finished with an error, kept in `error`.
+    #[sea_orm(string_value = "failed")]
+    Failed,
+    /// Stopped before it finished, or cancelled before it started.
+    #[sea_orm(string_value = "cancelled")]
+    Cancelled,
+    /// Its worker stopped heartbeating: the process died or lost the database.
+    #[sea_orm(string_value = "interrupted")]
+    Interrupted,
+}
+
+impl JobStatus {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::CancelRequested => "cancel_requested",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+impl fmt::Display for JobStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Service type enum (for mounts, backups, etc.).

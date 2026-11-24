@@ -68,8 +68,8 @@ use oxploy_infra::git::{
 };
 
 use crate::build::{self, generate_image_tag};
+use crate::deploy_lock;
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
-use crate::layer;
 use crate::{JobError, JobResult};
 
 /// Optional registry auth configuration for pull/push operations.
@@ -261,7 +261,7 @@ async fn run_application_deploy_inner(
     // 1. Acquire advisory lock (one deploy per server).
     // The lock is held by an open transaction for the whole deploy and
     // released when the guard is dropped/committed (wiring-fixes task 6).
-    let lock_guard = layer::acquire_deploy_job_lock(db, &job).await?;
+    let lock_guard = deploy_lock::acquire_deploy_job_lock(db, &job).await?;
     let Some(lock_guard) = lock_guard else {
         return Err(JobError::LockNotAvailable {
             server_id: job.server_id.clone().unwrap_or_default(),
@@ -604,7 +604,7 @@ async fn run_compose_deploy_inner(
     info!("starting compose deployment");
 
     // 1. Acquire advisory lock (held for the duration of the deploy)
-    let lock_guard = layer::acquire_compose_deploy_job_lock(db, &job).await?;
+    let lock_guard = deploy_lock::acquire_compose_deploy_job_lock(db, &job).await?;
     let Some(lock_guard) = lock_guard else {
         return Err(JobError::LockNotAvailable {
             server_id: job.server_id.clone().unwrap_or_default(),

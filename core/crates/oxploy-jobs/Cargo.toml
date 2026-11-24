@@ -15,7 +15,6 @@ oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
 oxploy-templates = { path = "../oxploy-templates" }
-apalis = { workspace = true }
 tokio = { workspace = true, features = ["process", "fs"] }
 tokio-cron-scheduler = { workspace = true }
 croner = { workspace = true }

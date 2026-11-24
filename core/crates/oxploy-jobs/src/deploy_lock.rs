@@ -1,13 +1,18 @@
-//! Advisory lock middleware for apalis.
+//! The advisory lock that keeps deploys on one server one at a time.
 //!
 //! Maps to: dokploy/packages/server/src/services/deployApplication.ts (advisory lock)
 //!
-//! Uses `pg_try_advisory_xact_lock(hashtext(server_id))` to enforce that only
-//! one deployment runs at a time per server. If the lock cannot be acquired
-//! (another deployment is in progress for the same server), the job is
-//! re-enqueued rather than rejected.
-
-#![allow(clippy::option_if_let_else)]
+//! `run_application_deploy` and `run_compose_deploy` take this lock before
+//! they do anything else. It is `pg_try_advisory_xact_lock(hashtext(server_id))`
+//! inside a transaction that stays open for the whole deploy, so a second
+//! deploy to the same server finds the lock taken, gets `Ok(None)`, and ends
+//! with [`crate::JobError::LockNotAvailable`]. That deploy is rejected, not
+//! queued.
+//!
+//! This is not the job queue, and it does not store work: the queue is
+//! [`crate::queue`]. The lock only lines up the deploys that have already
+//! started. Plan P02.S02 moves the limit into the queue's claim, and then
+//! this lock goes away.
 
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use tracing::{debug, info, instrument};
@@ -18,22 +23,18 @@ use crate::job::{ComposeDeployJob, DeployJob};
 // Advisory lock acquisition
 // ---------------------------------------------------------------------------
 
-/// Guard holding a transaction-bound advisory lock for the duration of a
-/// deployment (wiring-fixes task 6).
+/// A deploy's hold on its server's advisory lock.
 ///
-/// `pg_try_advisory_xact_lock` is transaction-scoped: the lock is held for
-/// exactly as long as the wrapped transaction stays open. Holding the guard
-/// keeps the transaction (and therefore the lock) alive across the whole
-/// deploy; [`DeployLock::release`] commits the transaction and releases the
-/// lock. Dropping the guard rolls the transaction back, which also releases
-/// the lock. Local deploys (no server_id) need no lock and use the
-/// [`DeployLock::Local`] variant.
-///
-/// [`DeployLock::release`]: DeployLock::release
+/// `pg_try_advisory_xact_lock` lasts exactly as long as the transaction that
+/// took it. Holding this guard keeps that transaction open across the whole
+/// deploy. [`DeployLock::release`] commits the transaction and lets the lock
+/// go; dropping the guard without releasing it rolls the transaction back,
+/// which lets the lock go too. A deploy with no server id needs no lock and
+/// uses [`DeployLock::Local`].
 pub enum DeployLock {
-    /// An acquired transaction-bound advisory lock.
+    /// The lock, held by a transaction that is still open.
     Held(sea_orm::DatabaseTransaction),
-    /// Local deploy (no server_id) — nothing to hold or release.
+    /// A deploy with no server id: nothing is held and there is nothing to release.
     Local,
 }
 
@@ -60,13 +61,12 @@ impl DeployLock {
     }
 }
 
-/// Acquire a per-server advisory lock for deployment, holding it for the
-/// lifetime of the returned guard.
+/// Take the advisory lock of `server_id`, if no other session holds it.
 ///
-/// Uses `pg_try_advisory_xact_lock(hashtext(server_id))` **inside an open
-/// transaction** so the lock is pinned to a single pooled connection and
-/// stays held until the guard is released. Returns `Ok(None)` if another
-/// deployment currently holds the lock.
+/// The lock is taken inside a transaction that the returned guard keeps
+/// open, so it is pinned to one pooled connection and lasts until the guard
+/// is released or dropped. Returns `Ok(None)` when another deploy holds the
+/// lock; nothing is waited for.
 ///
 /// # Errors
 ///
@@ -76,11 +76,11 @@ pub async fn try_acquire_deploy_lock(
     db: &DatabaseConnection,
     server_id: &str,
 ) -> Result<Option<DeployLock>, sea_orm::DbErr> {
-    // Use hashtext to convert the server_id string into an integer suitable for
-    // advisory locks. pg_try_advisory_xact_lock returns true if the lock was
-    // acquired, false if it is already held by another session. The server id
-    // is bound as a parameter (defer #5) — never interpolated into the SQL
-    // text, so an odd-but-valid id cannot alter the statement.
+    // hashtext turns the server id into the integer an advisory lock is
+    // keyed by. pg_try_advisory_xact_lock answers true when it took the lock
+    // and false when another session holds it. The id is a bound parameter,
+    // never part of the SQL text, so any id, however odd, cannot alter the
+    // statement.
     let tx = db.begin().await?;
 
     let result = sea_orm::Statement::from_sql_and_values(
@@ -98,18 +98,19 @@ pub async fn try_acquire_deploy_lock(
     } else {
         debug!(
             server_id = %server_id,
-            "deployment advisory lock already held, re-enqueue"
+            "deployment advisory lock is held by another deploy"
         );
         tx.rollback().await?;
         Ok(None)
     }
 }
 
-/// Acquire an advisory lock for a deploy job.
+/// Take the advisory lock for an application deploy.
 ///
-/// Convenience wrapper that extracts the server_id from a [`DeployJob`].
-/// Returns `Ok(Some(guard))` if no server_id (local deploy, always allowed)
-/// or if the lock was acquired; `Ok(None)` if another deployment holds it.
+/// Reads the server id off the [`DeployJob`]. A job with none is a deploy on
+/// this server and needs no lock, so it gets `Ok(Some(DeployLock::Local))`.
+/// Otherwise this is [`try_acquire_deploy_lock`]: `Ok(None)` when another
+/// deploy holds the lock.
 ///
 /// # Errors
 ///
@@ -122,16 +123,16 @@ pub async fn acquire_deploy_job_lock(
     match &job.server_id {
         Some(server_id) if !server_id.is_empty() => try_acquire_deploy_lock(db, server_id).await,
         _ => {
-            // No server_id means local deploy -- no lock needed
+            // No server id: the deploy runs on this server and needs no lock.
             debug!("no server_id, skipping advisory lock");
             Ok(Some(DeployLock::Local))
         }
     }
 }
 
-/// Acquire an advisory lock for a compose deploy job.
+/// Take the advisory lock for a compose deploy.
 ///
-/// Convenience wrapper for [`ComposeDeployJob`].
+/// The same as [`acquire_deploy_job_lock`], for a [`ComposeDeployJob`].
 ///
 /// # Errors
 ///
@@ -150,10 +151,9 @@ pub async fn acquire_compose_deploy_job_lock(
     }
 }
 
-/// Error returned when an advisory lock could not be acquired.
+/// The error form of a deploy that did not get its server's lock.
 ///
-/// This is not a fatal error -- it signals that the job should be re-enqueued
-/// for later retry.
+/// The deploy paths do not return it: they answer [`crate::JobError::LockNotAvailable`].
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("advisory lock not acquired: another deployment is in progress for server {server_id}")]
 pub struct LockNotAcquired {

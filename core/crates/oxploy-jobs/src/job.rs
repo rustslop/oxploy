@@ -1,10 +1,17 @@
-//! Job type definitions for apalis.
+//! What a job carries: the payload of each kind of long work.
 //!
 //! Maps to: dokploy/packages/server/src/utils/buildApplication.ts,
 //!           dokploy/packages/server/src/utils/buildCompose.ts
 //!
-//! Defines the concrete job structs that are enqueued into the Postgres-backed
-//! job queue via apalis. Each variant is a closed set -- no `Box<dyn>` needed.
+//! Each struct here is the payload of one
+//! [`JobKind`](oxploy_infra::db::entities::enums::JobKind), stored as JSON in
+//! the `payload` column of a `job` row. The row, not the struct, is what the
+//! queue in [`crate::queue`] holds and claims; a worker decodes the payload
+//! once it has the job. Each payload is a struct with named fields, so no
+//! `Box<dyn>` is needed to tell them apart.
+//!
+//! A payload can hold secrets, such as a Git token or a database password.
+//! Prefer a reference, like `registry_id`, over a value, and never log one.
 
 use serde::{Deserialize, Serialize};
 

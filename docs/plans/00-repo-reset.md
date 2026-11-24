@@ -37,6 +37,8 @@
 | REP-019 | Delete dead code | O | ✅ | The unused database deploy module is deleted | — |
 | REP-024 | Plan evidence cites commands that run on HEAD | O | ✅ | Every `--features` flag cited under `docs/plans/` names a feature a crate under `core/` still declares, guarded by `plan_feature_citations_name_features_the_workspace_declares` in `core/crates/oxploy-api/tests/plan_evidence_tests.rs` (plus a non-vacuity pin that the scanner still finds citations at all). The bug it closed (final audit, 2026-11-19): 0e6b270 (P14.S02) renamed the `cloud` feature `billing` and updated code, CI and the pinning tests but not the plan — REP-006's closing re-verification and REP-023's row cited the removed flag (cargo answers `error: the package 'oxploy-api' does not contain this feature` on it), a `cloud` CI job and a `cloud_job_...` test, none of which exist on HEAD. The guard was written first and reddened on exactly those citations (REP-006's row ×2, REP-023's row ×8, the P00.S11 step ×3); the rows were then rewritten to the live names and their gate legs re-run (see REP-006/REP-023). Dated history logs under `docs/status/` are deliberately not scanned: they record what ran on a past date, not what a reader can run today. Proven: `cargo test -p oxploy-api --test plan_evidence_tests` 2/2. Round-2 honesty re-audit (2026-11-19): re-ran 2/2 on HEAD, and the scanner was read against the code — it parses `[features]` from every workspace manifest and scans `docs/plans/*.md` (not `docs/status/`) for `--features` citations, so the guard is not vacuous | — |
 | REP-025 | The two local stashes are exported to a branch and reviewed | O | ❌ | Split out of P00.S07 (REP-007) on 2026-11-23. `~/ps/oxploy` does not exist on this machine, this checkout holds no stashes, and origin has no `salvage/` ref (the step's Verify grep of `git ls-remote origin` for `salvage/` exits 1, re-checked 2026-11-23), so neither stash can be read, exported or pushed from here. Stash 1: 117 files, 15,823 lines (May). Stash 0: 33 files, 5,053 lines (May) | P00.S14 |
+| REP-026 | The lint-allowance baseline counts inner attributes too | O | ❌ | `no_allow_attributes_were_added_by_the_toolchain_bump` in `core/crates/oxploy-api/tests/toolchain_tests.rs` counts the lines that hold `#[allow(` or `#[expect(`. An inner `#![allow(...)]` has a `!` between `#` and `[`, so the scan never sees it: 251 lines under `core/crates` start one, among them the crate-level `unwrap_used`, `expect_used` and `panic` allowances of every test file in `core/crates/oxploy-api/tests`, and the baseline of 241 covers only the outer attributes. P02.S01 met this: it deleted the inner allowance of `core/crates/oxploy-jobs/src/deploy_lock.rs`, which was dead, and the count did not move | P00.S15 |
+| REP-027 | No unused dependencies in crate manifests | O | ❌ | Cargo's `unused_dependencies` lint, `warn` by default, reported on 2026-11-24 during `cargo test -p oxploy-jobs` and `cargo test -p oxploy-infra`: `oxploy-providers` and `oxploy-templates` in `core/crates/oxploy-jobs/Cargo.toml`, and `reqwest`, `ssh-key` and `tempfile` in `core/crates/oxploy-infra/Cargo.toml`. P02.S01 added no dependency; it removed `apalis` (JOB-016) and saw these on the same two crates. The other thirteen crates have not been checked | P00.S16 |
 
 ## Steps
 
@@ -240,3 +242,20 @@ The first pass decided 17 rows and got six statements wrong. Each is corrected i
 | `stash-0` | Stash 0 (May) | 33 | 5,053 | Likely superseded; read before dropping | Not decided: the stash cannot be read from this machine |
 
 The two rows moved here from P00.S07 on 2026-11-23 with the export commands and the `git ls-remote` check, unchanged.
+
+### P00.S15 — Count inner lint allowances in the baseline
+- **Features:** REP-026
+- **Depends on:** P00.S08
+- **Files:** `core/crates/oxploy-api/tests/toolchain_tests.rs`
+- **Do:** The scan in `no_allow_attributes_were_added_by_the_toolchain_bump` matches `#[allow(` and `#[expect(` only. Match `#![allow(` and `#![expect(` as well, so that an inner allowance counts like an outer one. First fix in code every inner allowance that is dead, then record the count as `ALLOW_ATTRIBUTE_BASELINE` with its reason, and from then on the baseline may not grow (P00.S13).
+- **Acceptance:** Deleting an inner `#![allow(...)]` lowers the count the guard sees, and adding one raises it.
+- **Verify:** `cd core && cargo test -p oxploy-api --test toolchain_tests`
+- **Size:** S
+
+### P00.S16 — Remove the unused dependencies
+- **Features:** REP-027
+- **Depends on:** P00.S01
+- **Do:** Cargo's `unused_dependencies` lint names, as a warning, every dependency a crate lists and never uses. Build and test the whole workspace once and collect all it names. It has already named `oxploy-providers` and `oxploy-templates` in `oxploy-jobs`, and `reqwest`, `ssh-key` and `tempfile` in `oxploy-infra`. Remove each one, then make the lint a build error in the workspace's `[lints]`, so that a listed dependency nothing uses fails the build.
+- **Acceptance:** A full build and test of the workspace prints no `unused dependency` warning, and the lint is denied.
+- **Verify:** `cd core && cargo build --workspace 2>&1 | grep -c "unused dependency"` prints 0.
+- **Size:** S

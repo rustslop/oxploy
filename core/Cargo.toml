@@ -99,9 +99,6 @@ git2 = { version = "0.20", default-features = false, features = ["vendored-libgi
 russh = "0.60"
 russh-sftp = "2"
 
-# Job queue
-apalis = "0.7"
-
 # Auth & crypto
 argon2 = "0.5"
 totp-rs = { version = "5", default-features = false, features = ["gen_secret", "otpauth"] }

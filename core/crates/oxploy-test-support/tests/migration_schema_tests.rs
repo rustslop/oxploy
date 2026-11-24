@@ -183,6 +183,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         gitlab::Entity,
         gotify::Entity,
         invitation::Entity,
+        job::Entity,
         lark::Entity,
         libsql::Entity,
         mariadb::Entity,

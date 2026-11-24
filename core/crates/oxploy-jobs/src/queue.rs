@@ -1,0 +1,1678 @@
+//! The job queue: the `job` table of decision D-06.
+//!
+//! A unit of long work is a row in `job`. [`enqueue`] puts one there,
+//! [`claim`] gives it to one worker, and [`Worker::run_next`] runs it while
+//! a [`Heartbeat`] keeps `heartbeat_at` young. The row outlives the process,
+//! so work that was queued or running when the server stopped is still in
+//! the table when it starts again.
+//!
+//! [`transition`] is the only writer of `job.status`. It refuses a move that
+//! is not in the table of [`is_legal_transition`], and a move that ends a job
+//! a worker holds unless that worker makes it. [`enqueue`] leaves the status
+//! to the column's default, so no other code has to write it.
+//!
+//! A payload can hold secrets, such as a Git token or a database password.
+//! Give it references where you can, and never log one: `Debug` of a job
+//! does not print the payload.
+
+use std::future::Future;
+use std::time::Duration;
+
+use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
+use oxploy_infra::db::entities::job;
+use oxploy_infra::db::services::core::generate_id;
+use sea_orm::sea_query::{Expr, LockBehavior, LockType};
+use sea_orm::{
+    ActiveEnum, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, NotSet, QueryFilter,
+    QueryOrder, QuerySelect, Set, TransactionTrait,
+};
+use serde::Serialize;
+use time::OffsetDateTime;
+use tracing::{debug, instrument, warn};
+
+use crate::JobResult;
+
+/// How often a worker refreshes `heartbeat_at` while it runs a job.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Error of a queue operation.
+#[derive(Debug, thiserror::Error)]
+pub enum QueueError {
+    /// The state machine has no such move.
+    #[error("a job cannot move from {from} to {to}")]
+    IllegalTransition {
+        /// The state the job is in.
+        from: JobStatus,
+        /// The state it was asked to move to.
+        to: JobStatus,
+    },
+    /// Only a worker may make the move, and the job is not held by that one.
+    #[error("only the worker holding job {job_id} may move it from {from} to {to}")]
+    NotHolder {
+        /// The job.
+        job_id: String,
+        /// The state the job is in.
+        from: JobStatus,
+        /// The state it was asked to move to.
+        to: JobStatus,
+    },
+    /// The job was not in the state the caller expected.
+    #[error("job {job_id} is no longer {expected}")]
+    Conflict {
+        /// The job.
+        job_id: String,
+        /// The state the caller expected.
+        expected: JobStatus,
+    },
+    /// No job has that id.
+    #[error("job {0} not found")]
+    NotFound(String),
+    /// The database refused the operation.
+    #[error(transparent)]
+    Database(#[from] sea_orm::DbErr),
+    /// The payload could not be turned into JSON.
+    #[error("the payload is not valid JSON: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Who is changing a job's status, and so who may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder<'a> {
+    /// No worker needs to hold the job: cancelling a queued job, asking a
+    /// running one to stop, or recording that its worker died.
+    Anyone,
+    /// The worker that claimed the job. A move that ends a held job only
+    /// succeeds while `locked_by` still names it, so a worker that lost a job
+    /// cannot finish the next worker's run of it.
+    Worker(&'a str),
+}
+
+/// A job to put on the queue, before it has an id.
+#[derive(Clone)]
+pub struct NewJob {
+    kind: JobKind,
+    payload: serde_json::Value,
+    server_id: Option<String>,
+    run_after: Option<OffsetDateTime>,
+}
+
+impl NewJob {
+    /// A job that is due now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::Json`] if the payload cannot be turned into JSON.
+    pub fn new(
+        kind: JobKind,
+        payload: impl Serialize,
+        server_id: Option<&str>,
+    ) -> Result<Self, QueueError> {
+        Ok(Self {
+            kind,
+            payload: serde_json::to_value(payload)?,
+            server_id: server_id.filter(|id| !id.is_empty()).map(str::to_owned),
+            run_after: None,
+        })
+    }
+
+    /// Makes the job due at `at` instead of now.
+    #[must_use]
+    pub fn run_after(mut self, at: OffsetDateTime) -> Self {
+        self.run_after = Some(at);
+        self
+    }
+}
+
+impl std::fmt::Debug for NewJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewJob")
+            .field("kind", &self.kind)
+            .field("payload", &"<not printed: it can hold secrets>")
+            .field("server_id", &self.server_id)
+            .field("run_after", &self.run_after)
+            .finish()
+    }
+}
+
+/// Put a job on the queue.
+///
+/// The row starts as `queued` with attempt 0, through the column defaults.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if the row cannot be inserted.
+#[instrument(skip_all, fields(kind = %job.kind, server_id = ?job.server_id))]
+pub async fn enqueue(db: &DatabaseConnection, job: NewJob) -> Result<job::Model, QueueError> {
+    let row = job::ActiveModel {
+        id: Set(generate_id()),
+        kind: Set(job.kind),
+        payload: Set(job.payload),
+        server_id: Set(job.server_id),
+        run_after: job.run_after.map_or(NotSet, Set),
+        status: NotSet,
+        attempt: NotSet,
+        locked_by: NotSet,
+        heartbeat_at: NotSet,
+        created_at: NotSet,
+        started_at: NotSet,
+        finished_at: NotSet,
+        error: NotSet,
+    };
+    Ok(job::Entity::insert(row).exec_with_returning(db).await?)
+}
+
+/// The job with that id, if it exists.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if the read fails.
+#[instrument(skip_all, fields(job_id))]
+pub async fn find_job(
+    db: &DatabaseConnection,
+    job_id: &str,
+) -> Result<Option<job::Model>, QueueError> {
+    Ok(job::Entity::find_by_id(job_id.to_owned()).one(db).await?)
+}
+
+/// May a job in `from` move to `to`?
+///
+/// These are the moves, and why each exists:
+///
+/// | From | To | Why |
+/// |---|---|---|
+/// | `queued` | `running` | A worker claims the job. |
+/// | `queued` | `cancelled` | It is cancelled before a worker takes it. |
+/// | `running` | `done`, `failed` | The worker finished it. |
+/// | `running` | `cancel_requested` | It is asked to stop while it runs. |
+/// | `running` | `queued` | The worker lets go of it, at shutdown or for a retry. |
+/// | `running` | `interrupted` | Its worker stopped heartbeating. |
+/// | `cancel_requested` | `cancelled` | The worker stopped it. |
+/// | `cancel_requested` | `done`, `failed` | It finished before the stop landed. |
+/// | `cancel_requested` | `interrupted` | Asked to stop, and then its worker stopped heartbeating. |
+/// | `interrupted` | `queued` | It is put back, to run once more. |
+/// | `interrupted` | `failed` | It cannot safely run again, so it fails with a reason. |
+///
+/// Everything else is refused. A finished job is never reopened, a running
+/// job is not cancelled behind its worker's back, and a job is not claimed
+/// from any state but `queued`.
+#[must_use]
+pub fn is_legal_transition(from: JobStatus, to: JobStatus) -> bool {
+    use JobStatus::{CancelRequested, Cancelled, Done, Failed, Interrupted, Queued, Running};
+    matches!(
+        (from, to),
+        (Queued, Running | Cancelled)
+            | (Running, Queued | CancelRequested | Done | Failed | Interrupted)
+            | (CancelRequested, Cancelled | Done | Failed | Interrupted)
+            | (Interrupted, Queued | Failed)
+    )
+}
+
+/// Does a worker hold the job, so that only that worker may end it?
+fn is_held(status: JobStatus) -> bool {
+    matches!(status, JobStatus::Running | JobStatus::CancelRequested)
+}
+
+/// Does the state end the job, so that `finished_at` is stamped?
+fn is_final(status: JobStatus) -> bool {
+    matches!(status, JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled)
+}
+
+/// The only writer of `job.status`.
+///
+/// The move is one statement that finds the row by its id, by the state the
+/// caller expects it to be in, and, for a job a worker holds, by the worker
+/// that holds it. So two callers cannot move the same job at once: the
+/// second one gets [`QueueError::Conflict`] or [`QueueError::NotHolder`]
+/// and changes nothing.
+///
+/// Along with the status it writes what the move implies:
+///
+/// - `running`: `locked_by` is the worker, `attempt` counts one more, and
+///   `started_at` and `heartbeat_at` are now.
+/// - `done`, `failed`, `cancelled`: `finished_at` is now and `error` is the
+///   reason given, or none.
+/// - `queued`: `locked_by` and `heartbeat_at` are cleared.
+/// - A reason given with any other move is written to `error`.
+///
+/// # Errors
+///
+/// Returns [`QueueError::IllegalTransition`] if the move is not legal,
+/// [`QueueError::NotHolder`] if it needs the holding worker and was made
+/// without it, [`QueueError::Conflict`] if the job is no longer in `from`,
+/// [`QueueError::NotFound`] if no job has that id, and
+/// [`QueueError::Database`] if the statement fails.
+#[instrument(skip_all, fields(job_id, from, to))]
+pub async fn transition(
+    db: &DatabaseConnection,
+    job_id: &str,
+    from: JobStatus,
+    to: JobStatus,
+    holder: Holder<'_>,
+    error: Option<&str>,
+) -> Result<job::Model, QueueError> {
+    move_to(db, job_id, from, to, holder, error).await
+}
+
+/// [`transition`], on any connection: a claim makes its move while it holds
+/// the row lock, inside the claim's transaction.
+async fn move_to<C: ConnectionTrait>(
+    db: &C,
+    job_id: &str,
+    from: JobStatus,
+    to: JobStatus,
+    holder: Holder<'_>,
+    error: Option<&str>,
+) -> Result<job::Model, QueueError> {
+    if !is_legal_transition(from, to) {
+        return Err(QueueError::IllegalTransition { from, to });
+    }
+
+    // A claim is made by a worker. So is every move that ends a job a worker
+    // holds; anyone may ask it to stop, or record that its worker died.
+    let held = is_held(from);
+    let ends_the_hold = held && !matches!(to, JobStatus::CancelRequested | JobStatus::Interrupted);
+    let worker = match holder {
+        Holder::Worker(worker) => Some(worker),
+        Holder::Anyone if to == JobStatus::Running || ends_the_hold => {
+            return Err(QueueError::NotHolder { job_id: job_id.to_owned(), from, to });
+        }
+        Holder::Anyone => None,
+    };
+
+    let mut update = job::Entity::update_many()
+        .col_expr(job::Column::Status, to.as_enum())
+        .filter(job::Column::Id.eq(job_id))
+        .filter(job::Column::Status.eq(from));
+    // A held job is found by the worker that holds it.
+    let checked = match (held, worker) {
+        (true, Some(worker)) => {
+            update = update.filter(job::Column::LockedBy.eq(worker));
+            Some(worker)
+        }
+        _ => None,
+    };
+    if to == JobStatus::Running {
+        update = update
+            .col_expr(job::Column::LockedBy, Expr::value(worker))
+            .col_expr(job::Column::Attempt, Expr::col(job::Column::Attempt).add(1))
+            .col_expr(job::Column::StartedAt, Expr::current_timestamp().into())
+            .col_expr(job::Column::HeartbeatAt, Expr::current_timestamp().into());
+    }
+    if is_final(to) {
+        update = update
+            .col_expr(job::Column::FinishedAt, Expr::current_timestamp().into())
+            .col_expr(job::Column::Error, Expr::value(error.map(str::to_owned)));
+    } else if let Some(error) = error {
+        update = update.col_expr(job::Column::Error, Expr::value(error.to_owned()));
+    }
+    if to == JobStatus::Queued {
+        update = update
+            .col_expr(job::Column::LockedBy, Expr::value(Option::<String>::None))
+            .col_expr(job::Column::HeartbeatAt, Expr::value(Option::<OffsetDateTime>::None));
+    }
+
+    let mut rows = update.exec_with_returning(db).await?;
+    if let Some(row) = rows.pop() {
+        return Ok(row);
+    }
+
+    // Nothing matched. Say which condition the row failed.
+    let row = job::Entity::find_by_id(job_id.to_owned()).one(db).await?;
+    Err(match row {
+        None => QueueError::NotFound(job_id.to_owned()),
+        Some(row) if row.status != from => {
+            QueueError::Conflict { job_id: job_id.to_owned(), expected: from }
+        }
+        Some(row) if checked.is_some_and(|worker| row.locked_by.as_deref() != Some(worker)) => {
+            QueueError::NotHolder { job_id: job_id.to_owned(), from, to }
+        }
+        Some(_) => QueueError::Conflict { job_id: job_id.to_owned(), expected: from },
+    })
+}
+
+/// Claim the next due job for `worker_id`, or return `None` if there is none.
+///
+/// The claim runs `SELECT ... FOR UPDATE SKIP LOCKED` on the queued rows that
+/// are due, oldest first, inside a transaction that then moves that row to
+/// `running`. The lock lasts until the transaction commits, a statement
+/// later. A row another worker is claiming is locked, so it is skipped
+/// rather than waited for, and it is `running` by the time the lock is gone.
+/// So no two workers ever claim the same job, and none waits for another.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if the transaction fails.
+#[instrument(skip_all, fields(worker_id))]
+pub async fn claim(
+    db: &DatabaseConnection,
+    worker_id: &str,
+) -> Result<Option<job::Model>, QueueError> {
+    let tx = db.begin().await?;
+    let next = job::Entity::find()
+        .filter(job::Column::Status.eq(JobStatus::Queued))
+        .filter(Expr::col(job::Column::RunAfter).lte(Expr::current_timestamp()))
+        .order_by_asc(job::Column::RunAfter)
+        .order_by_asc(job::Column::CreatedAt)
+        .order_by_asc(job::Column::Id)
+        .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
+        .one(&tx)
+        .await?;
+    let Some(next) = next else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let claimed = move_to(
+        &tx,
+        &next.id,
+        JobStatus::Queued,
+        JobStatus::Running,
+        Holder::Worker(worker_id),
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(claimed))
+}
+
+/// Refresh `heartbeat_at` on the job `worker_id` holds.
+///
+/// Returns `false`, and writes nothing, if the job is no longer running
+/// under that worker.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if the statement fails.
+#[instrument(skip_all, fields(job_id, worker_id))]
+pub async fn heartbeat(
+    db: &DatabaseConnection,
+    job_id: &str,
+    worker_id: &str,
+) -> Result<bool, QueueError> {
+    let result = job::Entity::update_many()
+        .col_expr(job::Column::HeartbeatAt, Expr::current_timestamp().into())
+        .filter(job::Column::Id.eq(job_id))
+        .filter(job::Column::Status.is_in([JobStatus::Running, JobStatus::CancelRequested]))
+        .filter(job::Column::LockedBy.eq(worker_id))
+        .exec(db)
+        .await?;
+    Ok(result.rows_affected == 1)
+}
+
+/// Keeps the heartbeat of one claimed job fresh until dropped.
+///
+/// Every `interval` it calls [`heartbeat`]. A failed write is retried at the
+/// next tick. Once the job is no longer held by the worker it stops, because
+/// there is nothing left to keep alive.
+#[derive(Debug)]
+pub struct Heartbeat {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Heartbeat {
+    /// Start refreshing the job's heartbeat every `interval`. A zero
+    /// `interval` means [`HEARTBEAT_INTERVAL`].
+    #[must_use]
+    pub fn start(
+        db: DatabaseConnection,
+        job_id: &str,
+        worker_id: &str,
+        interval: Duration,
+    ) -> Self {
+        let interval = if interval.is_zero() { HEARTBEAT_INTERVAL } else { interval };
+        let job_id = job_id.to_owned();
+        let worker_id = worker_id.to_owned();
+        let task = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(interval);
+            loop {
+                tick.tick().await;
+                match heartbeat(&db, &job_id, &worker_id).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        debug!(
+                            job_id,
+                            worker_id,
+                            "the job is no longer held by this worker; its heartbeat stops"
+                        );
+                        break;
+                    }
+                    Err(e) => warn!(
+                        job_id,
+                        worker_id,
+                        error = %e,
+                        "the heartbeat could not be written; it is retried at the next tick"
+                    ),
+                }
+            }
+        });
+        Self { task }
+    }
+}
+
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        // Cancelling between ticks or in the middle of a write is safe. The
+        // write only touches `heartbeat_at`, and its own condition makes it
+        // change nothing once the job is no longer held by this worker.
+        self.task.abort();
+    }
+}
+
+/// What a worker does with a job it claimed.
+pub trait JobHandler: Send + Sync {
+    /// Run the job. `Ok(())` ends it as `done`; an error ends it as `failed`,
+    /// with the error's text in `error`.
+    fn run(
+        &self,
+        db: &DatabaseConnection,
+        job: &job::Model,
+    ) -> impl Future<Output = JobResult<()>> + Send;
+}
+
+/// One worker. Its id must be unique among the workers that are running.
+#[derive(Debug, Clone)]
+pub struct Worker {
+    db: DatabaseConnection,
+    id: String,
+    heartbeat_interval: Duration,
+}
+
+impl Worker {
+    /// A worker named `id` that refreshes heartbeats every
+    /// [`HEARTBEAT_INTERVAL`].
+    #[must_use]
+    pub fn new(db: DatabaseConnection, id: impl Into<String>) -> Self {
+        Self { db, id: id.into(), heartbeat_interval: HEARTBEAT_INTERVAL }
+    }
+
+    /// Refresh heartbeats every `interval` instead of
+    /// [`HEARTBEAT_INTERVAL`].
+    #[must_use]
+    pub fn with_heartbeat_interval(mut self, interval: Duration) -> Self {
+        self.heartbeat_interval = interval;
+        self
+    }
+
+    /// How often this worker refreshes the heartbeat of a job it runs.
+    #[must_use]
+    pub fn heartbeat_interval(&self) -> Duration {
+        self.heartbeat_interval
+    }
+
+    /// Claim the next due job and run it.
+    ///
+    /// A [`Heartbeat`] runs for as long as the handler does. The job then
+    /// ends as `done`, or as `failed` with the error's text. It returns the
+    /// finished row, or `None` when no job was due.
+    ///
+    /// If this future is dropped before the handler finishes, the job stays
+    /// `running` and its heartbeat stops with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the claim or of the last status change.
+    #[instrument(skip_all, fields(worker_id = %self.id))]
+    pub async fn run_next<H: JobHandler>(
+        &self,
+        handler: &H,
+    ) -> Result<Option<job::Model>, QueueError> {
+        let Some(claimed) = claim(&self.db, &self.id).await? else {
+            return Ok(None);
+        };
+        let heartbeat =
+            Heartbeat::start(self.db.clone(), &claimed.id, &self.id, self.heartbeat_interval);
+        let result = handler.run(&self.db, &claimed).await;
+        drop(heartbeat);
+        finish(&self.db, &claimed.id, &self.id, result).await.map(Some)
+    }
+}
+
+/// End a job its worker just ran.
+///
+/// The job may have been asked to stop while it ran, so it is ended from
+/// the state it is in now. If that state changes again between the read and
+/// the move, both are done again, up to five times.
+async fn finish(
+    db: &DatabaseConnection,
+    job_id: &str,
+    worker_id: &str,
+    result: JobResult<()>,
+) -> Result<job::Model, QueueError> {
+    let (to, error) = match result {
+        Ok(()) => (JobStatus::Done, None),
+        Err(e) => (JobStatus::Failed, Some(e.to_string())),
+    };
+    let mut retries_left = 5;
+    loop {
+        let current = find_job(db, job_id)
+            .await?
+            .ok_or_else(|| QueueError::NotFound(job_id.to_owned()))?
+            .status;
+        match transition(db, job_id, current, to, Holder::Worker(worker_id), error.as_deref()).await
+        {
+            Err(QueueError::Conflict { .. }) if retries_left > 0 => retries_left -= 1,
+            outcome => return outcome,
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex as StdMutex};
+    use std::time::{Duration, Instant};
+
+    use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
+    use oxploy_infra::db::entities::job;
+    use oxploy_test_support::db::create_test_db;
+    use sea_orm::strum::IntoEnumIterator;
+    use sea_orm::{
+        ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, QuerySelect, Statement,
+        TransactionTrait,
+    };
+    use serde_json::{Value, json};
+    use time::OffsetDateTime;
+
+    use super::*;
+    use crate::JobError;
+
+    const WORKER_A: &str = "worker-a";
+    const WORKER_B: &str = "worker-b";
+
+    /// The legal moves of the job state machine. A row is the state a job is
+    /// in and a column the state it moves to, both in the order of
+    /// [`JobStatus`].
+    const LEGAL: [[bool; 7]; 7] = [
+        [false, true, false, false, false, true, false], // queued
+        [true, false, true, true, true, false, true],    // running
+        [false, false, false, true, true, true, true],   // cancel_requested
+        [false; 7],                                      // done
+        [false; 7],                                      // failed
+        [false; 7],                                      // cancelled
+        [true, false, false, false, true, false, false], // interrupted
+    ];
+
+    fn all_statuses() -> Vec<JobStatus> {
+        JobStatus::iter().collect()
+    }
+
+    fn is_held(status: JobStatus) -> bool {
+        matches!(status, JobStatus::Running | JobStatus::CancelRequested)
+    }
+
+    /// The holder a legal move needs: a claim is made by a worker, and so is
+    /// every move that ends a job a worker holds.
+    fn holder_for(from: JobStatus, to: JobStatus) -> Holder<'static> {
+        if to == JobStatus::Running || is_held(from) {
+            Holder::Worker(WORKER_A)
+        } else {
+            Holder::Anyone
+        }
+    }
+
+    async fn test_db() -> DatabaseConnection {
+        create_test_db().await
+    }
+
+    /// The error of a move that had to be refused.
+    fn error_of(result: Result<job::Model, QueueError>, what: &str) -> QueueError {
+        assert!(result.is_err(), "{what} was accepted");
+        result.expect_err("just asserted to be an error")
+    }
+
+    /// Claims every due job as `worker`, and notes what it was given.
+    async fn drain(db: &DatabaseConnection, worker: &str) -> Vec<String> {
+        let mut claimed = Vec::new();
+        while let Some(job) = claim(db, worker).await.expect("a claim succeeds") {
+            assert_eq!(job.status, JobStatus::Running);
+            assert_eq!(
+                job.locked_by.as_deref(),
+                Some(worker),
+                "{worker} was given a job it does not hold"
+            );
+            assert_eq!(job.attempt, 1);
+            claimed.push(job.id);
+        }
+        claimed
+    }
+
+    fn new_job() -> NewJob {
+        NewJob::new(
+            JobKind::Cleanup,
+            json!({ "server_id": "srv-1", "prune_dangling": true, "min_age_hours": 24 }),
+            Some("srv-1"),
+        )
+        .unwrap()
+    }
+
+    async fn enqueue_one(db: &DatabaseConnection) -> job::Model {
+        enqueue(db, new_job()).await.unwrap()
+    }
+
+    async fn stored(db: &DatabaseConnection, job_id: &str) -> job::Model {
+        find_job(db, job_id).await.unwrap().expect("the job row exists")
+    }
+
+    /// A fresh job brought to `status` through legal moves only.
+    async fn job_in_state(db: &DatabaseConnection, status: JobStatus) -> job::Model {
+        let job = enqueue_one(db).await;
+        let id = job.id.clone();
+        // The move a claim makes, on this job alone: `claim` itself takes the
+        // oldest due job of the schema, which may be one an earlier call left.
+        let start = transition(
+            db,
+            &id,
+            JobStatus::Queued,
+            JobStatus::Running,
+            Holder::Worker(WORKER_A),
+            None,
+        );
+        match status {
+            JobStatus::Queued => job,
+            JobStatus::Cancelled => {
+                transition(db, &id, JobStatus::Queued, status, Holder::Anyone, None).await.unwrap()
+            }
+            JobStatus::Running => start.await.unwrap(),
+            JobStatus::CancelRequested | JobStatus::Interrupted => {
+                start.await.unwrap();
+                transition(db, &id, JobStatus::Running, status, Holder::Anyone, None).await.unwrap()
+            }
+            JobStatus::Done | JobStatus::Failed => {
+                start.await.unwrap();
+                transition(db, &id, JobStatus::Running, status, Holder::Worker(WORKER_A), None)
+                    .await
+                    .unwrap()
+            }
+        }
+    }
+
+    /// Moves `run_after` of the job `offset_seconds` from now.
+    async fn set_run_after(db: &DatabaseConnection, job_id: &str, offset_seconds: i64) {
+        db.execute(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            r#"UPDATE "job" SET "run_after" = now() + make_interval(secs => $1) WHERE "id" = $2"#,
+            [offset_seconds.into(), job_id.into()],
+        ))
+        .await
+        .unwrap();
+    }
+
+    /// The text of one enum column of the job, as Postgres stores it.
+    async fn text_of(db: &DatabaseConnection, column: &str, job_id: &str) -> String {
+        let row = db
+            .query_one(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                &format!(r#"SELECT "{column}"::text AS "value" FROM "job" WHERE "id" = $1"#),
+                [job_id.into()],
+            ))
+            .await
+            .unwrap()
+            .expect("the job row exists");
+        row.try_get_by_index::<String>(0).unwrap()
+    }
+
+    /// What a handler saw.
+    type Seen = Arc<StdMutex<Vec<(String, JobKind, Value)>>>;
+
+    /// Answers `Ok` and notes the job it was given.
+    #[derive(Debug, Default)]
+    struct Succeeds {
+        seen: Seen,
+    }
+
+    impl JobHandler for Succeeds {
+        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+            assert_eq!(stored(db, &job.id).await.status, JobStatus::Running);
+            self.seen.lock().unwrap().push((job.id.clone(), job.kind, job.payload.clone()));
+            Ok(())
+        }
+    }
+
+    /// Answers with an error.
+    #[derive(Debug, Default)]
+    struct Fails;
+
+    impl JobHandler for Fails {
+        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+            assert_eq!(stored(db, &job.id).await.status, JobStatus::Running);
+            Err(JobError::Other("the image build exited with 1".to_owned()))
+        }
+    }
+
+    /// Asks for its own job to be cancelled while running it, as a user's
+    /// request landing mid-run would, then completes normally.
+    #[derive(Debug, Default)]
+    struct AskedToStop;
+
+    impl JobHandler for AskedToStop {
+        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+            transition(
+                db,
+                &job.id,
+                JobStatus::Running,
+                JobStatus::CancelRequested,
+                Holder::Anyone,
+                None,
+            )
+            .await
+            .unwrap();
+            Ok(())
+        }
+    }
+
+    /// Stays running until the job's heartbeat has changed `refreshes` times,
+    /// or ten seconds pass, and reports what it saw.
+    #[derive(Debug)]
+    struct WatchesHeartbeat {
+        refreshes: usize,
+        seen: Arc<StdMutex<usize>>,
+        took: Arc<StdMutex<Duration>>,
+    }
+
+    impl WatchesHeartbeat {
+        fn new(refreshes: usize) -> (Self, Arc<StdMutex<usize>>, Arc<StdMutex<Duration>>) {
+            let seen = Arc::new(StdMutex::new(0));
+            let took = Arc::new(StdMutex::new(Duration::ZERO));
+            let handler = Self { refreshes, seen: Arc::clone(&seen), took: Arc::clone(&took) };
+            (handler, seen, took)
+        }
+    }
+
+    impl JobHandler for WatchesHeartbeat {
+        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+            let started = Instant::now();
+            let mut stamps = BTreeSet::from([job.heartbeat_at]);
+            while stamps.len() <= self.refreshes && started.elapsed() < Duration::from_secs(10) {
+                stamps.insert(stored(db, &job.id).await.heartbeat_at);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            *self.seen.lock().unwrap() = stamps.len() - 1;
+            *self.took.lock().unwrap() = started.elapsed();
+            Ok(())
+        }
+    }
+
+    async fn age_heartbeat(db: &DatabaseConnection, job_id: &str) {
+        db.execute(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            r#"UPDATE "job" SET "heartbeat_at" = now() - interval '1 hour' WHERE "id" = $1"#,
+            [job_id.into()],
+        ))
+        .await
+        .unwrap();
+    }
+
+    fn is_fresh(stamp: Option<OffsetDateTime>) -> bool {
+        stamp.is_some_and(|at| (OffsetDateTime::now_utc() - at).abs() < time::Duration::seconds(5))
+    }
+
+    // ── enqueue ───────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn queue_enqueue_puts_a_queued_row_on_the_table() {
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+
+        assert_eq!(job, stored(&db, &job.id).await, "enqueue returns the row as stored");
+        assert_eq!(job.status, JobStatus::Queued);
+        assert_eq!(job.kind, JobKind::Cleanup);
+        assert_eq!(job.server_id.as_deref(), Some("srv-1"));
+        assert_eq!(
+            job.payload,
+            json!({ "server_id": "srv-1", "prune_dangling": true, "min_age_hours": 24 })
+        );
+        assert_eq!(job.attempt, 0);
+        assert_eq!(job.locked_by, None);
+        assert_eq!(job.heartbeat_at, None);
+        assert_eq!(job.started_at, None);
+        assert_eq!(job.finished_at, None);
+        assert_eq!(job.error, None);
+        let now = OffsetDateTime::now_utc();
+        assert!((job.run_after - now).abs() < time::Duration::seconds(5));
+        assert!((job.created_at - now).abs() < time::Duration::seconds(5));
+
+        let later = OffsetDateTime::now_utc() + time::Duration::hours(1);
+        let delayed = enqueue(&db, new_job().run_after(later)).await.unwrap();
+        assert!((delayed.run_after - later).abs() < time::Duration::milliseconds(1));
+
+        let global =
+            enqueue(&db, NewJob::new(JobKind::Backup, json!({}), Some("")).unwrap()).await.unwrap();
+        assert_eq!(global.server_id, None, "an empty server id means none");
+    }
+
+    #[tokio::test]
+    async fn queue_payload_is_kept_out_of_debug_output() {
+        let db = test_db().await;
+        let new = NewJob::new(JobKind::Deploy, json!({ "git_token": "ghp_a_secret_token" }), None)
+            .unwrap();
+        let printed = format!("{new:?}");
+        assert!(!printed.contains("ghp_a_secret_token"), "{printed}");
+
+        let job = enqueue(&db, new).await.unwrap();
+        let printed = format!("{job:?}");
+        assert!(!printed.contains("ghp_a_secret_token"), "{printed}");
+        assert!(printed.contains(&job.id), "the id stays printable: {printed}");
+        assert!(printed.contains("Deploy"), "the kind stays printable: {printed}");
+    }
+
+    // ── the state machine ─────────────────────────────────────────────────
+
+    #[test]
+    fn queue_transition_table_is_the_one_written_down() {
+        let statuses = all_statuses();
+        assert_eq!(
+            statuses,
+            [
+                JobStatus::Queued,
+                JobStatus::Running,
+                JobStatus::CancelRequested,
+                JobStatus::Done,
+                JobStatus::Failed,
+                JobStatus::Cancelled,
+                JobStatus::Interrupted,
+            ],
+            "LEGAL is indexed in this order; a new status needs a row and a column there"
+        );
+        for (row, from) in statuses.iter().enumerate() {
+            for (column, to) in statuses.iter().enumerate() {
+                assert_eq!(is_legal_transition(*from, *to), LEGAL[row][column], "{from} -> {to}");
+            }
+        }
+        let legal = LEGAL.iter().flatten().filter(|legal| **legal).count();
+        assert_eq!(legal, 13);
+        assert_eq!(LEGAL.len() * LEGAL[0].len() - legal, 36);
+    }
+
+    #[tokio::test]
+    async fn queue_transition_illegal_moves_return_an_error_and_change_nothing() {
+        let db = test_db().await;
+        let mut refused = 0;
+        for from in all_statuses() {
+            for to in all_statuses() {
+                if is_legal_transition(from, to) {
+                    continue;
+                }
+                let job = job_in_state(&db, from).await;
+                let result = transition(
+                    &db,
+                    &job.id,
+                    from,
+                    to,
+                    holder_for(from, to),
+                    Some("must not be stored"),
+                )
+                .await;
+                let err = error_of(result, &format!("{from} -> {to}"));
+                assert!(
+                    matches!(err, QueueError::IllegalTransition { from: f, to: t } if f == from && t == to),
+                    "{from} -> {to}: {err}"
+                );
+                assert_eq!(stored(&db, &job.id).await, job, "{from} -> {to} changed the row");
+                refused += 1;
+            }
+        }
+        assert_eq!(refused, 36);
+    }
+
+    #[tokio::test]
+    async fn queue_transition_legal_moves_persist_with_their_stamps() {
+        let db = test_db().await;
+        let mut made = 0;
+        for from in all_statuses() {
+            for to in all_statuses() {
+                if !is_legal_transition(from, to) {
+                    continue;
+                }
+                let job = job_in_state(&db, from).await;
+                let result =
+                    transition(&db, &job.id, from, to, holder_for(from, to), Some("why")).await;
+                assert!(result.is_ok(), "{from} -> {to} was refused: {:?}", result.as_ref().err());
+                let moved = result.unwrap();
+                let after = stored(&db, &job.id).await;
+                assert_eq!(moved, after, "{from} -> {to}: the row returned is the row as stored");
+                assert_eq!(after.status, to, "{from} -> {to}");
+                assert_eq!(
+                    after.error.as_deref(),
+                    Some("why"),
+                    "{from} -> {to}: a reason given is written"
+                );
+                match to {
+                    JobStatus::Running => {
+                        assert_eq!(after.locked_by.as_deref(), Some(WORKER_A));
+                        assert_eq!(
+                            after.attempt,
+                            job.attempt + 1,
+                            "{from} -> {to}: a claim is an attempt"
+                        );
+                        assert!(
+                            after.started_at.is_some(),
+                            "{from} -> {to}: started_at is stamped"
+                        );
+                        assert!(
+                            after.heartbeat_at.is_some(),
+                            "{from} -> {to}: the claim is a heartbeat"
+                        );
+                        assert_eq!(after.finished_at, None, "{from} -> {to}");
+                    }
+                    JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled => {
+                        let finished =
+                            after.finished_at.expect("finished_at is stamped at the end");
+                        assert!(
+                            after.started_at.is_none_or(|started| started <= finished),
+                            "{from} -> {to}: it finished no earlier than it started"
+                        );
+                    }
+                    JobStatus::Queued => {
+                        assert_eq!(
+                            after.locked_by, None,
+                            "{from} -> {to}: a queued job is not held"
+                        );
+                        assert_eq!(
+                            after.heartbeat_at, None,
+                            "{from} -> {to}: a queued job has no heartbeat"
+                        );
+                    }
+                    JobStatus::CancelRequested | JobStatus::Interrupted => {}
+                }
+                made += 1;
+            }
+        }
+        assert_eq!(made, 13);
+    }
+
+    #[tokio::test]
+    async fn queue_transition_conflicts_when_the_row_is_not_in_the_expected_state() {
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+
+        let result = transition(
+            &db,
+            &job.id,
+            JobStatus::Running,
+            JobStatus::Done,
+            Holder::Worker(WORKER_A),
+            None,
+        )
+        .await;
+        let err = error_of(result, "finishing a queued job as if it were running");
+        assert!(
+            matches!(err, QueueError::Conflict { ref job_id, expected: JobStatus::Running } if job_id == &job.id),
+            "{err}"
+        );
+        assert_eq!(stored(&db, &job.id).await, job, "a refused move changes nothing");
+
+        let missing = transition(
+            &db,
+            "no-such-job",
+            JobStatus::Queued,
+            JobStatus::Cancelled,
+            Holder::Anyone,
+            None,
+        )
+        .await
+        .expect_err("no job has that id");
+        assert!(
+            matches!(missing, QueueError::NotFound(ref id) if id == "no-such-job"),
+            "{missing}"
+        );
+    }
+
+    #[tokio::test]
+    async fn queue_transition_finds_the_row_by_the_state_the_caller_expects() {
+        let db = test_db().await;
+
+        // A caller that left a job queued comes back to cancel it, and the
+        // job has moved on: nothing is rewritten.
+        let moved_on = [
+            JobStatus::Running,
+            JobStatus::Done,
+            JobStatus::Failed,
+            JobStatus::Cancelled,
+            JobStatus::Interrupted,
+        ];
+        for state in moved_on {
+            let job = job_in_state(&db, state).await;
+            let result = transition(
+                &db,
+                &job.id,
+                JobStatus::Queued,
+                JobStatus::Cancelled,
+                Holder::Anyone,
+                Some("too late"),
+            )
+            .await;
+            let err = error_of(result, &format!("cancelling a {state} job as if it were queued"));
+            assert!(
+                matches!(err, QueueError::Conflict { ref job_id, expected: JobStatus::Queued } if job_id == &job.id),
+                "{state}: {err}"
+            );
+            assert_eq!(stored(&db, &job.id).await, job, "a {state} job is left as it was");
+        }
+
+        // A worker whose claim says queued cannot start a job that was cancelled meanwhile.
+        let cancelled = job_in_state(&db, JobStatus::Cancelled).await;
+        let result = transition(
+            &db,
+            &cancelled.id,
+            JobStatus::Queued,
+            JobStatus::Running,
+            Holder::Worker(WORKER_B),
+            None,
+        )
+        .await;
+        let err = error_of(result, "claiming a cancelled job");
+        assert!(
+            matches!(err, QueueError::Conflict { ref job_id, expected: JobStatus::Queued } if job_id == &cancelled.id),
+            "{err}"
+        );
+        assert_eq!(stored(&db, &cancelled.id).await, cancelled);
+
+        // The holder is held to what it expects too: a worker that believes
+        // a stop was asked for cannot cancel a job that is only running.
+        let running = job_in_state(&db, JobStatus::Running).await;
+        let result = transition(
+            &db,
+            &running.id,
+            JobStatus::CancelRequested,
+            JobStatus::Cancelled,
+            Holder::Worker(WORKER_A),
+            None,
+        )
+        .await;
+        let err = error_of(result, "cancelling a running job as if a stop had been asked for");
+        assert!(
+            matches!(err, QueueError::Conflict { ref job_id, expected: JobStatus::CancelRequested } if job_id == &running.id),
+            "{err}"
+        );
+        assert_eq!(stored(&db, &running.id).await, running);
+    }
+
+    #[tokio::test]
+    async fn queue_transition_out_of_a_held_state_needs_the_holder() {
+        let db = test_db().await;
+        let first = enqueue_one(&db).await;
+        claim(&db, WORKER_A).await.unwrap().expect("due");
+
+        // Another worker cannot end the job, and it cannot be ended without naming one.
+        for (holder, to) in [
+            (Holder::Worker(WORKER_B), JobStatus::Done),
+            (Holder::Worker(WORKER_B), JobStatus::Queued),
+            (Holder::Anyone, JobStatus::Done),
+            (Holder::Anyone, JobStatus::Failed),
+            (Holder::Anyone, JobStatus::Queued),
+        ] {
+            let result = transition(&db, &first.id, JobStatus::Running, to, holder, None).await;
+            let err = error_of(result, &format!("running -> {to} by {holder:?}"));
+            assert!(
+                matches!(err, QueueError::NotHolder { ref job_id, from: JobStatus::Running, to: t } if job_id == &first.id && t == to),
+                "{to} by {holder:?}: {err}"
+            );
+        }
+        let held = stored(&db, &first.id).await;
+        assert_eq!((held.status, held.locked_by.as_deref()), (JobStatus::Running, Some(WORKER_A)));
+
+        // Anyone may ask a running job to stop, or record that its worker died. It stays held.
+        let asked = transition(
+            &db,
+            &first.id,
+            JobStatus::Running,
+            JobStatus::CancelRequested,
+            Holder::Anyone,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(asked.status, JobStatus::CancelRequested);
+        assert_eq!(asked.locked_by.as_deref(), Some(WORKER_A));
+        let refused = transition(
+            &db,
+            &first.id,
+            JobStatus::CancelRequested,
+            JobStatus::Failed,
+            Holder::Worker(WORKER_B),
+            None,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(QueueError::NotHolder { .. })),
+            "a job asked to stop is still held by its worker"
+        );
+        let interrupted = transition(
+            &db,
+            &first.id,
+            JobStatus::CancelRequested,
+            JobStatus::Interrupted,
+            Holder::Anyone,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(interrupted.status, JobStatus::Interrupted);
+        assert_eq!(
+            interrupted.locked_by.as_deref(),
+            Some(WORKER_A),
+            "the row keeps the name of the worker that died"
+        );
+        let requeued = transition(
+            &db,
+            &first.id,
+            JobStatus::Interrupted,
+            JobStatus::Queued,
+            Holder::Worker(WORKER_B),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (requeued.status, requeued.locked_by),
+            (JobStatus::Queued, None),
+            "a requeued job is not held"
+        );
+
+        // Only a worker may claim, and the holder ends the job it holds.
+        let second = enqueue_one(&db).await;
+        let err = error_of(
+            transition(
+                &db,
+                &second.id,
+                JobStatus::Queued,
+                JobStatus::Running,
+                Holder::Anyone,
+                None,
+            )
+            .await,
+            "claiming a job without a worker",
+        );
+        assert!(matches!(err, QueueError::NotHolder { .. }), "{err}");
+        assert_eq!(stored(&db, &second.id).await, second, "an unclaimed job stays queued");
+
+        let claimed = claim(&db, WORKER_A).await.unwrap().expect("due");
+        assert_eq!(claimed.id, first.id, "the job put back is the oldest due one");
+        let done = transition(
+            &db,
+            &first.id,
+            JobStatus::Running,
+            JobStatus::Done,
+            Holder::Worker(WORKER_A),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(done.status, JobStatus::Done);
+        assert_eq!(stored(&db, &second.id).await, second, "the queued job is untouched");
+    }
+
+    // ── claim ─────────────────────────────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queue_claim_two_workers_never_claim_the_same_job() {
+        let db = test_db().await;
+        let mut expected = Vec::new();
+        for _ in 0..40 {
+            expected.push(enqueue_one(&db).await.id);
+        }
+
+        let (a, b) = tokio::join!(drain(&db, WORKER_A), drain(&db, WORKER_B));
+
+        let mut claimed: Vec<_> = a.iter().chain(b.iter()).cloned().collect();
+        let claims = claimed.len();
+        claimed.sort();
+        let unique = claimed.iter().collect::<BTreeSet<_>>().len();
+        assert_eq!(unique, claims, "{claims} claims named {unique} jobs: a job was claimed twice");
+        expected.sort();
+        assert_eq!(claimed, expected, "every job is claimed exactly once");
+
+        for id in &claimed {
+            let row = stored(&db, id).await;
+            assert!(row.locked_by.as_deref().is_some_and(|w| w == WORKER_A || w == WORKER_B));
+            assert_eq!((row.status, row.attempt), (JobStatus::Running, 1));
+        }
+        assert_eq!(claim(&db, WORKER_A).await.unwrap(), None, "nothing is left to claim");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queue_claim_skips_the_job_another_worker_is_locking() {
+        let db = test_db().await;
+        let first = enqueue_one(&db).await;
+        let second = enqueue_one(&db).await;
+
+        // Another worker halfway through its claim of `first`: the row is
+        // locked and that transaction has not committed.
+        let stalled = db.begin().await.unwrap();
+        job::Entity::find_by_id(first.id.clone())
+            .lock_exclusive()
+            .one(&stalled)
+            .await
+            .unwrap()
+            .expect("the first job exists");
+
+        let claimed = tokio::time::timeout(Duration::from_secs(5), claim(&db, WORKER_B))
+            .await
+            .expect("a claim must not wait for a row another worker has locked")
+            .expect("a claim succeeds");
+        assert_eq!(
+            claimed.map(|job| (job.id, job.status)),
+            Some((second.id.clone(), JobStatus::Running))
+        );
+
+        stalled.rollback().await.unwrap();
+        assert_eq!(
+            stored(&db, &first.id).await.status,
+            JobStatus::Queued,
+            "the stalled claim never committed"
+        );
+        let next = claim(&db, WORKER_B)
+            .await
+            .unwrap()
+            .expect("the first job is claimable once it is free");
+        assert_eq!(next.id, first.id);
+    }
+
+    #[tokio::test]
+    async fn queue_claim_takes_the_oldest_due_job_and_leaves_the_rest() {
+        let db = test_db().await;
+        let first = enqueue_one(&db).await;
+        let second = enqueue_one(&db).await;
+        let later = enqueue_one(&db).await;
+        set_run_after(&db, &later.id, 3600).await;
+        let cancelled = enqueue_one(&db).await;
+        transition(
+            &db,
+            &cancelled.id,
+            JobStatus::Queued,
+            JobStatus::Cancelled,
+            Holder::Anyone,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(claim(&db, WORKER_A).await.unwrap().map(|job| job.id), Some(first.id));
+        assert_eq!(claim(&db, WORKER_A).await.unwrap().map(|job| job.id), Some(second.id));
+        assert_eq!(
+            claim(&db, WORKER_A).await.unwrap(),
+            None,
+            "a cancelled job and one that is not due are left alone"
+        );
+
+        set_run_after(&db, &later.id, -60).await;
+        let fresh = enqueue_one(&db).await;
+        assert_eq!(
+            claim(&db, WORKER_A).await.unwrap().map(|job| job.id),
+            Some(later.id),
+            "the job that has waited longest goes first"
+        );
+        assert_eq!(claim(&db, WORKER_A).await.unwrap().map(|job| job.id), Some(fresh.id));
+        assert_eq!(claim(&db, WORKER_A).await.unwrap(), None);
+    }
+
+    // ── heartbeat ─────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn queue_heartbeat_interval_is_ten_seconds() {
+        assert_eq!(HEARTBEAT_INTERVAL, Duration::from_secs(10));
+        let worker = Worker::new(test_db().await, WORKER_A);
+        assert_eq!(
+            worker.heartbeat_interval(),
+            HEARTBEAT_INTERVAL,
+            "a worker refreshes every ten seconds by default"
+        );
+        let quick = Worker::new(test_db().await, WORKER_A)
+            .with_heartbeat_interval(Duration::from_millis(20));
+        assert_eq!(quick.heartbeat_interval(), Duration::from_millis(20));
+    }
+
+    #[tokio::test]
+    async fn queue_heartbeat_is_refused_for_a_worker_that_does_not_hold_the_job() {
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        let claimed = claim(&db, WORKER_A).await.unwrap().unwrap();
+        assert_eq!(claimed.heartbeat_at, claimed.started_at, "the claim is the first heartbeat");
+
+        assert!(
+            !heartbeat(&db, &job.id, WORKER_B).await.unwrap(),
+            "another worker's heartbeat is refused"
+        );
+        assert_eq!(stored(&db, &job.id).await, claimed, "a refused heartbeat moves nothing");
+
+        age_heartbeat(&db, &job.id).await;
+        assert!(!is_fresh(stored(&db, &job.id).await.heartbeat_at), "sanity: the heartbeat is old");
+        assert!(heartbeat(&db, &job.id, WORKER_A).await.unwrap(), "the holder refreshes it");
+        let beat = stored(&db, &job.id).await;
+        assert!(
+            is_fresh(beat.heartbeat_at),
+            "the heartbeat is young again: {:?}",
+            beat.heartbeat_at
+        );
+        assert_eq!((beat.status, beat.locked_by.as_deref()), (JobStatus::Running, Some(WORKER_A)));
+
+        transition(
+            &db,
+            &job.id,
+            JobStatus::Running,
+            JobStatus::Done,
+            Holder::Worker(WORKER_A),
+            None,
+        )
+        .await
+        .unwrap();
+        let done = stored(&db, &job.id).await;
+        assert!(
+            !heartbeat(&db, &job.id, WORKER_A).await.unwrap(),
+            "a finished job has no heartbeat to refresh"
+        );
+        assert_eq!(stored(&db, &job.id).await, done);
+        assert!(!heartbeat(&db, "no-such-job", WORKER_A).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn queue_worker_heartbeats_while_a_job_runs() {
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        let (handler, seen, took) = WatchesHeartbeat::new(3);
+        let worker =
+            Worker::new(db.clone(), WORKER_A).with_heartbeat_interval(Duration::from_millis(20));
+
+        let done = worker.run_next(&handler).await.unwrap().expect("the job was due");
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            3,
+            "the heartbeat did not change three times in {:?}",
+            took.lock().unwrap()
+        );
+        assert!(
+            *took.lock().unwrap() < Duration::from_secs(2),
+            "the refreshes were slow: {:?}",
+            took.lock().unwrap()
+        );
+        assert_eq!(done.status, JobStatus::Done);
+
+        // The heartbeat ends with the job: the row does not move afterwards.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            stored(&db, &job.id).await,
+            done,
+            "the heartbeat kept running after the job ended"
+        );
+    }
+
+    #[tokio::test]
+    async fn queue_heartbeat_task_refreshes_until_dropped() {
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        claim(&db, WORKER_A).await.unwrap().expect("due");
+
+        let beat = Heartbeat::start(db.clone(), &job.id, WORKER_A, Duration::from_millis(20));
+        let mut stamps = BTreeSet::new();
+        let started = Instant::now();
+        while stamps.len() < 3 && started.elapsed() < Duration::from_secs(10) {
+            stamps.insert(stored(&db, &job.id).await.heartbeat_at);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(beat);
+        assert_eq!(
+            stamps.len(),
+            3,
+            "the heartbeat changed {} times in {:?}",
+            stamps.len(),
+            started.elapsed()
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the refreshes were slow: {:?}",
+            started.elapsed()
+        );
+
+        let last = stored(&db, &job.id).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(stored(&db, &job.id).await, last, "a dropped heartbeat kept refreshing");
+    }
+
+    // ── the worker ────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn queue_worker_runs_a_claimed_job_to_done() {
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        let handler = Succeeds::default();
+        let worker = Worker::new(db.clone(), WORKER_A);
+
+        let done = worker.run_next(&handler).await.unwrap().expect("the job was due");
+
+        assert_eq!(
+            handler.seen.lock().unwrap().as_slice(),
+            [(job.id.clone(), JobKind::Cleanup, job.payload.clone())]
+        );
+        assert_eq!(done.status, JobStatus::Done);
+        assert_eq!(done.locked_by.as_deref(), Some(WORKER_A));
+        assert_eq!((done.attempt, done.error.clone()), (1, None));
+        let started = done.started_at.expect("started_at is stamped at the claim");
+        let finished = done.finished_at.expect("finished_at is stamped at the end");
+        assert!(started <= finished);
+        assert_eq!(stored(&db, &job.id).await, done);
+
+        assert_eq!(worker.run_next(&handler).await.unwrap(), None, "nothing else is due");
+        assert_eq!(handler.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn queue_worker_fails_the_job_and_keeps_the_reason() {
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        let worker = Worker::new(db.clone(), WORKER_A);
+
+        let failed = worker.run_next(&Fails).await.unwrap().expect("the job was due");
+
+        assert_eq!(failed.status, JobStatus::Failed);
+        assert_eq!(failed.error.as_deref(), Some("the image build exited with 1"));
+        assert_eq!(failed.locked_by.as_deref(), Some(WORKER_A));
+        assert!(failed.finished_at.is_some());
+        assert_eq!(stored(&db, &job.id).await, failed);
+    }
+
+    #[tokio::test]
+    async fn queue_worker_finishes_from_the_state_the_job_is_in_now() {
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        let worker = Worker::new(db.clone(), WORKER_A);
+
+        let done = worker.run_next(&AskedToStop).await.unwrap().expect("the job was due");
+
+        assert_eq!(
+            done.status,
+            JobStatus::Done,
+            "a job that completes after a cancel request is done, not left asking"
+        );
+        assert_eq!(stored(&db, &job.id).await, done);
+    }
+
+    #[tokio::test]
+    async fn queue_released_job_is_claimable_again_and_counts_a_second_attempt() {
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        let first = claim(&db, WORKER_A).await.unwrap().unwrap();
+        assert_eq!(first.attempt, 1);
+
+        // A worker that lets go of a job puts it back on the queue.
+        let released = transition(
+            &db,
+            &job.id,
+            JobStatus::Running,
+            JobStatus::Queued,
+            Holder::Worker(WORKER_A),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(released.status, JobStatus::Queued);
+        assert_eq!(released.locked_by, None, "a released job is not held");
+        assert_eq!(released.heartbeat_at, None, "a released job has no heartbeat");
+        let refused = transition(
+            &db,
+            &job.id,
+            JobStatus::Running,
+            JobStatus::Done,
+            Holder::Worker(WORKER_A),
+            None,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(QueueError::Conflict { .. })),
+            "a released job can no longer be finished by the worker that held it"
+        );
+
+        let second = claim(&db, WORKER_B).await.unwrap().expect("a released job is due again");
+        assert_eq!((second.status, second.attempt), (JobStatus::Running, 2));
+        assert_eq!(second.locked_by.as_deref(), Some(WORKER_B));
+        assert!(
+            second.started_at > first.started_at,
+            "started_at belongs to the latest attempt: {:?} then {:?}",
+            first.started_at,
+            second.started_at
+        );
+        let refused = transition(
+            &db,
+            &job.id,
+            JobStatus::Running,
+            JobStatus::Done,
+            Holder::Worker(WORKER_A),
+            None,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(QueueError::NotHolder { .. })),
+            "the worker of the first attempt cannot end the second"
+        );
+    }
+
+    #[tokio::test]
+    async fn queue_every_kind_and_status_is_stored_under_its_lowercase_name() {
+        let db = test_db().await;
+        for kind in JobKind::iter() {
+            let job = enqueue(&db, NewJob::new(kind, json!({}), None).unwrap()).await.unwrap();
+            assert_eq!(stored(&db, &job.id).await.kind, kind);
+            let json_name = serde_json::to_value(kind).unwrap().as_str().unwrap().to_owned();
+            assert_eq!(
+                text_of(&db, "kind", &job.id).await,
+                json_name,
+                "the name in the database is the name in JSON"
+            );
+            assert_eq!(kind.to_string(), json_name, "Display");
+        }
+        for status in all_statuses() {
+            let job = job_in_state(&db, status).await;
+            assert_eq!(text_of(&db, "status", &job.id).await, status.to_string(), "Display");
+            assert_eq!(serde_json::to_value(status).unwrap(), json!(status.to_string()), "JSON");
+        }
+    }
+
+    // ── one writer of the status ──────────────────────────────────────────
+
+    /// Every `.rs` file under `core/crates`.
+    fn crate_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "target") {
+                    crate_sources(&path, out);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The text without any whitespace, so the guard does not depend on formatting.
+    fn squashed(text: &str) -> String {
+        text.split(|c: char| c.is_whitespace()).filter(|part| !part.is_empty()).collect()
+    }
+
+    /// Does the text carry a raw `UPDATE` of the `job` table?
+    fn updates_job_table(text: &str) -> bool {
+        let mut normalized = String::with_capacity(text.len());
+        let mut pending_space = false;
+        for c in text.chars() {
+            if c.is_whitespace() {
+                pending_space = true;
+            } else {
+                if pending_space && !normalized.is_empty() {
+                    normalized.push(' ');
+                }
+                normalized.push(c.to_ascii_lowercase());
+                pending_space = false;
+            }
+        }
+        normalized.contains("update \"job\"")
+            || normalized.contains("update job ")
+            || normalized.ends_with("update job")
+    }
+
+    #[test]
+    fn queue_guard_sees_a_raw_update_of_the_job_table() {
+        assert!(updates_job_table(r#"UPDATE "job" SET "status" = 'running'"#));
+        assert!(updates_job_table("update job\nset status = 'x'"));
+        assert!(!updates_job_table(r#"UPDATE "job_status" SET x = 1"#));
+        assert!(!updates_job_table("update job_status set x = 1"));
+        assert!(!updates_job_table(r#"UPDATE "deployment" SET "status" = 'done'"#));
+        assert!(!updates_job_table("let updated = job.status;"));
+    }
+
+    #[test]
+    fn queue_status_is_written_by_the_transition_function_alone() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let queue_file = crates.join("oxploy-jobs").join("src").join("queue.rs");
+
+        // In the queue itself: the status column is written in one place,
+        // and no row is ever built or changed with a status.
+        let queue_text = squashed(&std::fs::read_to_string(&queue_file).unwrap());
+        let status_write = concat!(".col_expr(job::Column::", "Status,");
+        let writes = queue_text.matches(status_write).count();
+        assert_eq!(
+            writes, 1,
+            "`queue.rs` writes the status column in {writes} places; there must be one, the transition function"
+        );
+        assert!(
+            !queue_text.contains(concat!("status:Set", "(")),
+            "`queue.rs` builds a job row with a status; enqueue leaves it to the column's default"
+        );
+        assert!(
+            !queue_text.contains(concat!(".status=Set", "(")),
+            "`queue.rs` sets a status through an ActiveModel"
+        );
+        assert!(!updates_job_table(&queue_text), "`queue.rs` updates the job table with raw SQL");
+
+        // Everywhere else: no path that could write a job row.
+        let mut sources = Vec::new();
+        crate_sources(crates, &mut sources);
+        assert!(sources.len() > 300, "the scan found {} files under core/crates", sources.len());
+        let needles = [
+            concat!("job::Active", "Model"),
+            concat!("job::Entity::up", "date"),
+            concat!("job::Entity::in", "sert"),
+            concat!("Set(Job", "Status::"),
+        ];
+        let mut scanned = 0;
+        for path in &sources {
+            if path == &queue_file {
+                continue;
+            }
+            let text = squashed(&std::fs::read_to_string(&path).unwrap());
+            for needle in needles {
+                assert!(
+                    !text.contains(needle),
+                    "{} writes job rows itself (`{needle}`); create them with `queue::enqueue` and change their status with `queue::transition`",
+                    path.strip_prefix(crates).unwrap_or(path).display()
+                );
+            }
+            assert!(
+                !updates_job_table(&text),
+                "{} updates the job table with raw SQL; change a status with `queue::transition`",
+                path.strip_prefix(crates).unwrap_or(path).display()
+            );
+            scanned += 1;
+        }
+        assert_eq!(scanned + 1, sources.len(), "the scan covered every file but the queue itself");
+    }
+}

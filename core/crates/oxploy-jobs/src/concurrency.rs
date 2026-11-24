@@ -153,7 +153,6 @@ pub async fn enforce_builds_concurrency(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     #[test]
     fn limit_math_excludes_own_deployment() {

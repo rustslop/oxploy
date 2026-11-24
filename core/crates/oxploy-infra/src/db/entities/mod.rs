@@ -29,6 +29,7 @@ pub mod github;
 pub mod gitlab;
 pub mod gotify;
 pub mod invitation;
+pub mod job;
 pub mod lark;
 pub mod libsql;
 pub mod mariadb;

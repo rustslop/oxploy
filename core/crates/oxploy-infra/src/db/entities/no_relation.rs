@@ -34,8 +34,8 @@ impl Iterable for NoRelation {
 mod tests {
     use super::NoRelation;
     use crate::db::entities::{
-        custom_notification, discord, email_notification, gotify, lark, mattermost, ntfy, pushover,
-        resend, slack, teams, telegram, user, verification, web_server_settings,
+        custom_notification, discord, email_notification, gotify, job, lark, mattermost, ntfy,
+        pushover, resend, slack, teams, telegram, user, verification, web_server_settings,
     };
     use sea_orm::entity::Iterable;
     use sea_orm::entity::prelude::*;
@@ -49,6 +49,7 @@ mod tests {
         assert_has_no_relations::<discord::Entity>();
         assert_has_no_relations::<email_notification::Entity>();
         assert_has_no_relations::<gotify::Entity>();
+        assert_has_no_relations::<job::Entity>();
         assert_has_no_relations::<lark::Entity>();
         assert_has_no_relations::<mattermost::Entity>();
         assert_has_no_relations::<ntfy::Entity>();

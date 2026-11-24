@@ -29,7 +29,7 @@ use crate::db::entities::{
 // ---------------------------------------------------------------------------
 
 /// Generate a new ULID string suitable for primary keys.
-fn generate_id() -> String {
+pub fn generate_id() -> String {
     ulid::Ulid::new().to_string()
 }
 

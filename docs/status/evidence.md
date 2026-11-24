@@ -93,7 +93,7 @@ Found by reading the code, and not exercised live:
 | Finding | Evidence |
 |---|---|
 | Long work runs as `tokio::spawn` in 18 router sites, so a restart loses it | `core/crates/oxploy-api/src/routers/application.rs:638` |
-| `apalis` is listed as the queue, and no code uses it | `core/crates/oxploy-jobs/Cargo.toml:17` |
+| `apalis` was listed as the queue and no code used it. Removed in P02.S01, which built the `job` table instead (JOB-001, JOB-016) | `core/crates/oxploy-jobs/Cargo.toml` |
 | Whitelabel settings lived in memory only — fixed in P14.S09 (persisted in `web_server_settings.whitelabeling_config`); the license store was deleted and activation still answers 501 | `core/crates/oxploy-api/src/routers/whitelabel.rs`, `core/crates/oxploy-api/src/routers/license.rs:144` |
 | Stripe routes answered fake success; every one now answers 501 | `core/crates/oxploy-api/src/routers/billing.rs:22` |
 | Railpack, Heroku and Paketo are error stubs | `core/crates/oxploy-jobs/src/build.rs:553` |

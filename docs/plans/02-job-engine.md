@@ -12,7 +12,7 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| JOB-001 | Durable job queue that survives restarts | DC | ❌ | Handlers spawn tasks directly: `core/crates/oxploy-api/src/routers/application.rs:638` | P02.S01 |
+| JOB-001 | Durable job queue that survives restarts | DC | 🟡 | The queue exists and works on real Postgres, but nothing puts work on it yet, so no restart has been survived. The table is migration `m20261124_000001_create_job_table.rs`, frozen in the append-only ledger, with the thirteen columns D-06 names. The two schema tests of `oxploy-test-support` pass (2 of 2: every migration up, down and up again, the entities matched to the live schema, and a master-era database upgraded). Through `~/.local/share/oxploy-sweep/cx`, `cargo test -p oxploy-jobs queue_`: 22 passed, 0 failed. `queue_claim_two_workers_never_claim_the_same_job`: two workers drain 40 jobs at once, and the 40 claims name 40 jobs. `queue_claim_skips_the_job_another_worker_is_locking`: a claim takes the next job at once while another transaction holds the first row's lock, which is what `FOR UPDATE SKIP LOCKED` is for. A worker keeps `heartbeat_at` young while a job runs (`queue_worker_heartbeats_while_a_job_runs`), and a job a worker lets go of is claimed again as attempt 2. Red first: against a claim with no lock and no state machine, 14 of the first 21 tests failed, with `73 claims named 40 jobs`. Six mutations of the final code, each reverted, each turned tests red: plain `FOR UPDATE` 1, no row lock 2, no expected-state condition 1, no holder condition 2, no attempt count 4, a heartbeat without its owner 1. Where the runs happened: against the shared PostgreSQL at 127.0.0.1:55432 up to its shutdown at 2026-11-24 11:04:04 CET (its log: `received smart shutdown request`). After that `tb status` printed `docker=down` for the Docker test bed, so the last runs were on a private PostgreSQL 16.4 cluster, started from the same binaries with a fresh data directory under `/tmp` on port 55433 and deleted afterwards: the same 22 passed, and `cargo test -p oxploy-jobs` 208 passed, 0 failed, 3 ignored. What is missing: no router enqueues and `serve` starts no worker (P02.S03), and no restart with work on the queue has been tried. That is the `crash_recovery` scenario | P02.S06 |
 | JOB-002 | All long work goes through the queue | DC | ❌ | 18 `tokio::spawn` sites in routers, for example `core/crates/oxploy-api/src/routers/backup.rs:687` | P02.S03 |
 | JOB-003 | Queue listing | D | ❌ | No route; upstream `deployment.queueList` | P02.S04 |
 | JOB-004 | Per-server build concurrency that queues | DC | 🟡 | `core/crates/oxploy-jobs/src/concurrency.rs:1` rejects when over the limit; upstream waits | P02.S02 |
@@ -24,17 +24,17 @@
 | JOB-010 | Crash recovery | DC | 🟡 | Live: after `kill -9`, the stale deployment is marked `cancelled` at boot (`core/crates/oxploy-cli/src/serve.rs:153`). Nothing is resumed | P02.S06 |
 | JOB-011 | Graceful shutdown | O | ❌ | Shutdown stops HTTP only; running jobs are dropped | P02.S06 |
 | JOB-012 | Deployment logs persisted and streamed live | DC | ✅ | Logs go under `data_dir`; WS at `core/crates/oxploy-api/src/ws.rs:690` | — |
-| JOB-013 | Explicit deployment state machine | O | 🟡 | Status set from many places, for example `core/crates/oxploy-jobs/src/deploy.rs:243` | P02.S01 |
+| JOB-013 | Explicit deployment state machine | O | 🟡 | The state machine of a job is explicit and enforced. A deployment's is not, because no deployment is a job yet. `JobStatus` has seven states and 13 legal moves, written in one table in `core/crates/oxploy-jobs/src/queue.rs`, and `queue::transition` is the only writer of `job.status`: `enqueue` leaves the status to the column's default, and `queue_status_is_written_by_the_transition_function_alone` scans the 382 `.rs` files under `core/crates` and fails if another file builds a job row, updates the table with raw SQL or sets a `JobStatus`. What ran, and where (see JOB-001): `cargo test -p oxploy-jobs queue_`, 22 passed, 0 failed. All 36 illegal moves return `IllegalTransition` and leave the row exactly as it was (`queue_transition_illegal_moves_return_an_error_and_change_nothing`). All 13 legal moves persist with their stamps (`queue_transition_legal_moves_persist_with_their_stamps`). A move made on a stale picture of the job is refused and changes nothing: a done job is not rewritten as cancelled and a cancelled job is not claimed (`queue_transition_finds_the_row_by_the_state_the_caller_expects`). A job a worker holds is ended only by that worker (`queue_transition_out_of_a_held_state_needs_the_holder`). The stale-picture test exists because a mutation that deleted the expected-state condition from the transition left the other 21 tests green. What is missing: `deployment.status` is still written by 32 production call sites in 15 files, through `update_deployment_status`, `update_deployment_status_with_error`, `mark_deployment_error` and `cancel_stale_running_deployments`, and directly at `core/crates/oxploy-jobs/src/deploy.rs:1171`. None of them goes through this machine. They go when the long work moves onto the queue | P02.S03 |
 | JOB-014 | Cron scheduler for schedules and backups | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:106` | — |
 | JOB-015 | Missed-run detection and recovery | C | ❌ | Coolify `ScheduledJobManager` and `ScheduledJobRecovered`; a cron missed during downtime is lost | P02.S07 |
-| JOB-016 | Remove the unused `apalis` dependency | O | ❌ | `core/crates/oxploy-jobs/Cargo.toml:17` and stale comments in `core/crates/oxploy-jobs/src/job.rs:1` | P02.S01 |
+| JOB-016 | Remove the unused `apalis` dependency | O | ✅ | `cargo tree` piped into `grep apalis` printed two lines before, `apalis v0.7.4` and `apalis-core v0.7.4`, and prints nothing now. `apalis` is gone from `core/Cargo.toml` and `core/crates/oxploy-jobs/Cargo.toml`, and `Cargo.lock` lost `apalis`, `apalis-core` and `tracing-futures`: 40 lines deleted and none added. The comments that called the payload types and the deploy lock part of apalis are rewritten, and `layer.rs` is now `core/crates/oxploy-jobs/src/deploy_lock.rs`, whose comments say what the lock is and that it is not the queue. Green after, through `~/.local/share/oxploy-sweep/cx`: `cargo tree` piped into `grep apalis` exits 1 with no output; `cargo test -p oxploy-jobs` 208 passed, 0 failed, 3 ignored; `cargo clippy -p oxploy-jobs -p oxploy-infra -p oxploy-test-support --all-targets -- -D warnings` exits 0; `cargo test -p oxploy-api --test toolchain_tests` 6 passed, with the allowance baseline still 241, because the new test module's allowance displaces one that was dead in `core/crates/oxploy-jobs/src/concurrency.rs`. Not run: `just e2e`, because the Docker test bed is down; this change renames a module and rewrites comments on the deploy path and changes no deploy logic | — |
 | JOB-017 | Task history: list, inspect and cancel every long task | KPT | ❌ | Komodo records an update per action: `ref/komodo/client/core/rs/src/api/read/update.rs`. Pier: `ref/pier/crates/pier-core/src/api/tasks.rs`. Temps: `ref/temps/crates/temps-projects` | P02.S08 |
 | JOB-018 | Reusable task templates | P | ❌ | `ref/pier/crates/pier-core/src/api/tasks.rs` | P02.S08 |
 
 ## Steps
 
 ### P02.S01 — Add the queue
-- **Features:** JOB-001, JOB-013, JOB-016
+- **Features:** JOB-016
 - **Depends on:** P01.S01
 - **Refs:** `ref/coolify/app/Models/ApplicationDeploymentQueue.php`
 - **Do:** Implement [D-06](../decisions.md#locked-decisions). New forward migration: `job` table with `id`, `kind`, `payload` (JSON), `server_id`, `status`, `attempt`, `run_after`, `locked_by`, `heartbeat_at`, `created_at`, `started_at`, `finished_at`, `error`. Workers claim work with `SELECT ... FOR UPDATE SKIP LOCKED`. Add a `JobStatus` enum with one transition function; nothing else writes status. Workers refresh `heartbeat_at` every 10 seconds. Delete `apalis` and `apalis-core`. Rename `layer.rs` and rewrite its comments.
@@ -52,9 +52,9 @@
 - **Size:** M
 
 ### P02.S03 — Move all long work onto the queue
-- **Features:** JOB-002
+- **Features:** JOB-002, JOB-013
 - **Depends on:** P02.S01
-- **Do:** Replace each router `tokio::spawn` with an enqueue that returns the job id: application and compose deploys, preview deploys, webhooks, DB deploys, backups, restores. Handlers return `202` with the id. Add a CI check that fails on `tokio::spawn` under `routers/`, with an allow-list for true fire-and-forget work such as metrics.
+- **Do:** Replace each router `tokio::spawn` with an enqueue that returns the job id: application and compose deploys, preview deploys, webhooks, DB deploys, backups, restores. Handlers return `202` with the id. Add a CI check that fails on `tokio::spawn` under `routers/`, with an allow-list for true fire-and-forget work such as metrics. From then a deployment's status changes only where its job's does: the worker moves the job through `queue::transition`, the `deployment` row follows, and the routers stop writing `deployment.status`. That is what finishes JOB-013. A payload carries references, such as `registry_id`, and never a plaintext secret, because `job.payload` is stored as it is given.
 - **Acceptance:** No long-running work starts outside the queue. The CI check passes and goes red on a new spawn.
 - **Verify:** `grep -rn 'tokio::spawn' core/crates/oxploy-api/src/routers` prints only allow-listed lines.
 - **Size:** L
@@ -77,9 +77,9 @@
 - **Size:** M
 
 ### P02.S06 — Crash recovery and shutdown
-- **Features:** JOB-010, JOB-011
+- **Features:** JOB-010, JOB-011, JOB-001
 - **Depends on:** P02.S03
-- **Do:** On boot, jobs with a stale heartbeat become `interrupted`. Idempotent kinds (deploy, proxy sync) requeue once; backups and restores are marked failed with a clear reason and a notification. On SIGTERM: stop claiming, wait up to 30 seconds, then release held jobs so they requeue. Replace `cancel_stale_running_deployments`.
+- **Do:** On boot, jobs with a stale heartbeat become `interrupted`. Idempotent kinds (deploy, proxy sync) requeue once; backups and restores are marked failed with a clear reason and a notification. On SIGTERM: stop claiming, wait up to 30 seconds, then release held jobs so they requeue. Replace `cancel_stale_running_deployments`. That run is also what proves JOB-001: the queue resumes after the restart.
 - **Acceptance:** `crash_recovery` scenario passes: kill -9 mid-deploy, restart, and the deployment resolves with no manual steps.
 - **Verify:** `just e2e crash_recovery`
 - **Size:** M

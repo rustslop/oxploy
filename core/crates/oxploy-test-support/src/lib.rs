@@ -15,6 +15,8 @@ pub mod db;
 pub mod fixtures;
 pub mod helpers;
 
+pub use containers::skip_without_database;
+
 /// Create a test application state on a fully migrated Postgres schema.
 pub async fn test_app_state() -> oxploy_api::state::AppState {
     let db = db::create_test_db_core().await;

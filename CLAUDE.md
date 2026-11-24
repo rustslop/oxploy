@@ -62,6 +62,11 @@ Without Docker, point them at any live Postgres instead:
 Tests that build an `AppState` no longer require a daemon at all; tests that
 actually exercise Docker still do.
 
+With neither, such a test goes unrun instead of failing: it begins with
+`if skip_without_database().await { return; }`, and the run says why on stderr.
+That is a pass that proves nothing about the database, so CI sets
+`OXPLOY_TEST_REQUIRE_DATABASE=1`, which turns it back into a failure.
+
 The E2E runner (P01.S02) is in `core/crates/oxploy-e2e`: `just e2e smoke` runs
 the checks of `scripts/smoke.sh` on a throwaway Docker-in-Docker host and
 removes every container afterwards. It needs Docker and the Docker CLI with

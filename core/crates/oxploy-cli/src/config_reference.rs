@@ -215,12 +215,44 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
     ),
     (
         "Test harness (not read in production builds)",
-        &[RuntimeEnvVar {
-            name: "OXPLOY_TEST_DATABASE_URL",
-            default: "unset (a Docker testcontainer is started instead)",
-            description: "Point database-backed tests at a live Postgres \
+        &[
+            RuntimeEnvVar {
+                name: "OXPLOY_TEST_DATABASE_URL",
+                default: "unset (a Docker testcontainer is started instead)",
+                description: "Point database-backed tests at a live Postgres \
                           (oxploy-test-support)",
-        }],
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_TEST_REQUIRE_DATABASE",
+                default: "unset (such tests go unrun where there is no database)",
+                description: "Set to make a missing test database fail the tests instead",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_BIN",
+                default: "the `oxploy` built next to the runner",
+                description: "The binary under test (oxploy-e2e)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_E2E_WORK_ROOT",
+                default: "~/.cache/oxploy-e2e",
+                description: "Under it every E2E run gets its own work directory",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_E2E_KEEP_WORK_DIR",
+                default: "unset (the work directory goes when the run ends)",
+                description: "Set to any value to keep the E2E work directory",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_E2E_ADMIN_DIR",
+                default: "unset (the product looks for the SPA where it does for anyone)",
+                description: "The built admin SPA the E2E server under test serves",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_E2E_BIND",
+                default: "unset (a free loopback port)",
+                description: "Where the E2E server under test listens, such as 0.0.0.0:3000",
+            },
+        ],
     ),
 ];
 

@@ -68,6 +68,7 @@ The category comes first (`docker`, `push`, `stashes`, `hardware`), so a change 
 - Tests run on Postgres, not SQLite.
 - A flaky test is a bug. Quarantine it with `#[ignore]` and an issue link; never just re-run it.
 - Test against behaviour, not against the shape of a struct. A test that only proves a request deserializes does not count as evidence for a feature.
+- A database test begins with `if skip_without_database().await { return; }`. Where there is no database it goes unrun and the run says why on stderr, instead of failing. CI sets `OXPLOY_TEST_REQUIRE_DATABASE=1`, so there it fails instead.
 
 ## Frontend
 

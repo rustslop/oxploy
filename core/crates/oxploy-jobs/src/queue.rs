@@ -558,6 +558,7 @@ async fn finish(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use oxploy_test_support::skip_without_database;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex as StdMutex};
@@ -811,6 +812,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_enqueue_puts_a_queued_row_on_the_table() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let job = enqueue_one(&db).await;
 
@@ -843,6 +847,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_payload_is_kept_out_of_debug_output() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let new = NewJob::new(JobKind::Deploy, json!({ "git_token": "ghp_a_secret_token" }), None)
             .unwrap();
@@ -886,6 +893,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_transition_illegal_moves_return_an_error_and_change_nothing() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let mut refused = 0;
         for from in all_statuses() {
@@ -917,6 +927,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_transition_legal_moves_persist_with_their_stamps() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let mut made = 0;
         for from in all_statuses() {
@@ -983,6 +996,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_transition_conflicts_when_the_row_is_not_in_the_expected_state() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let job = enqueue_one(&db).await;
 
@@ -1020,6 +1036,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_transition_finds_the_row_by_the_state_the_caller_expects() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
 
         // A caller that left a job queued comes back to cancel it, and the
@@ -1090,6 +1109,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_transition_out_of_a_held_state_needs_the_holder() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let first = enqueue_one(&db).await;
         claim(&db, WORKER_A).await.unwrap().expect("due");
@@ -1207,6 +1229,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn queue_claim_two_workers_never_claim_the_same_job() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let mut expected = Vec::new();
         for _ in 0..40 {
@@ -1233,6 +1258,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn queue_claim_skips_the_job_another_worker_is_locking() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let first = enqueue_one(&db).await;
         let second = enqueue_one(&db).await;
@@ -1271,6 +1299,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_claim_takes_the_oldest_due_job_and_leaves_the_rest() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let first = enqueue_one(&db).await;
         let second = enqueue_one(&db).await;
@@ -1311,6 +1342,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_heartbeat_interval_is_ten_seconds() {
+        if skip_without_database().await {
+            return;
+        }
         assert_eq!(HEARTBEAT_INTERVAL, Duration::from_secs(10));
         let worker = Worker::new(test_db().await, WORKER_A);
         assert_eq!(
@@ -1325,6 +1359,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_heartbeat_is_refused_for_a_worker_that_does_not_hold_the_job() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let job = enqueue_one(&db).await;
         let claimed = claim(&db, WORKER_A).await.unwrap().unwrap();
@@ -1368,6 +1405,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_worker_heartbeats_while_a_job_runs() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let job = enqueue_one(&db).await;
         let (handler, seen, took) = WatchesHeartbeat::new(3);
@@ -1400,6 +1440,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_heartbeat_task_refreshes_until_dropped() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let job = enqueue_one(&db).await;
         claim(&db, WORKER_A).await.unwrap().expect("due");
@@ -1434,6 +1477,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_worker_runs_a_claimed_job_to_done() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let job = enqueue_one(&db).await;
         let handler = Succeeds::default();
@@ -1459,6 +1505,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_worker_fails_the_job_and_keeps_the_reason() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let job = enqueue_one(&db).await;
         let worker = Worker::new(db.clone(), WORKER_A);
@@ -1474,6 +1523,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_worker_finishes_from_the_state_the_job_is_in_now() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let job = enqueue_one(&db).await;
         let worker = Worker::new(db.clone(), WORKER_A);
@@ -1490,6 +1542,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_released_job_is_claimable_again_and_counts_a_second_attempt() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         let job = enqueue_one(&db).await;
         let first = claim(&db, WORKER_A).await.unwrap().unwrap();
@@ -1549,6 +1604,9 @@ mod tests {
 
     #[tokio::test]
     async fn queue_every_kind_and_status_is_stored_under_its_lowercase_name() {
+        if skip_without_database().await {
+            return;
+        }
         let db = test_db().await;
         for kind in JobKind::iter() {
             let job = enqueue(&db, NewJob::new(kind, json!({}), None).unwrap()).await.unwrap();

@@ -18,6 +18,7 @@ use axum::http::{Request, StatusCode, header};
 use oxploy_api::routers;
 use oxploy_api::state::{AppConfig, AppState};
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseBackend, Set, Statement};
 use serde_json::{Value, json};
 
@@ -228,6 +229,9 @@ async fn fetch_raw(
 /// `AppState` over the same database reads them back.
 #[tokio::test]
 async fn whitelabel_settings_survive_restart() {
+    if skip_without_database().await {
+        return;
+    }
     let db = create_test_db_core().await;
     setup_users(&db).await;
     let dir = tempfile::tempdir().expect("tempdir");
@@ -267,6 +271,9 @@ async fn whitelabel_settings_survive_restart() {
 
 #[tokio::test]
 async fn whitelabel_svg_with_script_tag_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let evil = br#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#;
     let (status, body) = upload(&state, "/whitelabel/logo", "logo.svg", evil.to_vec()).await;
@@ -284,6 +291,9 @@ async fn whitelabel_svg_with_script_tag_is_rejected() {
 
 #[tokio::test]
 async fn whitelabel_svg_with_event_handler_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let evil = br#"<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>"#;
     let (status, body) = upload(&state, "/whitelabel/logo", "logo.svg", evil.to_vec()).await;
@@ -292,6 +302,9 @@ async fn whitelabel_svg_with_event_handler_is_rejected() {
 
 #[tokio::test]
 async fn whitelabel_svg_with_javascript_url_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let evil = br#"<svg xmlns="http://www.w3.org/2000/svg"><a xlink:href="javascript:alert(1)"><text>x</text></a></svg>"#;
     let (status, body) = upload(&state, "/whitelabel/logo", "logo.svg", evil.to_vec()).await;
@@ -300,6 +313,9 @@ async fn whitelabel_svg_with_javascript_url_is_rejected() {
 
 #[tokio::test]
 async fn whitelabel_svg_with_data_uri_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     // A data: URI can smuggle a nested SVG with its own script.
     let (state, _dir) = whitelabel_state().await;
     let evil = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="data:image/svg+xml;base64,PHN2Zz48c2NyaXB0Lz48L3N2Zz4="/></svg>"#;
@@ -309,6 +325,9 @@ async fn whitelabel_svg_with_data_uri_is_rejected() {
 
 #[tokio::test]
 async fn whitelabel_svg_with_char_ref_encoded_uris_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     // The browser's XML parser decodes character references in attribute
     // values before the URI is used, so "&#106;avascript:" IS "javascript:"
     // at render time — while the raw bytes carry no literal scheme for a
@@ -333,6 +352,9 @@ async fn whitelabel_svg_with_char_ref_encoded_uris_is_rejected() {
 
 #[tokio::test]
 async fn whitelabel_clean_svg_logo_is_accepted_and_served() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let (status, body) = upload(&state, "/whitelabel/logo", "logo.svg", CLEAN_SVG.to_vec()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -351,6 +373,9 @@ async fn whitelabel_clean_svg_logo_is_accepted_and_served() {
 
 #[tokio::test]
 async fn whitelabel_png_logo_is_accepted_and_served() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let (status, body) = upload(&state, "/whitelabel/logo", "logo.png", TINY_PNG.to_vec()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -362,6 +387,9 @@ async fn whitelabel_png_logo_is_accepted_and_served() {
 
 #[tokio::test]
 async fn whitelabel_favicon_is_accepted_and_served() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     // ICO magic: reserved=0, type=1 (icon).
     let ico = vec![0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10, 0x00, 0x00];
@@ -376,6 +404,9 @@ async fn whitelabel_favicon_is_accepted_and_served() {
 
 #[tokio::test]
 async fn whitelabel_logo_with_wrong_magic_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     // A text file named .png: the type check reads bytes, not names.
     let (status, body) =
@@ -385,6 +416,9 @@ async fn whitelabel_logo_with_wrong_magic_is_rejected() {
 
 #[tokio::test]
 async fn whitelabel_oversized_logo_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let mut huge = TINY_PNG.to_vec();
     huge.resize(3 * 1024 * 1024, 0);
@@ -402,6 +436,9 @@ async fn whitelabel_oversized_logo_is_rejected() {
 
 #[tokio::test]
 async fn whitelabel_public_read_needs_no_session() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let (status, body) = send(&state, "GET", "/whitelabel/public", None, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -419,6 +456,9 @@ async fn whitelabel_public_read_needs_no_session() {
 
 #[tokio::test]
 async fn whitelabel_settings_read_requires_a_session() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let (status, _) = send(&state, "GET", "/whitelabel", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -426,6 +466,9 @@ async fn whitelabel_settings_read_requires_a_session() {
 
 #[tokio::test]
 async fn whitelabel_update_requires_admin() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let (status, body) =
         send(&state, "PUT", "/whitelabel", Some(json!({"app_name": "Hax"})), Some(MEMBER_TOKEN))
@@ -447,6 +490,9 @@ async fn whitelabel_update_requires_admin() {
 
 #[tokio::test]
 async fn whitelabel_color_must_be_hex() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let (status, body) =
         call_json(&state, "PUT", "/whitelabel", json!({"primary_color": "#zzzzzz"})).await;
@@ -458,6 +504,9 @@ async fn whitelabel_color_must_be_hex() {
 
 #[tokio::test]
 async fn whitelabel_unknown_fields_are_refused() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, _dir) = whitelabel_state().await;
     let (status, body) =
         call_json(&state, "PUT", "/whitelabel", json!({"app_name": "Acme", "nope": 1})).await;
@@ -474,6 +523,9 @@ async fn whitelabel_unknown_fields_are_refused() {
 /// accumulated files. The file must be removed again on the error path.
 #[tokio::test]
 async fn whitelabel_failed_save_leaves_no_orphaned_branding_file() {
+    if skip_without_database().await {
+        return;
+    }
     let (state, dir) = whitelabel_state().await;
 
     // Configure once so the `default` settings row exists; later saves take

@@ -17,6 +17,7 @@ use oxploy_api::state::AppState;
 use oxploy_api::{app, routers};
 use oxploy_infra::db::entities::audit_log;
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde_json::Value;
 
@@ -116,6 +117,9 @@ async fn call(
 /// missing module would answer `404`.
 #[tokio::test]
 async fn default_build_exposes_the_formerly_gated_routes() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
     let router = api(&state);
 
@@ -143,6 +147,9 @@ async fn default_build_exposes_the_formerly_gated_routes() {
 /// honest answer carries an `error` field.
 #[tokio::test]
 async fn gpu_status_runs_the_real_probe_in_the_default_build() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
     let router = api(&state);
 
@@ -163,6 +170,9 @@ async fn gpu_status_runs_the_real_probe_in_the_default_build() {
 /// audit row. The write is fire-and-forget, so poll until it lands.
 #[tokio::test]
 async fn audit_layer_records_mutations_in_the_default_build() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
     let router = app(state.clone());
 
@@ -192,6 +202,9 @@ async fn audit_layer_records_mutations_in_the_default_build() {
 #[cfg(not(feature = "billing"))]
 #[tokio::test]
 async fn billing_stays_behind_the_only_remaining_gate() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
     let router = api(&state);
 

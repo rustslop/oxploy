@@ -654,11 +654,15 @@ mod tests {
     use super::*;
     use chrono::{Duration, Utc};
     use oxploy_test_support::db::create_test_db_auth;
+    use oxploy_test_support::skip_without_database;
 
     // ── user tests ────────────────────────────────────────────────────
 
     #[tokio::test]
     async fn test_create_user_and_find_by_id() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "alice@example.com".into(), false)
@@ -683,6 +687,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_admin_user() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "admin@example.com".into(), true)
@@ -694,6 +701,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_user_by_email() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user =
@@ -710,6 +720,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_user_by_email_not_found() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let found =
@@ -720,6 +733,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_all_users() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         create_user(&db, "user1@example.com".into(), false).await.expect("failed to create user 1");
@@ -731,6 +747,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_user() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "delete-me@example.com".into(), false)
@@ -749,6 +768,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_session_and_find_by_token() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         // Create a user first (session references user).
@@ -781,6 +803,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_session_by_token_not_found() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let found = find_session_by_token(&db, "no-such-token").await.expect("failed to query");
@@ -789,6 +814,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_session() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "del-session@example.com".into(), false)
@@ -811,6 +839,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_revoke_session() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "revoke-user@example.com".into(), false)
@@ -840,6 +871,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_touch_session_last_active() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "touch-user@example.com".into(), false)
@@ -869,6 +903,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_sessions_for_user() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "multi-session@example.com".into(), false)
@@ -895,6 +932,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_cleanup_expired_sessions() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "expire-user@example.com".into(), false)
@@ -936,6 +976,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_api_key_and_find_by_prefix() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "apikey-user@example.com".into(), false)
@@ -968,6 +1011,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_api_key_by_prefix_not_found() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let found = find_api_key_by_prefix(&db, "no_such_prefix").await.expect("failed to query");
@@ -976,6 +1022,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_api_key() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "del-key@example.com".into(), false)
@@ -994,6 +1043,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_two_factor_and_find_by_user() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "2fa-user@example.com".into(), false)
@@ -1026,6 +1078,9 @@ mod tests {
     /// current blob wins the conditional update; the loser sees `false`.
     #[tokio::test]
     async fn replace_backup_codes_if_unchanged_allows_exactly_one_winner() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "2fa-race@example.com".into(), false)
@@ -1060,6 +1115,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_two_factor_by_user_not_found() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let found =
@@ -1072,6 +1130,9 @@ mod tests {
     /// rejects it instead of silently keeping both redeemable.
     #[tokio::test]
     async fn second_two_factor_generation_is_rejected_until_first_deleted() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "2fa-dup@example.com".into(), false)
@@ -1104,6 +1165,9 @@ mod tests {
     /// 2FA credentials at all.
     #[tokio::test]
     async fn delete_two_factor_by_user_removes_credentials() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "2fa-del@example.com".into(), false)
@@ -1130,6 +1194,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_account_and_find_by_id() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "account-user@example.com".into(), false)
@@ -1161,6 +1228,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_credentials_account_by_user() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "creds-user@example.com".into(), false)
@@ -1188,6 +1258,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_account() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_auth().await;
 
         let user = create_user(&db, "del-account@example.com".into(), false)

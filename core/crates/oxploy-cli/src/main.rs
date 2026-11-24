@@ -802,6 +802,7 @@ fn mask_db_url(url: &str) -> String {
 mod tests {
     use super::*;
     use clap::Parser;
+    use oxploy_test_support::skip_without_database;
 
     // ---- CLI argument parsing: valid inputs --------------------------------
 
@@ -984,6 +985,9 @@ mod tests {
     // not fail, so the rot it claimed to guard against went undetected).
     #[tokio::test]
     async fn doctor_accepts_a_database_the_migrator_fully_migrated() {
+        if skip_without_database().await {
+            return;
+        }
         let (_db, url) = oxploy_test_support::db::create_test_db_with_url().await;
         check_migrations(&url)
             .await
@@ -994,6 +998,9 @@ mod tests {
     async fn doctor_flags_stale_migration_counts_with_the_real_numbers() {
         use oxploy_infra::db::migrations::MigratorTrait;
         use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        if skip_without_database().await {
+            return;
+        }
 
         let (db, url) = oxploy_test_support::db::create_test_db_with_url().await;
         let expected = oxploy_infra::db::migrations::Migrator::migrations().len();

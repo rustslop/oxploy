@@ -30,6 +30,8 @@
 use std::fs;
 use std::path::PathBuf;
 
+use oxploy_test_support::containers::REQUIRE_DATABASE_ENV;
+
 /// The workflow under guard. P00.S01 restored it; this file is what the
 /// red/green protocol observes.
 const WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -128,6 +130,16 @@ fn job_run_commands(text: &str, job: &str) -> Vec<String> {
     job_block(&lines, job)
         .iter()
         .filter_map(|line| line.trim().strip_prefix("run: ").map(str::to_string))
+        .collect()
+}
+
+fn lines_of_one_job<'a>(lines: &[&'a str], job: &str) -> Vec<&'a str> {
+    let header = format!("  {job}:");
+    let start = lines.iter().position(|line| *line == header).map_or(0, |at| at + 1);
+    lines[start..]
+        .iter()
+        .take_while(|line| line.is_empty() || !line.starts_with("  ") || line.starts_with("   "))
+        .copied()
         .collect()
 }
 
@@ -279,6 +291,26 @@ fn billing_job_runs_fmt_clippy_and_tests_with_the_billing_feature() {
             commands.iter().any(|cmd| cmd == expected),
             "the `billing` job must run `{expected}`; a break behind the feature would otherwise \
              go unnoticed.\nThe `billing` job runs: {commands:?}"
+        );
+    }
+}
+
+#[test]
+fn jobs_that_run_the_suite_require_the_database_so_none_of_them_can_skip_it() {
+    let text = workflow_text();
+    let lines: Vec<&str> = text.lines().collect();
+    let required = format!("{REQUIRE_DATABASE_ENV}: 1");
+    let workflow_wide =
+        indented_block_after(&lines, "env").iter().any(|line| line.trim() == required);
+    for job in ["test", "billing"] {
+        let own = lines_of_one_job(&lines, job);
+        assert!(!own.is_empty(), ".github/workflows/ci.yml has no `{job}` job");
+        assert!(
+            workflow_wide || own.iter().any(|line| line.trim() == required),
+            "neither the workflow nor the `{job}` job sets `{required}`: with no database on the \
+             runner, every database test would go unrun and the job would still pass.\n\
+             The `{job}` job runs: {:?}",
+            own.iter().filter_map(|line| line.trim().strip_prefix("run: ")).collect::<Vec<_>>()
         );
     }
 }

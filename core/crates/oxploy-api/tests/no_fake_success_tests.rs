@@ -13,6 +13,7 @@ use oxploy_api::error::ApiError;
 use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 use sea_orm::{ActiveModelTrait, Set};
 use serde_json::{Value, json};
 
@@ -144,6 +145,9 @@ async fn no_fake_success_not_implemented_is_501_problem_json() {
 /// `/restore` endpoint performs the same restore. It must say 501, not `ok`.
 #[tokio::test]
 async fn no_fake_success_restore_with_logs_returns_501() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
     let (status, body) = call(&state, "POST", "/backups/any-id/restore-with-logs").await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
@@ -155,6 +159,9 @@ async fn no_fake_success_restore_with_logs_returns_501() {
 /// answered success. It must say 501 until the real feature exists.
 #[tokio::test]
 async fn no_fake_success_drop_deployment_returns_501() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
     let (status, body) = call(&state, "POST", "/applications/any-id/drop-deployment").await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
@@ -169,6 +176,9 @@ async fn no_fake_success_drop_deployment_returns_501() {
 /// say 501 until server-side GPU provisioning actually exists (RUN-029).
 #[tokio::test]
 async fn no_fake_success_gpu_setup_returns_501() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
     let (status, body) = call_json(&state, "POST", "/settings/gpu/setup", json!({})).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
@@ -180,6 +190,9 @@ async fn no_fake_success_gpu_setup_returns_501() {
 /// nothing. It must say 501 until the OAuth refresh is wired (P10).
 #[tokio::test]
 async fn no_fake_success_github_refresh_token_returns_501() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
     let (status, body) = call(&state, "POST", "/github/refresh-token").await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
@@ -192,6 +205,9 @@ async fn no_fake_success_github_refresh_token_returns_501() {
 /// ping. It must never claim the remote Docker leg.
 #[tokio::test]
 async fn no_fake_success_remote_server_validate_never_valid_from_local_ping() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
 
     // A live TCP listener proves the SSH leg genuinely passes; the Docker
@@ -230,6 +246,9 @@ async fn no_fake_success_remote_server_validate_never_valid_from_local_ping() {
 /// used to be silently ignored) could not be exercised end to end.
 #[tokio::test]
 async fn an_accepted_compose_project_id_filter_scopes_the_listing() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state().await;
 
     let (status, org) = call_json(
@@ -387,11 +406,15 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
 /// build, so these gates run with no feature turned on.
 mod enterprise_endpoints {
     use super::*;
+    use oxploy_test_support::skip_without_database;
 
     /// License activation has no license server to validate against
     /// (decision O-2), so it must say `501`, never pretend the key was taken.
     #[tokio::test]
     async fn license_activation_answers_501() {
+        if skip_without_database().await {
+            return;
+        }
         let state = state().await;
         let (status_code, body) = call(&state, "POST", "/license/activate").await;
         assert_eq!(status_code, StatusCode::NOT_IMPLEMENTED, "{body}");
@@ -403,6 +426,9 @@ mod enterprise_endpoints {
     /// unlicensed state instead of a tier nobody granted.
     #[tokio::test]
     async fn license_status_is_honestly_unlicensed() {
+        if skip_without_database().await {
+            return;
+        }
         let state = state().await;
         let (status_code, body) = call(&state, "GET", "/license").await;
         assert_eq!(status_code, StatusCode::OK, "{body}");
@@ -418,6 +444,9 @@ mod enterprise_endpoints {
     /// `400` — never a fake success that stores nothing.
     #[tokio::test]
     async fn whitelabel_logo_upload_refuses_non_multipart_body() {
+        if skip_without_database().await {
+            return;
+        }
         let state = state().await;
         let (status_code, body) = call(&state, "POST", "/whitelabel/logo").await;
         assert_eq!(status_code, StatusCode::BAD_REQUEST, "{body}");
@@ -435,6 +464,7 @@ mod enterprise_endpoints {
 #[cfg(feature = "billing")]
 mod billing_endpoints {
     use super::*;
+    use oxploy_test_support::skip_without_database;
 
     /// Every Stripe billing endpoint must answer `501` problem+json: there
     /// are no subscriptions, plans, checkout URLs, portal sessions or
@@ -442,6 +472,9 @@ mod billing_endpoints {
     /// success.
     #[tokio::test]
     async fn stripe_endpoints_answer_501() {
+        if skip_without_database().await {
+            return;
+        }
         let state = state().await;
         for (method, uri) in [
             ("GET", "/billing/subscription"),
@@ -464,6 +497,9 @@ mod billing_endpoints {
     /// unauthenticated event. Sent through the real rate-limited builder.
     #[tokio::test]
     async fn stripe_webhook_without_signature_fails_closed() {
+        if skip_without_database().await {
+            return;
+        }
         let state = state().await;
         let app = routers::build_api_v1(&state).with_state(state.clone());
         let req = Request::builder()

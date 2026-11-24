@@ -10,6 +10,7 @@ use axum::http::{Request, StatusCode, header};
 use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 use sea_orm::{ActiveModelTrait, Set};
 use serde_json::{Value, json};
 
@@ -85,6 +86,9 @@ async fn find_user_by_email(
 /// serialized the stale pre-ban model).
 #[tokio::test]
 async fn scim_create_user_with_active_false_answers_201_with_active_false() {
+    if skip_without_database().await {
+        return;
+    }
     let state = bound_scim_state().await;
     let (status, location, body) =
         post_user(&state, r#"{"userName":"inactive@acme.com","active":false}"#).await;
@@ -114,6 +118,9 @@ async fn scim_create_user_with_active_false_answers_201_with_active_false() {
 /// user and the `201` reports `active: true`.
 #[tokio::test]
 async fn scim_create_user_without_active_defaults_to_active() {
+    if skip_without_database().await {
+        return;
+    }
     let state = bound_scim_state().await;
     let (status, _location, body) = post_user(&state, r#"{"userName":"live@acme.com"}"#).await;
 
@@ -134,6 +141,9 @@ async fn scim_create_user_without_active_defaults_to_active() {
 /// row.
 #[tokio::test]
 async fn scim_create_user_with_empty_user_name_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     let state = bound_scim_state().await;
     let (status, _location, body) = post_user(&state, r#"{"userName":""}"#).await;
 
@@ -150,6 +160,9 @@ async fn scim_create_user_with_empty_user_name_is_rejected() {
 /// row may be written.
 #[tokio::test]
 async fn scim_create_user_with_oversized_user_name_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     let state = bound_scim_state().await;
     let huge = "a".repeat(10_000);
     let (status, _location, body) = post_user(&state, &format!(r#"{{"userName":"{huge}"}}"#)).await;
@@ -171,6 +184,9 @@ async fn scim_create_user_with_oversized_user_name_is_rejected() {
 /// in is `user.email`.
 #[tokio::test]
 async fn scim_create_user_with_non_email_user_name_is_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     let state = bound_scim_state().await;
     let (status, _location, body) = post_user(&state, r#"{"userName":"not-an-email"}"#).await;
 
@@ -245,6 +261,9 @@ async fn drop_boom_on_member_insert(state: &AppState) {
 async fn scim_create_user_rolls_the_user_back_when_the_membership_insert_fails() {
     use oxploy_infra::db::entities::member;
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    if skip_without_database().await {
+        return;
+    }
 
     let state = bound_scim_state().await;
     install_boom_on_member_insert(&state).await;
@@ -281,6 +300,9 @@ async fn scim_create_user_rolls_the_user_back_when_the_membership_insert_fails()
 /// contract under test, not a precondition assumed).
 #[tokio::test]
 async fn scim_create_user_without_token_is_unauthorized() {
+    if skip_without_database().await {
+        return;
+    }
     let state = scim_state().await;
     let app = routers::build_api_v1_no_rate_limit(&state).with_state(state.clone());
     let req = Request::builder()
@@ -300,6 +322,9 @@ async fn scim_create_user_without_token_is_unauthorized() {
 /// would be a platform-wide provisioning primitive.
 #[tokio::test]
 async fn scim_create_user_without_organization_bound_fails_closed() {
+    if skip_without_database().await {
+        return;
+    }
     let state = scim_state().await;
     let (status, _location, body) = post_user(&state, r#"{"userName":"ghost@acme.test"}"#).await;
 
@@ -413,6 +438,9 @@ async fn two_tenant_state() -> AppState {
 /// organization.
 #[tokio::test]
 async fn scim_list_users_returns_only_the_provider_organization_members() {
+    if skip_without_database().await {
+        return;
+    }
     let state = two_tenant_state().await;
     let (status, body) = list_users(&state, None).await;
 
@@ -431,6 +459,9 @@ async fn scim_list_users_returns_only_the_provider_organization_members() {
 /// empty set, not that user.
 #[tokio::test]
 async fn scim_list_users_filter_cannot_reach_users_outside_the_organization() {
+    if skip_without_database().await {
+        return;
+    }
     let state = two_tenant_state().await;
 
     let (_, body) = list_users(&state, Some(r#"userName eq "bob@globex.test""#)).await;
@@ -447,6 +478,9 @@ async fn scim_list_users_filter_cannot_reach_users_outside_the_organization() {
 /// user enumeration primitive.
 #[tokio::test]
 async fn scim_list_users_without_organization_bound_fails_closed() {
+    if skip_without_database().await {
+        return;
+    }
     let state = scim_state().await;
     add_user(&state, "someone@acme.test").await;
     let (status, body) = list_users(&state, None).await;

@@ -53,7 +53,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Two versions of one application");
         let status = deploy_and_serve(env, &api, &app).await?;
-        env.eq("the first deploy serves", status, 200);
+        env.eq("the first deploy serves", &status, &200);
         let answer = env.fetch(&app.host()).await;
         env.eq("what serves is the first page", answer.body.as_str(), FIRST_PAGE);
         env.need("the repository", env.git_repo(DOCKERFILE_REPO))?.commit(

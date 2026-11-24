@@ -40,9 +40,7 @@ impl Checks {
     }
 
     /// Record `actual == expected` as a pass, anything else as a failure.
-    // Both values are small and only compared; by reference every call would need its own `&`.
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn eq<T: PartialEq + Display>(&mut self, label: &str, actual: T, expected: T) {
+    pub fn eq<T: PartialEq + Display + ?Sized>(&mut self, label: &str, actual: &T, expected: &T) {
         if actual == expected {
             self.pass(label);
         } else {
@@ -133,7 +131,7 @@ mod tests {
     fn eq_prints_pass_or_fail_and_remembers_the_failures() {
         let (out, written) = Out::buffer();
         let mut checks = Checks::new(out);
-        checks.eq("admin setup", 200_u16, 200);
+        checks.eq("admin setup", &200_u16, &200);
         checks.eq("service reaches 1 replica", "0/1", "1/1");
         assert_eq!(
             text(&written),

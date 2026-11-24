@@ -44,7 +44,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Its domain");
         let status = env.wait_route(host, 200, 15).await;
-        env.eq("compose domain routes through labels", status, 200);
+        env.eq("compose domain routes through labels", &status, &200);
         let answer = env.fetch(host).await;
         env.is("the stack's own service answers", answer.body.contains(WHOAMI_ANSWERS), || {
             let first = answer.body.lines().next().unwrap_or_default();

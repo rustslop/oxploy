@@ -446,7 +446,12 @@ impl Env {
     }
 
     /// Record `actual == expected` as a pass, anything else as a failure.
-    pub fn eq<T: PartialEq + std::fmt::Display>(&mut self, label: &str, actual: T, expected: T) {
+    pub fn eq<T: PartialEq + std::fmt::Display + ?Sized>(
+        &mut self,
+        label: &str,
+        actual: &T,
+        expected: &T,
+    ) {
         self.checks.eq(label, actual, expected);
     }
 
@@ -1440,7 +1445,7 @@ impl Env {
         let state = self.swarm_state().await?;
         self.checks.eq("setup started Swarm", state.as_str(), "active");
         let networks = self.network_count("oxploy-network").await?;
-        self.checks.eq("setup created the shared network", networks, 1);
+        self.checks.eq("setup created the shared network", &networks, &1);
         self.start_server().await
     }
 
@@ -1539,7 +1544,7 @@ impl Env {
         let response =
             anonymous.admin_setup(&self.admin_email, &self.admin_password, "admin").await?;
         let code = response.code();
-        self.checks.eq("admin setup", code, 200);
+        self.checks.eq("admin setup", &code, &200);
         self.admin_id = response
             .decode::<crate::api::AdminSetup>()
             .ok()
@@ -1553,9 +1558,9 @@ impl Env {
         self.admin = Some(admin);
 
         let code = anonymous.get("projects").await?.code();
-        self.checks.eq("anonymous request is rejected", code, 401);
+        self.checks.eq("anonymous request is rejected", &code, &401);
         let code = anonymous.get("does-not-exist").await?.code();
-        self.checks.eq("unknown API route is a 404", code, 404);
+        self.checks.eq("unknown API route is a 404", &code, &404);
         Ok(())
     }
 

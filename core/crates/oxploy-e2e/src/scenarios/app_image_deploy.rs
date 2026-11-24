@@ -24,10 +24,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Its domain");
         // Until the domain exists the proxy has no route for this host.
         let status = env.route(&app.host()).await;
-        env.eq("a host without a domain is not routed", status, NOT_ROUTED);
+        env.eq("a host without a domain is not routed", &status, &NOT_ROUTED);
         add_domain(&api, &app, &app.host()).await?;
         let status = env.wait_route(&app.host(), 200, 15).await;
-        env.eq("the domain makes the proxy route to the application", status, 200);
+        env.eq("the domain makes the proxy route to the application", &status, &200);
         let answer = env.fetch(&app.host()).await;
         env.is(
             "the application's own answer comes through the proxy",

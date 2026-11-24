@@ -18,10 +18,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Stop and start");
         let status = deploy_and_serve(env, &api, &app).await?;
-        env.eq("a deployed application answers", status, 200);
+        env.eq("a deployed application answers", &status, &200);
 
         let response = api.application(&app.id, ApplicationAction::Stop).await?;
-        env.eq("stop is accepted", response.code(), 200);
+        env.eq("stop is accepted", &response.code(), &200);
         // A task takes a while to shut down, and shows as 1/0 until it has.
         let _ = env.wait_service(&app.service(), "0/0", 15).await?;
         let replicas = env.service_replicas(&app.service()).await?;
@@ -32,13 +32,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         let response = api.application(&app.id, ApplicationAction::Start).await?;
-        env.eq("start is accepted", response.code(), 200);
+        env.eq("start is accepted", &response.code(), &200);
         let status = env.wait_route(&app.host(), 200, 20).await;
-        env.eq("a started application answers again", status, 200);
+        env.eq("a started application answers again", &status, &200);
 
         env.section("Delete");
         let response = api.delete_application(&app.id).await?;
-        env.eq("delete is accepted", response.code(), 200);
+        env.eq("delete is accepted", &response.code(), &200);
         // Swarm removes a service's containers a moment after the service itself.
         let left = env.wait_until_gone(&app.name, 15).await?;
         env.is(
@@ -51,7 +51,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             format!("the proxy still answered {status}")
         });
         let response = api.get(&format!("applications/{}", app.id)).await?;
-        env.eq("a deleted application is gone from the API", response.code(), 404);
+        env.eq("a deleted application is gone from the API", &response.code(), &404);
         Ok(())
     })
 }

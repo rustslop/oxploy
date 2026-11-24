@@ -30,7 +30,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("What the built image serves");
         let status = env.wait_route(&app.host(), 200, 15).await;
-        env.eq("the application answers through the proxy", status, 200);
+        env.eq("the application answers through the proxy", &status, &200);
         let answer = env.fetch(&app.host()).await;
         env.eq("what answers is the page from the repository", answer.body.as_str(), FIRST_PAGE);
         Ok(())

@@ -51,7 +51,7 @@ async fn deploy_fresh(
         .map(|answer| answer.id),
     )?;
     let response = api.deploy_database(DatabaseKind::Postgres, &id, DATABASE_DEPLOY).await?;
-    env.eq("managed Postgres deploys", response.code(), 200);
+    env.eq("managed Postgres deploys", &response.code(), &200);
     // The database takes a while to be really up the first time.
     let ready = env.wait_for(40, Duration::from_secs(3), || pg_ready(env, NAME)).await;
     env.is("the database takes a connection and answers a query", ready, || {
@@ -103,7 +103,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .map(|answer| answer.id),
         )?;
         let response = api.test_destination(&destination).await?;
-        env.eq("S3 destination test", response.code(), 200);
+        env.eq("S3 destination test", &response.code(), &200);
         let backup = env.need_id(
             "backup id",
             api.create_backup(&CreateBackup {
@@ -118,7 +118,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .map(|answer| answer.id),
         )?;
         let response = api.run_postgres_backup(&backup, Duration::from_secs(60)).await?;
-        env.eq("manual backup is accepted", response.code(), 200);
+        env.eq("manual backup is accepted", &response.code(), &200);
         // The file is listed from the S3 server, so one file there means the backup reached it.
         let listed = env
             .wait_for(20, Duration::from_secs(2), || async {

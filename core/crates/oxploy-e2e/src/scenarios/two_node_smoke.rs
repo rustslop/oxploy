@@ -134,7 +134,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("What the server answers about the remote server");
         let tested = api.test_server(&server.id).await?;
-        env.eq("the server tests the connection to node B", tested.code(), 200);
+        env.eq("the server tests the connection to node B", &tested.code(), &200);
         let validated = api.validate_server(&server.id).await?;
         let valid =
             validated.decode::<Value>().is_ok_and(|answer| answer["valid"] == Value::Bool(true));
@@ -175,7 +175,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // Without an organization the server files the key under the one it uses by default.
         let stored =
             api.post("ssh-keys", json!({ "name": "public-half", "public_key": public })).await?;
-        env.eq("a key can be stored by its public half", stored.code(), 200);
+        env.eq("a key can be stored by its public half", &stored.code(), &200);
         let stored: SshKey = stored.decode()?;
         let second = api
             .post_typed(
@@ -190,7 +190,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 },
             )
             .await?;
-        env.eq("a server can be given that key", second.code(), 200);
+        env.eq("a server can be given that key", &second.code(), &200);
         let second: Id = second.decode()?;
         // The answer is read raw: a refusal is the server's words, which a decoded report would lose.
         let report = api.get(&format!("servers/{}/prerequisites", second.id)).await?;

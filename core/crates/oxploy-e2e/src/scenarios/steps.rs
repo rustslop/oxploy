@@ -2,16 +2,17 @@
 //! these do the work, and stop the scenario when a prerequisite is missing.
 
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
+use tokio::time::sleep;
 
 use crate::Failure;
 use crate::api::{
     ApiClient, ApplicationAction, CreateApplication, CreateDatabase, CreateDomain, DatabaseKind,
     DeploymentKind, Response, SaveGitProvider, Source,
 };
-use crate::docker::ExecResult;
+use crate::docker::{ContainerExit, ExecResult};
 use crate::env::{Env, route_once};
 
 /// An image that answers every request with its headers: small, and it needs no build.
@@ -24,8 +25,16 @@ pub const WHOAMI_ANSWERS: &str = "Hostname:";
 /// The password of every database the scenarios deploy.
 pub const DB_PASSWORD: &str = "S3cretPw1";
 
-/// How long a request that deploys a database may take: it pulls an image.
-pub const DATABASE_DEPLOY: Duration = Duration::from_secs(120);
+/// How long a request that deploys a database may take.
+///
+/// It pulls the image before it answers, which took 187 s for `mariadb:11` on a loaded Docker
+/// test bed (software-emulated VM) and more than 300 s for `mysql:8`.
+pub const DATABASE_DEPLOY: Duration = Duration::from_mins(15);
+
+/// How long a database may take to answer with its credentials once its container has started.
+///
+/// On that bed it took 72 s on a quiet host and 281 s under load.
+pub const DATABASE_READY: Duration = Duration::from_mins(10);
 
 /// The status the proxy answers a host it has no route for.
 pub const NOT_ROUTED: u16 = 404;
@@ -231,8 +240,46 @@ pub async fn requests_during<F: Future>(env: &Env, host: &str, during: F) -> (F:
     (outcome, tally)
 }
 
-/// Wait until a command in the container named `name` exits 0; the check
-/// passes when it does.
+/// The last line of an answer that says something, cut to 200 characters: what a check reports.
+fn last_line(text: &str) -> String {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect()
+}
+
+/// Whether the server refused a command, from the one try that was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The command ran and did not exit 0.
+    Refused,
+    /// The command exited 0, so what it asked for was allowed.
+    NotRefused,
+    /// The command never ran: Docker's own exit codes, or no exit code at all.
+    NotRun,
+}
+
+impl Verdict {
+    /// Read one try of a command that was expected to be refused.
+    pub fn read(result: &ExecResult) -> Self {
+        match result.exit_code {
+            Some(0) => Self::NotRefused,
+            Some(125..=127) | None => Self::NotRun,
+            Some(_) => Self::Refused,
+        }
+    }
+}
+
+/// Wait until a command in the container named `name` exits 0; the check passes when it does.
+///
+/// The wait lasts `DATABASE_READY` at most, and stops at once when waiting cannot help: the
+/// container has exited, or no container by that name exists. A refusal is waited out like
+/// silence, because on a first start the MongoDB image serves its port for some seconds before
+/// it has the user, and refuses the right password then.
 pub async fn command_works(
     env: &mut Env,
     label: &str,
@@ -240,16 +287,42 @@ pub async fn command_works(
     cmd: &[&str],
 ) -> Result<(), Failure> {
     let variables = Vec::new();
-    let works = env
-        .wait_for(60, Duration::from_secs(3), || async {
-            env.exec_in(name, &variables, cmd).await.is_ok_and(|result| result.succeeded())
-        })
-        .await;
-    env.is(label, works, || format!("the command in {name} did not exit 0 within 3 minutes"));
-    Ok(())
+    let started = Instant::now();
+    let mut last = String::from("nothing answered yet");
+    loop {
+        let over = started.elapsed() >= DATABASE_READY;
+        let too_long = |last: &str| {
+            format!("still not answering after {} s: {last}", DATABASE_READY.as_secs())
+        };
+        let failed = match env.exec_in(name, &variables, cmd).await {
+            Ok(result) if result.succeeded() => {
+                env.pass(label);
+                return Ok(());
+            }
+            Ok(result) => {
+                last = last_line(&result.output());
+                over.then(|| too_long(&last))
+            }
+            // No running container answered to that name. An accepted deploy started one, so it
+            // exited or it is gone, unless this one command could not be run and it is still there.
+            Err(_) => match env.container_exit(name).await? {
+                ContainerExit::Stopped(code, line) => {
+                    Some(format!("the container exited with code {code}; last log line: {line}"))
+                }
+                ContainerExit::Missing => Some(format!("there is no container named {name}")),
+                ContainerExit::Running => over.then(|| too_long(&last)),
+            },
+        };
+        if let Some(detail) = failed {
+            env.fail(label, detail);
+            return Ok(());
+        }
+        sleep(Duration::from_secs(3)).await;
+    }
 }
 
-/// The check passes when the command does not exit 0: the server refused it.
+/// The check passes when the server refused the command: it ran and did not exit 0. A command
+/// Docker could not run refused nothing, so that fails the check too.
 pub async fn command_refused(
     env: &mut Env,
     label: &str,
@@ -258,14 +331,20 @@ pub async fn command_refused(
 ) -> Result<(), Failure> {
     let variables = Vec::new();
     let outcome = env.exec_in(name, &variables, cmd).await;
-    let refused = matches!(&outcome, Ok(result) if !result.succeeded());
     // The command line carries a password, so a failure says what went wrong without repeating it.
-    let detail = match &outcome {
-        Err(error) => format!("the command could not be run: {error}"),
-        Ok(result) => format!(
-            "exit code {}",
-            result.exit_code.map_or_else(|| String::from("none"), |code| code.to_string())
-        ),
+    let (refused, detail) = match &outcome {
+        Err(error) => (false, format!("the command could not be run: {error}")),
+        Ok(result) => match Verdict::read(result) {
+            Verdict::Refused => (true, String::new()),
+            Verdict::NotRefused => (false, String::from("it exited 0")),
+            Verdict::NotRun => (
+                false,
+                format!(
+                    "the command never ran: exit code {}",
+                    result.exit_code.map_or_else(|| String::from("none"), |code| code.to_string())
+                ),
+            ),
+        },
     };
     env.is(label, refused, || detail);
     Ok(())
@@ -323,7 +402,8 @@ pub async fn write_row(env: &mut Env, name: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Create a managed database and deploy it.
+/// Create a managed database and deploy it. A deploy the server did not accept stops the
+/// scenario: the checks that follow could not tell a refusal from a command that never ran.
 pub async fn deploy_database(
     env: &Env,
     api: &ApiClient,
@@ -334,7 +414,12 @@ pub async fn deploy_database(
         &format!("{} id", kind.as_str()),
         api.create_database(kind, request).await.map(|answer| answer.id),
     )?;
-    let _ = api.deploy_database(kind, &id, Duration::from_secs(300)).await;
+    let what = format!("deploy of {}", kind.as_str());
+    let response = api
+        .deploy_database(kind, &id, DATABASE_DEPLOY)
+        .await
+        .map_err(|error| Failure::new(format!("{what}: {error}")))?;
+    accepted(&what, &response)?;
     Ok(id)
 }
 
@@ -406,5 +491,44 @@ mod tests {
         .await;
         assert_eq!(tally, Tally::default());
         assert_eq!(asked, 0);
+    }
+
+    /// A command in a container that finished with `exit` and wrote `output` to stderr.
+    fn ran(exit: i64, output: &str) -> ExecResult {
+        ExecResult { exit_code: Some(exit), stdout: String::new(), stderr: output.to_owned() }
+    }
+
+    #[test]
+    fn what_a_check_reports_of_an_answer_is_its_last_line_that_says_something() {
+        let warning =
+            "mysql: [Warning] Using a password on the command line interface can be insecure.";
+        let denied =
+            "ERROR 1045 (28000): Access denied for user 'app'@'localhost' (using password: YES)";
+        assert_eq!(last_line(&format!("{warning}\n{denied}\n")), denied);
+        assert_eq!(last_line(""), "");
+        assert_eq!(last_line(&"x".repeat(300)).chars().count(), 200);
+    }
+
+    #[test]
+    fn a_refusal_needs_a_command_that_ran_and_did_not_exit_0() {
+        assert_eq!(
+            Verdict::read(&ran(1, "ERROR 1045 (28000): Access denied for user 'app'@'localhost'")),
+            Verdict::Refused
+        );
+        assert_eq!(Verdict::read(&ran(0, "1")), Verdict::NotRefused);
+        // 125 to 127 are Docker's own: the command never started.
+        assert_eq!(
+            Verdict::read(&ran(125, "Error response from daemon: Container c1 is not running")),
+            Verdict::NotRun
+        );
+        assert_eq!(
+            Verdict::read(&ran(
+                127,
+                "OCI runtime exec failed: exec failed: unable to start container process"
+            )),
+            Verdict::NotRun
+        );
+        let unfinished = ExecResult { exit_code: None, ..ExecResult::default() };
+        assert_eq!(Verdict::read(&unfinished), Verdict::NotRun);
     }
 }

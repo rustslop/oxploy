@@ -34,6 +34,10 @@ W="$(cd "$W" && pwd -P)"
 API=http://127.0.0.1:13000/api/v1
 PG_URL=postgres://oxploy:oxploy@127.0.0.1:25432/oxploy
 PW='Sm0ke-Test-Passw0rd!'
+# A loaded host makes an image pull and a database's first start take minutes, so the request that
+# pulls and the wait for the first answer are bounded by time, not by a number of tries.
+DEPLOY_SECONDS=900
+READY_SECONDS=600
 FAILS=0
 PIDS=()
 
@@ -81,6 +85,20 @@ wait_deploy() { # deployments-path; waits for the newest deployment, prints its 
   echo timeout
 }
 psql_q() { dd exec -e PGPASSWORD=S3cretPw1 "$(dd ps -q -f name=pg1 | head -1)" psql -U app -d app -Atc "$1"; }
+last_line() { printf '%s\n' "$1" | sed '/^[[:space:]]*$/d' | tail -1 | cut -c1-200; }
+# Sends POST /KIND/ID/deploy and returns 1, failing a check of its own, when the server did not accept
+# it. The request pulls the image before it answers, which took 187 s for mariadb:11 on a loaded Docker
+# test bed and more than 300 s for mysql:8, so it gets DEPLOY_SECONDS. A request that gets no answer is
+# a failure too: the server drops the deploy when its client goes away, so nothing would ever start.
+deploy_engine() { # KIND ID
+  local answer body code rc
+  answer=$(curl -s -m "${DEPLOY_SECONDS:-900}" -w '\n%{http_code}' -X POST "$API/$1/$2/deploy" -H "Cookie: __Host-oxploy_session=$COOKIE" -H 'content-type: application/json' -d '{}'); rc=$?
+  body=${answer%$'\n'*}; code=${answer##*$'\n'}
+  [ "$rc" = 0 ] || { fail "deploy of $1" "no answer within ${DEPLOY_SECONDS:-900} s (curl exit $rc)"; return 1; }
+  case "$code" in 2*) return 0 ;; esac
+  fail "deploy of $1" "HTTP $code: $(last_line "$body")"
+  return 1
+}
 
 # Stop early if a port is taken: talking to a stale server gives false results.
 for port in 13000 18080 23750 25432 28333 29100 29200; do
@@ -218,7 +236,7 @@ sleep 4; is "compose domain routes through labels" "$(route stack.smoke.test)" 2
 echo "== Database, backup and restore"
 ENVID=$(api GET "/applications/$A" | j "d['environment_id']")
 PG=$(api POST /postgres "{\"name\":\"pg1\",\"app_name\":\"pg1\",\"database_name\":\"app\",\"database_user\":\"app\",\"database_password\":\"S3cretPw1\",\"environment_id\":\"$ENVID\"}" | j "d['id']")
-TMO=120 api POST "/postgres/$PG/deploy" '{}' >/dev/null
+deploy_engine postgres "$PG"
 for _ in $(seq 1 40); do n=$(dd ps -q -f name=pg1 | head -1); [ -n "$n" ] && dd exec "$n" pg_isready -U app >/dev/null 2>&1 && break; sleep 3; done
 sleep 3; psql_q 'create table t(x int); insert into t values (42);' >/dev/null
 TMO=120 api POST "/postgres/$PG/rebuild" '{}' >/dev/null; sleep 12
@@ -262,38 +280,86 @@ if [ -n "${SMOKE_SKIP_DB_AUTH:-}" ]; then
 else
   DBPW=S3cretPw1
   container() { dd ps -q -f "name=$1" | head -1; }
-  # Waits until a command in the named container exits 0. Prints nothing.
-  wait_ok() { local name=$1 n; shift; for _ in $(seq 1 60); do n=$(container "$name"); [ -n "$n" ] && dd exec "$n" "$@" >/dev/null 2>&1 && return 0; sleep 3; done; return 1; }
-  # Passes when a command is refused. It must not exit 0.
-  refused() { local label=$1 name=$2 n; shift 2; n=$(container "$name"); if dd exec "$n" "$@" >/dev/null 2>&1; then fail "$label" "command succeeded without valid credentials"; else pass "$label"; fi; }
-  deploy_db() { local id; id=$(api POST "/$1" "$2" | j "d['id']"); need "$1 id" "$id"; TMO=300 api POST "/$1/$id/deploy" '{}' >/dev/null; echo "$id"; }
+  # Waits until a command in the named container exits 0: READY_SECONDS of wall clock at most, because
+  # each probe takes seconds on its own under load. A refusal is waited out like silence: on a first
+  # start the MongoDB image serves its port for a while before it has the user, and refuses the right
+  # password then. Two things end the wait at once, since waiting cannot change them, and each prints
+  # its reason for the FAIL line: the container has exited, or there is no container to ask.
+  wait_ok() { # NAME COMMAND...
+    local name=$1 n answer deadline; shift; deadline=$(( $(date +%s) + READY_SECONDS ))
+    while :; do
+      n=$(container "$name")
+      if [ -z "$n" ]; then
+        n=$(dd ps -aq -f "name=$name" | head -1)
+        if [ -n "$n" ]; then echo "container $name $(dd inspect "$n" --format 'exited with code {{.State.ExitCode}}'); last log line: $(dd logs --tail 1 "$n" 2>&1 | head -1 | cut -c1-200)"
+        else echo "there is no container named $name"; fi
+        return 1
+      fi
+      answer=$(dd exec "$n" "$@" 2>&1) && return 0
+      if [ "$(date +%s)" -ge "$deadline" ]; then echo "still not answering after ${READY_SECONDS} s: $(last_line "$answer")"; return 1; fi
+      sleep 3
+    done
+  }
+  # The check "X accepts its password", with wait_ok's reason on the FAIL line.
+  accepts() { # LABEL NAME COMMAND...
+    local label=$1 name=$2 reason; shift 2
+    reason=$(wait_ok "$name" "$@") && pass "$label" || fail "$label" "$reason"
+  }
+  # Passes when the server refused a command: it ran and did not exit 0. A container that is not
+  # running, or a command Docker could not start (exit 125 to 127), is a failure: nothing was refused.
+  refused() { # LABEL NAME COMMAND...
+    local label=$1 name=$2 n answer rc; shift 2
+    n=$(container "$name")
+    [ -n "$n" ] || { fail "$label" "no container named $name is running, so nothing refused anything"; return; }
+    answer=$(dd exec "$n" "$@" 2>&1); rc=$?
+    case "$rc" in
+      0) fail "$label" "command succeeded without valid credentials" ;;
+      125|126|127) fail "$label" "the command could not be run (exit $rc): $(last_line "$answer")" ;;
+      *) pass "$label" ;;
+    esac
+  }
+  # Creates a database and deploys it; DBID is its id. Returns 1, after a FAIL line, when the server
+  # did not accept the deploy: the engine's other checks are then left out, because nothing could run.
+  deploy_db() { # KIND CREATE-BODY
+    DBID=$(api POST "/$1" "$2" | j "d['id']"); need "$1 id" "$DBID"
+    deploy_engine "$1" "$DBID"
+  }
 
-  RID=$(deploy_db redis "{\"name\":\"rd1\",\"app_name\":\"rd1\",\"database_password\":\"$DBPW\",\"environment_id\":\"$ENVID\"}")
-  wait_ok rd1 env REDISCLI_AUTH=$DBPW redis-cli ping && pass "Redis accepts its password" || fail "Redis accepts its password"
-  is "Redis refuses a client with no password" "$(dd exec "$(container rd1)" redis-cli ping 2>&1 | cut -c1-6)" NOAUTH
-  api POST "/redis/$RID/change-password" '{"new_password":"N3wPassw0rd1"}' >/dev/null
-  is "Redis password change applies to the running server" "$(dd exec -e REDISCLI_AUTH=N3wPassw0rd1 "$(container rd1)" redis-cli ping 2>&1)" PONG
-
-  deploy_db mysql "{\"name\":\"my1\",\"app_name\":\"my1\",\"database_name\":\"app\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"database_root_password\":\"R00tPw123\",\"environment_id\":\"$ENVID\"}" >/dev/null
-  wait_ok my1 mysql -h127.0.0.1 -uapp -p$DBPW app -e 'select 1' && pass "MySQL accepts its password" || fail "MySQL accepts its password"
-  refused "MySQL refuses a wrong password" my1 mysql -h127.0.0.1 -uapp -pwrong app -e 'select 1'
-  refused "MySQL refuses root with no password" my1 mysql -h127.0.0.1 -uroot -e 'select 1'
-
-  deploy_db mariadb "{\"name\":\"ma1\",\"app_name\":\"ma1\",\"database_name\":\"app\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"database_root_password\":\"R00tPw123\",\"environment_id\":\"$ENVID\"}" >/dev/null
-  wait_ok ma1 mariadb -h127.0.0.1 -uapp -p$DBPW app -e 'select 1' && pass "MariaDB accepts its password" || fail "MariaDB accepts its password"
-  refused "MariaDB refuses a wrong password" ma1 mariadb -h127.0.0.1 -uapp -pwrong app -e 'select 1'
-  refused "MariaDB refuses root with no password" ma1 mariadb -h127.0.0.1 -uroot -e 'select 1'
-
-  deploy_db mongo "{\"name\":\"mo1\",\"app_name\":\"mo1\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"environment_id\":\"$ENVID\"}" >/dev/null
-  wait_ok mo1 mongosh --quiet -u app -p $DBPW --authenticationDatabase admin --eval 'db.adminCommand({listDatabases:1})' && pass "MongoDB accepts its password" || fail "MongoDB accepts its password"
-  refused "MongoDB refuses a client with no password" mo1 mongosh --quiet --eval 'db.adminCommand({listDatabases:1})'
-
-  deploy_db libsql "{\"name\":\"li1\",\"app_name\":\"li1\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"environment_id\":\"$ENVID\"}" >/dev/null
-  sqlcall() { dd run --rm --network oxploy-network alpine:3 wget -q -S -O- --post-data='{"requests":[{"type":"execute","stmt":{"sql":"select 1"}},{"type":"close"}]}' --header 'Content-Type: application/json' "$@" http://li1:8080/v2/pipeline 2>&1; }
-  BASIC=$(printf 'app:%s' "$DBPW" | base64)
-  for _ in $(seq 1 30); do sqlcall --header "Authorization: Basic $BASIC" | grep -q ' 200 ' && break; sleep 3; done
-  sqlcall --header "Authorization: Basic $BASIC" | grep -q ' 200 ' && pass "LibSQL accepts its credentials" || fail "LibSQL accepts its credentials"
-  sqlcall | grep -q ' 401 ' && pass "LibSQL refuses a client with no credentials" || fail "LibSQL refuses a client with no credentials"
+  # An engine's checks run only when its deploy was accepted: with nothing started they could not
+  # tell a refusal from a command that never ran.
+  redis_checks() {
+    RID=$DBID
+    accepts "Redis accepts its password" rd1 env REDISCLI_AUTH=$DBPW redis-cli ping
+    is "Redis refuses a client with no password" "$(dd exec "$(container rd1)" redis-cli ping 2>&1 | cut -c1-6)" NOAUTH
+    api POST "/redis/$RID/change-password" '{"new_password":"N3wPassw0rd1"}' >/dev/null
+    is "Redis password change applies to the running server" "$(dd exec -e REDISCLI_AUTH=N3wPassw0rd1 "$(container rd1)" redis-cli ping 2>&1)" PONG
+  }
+  mysql_checks() {
+    accepts "MySQL accepts its password" my1 mysql -h127.0.0.1 -uapp -p$DBPW app -e 'select 1'
+    refused "MySQL refuses a wrong password" my1 mysql -h127.0.0.1 -uapp -pwrong app -e 'select 1'
+    refused "MySQL refuses root with no password" my1 mysql -h127.0.0.1 -uroot -e 'select 1'
+  }
+  mariadb_checks() {
+    accepts "MariaDB accepts its password" ma1 mariadb -h127.0.0.1 -uapp -p$DBPW app -e 'select 1'
+    refused "MariaDB refuses a wrong password" ma1 mariadb -h127.0.0.1 -uapp -pwrong app -e 'select 1'
+    refused "MariaDB refuses root with no password" ma1 mariadb -h127.0.0.1 -uroot -e 'select 1'
+  }
+  mongo_checks() {
+    accepts "MongoDB accepts its password" mo1 mongosh --quiet -u app -p $DBPW --authenticationDatabase admin --eval 'db.adminCommand({listDatabases:1})'
+    refused "MongoDB refuses a client with no password" mo1 mongosh --quiet --eval 'db.adminCommand({listDatabases:1})'
+  }
+  libsql_checks() {
+    sqlcall() { dd run --rm --network oxploy-network alpine:3 wget -q -S -O- --post-data='{"requests":[{"type":"execute","stmt":{"sql":"select 1"}},{"type":"close"}]}' --header 'Content-Type: application/json' "$@" http://li1:8080/v2/pipeline 2>&1; }
+    BASIC=$(printf 'app:%s' "$DBPW" | base64)
+    for _ in $(seq 1 30); do sqlcall --header "Authorization: Basic $BASIC" | grep -q ' 200 ' && break; sleep 3; done
+    sqlcall --header "Authorization: Basic $BASIC" | grep -q ' 200 ' && pass "LibSQL accepts its credentials" || fail "LibSQL accepts its credentials"
+    sqlcall | grep -q ' 401 ' && pass "LibSQL refuses a client with no credentials" || fail "LibSQL refuses a client with no credentials"
+  }
+  deploy_db redis "{\"name\":\"rd1\",\"app_name\":\"rd1\",\"database_password\":\"$DBPW\",\"environment_id\":\"$ENVID\"}" && redis_checks
+  deploy_db mysql "{\"name\":\"my1\",\"app_name\":\"my1\",\"database_name\":\"app\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"database_root_password\":\"R00tPw123\",\"environment_id\":\"$ENVID\"}" && mysql_checks
+  deploy_db mariadb "{\"name\":\"ma1\",\"app_name\":\"ma1\",\"database_name\":\"app\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"database_root_password\":\"R00tPw123\",\"environment_id\":\"$ENVID\"}" && mariadb_checks
+  deploy_db mongo "{\"name\":\"mo1\",\"app_name\":\"mo1\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"environment_id\":\"$ENVID\"}" && mongo_checks
+  deploy_db libsql "{\"name\":\"li1\",\"app_name\":\"li1\",\"database_user\":\"app\",\"database_password\":\"$DBPW\",\"environment_id\":\"$ENVID\"}" && libsql_checks
 fi
 
 echo "== Multi-server"

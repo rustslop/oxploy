@@ -35,7 +35,7 @@
 | DBS-023 | Import a dump | C | ❌ | Coolify `StartDatabaseImport` and `/databases/{uuid}/imports` | P07.S05 |
 | DBS-024 | Clone a database | C | ❌ | Coolify `/databases/{uuid}/clone` | P05.S09 |
 | DBS-025 | Flush | C | ❌ | Coolify `FlushDatabase` for Redis-family engines | P07.S04 |
-| DBS-026 | Health status | C | ❌ | No health check on DB services | P07.S01 |
+| DBS-026 | Health status | C | ❌ | No health check on DB services, and `done` is written when the container has only started (`core/crates/oxploy-api/src/routers/mariadb.rs:247`), with no restart policy and nothing that looks at the container again. Measured on the Docker test bed (software-emulated VM) on 2026-11-24: the deploy answered after 3.5 s, and MariaDB opened its port 72.5 s after its container started, 281 s under host load. Under a disk flush storm on the same day the image's entrypoint gave up its own first start (`Unable to start server.`, exit code 1, no restart), and the row still read `done` (TST-016) | P07.S01 |
 | DBS-027 | Valkey | P | ❌ | `ref/pier/templates/databases/valkey.toml` | P07.S06 |
 | DBS-028 | Cassandra and ScyllaDB | P | ❌ | `ref/pier/templates/databases/cassandra.toml`, `ref/pier/templates/databases/scylladb.toml` | P07.S06 |
 | DBS-029 | PostGIS and TimescaleDB | P | ❌ | `ref/pier/templates/databases/postgis.toml`, `ref/pier/templates/databases/timescaledb.toml` | P07.S06 |
@@ -50,7 +50,7 @@
 - **Features:** DBS-007, DBS-026
 - **Depends on:** P04.S02
 - **Refs:** `ref/dokploy/packages/server/src/utils/databases/libsql.ts`
-- **Do:** Databases run as plain containers today, even on Swarm; [D-07](../decisions.md#locked-decisions) keeps that for now. Write the parametrized scenario and run it for all six engines. It will find bugs, and fixing them belongs to this step. Add an engine-appropriate health check to each. Wire LibSQL's primary and replica mode, with its gRPC and admin ports.
+- **Do:** Databases run as plain containers today, even on Swarm; [D-07](../decisions.md#locked-decisions) keeps that for now. Write the parametrized scenario and run it for all six engines. It will find bugs, and fixing them belongs to this step. Add an engine-appropriate health check to each. A deploy must stop reporting `done` while the engine is still starting, and must report a first start that failed. Wire LibSQL's primary and replica mode, with its gRPC and admin ports.
 - **Acceptance:** All six pass. Redis rejects an unauthenticated client. A LibSQL replica serves data written on the primary.
 - **Verify:** `just e2e db_lifecycle`
 - **Size:** M

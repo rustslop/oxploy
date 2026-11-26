@@ -1647,34 +1647,305 @@ mod tests {
         text.split(|c: char| c.is_whitespace()).filter(|part| !part.is_empty()).collect()
     }
 
-    /// Does the text carry a raw `UPDATE` of the `job` table?
-    fn updates_job_table(text: &str) -> bool {
-        let mut normalized = String::with_capacity(text.len());
-        let mut pending_space = false;
-        for c in text.chars() {
-            if c.is_whitespace() {
-                pending_space = true;
-            } else {
-                if pending_space && !normalized.is_empty() {
-                    normalized.push(' ');
+    fn sql_view(source: &str) -> String {
+        let mut view = String::with_capacity(source.len());
+        let mut space = false;
+        let mut put = |c: Option<char>| {
+            if let Some(c) = c {
+                if space && !view.is_empty() {
+                    view.push(' ');
                 }
-                normalized.push(c.to_ascii_lowercase());
-                pending_space = false;
+                view.push(c);
+                space = false;
+            } else {
+                space = true;
+            }
+        };
+        let mut chars = source.chars();
+        while let Some(mut c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('"') => c = '"',
+                    Some('n' | 'r' | 't') => c = ' ',
+                    Some(next) if next.is_whitespace() => c = ' ',
+                    Some(next) => {
+                        put(Some('\\'));
+                        c = next;
+                    }
+                    None => {}
+                }
+            }
+            if c.is_whitespace() {
+                put(None);
+            } else if c.is_ascii_alphanumeric() || matches!(c, '_' | '$') {
+                put(Some(c.to_ascii_lowercase()));
+            } else {
+                put(None);
+                put(Some(c));
+                put(None);
             }
         }
-        normalized.contains("update \"job\"")
-            || normalized.contains("update job ")
-            || normalized.ends_with("update job")
+        view
     }
+
+    fn after_schema<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
+        let dot = if tokens.first() == Some(&"\"") { 3 } else { 1 };
+        if tokens.get(dot) == Some(&".") { &tokens[dot + 1..] } else { tokens }
+    }
+
+    fn after_name<'a>(tokens: &'a [&'a str], name: &str) -> Option<&'a [&'a str]> {
+        if tokens.first() == Some(&name) {
+            Some(&tokens[1..])
+        } else if tokens.starts_with(&["\"", name, "\""]) {
+            Some(&tokens[3..])
+        } else {
+            None
+        }
+    }
+
+    fn after_any_name<'a>(tokens: &'a [&'a str]) -> Option<&'a [&'a str]> {
+        match *tokens.first()? {
+            "\"" => (tokens.get(2) == Some(&"\"")).then_some(&tokens[3..]),
+            _ => Some(&tokens[1..]),
+        }
+    }
+
+    fn job_table_head(tokens: &[&str]) -> Option<String> {
+        let (verb, rest) = tokens.split_first()?;
+        let rest = match *verb {
+            "update" => rest,
+            "insert" => rest.strip_prefix(&["into"])?,
+            _ => return None,
+        };
+        let rest = rest.strip_prefix(&["only"]).unwrap_or(rest);
+        let rest = after_name(after_schema(rest), "job")?;
+        let rest = if *verb == "update" {
+            let rest = rest.strip_prefix(&["as"]).unwrap_or(rest);
+            let rest = if rest.first() == Some(&"set") { rest } else { after_any_name(rest)? };
+            rest.strip_prefix(&["set"])?
+        } else {
+            rest
+        };
+        Some(head_text(&tokens[..tokens.len() - rest.len()]))
+    }
+
+    fn head_text(tokens: &[&str]) -> String {
+        let mut head = String::new();
+        let mut quoted = false;
+        for (at, token) in tokens.iter().copied().enumerate() {
+            if at > 0 {
+                let at_quote = (tokens[at - 1] == "\"" || token == "\"") && quoted;
+                let at_dot = tokens[at - 1] == "." || token == ".";
+                if !(at_quote || at_dot) {
+                    head.push(' ');
+                }
+            }
+            quoted ^= token == "\"";
+            head.push_str(token);
+        }
+        head
+    }
+
+    fn raw_job_writes(source: &str) -> Vec<String> {
+        let view = sql_view(source);
+        let tokens: Vec<&str> = view.split(' ').filter(|token| !token.is_empty()).collect();
+        (0..tokens.len()).filter_map(|at| job_table_head(&tokens[at..])).collect()
+    }
+
+    fn production_code_of(source: &str) -> Result<&str, &'static str> {
+        let no_module = "queue.rs has no `#[cfg(test)]` module";
+        let (production, tests) = source
+            .strip_prefix("#[cfg(test)]\n")
+            .map(|tests| ("", tests))
+            .or_else(|| source.split_once("\n#[cfg(test)]\n"))
+            .ok_or(no_module)?;
+        let lines: Vec<&str> = tests.lines().filter(|line| !line.trim().is_empty()).collect();
+        let (last, body) = lines.split_last().ok_or(no_module)?;
+        let one_module = *last == "}"
+            && body
+                .iter()
+                .all(|line| line.starts_with([' ', '\t', '#']) || line.starts_with("mod "));
+        if one_module {
+            Ok(production)
+        } else {
+            Err(
+                "queue.rs: its `#[cfg(test)]` module is not the file's last item, or holds a line that starts at column 0",
+            )
+        }
+    }
+
+    fn job_table_write(text: &str) -> Option<String> {
+        let identifiers = squashed(text);
+        let needles = [
+            concat!("job::Active", "Model"),
+            concat!("job::Entity::up", "date"),
+            concat!("job::Entity::in", "sert"),
+            concat!("Set(Job", "Status::"),
+        ];
+        for needle in needles {
+            if identifiers.contains(needle) {
+                return Some(format!(
+                    "writes job rows itself (`{needle}`); create them with `queue::enqueue` and change their status with `queue::transition`"
+                ));
+            }
+        }
+        let head = raw_job_writes(text).into_iter().next()?;
+        Some(format!(
+            "updates the job table with raw SQL (`{head}`), in code or in a comment; change a status with `queue::transition`"
+        ))
+    }
+
+    const NO_HEADS: [String; 0] = [];
 
     #[test]
     fn queue_guard_sees_a_raw_update_of_the_job_table() {
-        assert!(updates_job_table(r#"UPDATE "job" SET "status" = 'running'"#));
-        assert!(updates_job_table("update job\nset status = 'x'"));
-        assert!(!updates_job_table(r#"UPDATE "job_status" SET x = 1"#));
-        assert!(!updates_job_table("update job_status set x = 1"));
-        assert!(!updates_job_table(r#"UPDATE "deployment" SET "status" = 'done'"#));
-        assert!(!updates_job_table("let updated = job.status;"));
+        assert_eq!(
+            raw_job_writes(r#"UPDATE "job" SET "status" = 'running'"#),
+            ["update \"job\" set"]
+        );
+        assert_eq!(raw_job_writes("update job\nset status = 'x'"), ["update job set"]);
+        assert_eq!(raw_job_writes(r#"UPDATE "job_status" SET x = 1"#), NO_HEADS);
+        assert_eq!(raw_job_writes("update job_status set x = 1"), NO_HEADS);
+        assert_eq!(raw_job_writes(r#"UPDATE "deployment" SET "status" = 'done'"#), NO_HEADS);
+        assert_eq!(raw_job_writes("let updated = job.status;"), NO_HEADS);
+    }
+
+    const RAW_SQL_AGAINST_JOB: [(&str, &str); 12] = [
+        (
+            r##"Statement::from_sql_and_values(DatabaseBackend::Postgres, r#"UPDATE "job" SET "status" = 'running' WHERE "id" = $1"#, [job_id.into()])"##,
+            "update \"job\" set",
+        ),
+        (
+            r##"db.execute(Statement::from_string(Postgres, "UPDATE \"job\" SET \"status\" = 'running' \
+                WHERE \"id\" = $1"))"##,
+            "update \"job\" set",
+        ),
+        (
+            r#"sqlx::query("update job\nset status = $1 where id = $2").execute(&db)"#,
+            "update job set",
+        ),
+        (r##"r#"UPDATE"job"SET"status"=$1 WHERE "id" = $2"#"##, "update \"job\" set"),
+        (
+            r##"r#"UPDATE ONLY public."job" AS j SET "status" = $1 WHERE j.id = x.id"#"##,
+            "update only public.\"job\" as j set",
+        ),
+        (
+            r##"r#"INSERT INTO "job" ("id", "kind", "status") VALUES ($1, $2, 'running')"#"##,
+            "insert into \"job\"",
+        ),
+        (
+            r##"r#"WITH due AS (SELECT "id" FROM "job" WHERE "status" = 'queued' LIMIT 1) UPDATE "job" SET "status" = 'running' WHERE "id" = (SELECT "id" FROM due)"#"##,
+            "update \"job\" set",
+        ),
+        (
+            r#"db.execute(Statement::from_string(Postgres, "UPDATE \
+                \"job\" SET \"status\" = $1"))"#,
+            "update \"job\" set",
+        ),
+        (r##"r#"UPDATE "job" AS "j" SET "status" = $1"#"##, "update \"job\" as \"j\" set"),
+        (
+            "// Nothing here may run UPDATE \"job\" SET \"status\" = 'running' itself\nfn nothing() {}",
+            "update \"job\" set",
+        ),
+        (
+            r#"db.execute_unprepared(r#"SELECT 1;UPDATE "job" SET "status" = $1")"#,
+            "update \"job\" set",
+        ),
+        (
+            "/// Nothing here may run `UPDATE \"job\" SET \"status\" = 'running'` itself",
+            "update \"job\" set",
+        ),
+    ];
+
+    const NOT_RAW_SQL_AGAINST_JOB: [&str; 10] = [
+        r##"r#"UPDATE "job_status" SET "x" = 1 WHERE "id" = $1"#"##,
+        r##"r#"UPDATE job_status SET x = 1"#"##,
+        r##"r#"UPDATE jobs SET "status" = $1"#"##,
+        r##"r#"UPDATE \"deployment\" SET \"status\" = 'done'"#"##,
+        r##"r#"INSERT INTO "job_log" ("status") VALUES ('running')"#"##,
+        r#"job::Entity::find().filter(job::Column::Status.eq(JobStatus::Queued)).lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)"#,
+        r##"r#"SELECT "job"."id" FROM "job" FOR UPDATE SKIP LOCKED"#"##,
+        r##"r#"DELETE FROM "job" WHERE "status" = 'done'"#"##,
+        "let updated = job.status;",
+        r##"// The worker updates job rows once their status is set up"##,
+    ];
+
+    #[test]
+    fn queue_guard_reads_raw_sql_as_a_rust_file_carries_it() {
+        let mut unread = Vec::new();
+        for (source, head) in RAW_SQL_AGAINST_JOB {
+            let seen = raw_job_writes(source);
+            if seen != [head] {
+                unread.push(format!("{source}\n    seen {seen:?}, wanted [`{head}`]"));
+            }
+        }
+        assert!(
+            unread.is_empty(),
+            "raw SQL against `job` that the guard does not read:\n{}",
+            unread.join("\n")
+        );
+
+        for (source, head) in RAW_SQL_AGAINST_JOB {
+            assert_eq!(
+                job_table_write(source),
+                Some(format!(
+                    "updates the job table with raw SQL (`{head}`), in code or in a comment; change a status with `queue::transition`"
+                )),
+                "{source}"
+            );
+        }
+
+        let twice = r##"r#"UPDATE "job" SET "status" = 'running'; UPDATE "job" SET "finished_at" = now()"#"##;
+        assert_eq!(raw_job_writes(twice), ["update \"job\" set", "update \"job\" set"]);
+    }
+
+    #[test]
+    fn queue_guard_names_no_look_alike_as_raw_sql() {
+        for source in NOT_RAW_SQL_AGAINST_JOB {
+            assert_eq!(raw_job_writes(source), NO_HEADS, "{source}");
+            assert_eq!(job_table_write(source), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn queue_guard_judges_the_queue_by_its_production_code() {
+        let tests_age_a_stamp = concat!(
+            "pub fn claim() {}\n\n#[cfg(test)]\nmod tests {\n",
+            "    const AGED: &str = r#\"UPDATE \"job\" SET \"heartbeat_at\" = now()\"#;\n}\n"
+        );
+        assert_eq!(raw_job_writes(tests_age_a_stamp), ["update \"job\" set"]);
+        assert_eq!(production_code_of(tests_age_a_stamp), Ok("pub fn claim() {}\n"));
+        assert_eq!(raw_job_writes(production_code_of(tests_age_a_stamp).unwrap()), NO_HEADS);
+
+        let production_writes = tests_age_a_stamp.replacen(
+            "pub fn claim() {}",
+            "pub fn claim() { let _ = r#\"UPDATE \"job\" SET \"status\" = 'running'\"#; }",
+            1,
+        );
+        assert_eq!(
+            raw_job_writes(production_code_of(&production_writes).unwrap()),
+            ["update \"job\" set"]
+        );
+
+        assert_eq!(
+            production_code_of("pub fn claim() {}\n"),
+            Err("queue.rs has no `#[cfg(test)]` module")
+        );
+        let late = concat!(
+            "#[cfg(test)]\nmod tests {\n",
+            "    const AGED: &str = r#\"UPDATE \"job\" SET \"heartbeat_at\" = now()\"#;\n",
+            "}\n\npub fn late() {}\n"
+        );
+        let line_at_column_zero = concat!(
+            "#[cfg(test)]\nmod tests {\n",
+            "    const AGED: &str = r#\"UPDATE\n\"job\" SET \"heartbeat_at\" = now()\"#;\n",
+            "}\n"
+        );
+        let not_one_module: Result<&str, &str> = Err(
+            "queue.rs: its `#[cfg(test)]` module is not the file's last item, or holds a line that starts at column 0",
+        );
+        assert_eq!(production_code_of(late), not_one_module);
+        assert_eq!(production_code_of(line_at_column_zero), not_one_module);
     }
 
     #[test]
@@ -1682,9 +1953,8 @@ mod tests {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let queue_file = crates.join("oxploy-jobs").join("src").join("queue.rs");
 
-        // In the queue itself: the status column is written in one place,
-        // and no row is ever built or changed with a status.
-        let queue_text = squashed(&std::fs::read_to_string(&queue_file).unwrap());
+        let queue_source = std::fs::read_to_string(&queue_file).unwrap();
+        let queue_text = squashed(&queue_source);
         let status_write = concat!(".col_expr(job::Column::", "Status,");
         let writes = queue_text.matches(status_write).count();
         assert_eq!(
@@ -1699,38 +1969,32 @@ mod tests {
             !queue_text.contains(concat!(".status=Set", "(")),
             "`queue.rs` sets a status through an ActiveModel"
         );
-        assert!(!updates_job_table(&queue_text), "`queue.rs` updates the job table with raw SQL");
+        let heads = raw_job_writes(production_code_of(&queue_source).unwrap());
+        assert_eq!(heads, NO_HEADS, "`queue.rs` updates the job table with raw SQL");
 
-        // Everywhere else: no path that could write a job row.
         let mut sources = Vec::new();
         crate_sources(crates, &mut sources);
         assert!(sources.len() > 300, "the scan found {} files under core/crates", sources.len());
-        let needles = [
-            concat!("job::Active", "Model"),
-            concat!("job::Entity::up", "date"),
-            concat!("job::Entity::in", "sert"),
-            concat!("Set(Job", "Status::"),
-        ];
         let mut scanned = 0;
+        let mut offenders = Vec::new();
         for path in &sources {
             if path == &queue_file {
                 continue;
             }
-            let text = squashed(&std::fs::read_to_string(&path).unwrap());
-            for needle in needles {
-                assert!(
-                    !text.contains(needle),
-                    "{} writes job rows itself (`{needle}`); create them with `queue::enqueue` and change their status with `queue::transition`",
+            let text = std::fs::read_to_string(path).unwrap();
+            if let Some(what) = job_table_write(&text) {
+                offenders.push(format!(
+                    "{} {what}",
                     path.strip_prefix(crates).unwrap_or(path).display()
-                );
+                ));
             }
-            assert!(
-                !updates_job_table(&text),
-                "{} updates the job table with raw SQL; change a status with `queue::transition`",
-                path.strip_prefix(crates).unwrap_or(path).display()
-            );
             scanned += 1;
         }
         assert_eq!(scanned + 1, sources.len(), "the scan covered every file but the queue itself");
+        assert!(
+            offenders.is_empty(),
+            "other files write the job table themselves:\n{}",
+            offenders.join("\n")
+        );
     }
 }

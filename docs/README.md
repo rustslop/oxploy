@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 107 | 56 | 6 | 45 | 52% |
 | Temps | 128 | 34 | 5 | 89 | 27% |
 | Ployer | 38 | 20 | 5 | 13 | 53% |
-| Oxploy engineering (O) | 83 | 42 | 18 | 23 | 51% |
+| Oxploy engineering (O) | 84 | 43 | 18 | 23 | 51% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -40,7 +40,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 16 | 27 | 22 | 2 | 3 | 81% | 5 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 12 | 18 | 8 | 5 | 5 | 44% | 22 | P00 |
-| P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 18 | 3 | 7 | 8 | 17% | 22 | P00, P01 |
+| P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 19 | 4 | 7 | 8 | 21% | 22 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 3 | 15 | 10% | 35 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 9 | 37 | 7 | 3 | 27 | 19% | 50 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 15 | 68 | 28 | 8 | 32 | 41% | 66 | P00, P01, P02, P03, P04, P10 |

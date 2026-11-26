@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests of the database helpers in scripts/smoke.sh, with a stand-in for Docker and for the server.
+# Tests of helpers in scripts/smoke.sh, with a stand-in for Docker and for the server: the database
+# ones, and the zero-downtime check of a redeploy.
 #
 # Nothing here needs Docker or the oxploy binary, so it runs on any machine with bash, curl and
 # python3:
@@ -20,7 +21,7 @@ trap cleanup EXIT
 python3 -I - "$SMOKE" > "$T/helpers.sh" <<'PY' || { echo "ABORT  could not read the helpers"; exit 2; }
 import re, sys
 lines = open(sys.argv[1]).read().splitlines()
-wanted = {"last_line", "deploy_engine", "container", "wait_ok", "accepts", "refused"}
+wanted = {"last_line", "deploy_engine", "container", "wait_ok", "accepts", "refused", "zero_downtime"}
 out, i = [], 0
 while i < len(lines):
     match = re.match(r"^(\s*)([a-z_]+)\(\) \{", lines[i])
@@ -43,7 +44,8 @@ FAILS=0
 pass()  { echo "PASS   $1"; }
 fail()  { echo "FAIL   $1: ${2:-}"; FAILS=$((FAILS + 1)); }
 
-# The stand-in server: POST /ok/*/deploy answers 200, /bad/ answers 502, anything else never answers.
+# The stand-in server: a POST whose path has /ok/ in it answers 200, /bad/ answers 502, anything else
+# never answers.
 cat > "$T/server.py" <<'PY'
 import http.server, sys, time
 
@@ -78,6 +80,7 @@ COOKIE=test
 # Seconds, not the smoke's minutes: the test must end quickly.
 DEPLOY_SECONDS=2
 READY_SECONDS=2
+TMO=2
 # shellcheck disable=SC1090
 . "$T/helpers.sh"
 # A sleep is 50 ms here, so a wait that gives up after READY_SECONDS does not take long.
@@ -192,6 +195,64 @@ for fake in denied ok docker-error gone; do
   if [ "$out" = "$want" ]; then pass "refusal with a container that is $fake is judged as it should be"
   else fail "refusal with a container that is $fake" "printed '$out'"; fi
 done
+
+echo "== zero_downtime"
+# The request loop is a file here. MADE lines are in it when the helper asks for the redeploy, UNTIL by
+# the time the redeploy has ended, and TOTAL once the loop is over: a loop that went on asking while the
+# redeploy ran. The stand-in for wait_deploy ends as ENDED and brings the file up to UNTIL lines, and the
+# stand-in for wait stands for the loop running on to TOTAL.
+LOOP="$T/loop"
+more_lines() { # TO: what the loop writes until its file has TO lines, which is nothing once it has
+  local left=$(( $1 - $(wc -l < "$LOOP") ))
+  [ "$left" -gt 0 ] && printf 'y\n%.0s' $(seq 1 "$left") >> "$LOOP"
+}
+wait_deploy() { more_lines "$UNTIL"; echo "$ENDED"; }
+wait() { more_lines "$TOTAL"; }
+loop_so_far() { # MADE UNTIL TOTAL ENDED [FAILED: the requests, counted from 1, that got no 200]
+  local n; : > "$LOOP"
+  for n in $(seq 1 "$1"); do case ",${5:-}," in *",$n,"*) echo n ;; *) echo y ;; esac; done > "$LOOP"
+  UNTIL=$2; TOTAL=$3; ENDED=$4
+}
+L="no failed requests during a redeploy"
+
+loop_so_far 4 12 40 done
+out=$(zero_downtime "$L" 0 ok "$LOOP"); rc=$?
+want="PASS   $L: 40 of 40 requests answered 200"
+if [ "$rc" = 0 ] && [ "$out" = "$want" ]; then pass "a redeploy the server accepted, that ended done while requests still went through, passes with the count"
+else fail "a redeploy the loop saw through" "exit $rc, printed '$out'"; fi
+
+loop_so_far 4 12 40 done
+out=$(zero_downtime "$L" 0 bad "$LOOP"); rc=$?
+want="FAIL   $L: the server did not accept the redeploy: HTTP 502: {\"title\":\"Upstream Error\",\"detail\":\"failed to deploy\"}"
+if [ "$rc" = 1 ] && [ "$out" = "$want" ]; then pass "a redeploy the server refused fails the check and names the status and the answer"
+else fail "a refused redeploy" "exit $rc, printed '$out'"; fi
+
+started=$(date +%s)
+loop_so_far 4 12 40 done
+out=$(zero_downtime "$L" 0 slow "$LOOP"); rc=$?
+took=$(( $(date +%s) - started ))
+want="FAIL   $L: the server could not be asked to redeploy: no answer within 2 s (curl exit 28)"
+if [ "$rc" = 1 ] && [ "$out" = "$want" ] && [ "$took" -le 8 ]; then pass "a redeploy nobody answers fails once its time is up"
+else fail "a redeploy nobody answers" "exit $rc after ${took}s, printed '$out'"; fi
+
+loop_so_far 4 12 40 error
+out=$(zero_downtime "$L" 0 ok "$LOOP"); rc=$?
+want="FAIL   $L: the redeploy ended as error"
+if [ "$rc" = 1 ] && [ "$out" = "$want" ]; then pass "a redeploy that ended in an error fails the check"
+else fail "a redeploy that ended in an error" "exit $rc, printed '$out'"; fi
+
+# The loop had made its last request by the time the redeploy ended: none met it.
+loop_so_far 4 40 40 done
+out=$(zero_downtime "$L" 0 ok "$LOOP"); rc=$?
+want="FAIL   $L: the redeploy ended after the loop's last request, so no request met it"
+if [ "$rc" = 1 ] && [ "$out" = "$want" ]; then pass "a redeploy that ended after the last request fails the check"
+else fail "a redeploy that ended after the last request" "exit $rc, printed '$out'"; fi
+
+loop_so_far 4 12 40 done 2,4
+out=$(zero_downtime "$L" 0 ok "$LOOP"); rc=$?
+want="FAIL   $L: 2 of 40 requests did not answer 200"
+if [ "$rc" = 1 ] && [ "$out" = "$want" ]; then pass "a request that got no 200 during the redeploy fails the check with its count"
+else fail "a failed request during a redeploy" "exit $rc, printed '$out'"; fi
 
 [ "$FAILS" = 0 ] && echo "Smoke helpers: all expectations held." || echo "Smoke helpers: $FAILS expectations failed."
 exit $((FAILS > 0))

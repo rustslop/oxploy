@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::steps::{
     DATABASE_DEPLOY, DB_PASSWORD, WHOAMI, accepted, command_refused, command_works,
-    deploy_database, pg_ready, psql, s3_answers,
+    deploy_database, kept_serving, pg_ready, psql, redeploy_under_requests, s3_answers,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -23,7 +23,7 @@ use crate::api::{
     CreateDestination, CreateDomain, CreateServer, DatabaseKind, DeploymentKind, OrEmpty,
     SaveGitProvider, Source, UpdateCompose,
 };
-use crate::env::{Env, route_once};
+use crate::env::Env;
 
 /// Ask the LibSQL database from inside the shared network, with or without credentials.
 async fn sqlcall(env: &Env, authorization: Option<&str>) -> String {
@@ -114,33 +114,15 @@ async fn image_app(env: &mut Env, api: &ApiClient, state: &mut State) -> Result<
 
 async fn lifecycle(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Failure> {
     env.section("Zero downtime and lifecycle");
-    // Forty requests, half a second apart, while the application is redeployed.
-    let proxy = env.traefik().ok_or_else(|| Failure::new("the proxy published no port"))?;
-    let http = env.http();
-    let app = state.app.clone();
-    let requests = tokio::spawn(async move {
-        let mut failures = 0_usize;
-        for _ in 0..40 {
-            if route_once(&http, proxy, "whoami.smoke.test").await != 200 {
-                failures += 1;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        failures
-    });
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let _ = api.application(&app, ApplicationAction::Redeploy).await;
-    let failures = requests
-        .await
-        .map_err(|error| Failure::new(format!("the request loop stopped: {error}")))?;
-    env.eq("no failed requests during a redeploy", &failures, &0);
-    let _ = env.wait_deploy(ApplicationDeployments, &app, 30).await?;
-    let _ = api.application(&app, ApplicationAction::Stop).await;
+    let redeploy =
+        redeploy_under_requests(env, api, &state.app, "whoami.smoke.test", "oxploy-whoami").await?;
+    kept_serving(env, "no failed requests during a redeploy", &redeploy);
+    let _ = api.application(&state.app, ApplicationAction::Stop).await;
     // A task takes a while to shut down, and shows as 1/0 until it has.
     let _ = env.wait_service("oxploy-whoami", "0/0", 15).await?;
     let replicas = env.service_replicas("oxploy-whoami").await?;
     env.eq("stop scales to zero", replicas.as_str(), "0/0");
-    let _ = api.application(&app, ApplicationAction::Start).await;
+    let _ = api.application(&state.app, ApplicationAction::Start).await;
     tokio::time::sleep(Duration::from_secs(10)).await;
     let code = env.route("whoami.smoke.test").await;
     env.eq("start restores service", &code, &200);

@@ -99,6 +99,26 @@ deploy_engine() { # KIND ID
   fail "deploy of $1" "HTTP $code: $(last_line "$body")"
   return 1
 }
+# Asks the server to redeploy application APP and records LABEL from the request loop LOOP, which writes
+# one `y` or `n` a request into LOOP_FILE. The redeploy comes first: a request the server did not
+# answer or did not accept, a deployment that did not end `done`, or one that ended after the loop's
+# last request, fails the check. The loop sees nothing fail while the old task simply serves on.
+# Returns 1 after a FAIL line.
+zero_downtime() { # LABEL LOOP APP LOOP_FILE
+  local answer body code rc made status total failed
+  answer=$(curl -s -m "${TMO:-30}" -w '\n%{http_code}' -X POST "$API/applications/$3/redeploy" -H "Cookie: __Host-oxploy_session=$COOKIE" -H 'content-type: application/json' -d '{}'); rc=$?
+  body=${answer%$'\n'*}; code=${answer##*$'\n'}
+  status=$(wait_deploy "application/$3" 30)
+  made=$(wc -l < "$4")
+  wait "$2"
+  total=$(wc -l < "$4"); failed=$(grep -c n "$4")
+  [ "$rc" = 0 ] || { fail "$1" "the server could not be asked to redeploy: no answer within ${TMO:-30} s (curl exit $rc)"; return 1; }
+  case "$code" in 2*) ;; *) fail "$1" "the server did not accept the redeploy: HTTP $code: $(last_line "$body")"; return 1 ;; esac
+  [ "$status" = done ] || { fail "$1" "the redeploy ended as $status"; return 1; }
+  [ "$made" -lt "$total" ] || { fail "$1" "the redeploy ended after the loop's last request, so no request met it"; return 1; }
+  [ "$failed" = 0 ] || { fail "$1" "$failed of $total requests did not answer 200"; return 1; }
+  pass "$1: $total of $total requests answered 200"
+}
 
 # Stop early if a port is taken: talking to a stale server gives false results.
 for port in 13000 18080 23750 25432 28333 29100 29200; do
@@ -189,9 +209,8 @@ echo "== Zero downtime and lifecycle"
 ok=0; bad=0
 ( for _ in $(seq 1 40); do [ "$(route whoami.smoke.test)" = 200 ] && echo y || echo n; sleep 0.5; done > "$W/loop" ) &
 loop=$!
-sleep 2; api POST "/applications/$A/redeploy" '{}' >/dev/null; wait "$loop"
-is "no failed requests during a redeploy" "$(grep -c n "$W/loop")" 0
-wait_deploy "application/$A" 30 >/dev/null
+sleep 2
+zero_downtime "no failed requests during a redeploy" "$loop" "$A" "$W/loop"
 api POST "/applications/$A/stop" '{}' >/dev/null
 # A task can take a while to shut down, and shows as 1/0 until it has.
 for _ in $(seq 1 15); do [ "$(dd service ls --format '{{.Replicas}}' -f name=oxploy-whoami)" = 0/0 ] && break; sleep 2; done

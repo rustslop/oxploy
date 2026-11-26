@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio::time::sleep;
 
+use crate::E2eError;
 use crate::Failure;
 use crate::api::{
     ApiClient, ApplicationAction, CreateApplication, CreateDatabase, CreateDomain, DatabaseKind,
@@ -39,6 +40,10 @@ pub const DATABASE_READY: Duration = Duration::from_mins(10);
 /// The status the proxy answers a host it has no route for.
 pub const NOT_ROUTED: u16 = 404;
 
+/// Fewer requests than this during a redeploy proves nothing: the loop
+/// would have asked only a handful of times.
+pub const MIN_REQUESTS: usize = 10;
+
 /// An application a scenario created.
 #[derive(Debug, Clone)]
 pub struct App {
@@ -65,10 +70,15 @@ impl App {
 /// Stop the scenario when the server did not do what was asked of it: the
 /// next steps would report false results.
 pub fn accepted(what: &str, response: &Response) -> Result<(), Failure> {
-    if (200..300).contains(&response.code()) {
+    if is_accepted(response) {
         return Ok(());
     }
     Err(Failure::new(format!("{what}: {}", response.problem())))
+}
+
+/// Whether a server answer says the request was accepted: a 2xx status.
+fn is_accepted(response: &Response) -> bool {
+    (200..300).contains(&response.code())
 }
 
 /// Create a project for the scenario.
@@ -238,6 +248,110 @@ pub async fn requests_during<F: Future>(env: &Env, host: &str, during: F) -> (F:
     let _ = stop.send(true);
     let tally = requests.await.unwrap_or_default();
     (outcome, tally)
+}
+
+/// What came of a redeploy that a request loop watched.
+#[derive(Debug)]
+pub struct Redeploy {
+    /// The server's answer to the request: an error when the server could
+    /// not be asked in time.
+    pub answer: Result<Response, E2eError>,
+    /// How the deployment ended: `done`, `error`, `cancelled`, or `timeout`
+    /// when it was still running when the wait ran out. `None` when the
+    /// request was not accepted: nothing ran.
+    pub ended: Option<String>,
+    /// What the requests got, from before the request until the new version
+    /// was up.
+    pub tally: Tally,
+}
+
+/// Redeploy `id` under a request loop.
+///
+/// Requests to `host` go through the proxy without a pause, from two seconds
+/// before the request until the new version of `service` is up. A request the
+/// server did not accept is not waited for. [`kept_serving`] turns what came
+/// of it into a check.
+///
+/// # Errors
+///
+/// When the proxy published no port, or the environment cannot be asked.
+pub async fn redeploy_under_requests(
+    env: &Env,
+    api: &ApiClient,
+    id: &str,
+    host: &str,
+    service: &str,
+) -> Result<Redeploy, Failure> {
+    if env.traefik().is_none() {
+        return Err(env.abort("the proxy published no port"));
+    }
+    let (outcome, tally) = requests_during(env, host, async {
+        sleep(Duration::from_secs(2)).await;
+        let answer = api.application(id, ApplicationAction::Redeploy).await;
+        let ended = match &answer {
+            Ok(response) if is_accepted(response) => {
+                let ended = env.wait_deploy(DeploymentKind::Application, id, 30).await?;
+                if ended == "done" {
+                    let _ = env.wait_service(service, "1/1", 15).await?;
+                }
+                Some(ended)
+            }
+            _ => None,
+        };
+        Ok::<_, Failure>((answer, ended))
+    })
+    .await;
+    let (answer, ended) = outcome?;
+    Ok(Redeploy { answer, ended, tally })
+}
+
+/// Record the check `label` from what a redeploy under a request loop came to.
+///
+/// It passes only when the server accepted the redeploy, it ended `done` and
+/// at least [`MIN_REQUESTS`] requests were made while it ran, none of which
+/// failed. What came short is in the line, and the count is in it when
+/// nothing did.
+pub fn kept_serving(env: &mut Env, label: &str, redeploy: &Redeploy) {
+    match why_not_serving(redeploy) {
+        Ok(total) => env.pass(&format!("{label}: {total} of {total} requests answered 200")),
+        Err(reason) => env.fail(label, reason),
+    }
+}
+
+/// Why the application was not seen to keep serving during a redeploy, or
+/// how many requests were made when it was. The redeploy comes first: the
+/// requests say nothing about an update that never ran, which is how this
+/// check once passed while the old task simply went on serving.
+fn why_not_serving(redeploy: &Redeploy) -> Result<usize, String> {
+    if let Some(reason) = why_no_redeploy_ran(redeploy) {
+        return Err(reason);
+    }
+    let Tally { requests, failures } = &redeploy.tally;
+    let failed = failures.len();
+    if *requests < MIN_REQUESTS {
+        Err(format!(
+            "only {requests} requests were made, too few to prove anything (at least {MIN_REQUESTS} needed)"
+        ))
+    } else if failed == 0 {
+        Ok(*requests)
+    } else {
+        Err(format!(
+            "{failed} of {requests} requests did not answer 200, with statuses {failures:?}"
+        ))
+    }
+}
+
+/// What kept a redeploy from being an update that requests could have met.
+fn why_no_redeploy_ran(redeploy: &Redeploy) -> Option<String> {
+    match (&redeploy.answer, redeploy.ended.as_deref()) {
+        (Err(error), _) => Some(format!("the server could not be asked to redeploy: {error}")),
+        (Ok(response), _) if !is_accepted(response) => {
+            Some(format!("the server did not accept the redeploy: {}", response.problem()))
+        }
+        (Ok(_), Some("done")) => None,
+        (Ok(_), Some(ended)) => Some(format!("the redeploy ended as {ended}")),
+        (Ok(_), None) => Some(String::from("the redeploy was accepted but never waited for")),
+    }
 }
 
 /// The last line of an answer that says something, cut to 200 characters: what a check reports.
@@ -431,7 +545,135 @@ pub async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::E2eError;
+    use crate::env::Options;
+    use crate::report::Out;
+    use reqwest::StatusCode;
     use std::cell::Cell;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    // ---- a redeploy under a request loop ----
+
+    /// The label the smoke gives this check.
+    const LABEL: &str = "no failed requests during a redeploy";
+
+    /// An answer the server gave.
+    fn answer(code: u16, body: &str) -> Response {
+        Response {
+            status: StatusCode::from_u16(code).unwrap(),
+            body: body.to_owned(),
+            set_cookie: None,
+        }
+    }
+
+    /// A redeploy as the request loop saw it: the server's `answer`, how the
+    /// deployment `ended`, and `requests` answers of which `failures` were no
+    /// 200.
+    fn seen(
+        answer: Result<Response, E2eError>,
+        ended: Option<&str>,
+        requests: usize,
+        failures: &[u16],
+    ) -> Redeploy {
+        Redeploy {
+            answer,
+            ended: ended.map(str::to_owned),
+            tally: Tally { requests, failures: failures.to_vec() },
+        }
+    }
+
+    /// Forty clean requests: what the loop sees when the old task simply goes
+    /// on serving.
+    fn forty_clean(ended: Option<&str>) -> Redeploy {
+        seen(Ok(answer(200, "{}")), ended, 40, &[])
+    }
+
+    #[test]
+    fn a_redeploy_that_did_not_happen_fails_the_check_however_clean_the_requests_were() {
+        let refused = seen(Ok(answer(403, r#"{"title":"Forbidden"}"#)), None, 40, &[]);
+        assert_eq!(
+            why_not_serving(&refused).unwrap_err(),
+            r#"the server did not accept the redeploy: 403 Forbidden {"title":"Forbidden"}"#
+        );
+        // The previous deployment's `done` is the newest row there is once a
+        // request was refused. It says nothing about the redeploy.
+        let refused = seen(Ok(answer(502, r#"{"title":"Upstream Error"}"#)), Some("done"), 40, &[]);
+        assert_eq!(
+            why_not_serving(&refused).unwrap_err(),
+            r#"the server did not accept the redeploy: 502 Bad Gateway {"title":"Upstream Error"}"#
+        );
+        for ended in ["error", "cancelled", "timeout"] {
+            assert_eq!(
+                why_not_serving(&forty_clean(Some(ended))).unwrap_err(),
+                format!("the redeploy ended as {ended}"),
+                "a redeploy that ended {ended} is not one the application was seen through"
+            );
+        }
+        assert_eq!(
+            why_not_serving(&forty_clean(None)).unwrap_err(),
+            "the redeploy was accepted but never waited for"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redeploy_nobody_answered_fails_the_check_too() {
+        // The request the smoke sends, to a port nothing listens on.
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let client = ApiClient::anonymous(&format!("http://127.0.0.1:{port}/api/v1/")).unwrap();
+        let error = client.application("a1", ApplicationAction::Redeploy).await.unwrap_err();
+        let why = why_not_serving(&seen(Err(error), None, 40, &[])).unwrap_err();
+        assert!(why.starts_with("the server could not be asked to redeploy: http: "), "{why}");
+    }
+
+    #[test]
+    fn few_requests_prove_nothing_and_a_failed_one_is_named() {
+        let few = forty_clean(Some("done"));
+        let few = Redeploy { tally: Tally { requests: MIN_REQUESTS - 1, ..few.tally }, ..few };
+        assert_eq!(
+            why_not_serving(&few).unwrap_err(),
+            format!(
+                "only {} requests were made, too few to prove anything (at least {MIN_REQUESTS} needed)",
+                MIN_REQUESTS - 1
+            )
+        );
+        let enough = forty_clean(Some("done"));
+        let enough = Redeploy { tally: Tally { requests: MIN_REQUESTS, ..enough.tally }, ..enough };
+        assert_eq!(why_not_serving(&enough).unwrap(), MIN_REQUESTS);
+
+        let failed = seen(Ok(answer(200, "{}")), Some("done"), 411, &[503, 0]);
+        assert_eq!(
+            why_not_serving(&failed).unwrap_err(),
+            "2 of 411 requests did not answer 200, with statuses [503, 0]"
+        );
+        assert_eq!(why_not_serving(&forty_clean(Some("done"))).unwrap(), 40);
+    }
+
+    #[tokio::test]
+    async fn the_check_is_recorded_under_its_label_with_the_count_when_it_passes() {
+        let (out, written) = Out::buffer();
+        let mut env = Env::new(&Options::stand_in(), out).unwrap();
+        kept_serving(
+            &mut env,
+            LABEL,
+            &seen(Ok(answer(403, r#"{"title":"Forbidden"}"#)), None, 40, &[]),
+        );
+        kept_serving(&mut env, LABEL, &forty_clean(Some("done")));
+        assert_eq!(
+            text(&written),
+            "FAIL   no failed requests during a redeploy: the server did not accept the redeploy: \
+             403 Forbidden {\"title\":\"Forbidden\"}\n\
+             PASS   no failed requests during a redeploy: 40 of 40 requests answered 200\n"
+        );
+        assert_eq!(env.failed_checks(), [LABEL]);
+        assert_eq!(env.check_summary(), "1 passed, 1 failed, 0 known bugs");
+    }
+
+    fn text(written: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(written.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap()
+    }
 
     #[test]
     fn an_application_knows_its_service_and_its_host() {

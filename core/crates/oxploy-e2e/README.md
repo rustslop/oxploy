@@ -166,8 +166,9 @@ Besides the API client and the proxy's address:
 - `Env::sink_json()` is what the webhook sink received, parsed.
 - `scenarios/steps.rs` holds the steps more than one scenario takes:
   creating a project or an application, giving it a domain, deploying it,
-  `psql` in a managed Postgres, and the request loop of
-  `app_redeploy_zero_downtime`.
+  `psql` in a managed Postgres, and a redeploy under a request loop:
+  `redeploy_under_requests` does it and `kept_serving` records the check,
+  which fails unless the server accepted the redeploy and it ended `done`.
 
 A Postgres container is probed over TCP, never on its Unix socket: a
 managed one with `psql -h 127.0.0.1 ... select 1`, the harness's own with
@@ -374,7 +375,7 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-96 tests need no Docker: the check log, the runner's selection, outcome
+100 tests need no Docker: the check log, the runner's selection, outcome
 handling and topologies, the scenario registry against the plan, the
 placement helper (a service on node B and not on node A, and the three ways
 that is not so), what node B runs when it starts, the image it runs and the
@@ -384,9 +385,12 @@ server on loopback (including the backup file list in the shape the server
 answers it, a remote server registered with a key the server generated, and
 an organization listed or made), the Git server against a real libgit2 client (two
 repositories by name, a commit that moves the branch, the history in every
-pack), the sink, the request loop, what a request through the proxy brings
-back, what a failed `oxploy` command repeats of its error, the units of the
-resource limits, and the stack for the browser suite: its ready line, the
+pack), the sink, the request loop, how a redeploy under one is judged (one
+the server refused, never answered, or that did not end `done` fails the
+check, and so do too few requests and a failed one), what a request through
+the proxy brings back, what a failed `oxploy` command repeats of its error,
+the units of the resource limits, and the stack for the browser suite: its
+ready line, the
 address the server under test is started with, the SPA's page told from the
 product's notice that there is none, and a stack that cannot come up. The
 runner's command line has its own two.
@@ -427,4 +431,8 @@ the two, so a new scenario is added to `docs/plans` first.
 
 Put what a failure saw into the line. A count belongs in a `PASS` line that
 would otherwise only say "none failed": `app_redeploy_zero_downtime` prints
-`no request failed during a redeploy: 411 of 411 requests answered 200`.
+`no request failed during a redeploy: 411 of 411 requests answered 200`, and
+`smoke` prints `no failed requests during a redeploy: N of N requests
+answered 200`. A check that watches something happen fails when it did not:
+that line of `smoke` once passed while the old task simply served on,
+because the redeploy's answer was thrown away.

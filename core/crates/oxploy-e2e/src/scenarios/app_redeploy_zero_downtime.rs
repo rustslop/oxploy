@@ -4,15 +4,12 @@
 use futures_util::future::BoxFuture;
 
 use super::steps::{
-    WHOAMI, accepted, add_domain, deploy_and_serve, image_app, project, requests_during,
+    MIN_REQUESTS, WHOAMI, accepted, add_domain, deploy_and_serve, image_app, project,
+    requests_during,
 };
 use crate::Failure;
 use crate::api::{ApplicationAction, DeploymentKind};
 use crate::env::Env;
-
-/// Fewer requests than this during a redeploy proves nothing: the loop
-/// would have asked only a handful of times.
-const MIN_REQUESTS: usize = 10;
 
 /// The scenario: redeploy under a request loop, count what it got.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {

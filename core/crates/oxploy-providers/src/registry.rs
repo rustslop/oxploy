@@ -1,6 +1,6 @@
 //! Docker registry client.
 
-#![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::cast_possible_truncation)]
+#![allow(clippy::cast_possible_truncation)]
 
 use serde::{Deserialize, Serialize};
 use tracing::instrument;

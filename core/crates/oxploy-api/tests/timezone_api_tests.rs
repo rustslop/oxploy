@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Instance timezone API tests (PLT-019, P16.S03).
 //!
 //! Proves the two user-visible halves of the feature: the setting is stored

@@ -86,7 +86,7 @@ impl super::NotificationSender for MattermostSender {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::channels::NotificationSender as _;
     use crate::types::Severity;

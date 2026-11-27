@@ -1,7 +1,5 @@
 //! Shared webhook types and parsing utilities.
 
-#![allow(clippy::missing_errors_doc, clippy::redundant_closure)]
-
 use serde::{Deserialize, Serialize};
 
 use crate::error::ProviderError;

@@ -6,7 +6,7 @@
 //! database type, file listing on S3 destinations, and restore with log
 //! streaming.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;

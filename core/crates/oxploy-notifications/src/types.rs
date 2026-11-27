@@ -1,6 +1,6 @@
 //! Shared notification types.
 
-#![allow(clippy::unusual_byte_groupings, clippy::missing_const_for_fn)]
+#![allow(clippy::unusual_byte_groupings)]
 
 use serde::{Deserialize, Serialize};
 

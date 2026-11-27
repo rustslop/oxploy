@@ -5,7 +5,6 @@
 //! generating Docker / Compose labels and performing initial Traefik setup.
 
 #![deny(unsafe_code)]
-#![allow(clippy::doc_markdown)]
 #![warn(missing_docs)]
 
 pub mod error;

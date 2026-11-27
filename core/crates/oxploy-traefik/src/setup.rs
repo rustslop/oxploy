@@ -6,13 +6,7 @@
 // J-39 (run 6): the blanket `clippy::cognitive_complexity` allow was removed
 // from this list; the one function that genuinely exceeds the threshold
 // carries a targeted, reasoned `#[expect]` at its definition instead.
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::doc_markdown,
-    clippy::missing_const_for_fn,
-    clippy::if_not_else,
-    clippy::default_trait_access
-)]
+#![allow(clippy::default_trait_access)]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -402,18 +396,6 @@ pub async fn setup_traefik(base_path: &Path) -> Result<(), TraefikError> {
 ///
 /// Performs the same directory initialization and config writing, but uses
 /// blocking I/O.
-// J-39 (run 6): the file-level cognitive_complexity allow is gone. This
-// function is the single remaining hot spot (measured 63 against a threshold
-// of 25): it is a strictly ordered, idempotent bootstrap sequence (ensure
-// dirs → ensure static traefik.yml → ensure dynamic configs → ensure acme
-// material) where every step legitimately branches on inspect/exists checks.
-// Splitting it would scatter one linear provisioning flow across helpers
-// without removing any real branch, so the threshold exceedance carries a
-// targeted, reasoned expectation instead.
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "linear idempotent bootstrap sequence; branching is inherent, see comment"
-)]
 #[instrument(fields(base_path = %base_path.display()))]
 pub fn setup_traefik_sync(base_path: &Path) -> Result<(), TraefikError> {
     info!("setting up Traefik directories under {}", base_path.display());

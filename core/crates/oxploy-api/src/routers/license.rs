@@ -7,7 +7,7 @@
 //! feature-gated any more (decision D-02), the features list reports every
 //! capability as enabled.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};

@@ -15,7 +15,6 @@
     // user-facing narrowing (ports, pages) is validated via
     // `routers::valid_port` / `routers::valid_page` instead of cast.
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
     // Readability rewrites (let-else, map_or_else ladders) that would churn
     // hundreds of handler lines without changing behavior:
     clippy::items_after_statements,

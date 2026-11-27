@@ -1,12 +1,6 @@
 //! Application management endpoints.
 
-#![allow(
-    missing_docs,
-    clippy::missing_errors_doc,
-    clippy::items_after_statements,
-    clippy::double_ended_iterator_last,
-    clippy::cast_sign_loss
-)]
+#![allow(missing_docs, clippy::double_ended_iterator_last, clippy::cast_sign_loss)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;

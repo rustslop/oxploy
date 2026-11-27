@@ -3,8 +3,6 @@
 //! Compose file validation: required fields, dependency cycle detection,
 //! container_name uniqueness, and label format checks.
 
-#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
-
 use std::collections::{HashMap, HashSet};
 
 use tracing::instrument;

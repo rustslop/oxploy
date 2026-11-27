@@ -1,6 +1,6 @@
 //! Traefik configuration templates.
 
-#![allow(clippy::needless_raw_string_hashes, clippy::similar_names)]
+#![allow(clippy::similar_names)]
 
 /// Generate traefik.yml static configuration.
 pub fn static_config(

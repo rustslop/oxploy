@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! P14.S07 / IAM-020 — SCIM 2.0 conformance wire suite (RFC 7643 + RFC 7644).
 //!
 //! Every test walks the RFC clause it cites over the real HTTP surface

@@ -1,11 +1,6 @@
 //! Bitbucket API client.
 
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::redundant_closure,
-    clippy::match_same_arms,
-    clippy::unused_async
-)]
+#![allow(clippy::match_same_arms)]
 
 use serde::{Deserialize, Serialize};
 use tracing::instrument;

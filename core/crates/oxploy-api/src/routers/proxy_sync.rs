@@ -9,8 +9,6 @@
 //! `/etc/oxploy/traefik/dynamic/{appName}.yml`, in the Traefik file-provider
 //! shape (middleware entries keyed by type at the top level).
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 

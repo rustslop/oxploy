@@ -9,8 +9,6 @@
 //! surface follows our API rules (decision D-17), not any upstream API
 //! shape.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
-
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use garde::Validate;

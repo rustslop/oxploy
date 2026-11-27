@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::expect_used)]
 //! Whether libtest counts a test as passed is decided outside the test, so each
 //! proof here runs this binary again as a child and reads what came back.
 

@@ -1,6 +1,6 @@
 //! SeaORM enum definitions matching Dokploy's 24 PostgreSQL enums.
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq, clippy::doc_markdown)]
+#![allow(missing_docs)]
 
 use std::fmt;
 

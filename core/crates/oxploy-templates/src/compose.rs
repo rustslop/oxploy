@@ -1,7 +1,5 @@
 //! Docker Compose template generation.
 
-#![allow(clippy::uninlined_format_args)]
-
 /// Generate a docker-compose.yml for a service with Traefik labels.
 pub fn traefik_service_compose(
     service_name: &str,

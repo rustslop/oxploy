@@ -9,8 +9,6 @@
 //! deploy pipeline in [`crate::deploy`] orchestrates the actual clone/write/
 //! exec steps around these builders.
 
-#![allow(clippy::uninlined_format_args)]
-
 use oxploy_domain::compose::ComposeSpecification;
 use oxploy_infra::db::entities::enums::CertificateType;
 

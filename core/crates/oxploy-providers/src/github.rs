@@ -1,11 +1,6 @@
 //! GitHub API client.
 
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::redundant_closure,
-    clippy::redundant_clone,
-    clippy::map_unwrap_or
-)]
+#![allow(clippy::redundant_clone, clippy::map_unwrap_or)]
 
 use octocrab::Octocrab;
 use serde::{Deserialize, Serialize};

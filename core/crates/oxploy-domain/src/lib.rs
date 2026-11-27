@@ -31,7 +31,6 @@
 //! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
 
 #![warn(missing_docs)]
-#![allow(clippy::doc_markdown)]
 
 pub mod build_type;
 pub mod cdn;

@@ -7,7 +7,7 @@
 //! REST rules (decision D-17), and entries are written by
 //! `record_auth_audit` plus the cloud audit middleware.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use axum::{
     Json,

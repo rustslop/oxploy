@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used)]
 //! P14.S02 / IAM-025 — the cloud gate is gone (decision D-02).
 //!
 //! Self-hosted builds get the whole product: SCIM, forward-auth, the

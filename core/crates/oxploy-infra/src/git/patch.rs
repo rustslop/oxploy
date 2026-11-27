@@ -12,8 +12,6 @@
 //! directory, `apply_patches` is called to overlay all enabled patches for
 //! that application before the build step runs.
 
-#![allow(clippy::missing_errors_doc)]
-
 use std::path::Path;
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};

@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Slack.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 

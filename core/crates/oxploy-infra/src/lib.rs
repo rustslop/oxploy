@@ -4,7 +4,7 @@
 //! bollard, russh/russh-sftp, git2, and reqwest respectively.
 
 #![deny(unsafe_code)]
-#![allow(clippy::doc_markdown, clippy::items_after_statements)]
+#![allow(clippy::items_after_statements)]
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 #![warn(missing_docs)]
 

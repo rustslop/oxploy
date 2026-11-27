@@ -1,11 +1,6 @@
 //! Server management endpoints.
 
-#![allow(
-    missing_docs,
-    clippy::missing_errors_doc,
-    clippy::option_map_or_none,
-    clippy::unnecessary_lazy_evaluations
-)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;

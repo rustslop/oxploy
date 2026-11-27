@@ -1,6 +1,6 @@
 //! GitHub-specific webhook and token endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms, clippy::cast_sign_loss)]
+#![allow(missing_docs, clippy::cast_sign_loss)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};

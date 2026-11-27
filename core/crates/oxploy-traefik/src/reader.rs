@@ -3,7 +3,7 @@
 //! Provides functions to read a single dynamic config YAML file and to list
 //! all config files within a directory.
 
-#![allow(clippy::missing_errors_doc, clippy::unnested_or_patterns)]
+#![allow(clippy::unnested_or_patterns)]
 
 use std::path::Path;
 

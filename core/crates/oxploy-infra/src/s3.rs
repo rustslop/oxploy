@@ -6,13 +6,7 @@
 //! Cloudflare R2, MinIO, and any S3-compatible endpoint via custom
 //! `endpoint_url`.
 
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::doc_markdown,
-    clippy::missing_docs_in_private_items,
-    clippy::redundant_closure,
-    missing_docs
-)]
+#![allow(missing_docs)]
 
 use std::time::Duration;
 

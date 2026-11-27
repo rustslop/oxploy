@@ -1,13 +1,6 @@
 //! Docker client wrapper using bollard 0.20.
 
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::redundant_closure,
-    clippy::result_large_err,
-    clippy::cast_possible_wrap,
-    clippy::map_unwrap_or,
-    clippy::needless_pass_by_value
-)]
+#![allow(clippy::cast_possible_wrap, clippy::map_unwrap_or, clippy::needless_pass_by_value)]
 
 use std::collections::HashMap;
 use std::path::Path;

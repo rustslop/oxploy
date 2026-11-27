@@ -24,7 +24,7 @@
 //! errors are answered as RFC 9457 problem+json rather than SCIM detail
 //! objects. Each limit answers 4xx/404 honestly, never a fake success.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use axum::{
     Json,

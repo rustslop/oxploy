@@ -5,7 +5,7 @@
 //! (`enc:` prefix via [`crate::crypto`]) and never returned in responses —
 //! responses mask credential values.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::crypto;
 use crate::error::ApiError;

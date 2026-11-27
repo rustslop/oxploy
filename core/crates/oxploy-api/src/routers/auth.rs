@@ -1,6 +1,6 @@
 //! Authentication endpoints: login, logout, 2FA enrollment/verification, password reset.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::format_collect)]
+#![allow(missing_docs, clippy::format_collect)]
 
 use axum::Json;
 use axum::extract::{Path, Query, State};

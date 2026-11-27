@@ -3,7 +3,6 @@
 //! Bitbucket-specific workflow handlers: repository listing, branch listing,
 //! OAuth token exchange, token refresh, and webhook receiver.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};

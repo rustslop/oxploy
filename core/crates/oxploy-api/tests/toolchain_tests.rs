@@ -8,8 +8,9 @@
 //! 3. Every toolchain pin in `.github/workflows/ci.yml` agrees with it, so
 //!    CI can never quietly test a different compiler than the repo pins.
 //! 4. New clippy findings from a bump are fixed, not silenced: the count of
-//!    `allow`/`expect` lint-suppression attributes under `core/crates` is
-//!    pinned here, so a bump may not buy silence by adding attributes.
+//!    `allow`/`expect` lint-suppression attributes under `core/crates`, the
+//!    inner ones since P00.S15, is pinned here, so a bump may not buy silence
+//!    by adding attributes.
 //! 5. The plan row stays honest about going stale: a feature row under
 //!    `docs/plans/` whose own evidence discloses a stable release newer than
 //!    the pin may not claim ✅ (the 2026-11-19 final audit found REP-008
@@ -28,8 +29,9 @@
 //! Next bump (quarterly, see docs/README.md): update `EXPECTED_TOOLCHAIN`
 //! together with the three files it is checked against.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The current stable release (2026-11-23; `rustup check` offers nothing
 /// newer). Update this constant, `core/rust-toolchain.toml`, `core/Cargo.toml`
@@ -61,16 +63,34 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// test goes unrun where there is no database (oxploy-test-support), less the
 /// dead file-level `expect_used` allowance of its `db.rs` (the crate root has it).
 ///
+/// 242 -> 454 (P00.S15, REP-026): the scan counts the inner openings beside
+/// the outer ones, and the inner allowances that were dead went first. At
+/// `430430c` the tree held 251 lines opening an inner allowance and 4 more
+/// written as a `cfg_attr`. 39 of those attributes were dead whole and 161
+/// more carried dead lints: 296 of their 620 lint allowances silenced
+/// nothing and went. What is left is 213 lines the scan counts: 56 dead lint
+/// allowances stay inside the 24 migrations the sha256 ledger freezes, where
+/// rule 10 forbids the edit (REP-032), and the rest are live. The outer count
+/// fell by one in the same step, an `expect` rustc reported unfulfilled
+/// (`setup_traefik_sync`, REP-029): 241 + 213. Three inner allowances written
+/// as a `cfg_attr` are not counted yet (REP-030).
+///
 /// `docs/plans/` states this value in rows of its own, and
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 242;
+const ALLOW_ATTRIBUTE_BASELINE: usize = 454;
 
-/// The two attribute openings the scan counts. Assembled with `concat!` so
+/// The attribute openings the scan counts: an outer `#[allow(` or
+/// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:
+/// an inner allowance counts like an outer one). Assembled with `concat!` so
 /// this guard file does not count its own scanning code.
-const ALLOW_NEEDLE: &str = concat!("#[allo", "w(");
-const EXPECT_NEEDLE: &str = concat!("#[expec", "t(");
+const ALLOWANCE_OPENINGS: [&str; 4] = [
+    concat!("#[allo", "w("),
+    concat!("#[expec", "t("),
+    concat!("#![allo", "w("),
+    concat!("#![expec", "t("),
+];
 
 /// Repo root (`core/crates/oxploy-api` -> 3 levels up).
 fn repo_root() -> PathBuf {
@@ -148,18 +168,251 @@ fn no_allow_attributes_were_added_by_the_toolchain_bump() {
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
-        for line in text.lines() {
-            if line.contains(ALLOW_NEEDLE) || line.contains(EXPECT_NEEDLE) {
-                count += 1;
-            }
-        }
+        count += allowance_lines(&text);
     }
     assert_eq!(
         count, ALLOW_ATTRIBUTE_BASELINE,
         "core/crates now carries {count} `allow`/`expect` suppression attributes \
-         (baseline {ALLOW_ATTRIBUTE_BASELINE} from P00.S08). Fix the finding, remove \
+         (baseline {ALLOW_ATTRIBUTE_BASELINE}, outer and inner). Fix the finding, remove \
          an old allowance, or change this baseline in the same commit with a written \
          reason"
+    );
+}
+
+/// The openings as the tests below write them, each assembled the way the
+/// scan's own needles are: this file is among the sources the scan reads, so
+/// a test fixture spelled out in one piece would count itself.
+const OUTER_ALLOW_ATTRIBUTE: &str = concat!("#[all", "ow(clippy::unwrap_used)]");
+const OUTER_EXPECT_ATTRIBUTE: &str = concat!("#[exp", "ect(clippy::unwrap_used)]");
+const INNER_ALLOW_ATTRIBUTE: &str = concat!("#![all", "ow(clippy::unwrap_used)]");
+const INNER_EXPECT_ATTRIBUTE: &str = concat!("#![exp", "ect(clippy::unwrap_used)]");
+
+/// An attribute written where the code under `core/crates` writes its inner
+/// allowances: at the top of a file, indented inside a test module, and with
+/// its lint list on the lines below the opening. Each comes as `(where, the
+/// text with it, the same text without it)`.
+fn placements(attribute: &str) -> Vec<(&'static str, String, String)> {
+    vec![
+        (
+            "at the top of a file",
+            format!("{attribute}\nfn main() {{}}\n"),
+            "fn main() {}\n".to_string(),
+        ),
+        (
+            "indented inside a test module",
+            format!("mod tests {{\n    {attribute}\n    use super::*;\n}}\n"),
+            "mod tests {\n    use super::*;\n}\n".to_string(),
+        ),
+        (
+            "with its lint list on the lines below",
+            format!(
+                "{}\nfn main() {{}}\n",
+                attribute.replace("clippy::unwrap_used)]", "\n    clippy::unwrap_used,\n)]")
+            ),
+            "fn main() {}\n".to_string(),
+        ),
+    ]
+}
+
+/// P00.S15 (REP-026). An inner allowance is an allowance. The Acceptance of
+/// that step, in both of its halves, for each inner opening and for each place
+/// the code writes one.
+#[test]
+fn an_inner_allowance_counts_like_an_outer_one() {
+    let pairs = [
+        (INNER_ALLOW_ATTRIBUTE, OUTER_ALLOW_ATTRIBUTE),
+        (INNER_EXPECT_ATTRIBUTE, OUTER_EXPECT_ATTRIBUTE),
+    ];
+    for (inner, outer) in pairs {
+        let outer_placements = placements(outer);
+        for (place, (where_, with, without)) in placements(inner).into_iter().enumerate() {
+            assert_eq!(
+                allowance_lines(&with),
+                allowance_lines(&without) + 1,
+                "adding an inner attribute {inner} {where_} must raise the count the guard sees"
+            );
+            assert_eq!(
+                allowance_lines(&without),
+                allowance_lines(&with) - 1,
+                "deleting an inner attribute {inner} {where_} must lower the count the guard sees"
+            );
+            assert_eq!(
+                allowance_lines(&with),
+                allowance_lines(&outer_placements[place].1),
+                "an inner attribute {inner} {where_} must count like its outer form {outer}"
+            );
+        }
+    }
+}
+
+/// A comment that quotes an opening is not an allowance. The doc comment of
+/// `core/crates/oxploy-auth/src/password.rs` describes the file-level
+/// allowance it replaced, and names it as it was written.
+#[test]
+fn a_comment_quoting_an_opening_is_not_an_allowance() {
+    let plain = "fn main() {}\n";
+    for opening in [
+        OUTER_ALLOW_ATTRIBUTE,
+        OUTER_EXPECT_ATTRIBUTE,
+        INNER_ALLOW_ATTRIBUTE,
+        INNER_EXPECT_ATTRIBUTE,
+    ] {
+        let quoted = format!(
+            "//! The former file-level `{opening}` is scoped down to one function.\n{plain}"
+        );
+        assert_eq!(
+            allowance_lines(&quoted),
+            allowance_lines(plain),
+            "a doc comment quoting {opening} is not an allowance"
+        );
+    }
+}
+
+/// The dead inner allowances that stay (P00.S15, REP-032). Each is inside a
+/// migration the ledger `core/crates/oxploy-infra/tests/migrations-append-only.txt`
+/// freezes, and a frozen migration is not edited: rule 10 of
+/// `docs/engineering.md`. File by file, the lints its inner allowance carries
+/// that silence nothing.
+const DEAD_INNER_ALLOWANCES_OF_FROZEN_MIGRATIONS: [(&str, &[&str]); 24] = [
+    (
+        "m20250511_000001_create_enums.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    ("m20250511_000002_create_auth_tables.rs", &["clippy::doc_markdown", "clippy::too_many_lines"]),
+    ("m20250511_000003_create_org_tables.rs", &["clippy::doc_markdown", "clippy::too_many_lines"]),
+    (
+        "m20250511_000004_create_project_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines"],
+    ),
+    (
+        "m20250511_000005_create_service_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250511_000006_create_database_service_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250511_000007_create_git_provider_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250511_000008_create_infra_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250511_000009_create_networking_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250511_000010_create_notification_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250511_000011_create_misc_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    ("m20250514_000001_add_session_fields.rs", &["clippy::doc_markdown"]),
+    (
+        "m20250514_000002_add_updated_at_columns.rs",
+        &["clippy::doc_markdown", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250907_000001_add_network_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250907_000002_add_provider_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250907_000003_add_drift_columns.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250907_000004_add_cloud_gated_tables.rs",
+        &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250907_000005_create_custom_role.rs",
+        &["clippy::doc_markdown", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250907_000006_add_traefik_dashboard.rs",
+        &["clippy::doc_markdown", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20250912_000001_two_factor_unique_user.rs",
+        &["clippy::doc_markdown", "clippy::wildcard_imports"],
+    ),
+    ("m20250912_000002_rollback_version_nullable.rs", &["clippy::doc_markdown"]),
+    ("m20261105_000001_normalize_stored_env.rs", &["clippy::doc_markdown"]),
+    (
+        "m20261107_000001_add_instance_timezone.rs",
+        &["clippy::doc_markdown", "clippy::wildcard_imports"],
+    ),
+    ("m20261107_000002_rename_dokploy_schema_names.rs", &["clippy::doc_markdown"]),
+];
+
+/// The migrations the ledger freezes, by file name.
+fn frozen_migrations() -> Vec<String> {
+    read_repo_file("core/crates/oxploy-infra/tests/migrations-append-only.txt")
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .filter_map(|line| line.split_once("  ").map(|(_, name)| name.trim().to_string()))
+        .collect()
+}
+
+/// P00.S15 (REP-032). The exception is the list above and nothing beside it.
+/// A migration that comes to hold an inner allowance, a recorded lint that is
+/// gone, or a recorded file the ledger does not freeze fails here until the
+/// list is changed with it.
+#[test]
+fn the_dead_inner_allowances_that_stay_are_the_recorded_frozen_migrations() {
+    let frozen = frozen_migrations();
+    let mut wrong = Vec::new();
+    let mut found: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let dir = repo_root().join("core/crates/oxploy-infra/src/db/migrations");
+    for path in rust_files_in(&dir) {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let name =
+            path.file_name().map_or_else(|| "?".to_string(), |n| n.to_string_lossy().to_string());
+        let openings: Vec<&str> = text.lines().filter(|line| holds_inner_opening(line)).collect();
+        if openings.is_empty() {
+            continue;
+        }
+        let Some((file, dead)) =
+            DEAD_INNER_ALLOWANCES_OF_FROZEN_MIGRATIONS.iter().find(|(file, _)| *file == name)
+        else {
+            wrong.push(format!("{name} holds an inner allowance, and the list does not record it"));
+            continue;
+        };
+        for lint in *dead {
+            if openings.iter().any(|line| line.contains(lint)) {
+                found.insert((file, lint));
+            }
+        }
+    }
+    for (name, dead) in DEAD_INNER_ALLOWANCES_OF_FROZEN_MIGRATIONS {
+        if !frozen.iter().any(|frozen| frozen == name) {
+            wrong
+                .push(format!("{name} is recorded in the list, and the ledger does not freeze it"));
+        }
+        for lint in dead {
+            if !found.contains(&(name, lint)) {
+                wrong.push(format!(
+                    "{name} is recorded for {lint}, which its inner allowance no longer carries"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the inner allowances that may stay dead are the recorded lints of the migrations the ledger \
+         freezes, and only those:\n  {}",
+        wrong.join("\n  ")
     );
 }
 
@@ -495,10 +748,35 @@ fn plan_files() -> Vec<PathBuf> {
     out
 }
 
-/// Every `.rs` file under `core/crates`, sources and tests alike.
-fn rust_sources() -> Vec<PathBuf> {
+/// How many lines of `text` hold an `allow`/`expect` suppression attribute,
+/// outer or inner.
+///
+/// A line counts when its code holds an opening: the part before any `//`
+/// comment. An attribute always opens before any comment of its line, and a
+/// comment that quotes an opening describes an allowance and is none.
+fn allowance_lines(text: &str) -> usize {
+    text.lines()
+        .filter(|line| ALLOWANCE_OPENINGS.iter().any(|opening| code_of(line).contains(opening)))
+        .count()
+}
+
+/// The part of `line` that is code: what stands before any `//` comment.
+fn code_of(line: &str) -> &str {
+    line.split_once("//").map_or(line, |(code, _)| code)
+}
+
+/// Whether `line` opens an inner allowance, of the form that starts `#![`.
+fn holds_inner_opening(line: &str) -> bool {
+    ALLOWANCE_OPENINGS
+        .iter()
+        .filter(|opening| opening.starts_with("#!["))
+        .any(|opening| code_of(line).contains(opening))
+}
+
+/// Every `.rs` file under `dir`, at any depth.
+fn rust_files_in(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut stack = vec![repo_root().join("core/crates")];
+    let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
@@ -513,4 +791,9 @@ fn rust_sources() -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Every `.rs` file under `core/crates`, sources and tests alike.
+fn rust_sources() -> Vec<PathBuf> {
+    rust_files_in(&repo_root().join("core/crates"))
 }

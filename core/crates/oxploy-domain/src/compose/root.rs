@@ -2,8 +2,6 @@
 //!
 //! Top-level compose randomization: parse, apply suffix, serialize.
 
-#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
-
 use crate::compose::randomize::generate_random_suffix;
 use crate::compose::{ComposeSpecification, apply_suffix, parse_compose, serialize_compose};
 use tracing::instrument;

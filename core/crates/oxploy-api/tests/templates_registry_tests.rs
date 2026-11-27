@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 //! Template registry reachability and honest unavailability (TPL-012).
 //!
 //! The rebrand pointed `DEFAULT_REGISTRY_URL` at a host that is not

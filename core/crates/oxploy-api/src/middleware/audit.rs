@@ -9,8 +9,6 @@
 //! - Public auth endpoints (login, register, forgot-password, reset-password)
 //! - WebSocket upgrade requests (any request with `Connection: Upgrade`)
 
-#![allow(clippy::missing_docs_in_private_items)]
-
 use axum::extract::Request;
 use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;

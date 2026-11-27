@@ -1,7 +1,5 @@
 //! Nginx configuration templates.
 
-#![allow(clippy::needless_raw_string_hashes)]
-
 /// Generate an nginx reverse proxy configuration.
 pub fn reverse_proxy_config(upstream_host: &str, upstream_port: u16, server_name: &str) -> String {
     format!(

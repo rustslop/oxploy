@@ -7,8 +7,6 @@
 //! [`ConfigWriter`] is the high-level entry point that knows about the Traefik
 //! directory layout (`dynamic/{appName}.yml`) and naming conventions.
 
-#![allow(clippy::missing_errors_doc)]
-
 use std::path::{Path, PathBuf};
 
 use tracing::{debug, info, instrument};

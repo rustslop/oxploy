@@ -9,7 +9,6 @@
 //! removed the old `cloud` gate from everything else, and this remnant is
 //! named for what it actually guards. P19.S01 builds it or deletes it.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
 #![cfg(feature = "billing")]
 
 use axum::Json;

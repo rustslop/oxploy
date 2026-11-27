@@ -88,7 +88,10 @@ pub struct Options {
     pub admin_dir: Option<PathBuf>,
     /// Where the server under test listens, when that must not be a free
     /// loopback port: one a browser on another machine can reach. The runner
-    /// itself reaches the server on loopback all the same.
+    /// itself reaches the server on loopback all the same. On an address
+    /// other machines can reach, the admin console is open to them, in front
+    /// of a privileged Docker host: the README says what that asks of the
+    /// network it is on.
     pub bind: Option<SocketAddr>,
 }
 
@@ -306,6 +309,11 @@ pub struct Env {
     /// The admin's user id, which an organization names as its owner.
     admin_id: Option<String>,
     admin_email: String,
+    /// Made up for each run. The server under test can be told to listen
+    /// where other machines reach it ([`Options::bind`]), and whoever logs in
+    /// as the admin deploys on the throwaway Docker host, which is
+    /// privileged: so the password is in no file. It is written in one place,
+    /// the stack's ready line, for the browser suite to read.
     admin_password: String,
     data_key: String,
     secret: String,
@@ -345,7 +353,7 @@ impl Env {
             admin: None,
             admin_id: None,
             admin_email: "admin@example.com".to_owned(),
-            admin_password: "Sm0ke-Test-Passw0rd!".to_owned(),
+            admin_password: random_hex(32),
             data_key: random_hex(32),
             secret: random_hex(32),
         })
@@ -1927,6 +1935,44 @@ mod tests {
             "could not connect to postgres://oxploy:****@127.0.0.1:55432/oxploy"
         );
         assert_eq!(env.redacted("no url here"), "no url here");
+    }
+
+    #[test]
+    fn every_run_gets_an_admin_password_of_its_own() {
+        // With OXPLOY_E2E_BIND the server under test listens where other machines reach it, and
+        // whoever logs in as its admin deploys on the throwaway Docker host, which is privileged.
+        // A password written in this repository would let any of them in.
+        let make = |bind: Option<&str>| {
+            let options =
+                Options { bind: bind.and_then(|bind| bind.parse().ok()), ..Options::stand_in() };
+            let (out, _) = Out::buffer();
+            Env::new(&options, out).unwrap()
+        };
+        let bound = make(Some("0.0.0.0:20080"));
+        let again = make(Some("0.0.0.0:20080"));
+        let loopback = make(None);
+        for (run, other) in [(&bound, &again), (&bound, &loopback), (&again, &loopback)] {
+            assert_ne!(
+                run.admin_password(),
+                other.admin_password(),
+                "two runs, bound at {:?} and {:?}, share a password",
+                run.options.bind,
+                other.options.bind
+            );
+        }
+
+        for env in [&bound, &again, &loopback] {
+            let password = env.admin_password();
+            // The product takes 8 to 128 characters (`AdminSetupRequest`, in the `admin` router of
+            // `oxploy-api`). Shorter than 32, a password could be guessed while the stack is up.
+            let characters = password.chars().count();
+            assert!((32..=128).contains(&characters), "{password} has {characters} characters");
+            // The stack's ready line ends a field at a space, and so does the regex that reads it.
+            assert!(!password.chars().any(char::is_whitespace), "{password} holds whitespace");
+            // Made of nothing else the run says about itself: its id is in the stack's first line
+            // and in the name of every container.
+            assert!(!password.contains(env.run_id()), "{password} is made of the run's id");
+        }
     }
 
     #[test]

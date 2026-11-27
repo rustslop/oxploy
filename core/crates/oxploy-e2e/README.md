@@ -19,7 +19,8 @@ For every scenario, the runner:
 2. writes two Git repositories and serves them, and starts a webhook sink,
    both on loopback;
 3. installs the real `oxploy` binary into the Docker-in-Docker host
-   (`migrate`, `setup`, `serve`) and creates the admin account;
+   (`migrate`, `setup`, `serve`) and creates the admin account, with a
+   password it makes up for the run;
 4. hands the scenario a typed API client, the proxy's address, and the
    daemon inside the Docker-in-Docker host;
 5. removes everything again, whether the scenario passed, failed, panicked
@@ -271,7 +272,8 @@ serves, on a clean install with Swarm and the proxy up.
    ```
 
    The regex in the Playwright config reads each field by its name, and keeps
-   it in the environment for the specs (`admin/e2e/stack.ts`).
+   it in the environment for the specs (`admin/e2e/stack.ts`). The password is
+   made up for each run, and this line is the one place it is written.
 5. The stack stays up until the suite lets go of it, and is then removed as
    after a scenario. The exit code is 0 when nothing was left behind.
    Playwright that is done sends SIGTERM to the stack's process group, which
@@ -287,6 +289,17 @@ server listens there, and the line still names it at `127.0.0.1:<port>`,
 which is where the browser finds it once that port is forwarded. With
 `OXPLOY_E2E_SSH`, the recipe also brings the built SPA to the same path on
 the other machine.
+
+**An address other machines can reach exposes the stack to all of them.**
+What listens there is the product's admin console, and through it whoever
+logs in as the admin deploys on the throwaway Docker host. That host runs
+as a privileged container, which can do almost everything the machine under
+it can. So bind on such an address only where that is fine, and only for as
+long as the suite runs: the stack goes when the suite lets go of it. The
+admin's password is not in this repository, since anyone could read it
+there: it is made up for each run, and the stack's ready line is the one
+place it is written. A log that keeps that line keeps the password, for as
+long as the stack is up.
 
 ## Output
 
@@ -342,7 +355,7 @@ proxy and makes every domain answer 404.
 | `OXPLOY_E2E_IMAGE_POSTGRES` | `postgres:16-alpine` | The Postgres image. |
 | `OXPLOY_E2E_IMAGE_S3` | `chrislusf/seaweedfs:latest` | The S3 server image. |
 | `OXPLOY_E2E_ADMIN_DIR` | unset | The built admin SPA, which the server under test serves. `just e2e --stack` sets it. |
-| `OXPLOY_E2E_BIND` | unset | Where the server under test listens instead of a free loopback port, such as `0.0.0.0:20080`, for a browser on another machine. |
+| `OXPLOY_E2E_BIND` | unset | Where the server under test listens instead of a free loopback port, such as `0.0.0.0:20080`, for a browser on another machine. An address other machines can reach exposes the admin console to them, in front of a privileged Docker host: read the caution under "A stack for the browser suite" first. |
 
 Two more belong to `just e2e`:
 
@@ -385,7 +398,7 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-109 tests need no Docker: the check log, the runner's selection, outcome
+110 tests need no Docker: the check log, the runner's selection, outcome
 handling and topologies, the scenario registry against the plan, the
 placement helper (a service on node B and not on node A, and the three ways
 that is not so), what node B runs when it starts, the image it runs and the
@@ -403,8 +416,9 @@ the server refused or that never ended, an answer that is neither the
 application nor a refusal, a service or a document that is not there fail
 the check and never print `FIXED`), what a request through
 the proxy brings back, what a failed `oxploy` command repeats of its error,
-the units of the resource limits, and the stack for the browser suite: its
-ready line, the
+the units of the resource limits, the admin's password (made up for each
+run, and within what the product takes of one), and the stack for the
+browser suite: its ready line, with the run's password whole in it, the
 address the server under test is started with, the SPA's page told from the
 product's notice that there is none, and a stack that cannot come up. The
 runner's command line has its own two.

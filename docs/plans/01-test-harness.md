@@ -54,7 +54,6 @@
 - **Acceptance:** `just e2e smoke` passes on a clean machine with only Docker installed. Containers are removed afterwards, even on failure.
 - **Verify:** `just e2e smoke && docker ps -a | grep -c oxploy-e2e` prints 0.
 - **Size:** L
-- **Blocked:** docker: the test bed went down after the first runs, so `just e2e smoke` has not passed on the final runner; that run is P01.S07
 
 ### P01.S03 — Write the core scenarios
 - **Features:** TST-006
@@ -96,7 +95,6 @@
 - **Verify:** `cd admin && bunx playwright test`
 - **Size:** S
 - **Blocked:** push: the CI run needs write access to the origin repo (REP-022); that half of the acceptance is P01.S10
-- **Blocked:** docker: the test bed went down at about 04:39 UTC on 2026-11-24 (`tb status` printed `testbed=down` and `docker=down` from 04:45 UTC), before the specs had run against a stack; bringing it up is the owner's decision. That run is P01.S10
 
 ### P01.S06 — Prove the testcontainers default path and the CI Postgres run
 - **Features:** TST-004, TST-011
@@ -115,7 +113,6 @@
 - **Acceptance:** `just e2e smoke` passes on a clean machine with only Docker installed. Containers are removed afterwards, after a passing run and after a failing one.
 - **Verify:** `just e2e smoke && docker ps -a | grep -c oxploy-e2e` prints 0, and `cd core && cargo test -p oxploy-e2e --test teardown -- --ignored` passes.
 - **Size:** S
-- **Blocked:** docker: the test bed is down (`tb status` printed `docker=down` from 2026-11-23 15:40); bringing it up is the owner's decision
 
 ### P01.S08 — Remove the E2E runner's two lint allowances
 - **Features:** TST-013
@@ -144,7 +141,6 @@
 - **Verify:** `cd admin && bunx playwright test`, and the log of the `browser` job on a pull request
 - **Size:** S
 - **Blocked:** push: the CI run needs write access to the origin repo (REP-022)
-- **Blocked:** docker: the test bed is down (`tb status` printed `docker=down` from 2026-11-24 04:45 UTC); bringing it up is the owner's decision
 
 ### P01.S11 — Make the database checks hold on a loaded host
 - **Features:** TST-016
@@ -172,7 +168,6 @@
 - **Acceptance:** `scripts/test_smoke_db_helpers.sh` and `cd core && cargo test -p oxploy-e2e` pass, and in each a redeploy that was refused, unanswered or not `done` fails the check. On the Docker test bed `just e2e smoke` passes with the changed runner, and the same run with the redeploy refused on purpose fails that one check, goes on through its other sections, and exits 1.
 - **Verify:** `scripts/test_smoke_db_helpers.sh && cd core && cargo test -p oxploy-e2e`, then `just e2e smoke` on the Docker test bed, once as the tree is and once with the redeploy refused on purpose
 - **Size:** S
-- **Blocked:** docker: this machine has no Docker daemon (`ls /var/run/docker.sock`: No such file or directory), no `docker` command and no route to the test bed, so neither the changed smoke nor the changed script has run on a real stack; bringing the bed up is the owner's decision
 
 ### P01.S14 — Prove the known-bug probes on the Docker test bed
 - **Features:** TST-020
@@ -182,7 +177,6 @@
 - **Acceptance:** `scripts/test_smoke_db_helpers.sh` and `cd core && cargo test -p oxploy-e2e` pass, and in each a probe whose product action did not happen fails its check and prints no `FIXED`. On the Docker test bed `just e2e smoke` passes with the changed runner and prints its five known-bug lines as `BUG`; and the same run with a probe's action made to fail on purpose prints `FAIL` for that one, goes on through its other sections, and exits 1.
 - **Verify:** `scripts/test_smoke_db_helpers.sh && cd core && cargo test -p oxploy-e2e`, then `just e2e smoke` on the Docker test bed, once as the tree is and once with the deploy of `crashes` refused on purpose
 - **Size:** S
-- **Blocked:** docker: this machine has no Docker daemon (`ls /var/run/docker.sock`: No such file or directory), no `docker` command and no route to the test bed, so neither the changed smoke nor the changed script has run on a real stack; bringing the bed up is the owner's decision
 
 ### P01.S15 — Prove the stack on Docker with a password made up for its run
 - **Features:** TST-022
@@ -192,4 +186,3 @@
 - **Acceptance:** `cd core && cargo test -p oxploy-e2e` and `cd admin && bun run test` pass, and in them a password shared by two runs, or one the specs do not read from the ready line, fails a test. On the Docker test bed `just e2e smoke` passes, two stacks bound for other machines have different passwords, the password that was in the repository is refused, and the browser suite logs in with the password of the line.
 - **Verify:** `cd core && cargo test -p oxploy-e2e && cd ../admin && bun run test`, then `just e2e smoke` on the Docker test bed and `OXPLOY_E2E_BIND=0.0.0.0:20080 just e2e --stack` twice, then `cd admin && bunx playwright test`
 - **Size:** S
-- **Blocked:** docker: this machine has no Docker daemon (`ls /var/run/docker.sock`: No such file or directory) and no `docker` command, so no stack has come up with a password made up for its run; bringing the bed up is the owner's decision

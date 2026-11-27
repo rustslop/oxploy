@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests of helpers in scripts/smoke.sh, with a stand-in for Docker and for the server: the database
-# ones, and the zero-downtime check of a redeploy.
+# ones, the zero-downtime check of a redeploy, and the probes for known bugs.
 #
 # Nothing here needs Docker or the oxploy binary, so it runs on any machine with bash, curl and
 # python3:
@@ -21,7 +21,9 @@ trap cleanup EXIT
 python3 -I - "$SMOKE" > "$T/helpers.sh" <<'PY' || { echo "ABORT  could not read the helpers"; exit 2; }
 import re, sys
 lines = open(sys.argv[1]).read().splitlines()
-wanted = {"last_line", "deploy_engine", "container", "wait_ok", "accepts", "refused", "zero_downtime"}
+wanted = {"last_line", "deploy_engine", "container", "wait_ok", "accepts", "refused", "zero_downtime", "j",
+          "known_bug", "deploy_watched", "deploy_seen", "crash_reports_done",
+          "member_reads_app", "remote_deploys_here", "limits_are_set", "openapi_has_paths"}
 out, i = [], 0
 while i < len(lines):
     match = re.match(r"^(\s*)([a-z_]+)\(\) \{", lines[i])
@@ -45,25 +47,46 @@ pass()  { echo "PASS   $1"; }
 fail()  { echo "FAIL   $1: ${2:-}"; FAILS=$((FAILS + 1)); }
 
 # The stand-in server: a POST whose path has /ok/ in it answers 200, /bad/ answers 502, anything else
+# never answers. A GET answers as its path says: /doc/ a document with no paths, /no-paths/ the same
+# without the key, /paths/ a document with one, /notdoc/ a 404, /page/ a page of HTML, anything else
 # never answers.
 cat > "$T/server.py" <<'PY'
 import http.server, sys, time
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        self.rfile.read(int(self.headers.get("content-length", 0)))
-        if "/ok/" in self.path:
-            status, body = 200, b'{"status":"ok"}'
-        elif "/bad/" in self.path:
-            status, body = 502, b'{"title":"Upstream Error","detail":"failed to deploy"}'
-        else:
-            time.sleep(60)
-            status, body = 200, b""
+    def answer(self, status, body, kind="application/json"):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        if "/ok/" in self.path:
+            self.answer(200, b'{"status":"ok"}')
+        elif "/bad/" in self.path:
+            self.answer(502, b'{"title":"Upstream Error","detail":"failed to deploy"}')
+        else:
+            time.sleep(60)
+            self.answer(200, b"")
+
+    def do_GET(self):
+        if "/ok/" in self.path:
+            self.answer(200, b'{"status":"ok"}')
+        elif "/doc/" in self.path:
+            self.answer(200, b'{"openapi":"3.1.0","paths":{}}')
+        elif "/no-paths/" in self.path:
+            self.answer(200, b'{"openapi":"3.1.0"}')
+        elif "/paths/" in self.path:
+            self.answer(200, b'{"openapi":"3.1.0","paths":{"/health":{}}}')
+        elif "/notdoc/" in self.path:
+            self.answer(404, b'{"title":"Not Found"}')
+        elif "/page/" in self.path:
+            self.answer(200, b'<h1>oxploy</h1>', "text/html")
+        else:
+            time.sleep(60)
+            self.answer(200, b"")
 
     def log_message(self, *args):
         pass
@@ -253,6 +276,162 @@ out=$(zero_downtime "$L" 0 ok "$LOOP"); rc=$?
 want="FAIL   $L: 2 of 40 requests did not answer 200"
 if [ "$rc" = 1 ] && [ "$out" = "$want" ]; then pass "a request that got no 200 during the redeploy fails the check with its count"
 else fail "a failed request during a redeploy" "exit $rc, printed '$out'"; fi
+
+echo "== known_bug"
+# A check for a known bug says what the probe saw. That the product never did what the bug would have
+# shown in is the third thing it can say, and it is a failure.
+B="a member with no project access can read an app by id"
+out=$(known_bug "$B" P14.S01 present "resource-level access")
+if [ "$out" = "BUG    $B -> P14.S01" ]; then pass "a known bug that is still there is reported as before"
+else fail "a known bug that is still there" "printed '$out'"; fi
+
+out=$(known_bug "$B" P14.S01 gone "resource-level access")
+if [ "$out" = "FIXED  resource-level access: remove the workaround and update docs" ]; then pass "a known bug that is gone is reported as before"
+else fail "a known bug that is gone" "printed '$out'"; fi
+
+# Not in a subshell this once: the failure has to reach the count. The count is put back afterwards,
+# so that this one failure is not the harness's own.
+before=$FAILS; : > "$T/out"
+known_bug "$B" P14.S01 "the server answered 500, neither with the application nor with a refusal" "resource-level access" > "$T/out"
+out=$(cat "$T/out"); counted=$FAILS; FAILS=$before
+want="FAIL   resource-level access: $B (P14.S01) was not judged: the server answered 500, neither with the application nor with a refusal"
+if [ "$out" = "$want" ] && [ "$counted" = $((before + 1)) ]; then pass "a known bug nobody could look for fails its check, and counts as a failure"
+else fail "a known bug nobody could look for" "printed '$out'; the count of failures went from $before to $counted"; fi
+
+echo "== deploy_watched"
+# The stand-in for wait_deploy prints ENDING and counts its calls: a request the server did not take
+# must not be waited for.
+WAITS="$T/waits"
+wait_deploy() { echo x >> "$WAITS"; echo "$ENDING"; }
+ENDING=done; : > "$WAITS"
+out=$(deploy_watched ok 5)
+if [ "$out" = done ] && [ "$(wc -l < "$WAITS")" = 1 ]; then pass "a deploy the server took is waited for, and how it ended is printed"
+else fail "a deploy the server took" "printed '$out', waited $(wc -l < "$WAITS") times"; fi
+
+ENDING=timeout; : > "$WAITS"
+out=$(deploy_watched ok 5)
+if [ "$out" = timeout ] && [ "$(wc -l < "$WAITS")" = 1 ]; then pass "a deployment that does not end in time is said so"
+else fail "a deployment that does not end in time" "printed '$out'"; fi
+
+ENDING=done; : > "$WAITS"
+out=$(deploy_watched bad 5)
+want='not run: the server did not accept the deploy: HTTP 502: {"title":"Upstream Error","detail":"failed to deploy"}'
+if [ "$out" = "$want" ] && [ ! -s "$WAITS" ]; then pass "a deploy the server refused is not waited for, and its answer is printed"
+else fail "a deploy the server refused" "printed '$out', waited $(wc -l < "$WAITS") times"; fi
+
+: > "$WAITS"
+started=$(date +%s)
+out=$(deploy_watched slow 5); took=$(( $(date +%s) - started ))
+want="not run: the server could not be asked to deploy: no answer within 2 s (curl exit 28)"
+if [ "$out" = "$want" ] && [ "$took" -le 8 ] && [ ! -s "$WAITS" ]; then pass "a deploy nobody answers is said so once its time is up, and is not waited for"
+else fail "a deploy nobody answers" "printed '$out' after ${took}s, waited $(wc -l < "$WAITS") times"; fi
+
+echo "== the probes for known bugs"
+# A probe says `gone` only when the product did what the bug would have shown in. A deploy that was
+# refused or never ended, an answer that is neither the thing nor a refusal, nothing to read: the
+# check fails under the name it has once the bug is gone.
+C="a crash-looping container reports deployment 'done'"
+out=$(crash_reports_done done 0/1)
+want="BUG    $C (replicas 0/1) -> P04.S03"
+if [ "$out" = "$want" ]; then pass "a crash-looping container whose deploy ended done says the bug is there, with its replicas"
+else fail "a deploy that ended done" "printed '$out'"; fi
+
+for ended in error cancelled; do
+  out=$(crash_reports_done "$ended" "")
+  if [ "$out" = "FIXED  failed deploy detection: remove the workaround and update docs" ]; then pass "a crash-looping container whose deploy ended $ended says the bug is gone"
+  else fail "a deploy that ended $ended" "printed '$out'"; fi
+done
+
+out=$(crash_reports_done "not run: the server did not accept the deploy: HTTP 403: Forbidden" "")
+want="FAIL   failed deploy detection: $C (P04.S03) was not judged: the deploy did not run (the server did not accept the deploy: HTTP 403: Forbidden)"
+if [ "$out" = "$want" ]; then pass "a crash-looping container whose deploy was refused fails the check and says what the server answered"
+else fail "a refused deploy of the crash-looping container" "printed '$out'"; fi
+
+out=$(crash_reports_done timeout 0/1)
+want="FAIL   failed deploy detection: $C (replicas 0/1) (P04.S03) was not judged: the deploy ended as timeout"
+if [ "$out" = "$want" ]; then pass "a crash-looping container whose deploy never ended fails the check"
+else fail "a deploy of the crash-looping container that never ended" "printed '$out'"; fi
+
+out=$(member_reads_app 200)
+if [ "$out" = "BUG    $B -> P14.S01" ]; then pass "a member who is answered with the application says the bug is there"
+else fail "a member who is answered with the application" "printed '$out'"; fi
+
+for code in 403 404; do
+  out=$(member_reads_app "$code")
+  if [ "$out" = "FIXED  resource-level access: remove the workaround and update docs" ]; then pass "a member who is refused with $code says the bug is gone"
+  else fail "a member who is answered $code" "printed '$out'"; fi
+done
+
+for code in 401 500 502 000; do
+  out=$(member_reads_app "$code")
+  want="FAIL   resource-level access: $B (P14.S01) was not judged: the server answered $code, neither with the application nor with a refusal"
+  if [ "$out" = "$want" ]; then pass "a member who is answered $code fails the check"
+  else fail "a member who is answered $code" "printed '$out'"; fi
+done
+
+R="an app assigned to a remote server deploys to the local host"
+for ended in done timeout; do
+  out=$(remote_deploys_here "$ended" yes)
+  if [ "$out" = "BUG    $R -> P03.S02" ]; then pass "a service of the remote application on the local host says the bug is there, its deploy having ended $ended"
+  else fail "the service is on the local host, deploy ended $ended" "printed '$out'"; fi
+done
+
+out=$(remote_deploys_here error no)
+if [ "$out" = "FIXED  remote server routing: remove the workaround and update docs" ]; then pass "no service on the local host after a deploy that ran says the bug is gone"
+else fail "no service on the local host after a deploy that ran" "printed '$out'"; fi
+
+out=$(remote_deploys_here timeout no)
+want="FAIL   remote server routing: $R (P03.S02) was not judged: the deploy ended as timeout"
+if [ "$out" = "$want" ]; then pass "no service on the local host while the deploy is still going fails the check"
+else fail "no service on the local host, deploy never ended" "printed '$out'"; fi
+
+out=$(remote_deploys_here "not run: the server could not be asked to deploy: no answer within 30 s (curl exit 28)" no)
+want="FAIL   remote server routing: $R (P03.S02) was not judged: the deploy did not run (the server could not be asked to deploy: no answer within 30 s (curl exit 28))"
+if [ "$out" = "$want" ]; then pass "no service on the local host after a deploy nobody answered fails the check"
+else fail "no service on the local host, deploy nobody answered" "printed '$out'"; fi
+
+M="CPU and memory limits are never applied"
+out=$(limits_are_set 0 '{}')
+if [ "$out" = "BUG    $M -> P04.S01" ]; then pass "a service with no limits says the bug is there"
+else fail "a service with no limits" "printed '$out'"; fi
+
+out=$(limits_are_set 0 '{"NanoCPUs":500000000,"MemoryBytes":268435456}')
+if [ "$out" = "FIXED  resource limits: remove the workaround and update docs" ]; then pass "a service with limits says the bug is gone"
+else fail "a service with limits" "printed '$out'"; fi
+
+out=$(limits_are_set 1 '')
+want="FAIL   resource limits: $M (P04.S01) was not judged: there is no service oxploy-whoami to read limits from (docker exit 1)"
+if [ "$out" = "$want" ]; then pass "no service to read limits from fails the check"
+else fail "no service to read limits from" "printed '$out'"; fi
+
+O="OpenAPI document has 0 paths"
+out=$(openapi_has_paths "$API/doc/openapi")
+if [ "$out" = "BUG    $O -> P16.S01" ]; then pass "a document with no paths says the bug is there"
+else fail "a document with no paths" "printed '$out'"; fi
+
+out=$(openapi_has_paths "$API/no-paths/openapi")
+if [ "$out" = "BUG    $O -> P16.S01" ]; then pass "a document without the key says the bug is there"
+else fail "a document without the key" "printed '$out'"; fi
+
+out=$(openapi_has_paths "$API/paths/openapi")
+if [ "$out" = "FIXED  OpenAPI: remove the workaround and update docs" ]; then pass "a document with a path says the bug is gone"
+else fail "a document with a path" "printed '$out'"; fi
+
+out=$(openapi_has_paths "$API/notdoc/openapi")
+want="FAIL   OpenAPI: $O (P16.S01) was not judged: the server answered HTTP 404, which is no document"
+if [ "$out" = "$want" ]; then pass "an answer that is no document fails the check"
+else fail "an answer that is no document" "printed '$out'"; fi
+
+out=$(openapi_has_paths "$API/page/openapi")
+want="FAIL   OpenAPI: $O (P16.S01) was not judged: the server answered HTTP 200 with a body that is no OpenAPI document"
+if [ "$out" = "$want" ]; then pass "a page where the document should be fails the check"
+else fail "a page where the document should be" "printed '$out'"; fi
+
+started=$(date +%s)
+out=$(openapi_has_paths "$API/slow/openapi"); took=$(( $(date +%s) - started ))
+want="FAIL   OpenAPI: $O (P16.S01) was not judged: the server could not be asked for the document: no answer within 2 s (curl exit 28)"
+if [ "$out" = "$want" ] && [ "$took" -le 8 ]; then pass "a document nobody answers for fails the check once its time is up"
+else fail "a document nobody answers for" "printed '$out' after ${took}s"; fi
 
 [ "$FAILS" = 0 ] && echo "Smoke helpers: all expectations held." || echo "Smoke helpers: $FAILS expectations failed."
 exit $((FAILS > 0))

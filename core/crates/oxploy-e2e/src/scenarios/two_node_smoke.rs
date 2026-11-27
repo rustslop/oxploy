@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::steps::{self, WHOAMI};
 use crate::Failure;
 use crate::api::{CreateApplication, CreateServer, Id, Page, Source, SshKey};
+use crate::checks::Bug;
 use crate::env::Env;
 use crate::nodes::{Node, SSH_PORT, SSH_USER};
 
@@ -115,7 +116,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             Ok(()) => env.known_bug(
                 || String::from("an application assigned to a remote server deploys to the local host"),
                 "P03.S02",
-                false,
+                Bug::Gone,
                 "remote server routing",
             ),
             Err(why) if !placed.on(Node::A).is_empty() => env.known_bug(
@@ -123,7 +124,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     format!("an application assigned to a remote server deploys to the local host: {why}")
                 },
                 "P03.S02",
-                true,
+                Bug::Present,
                 "remote server routing",
             ),
             Err(why) => env.fail(
@@ -147,13 +148,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     )
                 },
                 "P03.S01",
-                true,
+                Bug::Present,
                 "remote server validation",
             ),
             (_, true) => env.known_bug(
                 || String::from("validate does not vouch for a healthy remote server"),
                 "P03.S01",
-                false,
+                Bug::Gone,
                 "remote server validation",
             ),
             (code, _) => env.fail(
@@ -202,7 +203,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     )
                 },
                 "P03.S01",
-                false,
+                Bug::Gone,
                 "a stored key's private half",
             );
         } else {
@@ -214,7 +215,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     )
                 },
                 "P03.S01",
-                true,
+                Bug::Present,
                 "a stored key's private half",
             );
         }

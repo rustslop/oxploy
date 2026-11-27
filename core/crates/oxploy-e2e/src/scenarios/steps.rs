@@ -343,15 +343,85 @@ fn why_not_serving(redeploy: &Redeploy) -> Result<usize, String> {
 
 /// What kept a redeploy from being an update that requests could have met.
 fn why_no_redeploy_ran(redeploy: &Redeploy) -> Option<String> {
-    match (&redeploy.answer, redeploy.ended.as_deref()) {
-        (Err(error), _) => Some(format!("the server could not be asked to redeploy: {error}")),
-        (Ok(response), _) if !is_accepted(response) => {
-            Some(format!("the server did not accept the redeploy: {}", response.problem()))
-        }
-        (Ok(_), Some("done")) => None,
-        (Ok(_), Some(ended)) => Some(format!("the redeploy ended as {ended}")),
-        (Ok(_), None) => Some(String::from("the redeploy was accepted but never waited for")),
+    match (
+        why_no_update_ran("redeploy", &redeploy.answer, &redeploy.ended),
+        redeploy.ended.as_deref(),
+    ) {
+        (Some(reason), _) => Some(reason),
+        (_, Some("done") | None) => None,
+        (_, Some(ended)) => Some(format!("the redeploy ended as {ended}")),
     }
+}
+
+/// What kept a request from becoming an update that ran to its end: the
+/// server was not asked in time, did not accept it, or the wait ran out
+/// while the deployment was still going. `None` when it ended, however it
+/// ended. `what` names the update, as the line says it: `redeploy` or
+/// `deploy`.
+fn why_no_update_ran(
+    what: &str,
+    answer: &Result<Response, E2eError>,
+    ended: &Option<String>,
+) -> Option<String> {
+    match (answer, ended) {
+        (Err(error), _) => Some(format!("the server could not be asked to {what}: {error}")),
+        (Ok(response), _) if !is_accepted(response) => {
+            Some(format!("the server did not accept the {what}: {}", response.problem()))
+        }
+        (Ok(_), Some(status)) => {
+            (status == "timeout").then(|| format!("the {what} ended as timeout"))
+        }
+        (Ok(_), None) => Some(format!("the {what} was accepted but never waited for")),
+    }
+}
+
+/// What came of a deploy that a check for a known bug needed to have
+/// happened.
+#[derive(Debug)]
+pub struct WatchedDeploy {
+    /// The server's answer to the request: an error when the server could
+    /// not be asked in time.
+    pub answer: Result<Response, E2eError>,
+    /// How the deployment ended: `done`, `error`, `cancelled`, or `timeout`
+    /// when it was still running when the wait ran out. `None` when the
+    /// request was not accepted: nothing ran.
+    pub ended: Option<String>,
+}
+
+impl WatchedDeploy {
+    /// Why the deploy is not one a bug could have shown in: the server was
+    /// not asked in time, did not accept the request, or the deployment
+    /// never ended. `None` when it ended, however it ended.
+    #[must_use]
+    pub fn why_not_ran(&self) -> Option<String> {
+        why_no_update_ran("deploy", &self.answer, &self.ended)
+    }
+}
+
+/// Deploy `id` for a check that looks for a known bug in what the deploy
+/// did, and wait for its deployment to end.
+///
+/// A request the server did not accept is not waited for.
+/// [`WatchedDeploy::why_not_ran`] says when nothing came of the deploy that
+/// a bug could have shown in.
+///
+/// # Errors
+///
+/// When the environment is not up.
+pub async fn deploy_watched(
+    env: &Env,
+    api: &ApiClient,
+    id: &str,
+    rounds: usize,
+) -> Result<WatchedDeploy, Failure> {
+    let answer = api.application(id, ApplicationAction::Deploy).await;
+    let ended = match &answer {
+        Ok(response) if is_accepted(response) => {
+            Some(env.wait_deploy(DeploymentKind::Application, id, rounds).await?)
+        }
+        _ => None,
+    };
+    Ok(WatchedDeploy { answer, ended })
 }
 
 /// The last line of an answer that says something, cut to 200 characters: what a check reports.
@@ -669,6 +739,60 @@ mod tests {
         );
         assert_eq!(env.failed_checks(), [LABEL]);
         assert_eq!(env.check_summary(), "1 passed, 1 failed, 0 known bugs");
+    }
+
+    // ---- a deploy that a check for a known bug watched ----
+
+    /// A deploy as a check for a known bug saw it: the server's `answer` and
+    /// how the deployment `ended`.
+    fn watched(answer: Result<Response, E2eError>, ended: Option<&str>) -> WatchedDeploy {
+        WatchedDeploy { answer, ended: ended.map(str::to_owned) }
+    }
+
+    #[test]
+    fn a_deploy_that_was_refused_or_never_ended_is_not_one_a_bug_could_have_shown_in() {
+        let refused = watched(Ok(answer(403, r#"{"title":"Forbidden"}"#)), None);
+        assert_eq!(
+            refused.why_not_ran().as_deref(),
+            Some("the server did not accept the deploy: 403 Forbidden {\"title\":\"Forbidden\"}")
+        );
+        // The previous deployment's `done` is the newest row there is once a request was refused. It
+        // says nothing about this deploy.
+        let refused = watched(Ok(answer(502, r#"{"title":"Upstream Error"}"#)), Some("done"));
+        assert_eq!(
+            refused.why_not_ran().as_deref(),
+            Some(
+                "the server did not accept the deploy: 502 Bad Gateway {\"title\":\"Upstream Error\"}"
+            )
+        );
+        assert_eq!(
+            watched(Ok(answer(200, "{}")), Some("timeout")).why_not_ran().as_deref(),
+            Some("the deploy ended as timeout")
+        );
+        assert_eq!(
+            watched(Ok(answer(200, "{}")), None).why_not_ran().as_deref(),
+            Some("the deploy was accepted but never waited for")
+        );
+        // It ended, however it ended: what came of it is what the check reads.
+        for ended in ["done", "error", "cancelled"] {
+            assert!(
+                watched(Ok(answer(200, "{}")), Some(ended)).why_not_ran().is_none(),
+                "a deploy that ended {ended} ran"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deploy_nobody_answered_is_not_one_either() {
+        // The request the smoke sends, to a port nothing listens on.
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let client = ApiClient::anonymous(&format!("http://127.0.0.1:{port}/api/v1/")).unwrap();
+        let error = client.application("a1", ApplicationAction::Deploy).await.unwrap_err();
+        let why = watched(Err(error), None).why_not_ran().unwrap();
+        assert!(why.starts_with("the server could not be asked to deploy: http: "), "{why}");
     }
 
     fn text(written: &Arc<Mutex<Vec<u8>>>) -> String {

@@ -107,7 +107,11 @@ P01.S04; "Two nodes" below says what it has around it.
 Five product bugs are reported on purpose in `smoke` and four in
 `two_node_smoke`, and do not fail the run. Each `BUG` line names the plan
 step that fixes it. When one of them is gone the line says `FIXED`: make it
-a real check then.
+a real check then. `FIXED` is said only when the product did what the bug
+would have shown in. When it did not, because the server refused a deploy or
+the deployment never ended, or answered something that is neither the thing
+nor a refusal, the line is `FAIL` under the name the check should have, and
+it says why: a bug nobody saw is not a bug that is gone.
 
 A scenario for a feature that is not built yet is registered with
 `Scenario::waiting`: it is printed as `IGNORED, waits for <step>` and not
@@ -169,6 +173,9 @@ Besides the API client and the proxy's address:
   `psql` in a managed Postgres, and a redeploy under a request loop:
   `redeploy_under_requests` does it and `kept_serving` records the check,
   which fails unless the server accepted the redeploy and it ended `done`.
+  `deploy_watched` deploys for a check that looks for a known bug in what
+  the deploy did, and `WatchedDeploy::why_not_ran` says when nothing came
+  of the deploy that a bug could have shown in.
 
 A Postgres container is probed over TCP, never on its Unix socket: a
 managed one with `psql -h 127.0.0.1 ... select 1`, the harness's own with
@@ -289,12 +296,15 @@ One line per check, as the smoke script printed them:
 PASS   image app deploys on a clean install
 FAIL   service reaches 1 replica: expected '1/1', got '0/1'
 BUG    CPU and memory limits are never applied -> P04.S01
+FAIL   failed deploy detection: a crash-looping container reports deployment 'done' (P04.S03) was not judged: the server did not accept the deploy: 403 Forbidden
 ABORT  project id is empty.
 ```
 
 A failed check does not stop the scenario: one failure must not hide the
 others. A missing prerequisite does (`ABORT`), because carrying on would
-report false results. When a scenario fails the runner prints the last 80
+report false results. The fourth line is a check for a known bug that could
+not judge, since its deploy was refused; it fails like any other check.
+When a scenario fails the runner prints the last 80
 lines of the server log and `docker service ps` for every service on the
 throwaway host, then tears down. The exit code is 0 when everything passed,
 1 when a scenario failed, 2 for an unknown scenario, 130 after an interrupt.
@@ -375,7 +385,7 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-100 tests need no Docker: the check log, the runner's selection, outcome
+109 tests need no Docker: the check log, the runner's selection, outcome
 handling and topologies, the scenario registry against the plan, the
 placement helper (a service on node B and not on node A, and the three ways
 that is not so), what node B runs when it starts, the image it runs and the
@@ -387,7 +397,11 @@ an organization listed or made), the Git server against a real libgit2 client (t
 repositories by name, a commit that moves the branch, the history in every
 pack), the sink, the request loop, how a redeploy under one is judged (one
 the server refused, never answered, or that did not end `done` fails the
-check, and so do too few requests and a failed one), what a request through
+check, and so do too few requests and a failed one), how each probe for a
+known bug of `smoke` is judged (the bug there, gone, or not judged: a deploy
+the server refused or that never ended, an answer that is neither the
+application nor a refusal, a service or a document that is not there fail
+the check and never print `FIXED`), what a request through
 the proxy brings back, what a failed `oxploy` command repeats of its error,
 the units of the resource limits, and the stack for the browser suite: its
 ready line, the
@@ -435,4 +449,7 @@ would otherwise only say "none failed": `app_redeploy_zero_downtime` prints
 `smoke` prints `no failed requests during a redeploy: N of N requests
 answered 200`. A check that watches something happen fails when it did not:
 that line of `smoke` once passed while the old task simply served on,
-because the redeploy's answer was thrown away.
+because the redeploy's answer was thrown away. A check for a known bug is
+held to the same: it says `FIXED` only when the product did what the bug
+would have shown in, and `FAIL`, with the reason, when it did not. Three of
+them once said `FIXED` for a deploy the server had refused.

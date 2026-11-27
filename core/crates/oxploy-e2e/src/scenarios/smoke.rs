@@ -2,27 +2,33 @@
 //!
 //! Five product bugs are reported on purpose and do not fail the run: each
 //! line names the plan step that fixes it. When one of them is gone the line
-//! says so, and the check it should become is named with it.
+//! says so, and the check it should become is named with it. A check that
+//! could not judge, because the product never did what the bug would have
+//! shown in, fails under that name instead, and its line says why.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::steps::{
-    DATABASE_DEPLOY, DB_PASSWORD, WHOAMI, accepted, command_refused, command_works,
-    deploy_database, kept_serving, pg_ready, psql, redeploy_under_requests, s3_answers,
+    DATABASE_DEPLOY, DB_PASSWORD, WHOAMI, WatchedDeploy, accepted, command_refused, command_works,
+    deploy_database, deploy_watched, kept_serving, pg_ready, psql, redeploy_under_requests,
+    s3_answers,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::future::BoxFuture;
-use serde_json::json;
+use serde_json::{Value, json};
 
+use crate::E2eError;
 use crate::Failure;
 use crate::api::{ApiClient, DeploymentKind::Application as ApplicationDeployments};
 use crate::api::{
     ApplicationAction, CreateApplication, CreateBackup, CreateCompose, CreateDatabase,
-    CreateDestination, CreateDomain, CreateServer, DatabaseKind, DeploymentKind, OrEmpty,
+    CreateDestination, CreateDomain, CreateServer, DatabaseKind, DeploymentKind, OrEmpty, Response,
     SaveGitProvider, Source, UpdateCompose,
 };
+use crate::checks::Bug;
+use crate::docker::ServiceDetails;
 use crate::env::Env;
 
 /// Ask the LibSQL database from inside the shared network, with or without credentials.
@@ -132,11 +138,10 @@ async fn lifecycle(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), 
 async fn settings(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Failure> {
     env.section("Settings that must reach the container");
     let service = env.service("oxploy-whoami").await?;
-    let has_limits = service.is_some_and(|service| service.has_limits());
     env.known_bug(
         || String::from("CPU and memory limits are never applied"),
         "P04.S01",
-        !has_limits,
+        limits_verdict(service.as_ref()),
         "resource limits",
     );
     let _ = api
@@ -173,19 +178,108 @@ async fn failing_containers(env: &mut Env, api: &ApiClient, state: &State) -> Re
         .await
         .map(|application| application.id),
     )?;
-    let _ = api.application(&crashes, ApplicationAction::Deploy).await;
-    let status = env.wait_deploy(ApplicationDeployments, &crashes, 20).await?;
+    let deploy = deploy_watched(env, api, &crashes, 20).await?;
     tokio::time::sleep(Duration::from_secs(10)).await;
     let replicas = env.service_replicas("oxploy-crashes").await?;
-    let reported = replicas.clone();
     env.known_bug(
-        || format!("a crash-looping container reports deployment 'done' (replicas {reported})"),
+        || crash_loop_bug(&replicas),
         "P04.S03",
-        status == "done",
+        crash_loop_verdict(&deploy),
         "failed deploy detection",
     );
     let _ = api.delete_application(&crashes).await;
     Ok(())
+}
+
+/// The bug of P04.S03 as its line names it: with what the service showed,
+/// when there was a service to read.
+fn crash_loop_bug(replicas: &str) -> String {
+    if replicas.is_empty() {
+        String::from("a crash-looping container reports deployment 'done'")
+    } else {
+        format!("a crash-looping container reports deployment 'done' (replicas {replicas})")
+    }
+}
+
+/// Whether a container that exits at once is reported `done` (P04.S03).
+/// Only a deploy the server took, whose deployment then ended `done`, says
+/// so.
+fn crash_loop_verdict(deploy: &WatchedDeploy) -> Bug {
+    match deploy.why_not_ran() {
+        Some(why) => Bug::Inconclusive(why),
+        None if deploy.ended.as_deref() == Some("done") => Bug::Present,
+        None => Bug::Gone,
+    }
+}
+
+/// Whether CPU and memory limits are on the service (P04.S01). With no
+/// service there was nothing to read limits from.
+fn limits_verdict(service: Option<&ServiceDetails>) -> Bug {
+    match service {
+        Some(service) if service.has_limits() => Bug::Gone,
+        Some(_) => Bug::Present,
+        None => {
+            Bug::Inconclusive(String::from("there is no service oxploy-whoami to read limits from"))
+        }
+    }
+}
+
+/// Whether a member with no access to a project can read one of its
+/// applications by id (P14.S01), from what the server answered that member.
+/// Only a refusal says the bug is gone: 403, and the 404 that P14.S01
+/// promises for what is not the member's. Any other answer is neither.
+fn access_verdict(response: &Response) -> Bug {
+    match response.code() {
+        200 => Bug::Present,
+        403 | 404 => Bug::Gone,
+        _ => Bug::Inconclusive(format!(
+            "the server answered {}, neither with the application nor with a refusal",
+            response.problem()
+        )),
+    }
+}
+
+/// Whether an application assigned to a remote server was deployed to the
+/// local host (P03.S02), from what became of its deploy and whether its
+/// service is here. A service that is here says the bug is there, whatever
+/// became of the deployment's row; one that is not says it is gone only
+/// after a deploy that ran to its end.
+fn routing_verdict(deploy: &WatchedDeploy, deployed_here: bool) -> Bug {
+    if deployed_here {
+        return Bug::Present;
+    }
+    deploy.why_not_ran().map_or(Bug::Gone, Bug::Inconclusive)
+}
+
+/// Whether the OpenAPI document has no paths (P16.S01), from the server's
+/// answer to a request for it. Only a document can be counted: an answer
+/// that is none, or no answer, says nothing about the bug.
+fn openapi_verdict(answer: Result<Response, E2eError>) -> Bug {
+    let response = match answer {
+        Err(error) => {
+            return Bug::Inconclusive(format!(
+                "the server could not be asked for the document: {error}"
+            ));
+        }
+        Ok(response) => response,
+    };
+    if !(200..300).contains(&response.code()) {
+        return Bug::Inconclusive(format!(
+            "the server answered {}, which is no document",
+            response.problem()
+        ));
+    }
+    match response.decode::<Value>() {
+        Ok(document) => {
+            let paths =
+                document.get("paths").and_then(Value::as_object).map_or(0, serde_json::Map::len);
+            if paths == 0 { Bug::Present } else { Bug::Gone }
+        }
+        Err(error) => Bug::Inconclusive(format!(
+            "the server answered {} with a body that is not JSON: {error}",
+            response.status
+        )),
+    }
 }
 
 async fn git_build(env: &mut Env, api: &ApiClient, state: &mut State) -> Result<(), Failure> {
@@ -396,7 +490,7 @@ async fn access_control(env: &mut Env, api: &ApiClient, state: &State) -> Result
     env.known_bug(
         || String::from("a member with no project access can read an app by id"),
         "P14.S01",
-        response.code() == 200,
+        access_verdict(&response),
         "resource-level access",
     );
     Ok(())
@@ -618,30 +712,40 @@ async fn multi_server(env: &mut Env, api: &ApiClient, state: &State) -> Result<(
         .await
         .map(|application| application.id),
     )?;
-    let _ = api.application(&remote, ApplicationAction::Deploy).await;
-    tokio::time::sleep(Duration::from_secs(14)).await;
-    let services = env.service_names().await?;
-    let deployed_here = services.iter().any(|name| name.contains("remoteapp"));
+    let deploy = deploy_watched(env, api, &remote, 30).await?;
+    // A deploy that ran is given time to be listed: the list can be a moment behind the deployment
+    // that made the service. One that did not run made nothing, so one look is enough.
+    let asks = if deploy.why_not_ran().is_some() { 1 } else { LISTED.0 };
+    let mut deployed_here = false;
+    for attempt in 0..asks {
+        if attempt > 0 {
+            tokio::time::sleep(LISTED.1).await;
+        }
+        let services = env.service_names().await?;
+        deployed_here = services.iter().any(|name| name.contains("remoteapp"));
+        if deployed_here {
+            break;
+        }
+    }
     env.known_bug(
         || String::from("an app assigned to a remote server deploys to the local host"),
         "P03.S02",
-        deployed_here,
+        routing_verdict(&deploy, deployed_here),
         "remote server routing",
     );
     Ok(())
 }
 
+/// How many times, two seconds apart, the local host is asked for a service
+/// once its deployment has ended.
+const LISTED: (usize, Duration) = (5, Duration::from_secs(2));
+
 async fn api_document(env: &mut Env, api: &ApiClient) -> Result<(), Failure> {
     env.section("API document");
-    let document = api.openapi().await.or_empty();
-    let paths = document
-        .get("paths")
-        .and_then(serde_json::Value::as_object)
-        .map_or(0, serde_json::Map::len);
     env.known_bug(
         || String::from("OpenAPI document has 0 paths"),
         "P16.S01",
-        paths == 0,
+        openapi_verdict(api.get("settings/openapi").await),
         "OpenAPI",
     );
     Ok(())
@@ -656,4 +760,205 @@ async fn delete(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Fai
     let left = services.iter().filter(|name| name.contains("gitapp")).count();
     env.eq("delete removes the service", &left, &0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checks::Bug;
+    use crate::env::{Env, Options};
+    use crate::report::Out;
+    use bollard::models::Limit;
+    use reqwest::StatusCode;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    /// An answer the server gave.
+    fn answer(code: u16, body: &str) -> Response {
+        Response {
+            status: StatusCode::from_u16(code).unwrap(),
+            body: body.to_owned(),
+            set_cookie: None,
+        }
+    }
+
+    /// A deploy as the check saw it: the server's `answer`, and how the
+    /// deployment `ended`.
+    fn watched(answer: Result<Response, E2eError>, ended: Option<&str>) -> WatchedDeploy {
+        WatchedDeploy { answer, ended: ended.map(str::to_owned) }
+    }
+
+    /// A deploy the server took, which then ended `status`.
+    fn ended(status: &str) -> WatchedDeploy {
+        watched(Ok(answer(200, "{}")), Some(status))
+    }
+
+    /// A deploy the server refused. Nothing ran, so there was no deployment
+    /// to wait for.
+    fn refused() -> WatchedDeploy {
+        watched(Ok(answer(403, r#"{"title":"Forbidden"}"#)), None)
+    }
+
+    const REFUSED: &str =
+        "the server did not accept the deploy: 403 Forbidden {\"title\":\"Forbidden\"}";
+
+    #[test]
+    fn a_crash_looping_container_is_reported_done_only_by_a_deploy_that_ran_and_ended_done() {
+        assert_eq!(crash_loop_verdict(&ended("done")), Bug::Present);
+        // P04.S03: a container that exits at once is reported `error`, never `done`.
+        for status in ["error", "cancelled"] {
+            assert_eq!(
+                crash_loop_verdict(&ended(status)),
+                Bug::Gone,
+                "a deploy that ended {status}"
+            );
+        }
+        assert_eq!(crash_loop_verdict(&refused()), Bug::Inconclusive(REFUSED.to_owned()));
+        // The newest row is the previous deployment's `done` once a request was refused. It says
+        // nothing about this deploy.
+        let stale = watched(Ok(answer(502, r#"{"title":"Upstream Error"}"#)), Some("done"));
+        assert_eq!(
+            crash_loop_verdict(&stale),
+            Bug::Inconclusive(String::from(
+                "the server did not accept the deploy: 502 Bad Gateway {\"title\":\"Upstream Error\"}"
+            ))
+        );
+        assert_eq!(
+            crash_loop_verdict(&ended("timeout")),
+            Bug::Inconclusive(String::from("the deploy ended as timeout"))
+        );
+        assert_eq!(
+            crash_loop_verdict(&watched(Ok(answer(200, "{}")), None)),
+            Bug::Inconclusive(String::from("the deploy was accepted but never waited for"))
+        );
+    }
+
+    #[test]
+    fn an_app_on_a_remote_server_is_gone_from_the_local_host_only_after_a_deploy_that_ran() {
+        assert_eq!(routing_verdict(&ended("done"), true), Bug::Present);
+        // P03.S02: a deploy to a server that cannot be reached fails, and makes nothing locally.
+        assert_eq!(routing_verdict(&ended("error"), false), Bug::Gone);
+        // A service that is here says the bug is there, whatever became of the deployment's row.
+        assert_eq!(routing_verdict(&ended("timeout"), true), Bug::Present);
+        assert_eq!(routing_verdict(&refused(), false), Bug::Inconclusive(REFUSED.to_owned()));
+        assert_eq!(
+            routing_verdict(&ended("timeout"), false),
+            Bug::Inconclusive(String::from("the deploy ended as timeout"))
+        );
+    }
+
+    #[test]
+    fn only_a_refusal_says_a_member_can_no_longer_read_an_app_by_id() {
+        assert_eq!(access_verdict(&answer(200, r#"{"id":"a1"}"#)), Bug::Present);
+        // P14.S01 answers 404 for what is not the member's; its scenario asks for 403.
+        for code in [403, 404] {
+            assert_eq!(
+                access_verdict(&answer(code, r#"{"title":"Forbidden"}"#)),
+                Bug::Gone,
+                "{code}"
+            );
+        }
+        for code in [401, 422, 500, 502, 503] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let why = format!(
+                "the server answered {status} X, neither with the application nor with a refusal"
+            );
+            assert_eq!(access_verdict(&answer(code, "X")), Bug::Inconclusive(why), "{code}");
+        }
+    }
+
+    #[test]
+    fn limits_are_judged_from_a_service_that_is_there() {
+        let with =
+            |limits: Option<Limit>| Some(ServiceDetails { limits, ..ServiceDetails::default() });
+        // The product's empty `Limit`: the columns are stored and never read.
+        let empty = Limit { nano_cpus: None, memory_bytes: None, pids: None };
+        assert_eq!(limits_verdict(with(Some(empty)).as_ref()), Bug::Present);
+        assert_eq!(limits_verdict(with(None).as_ref()), Bug::Present);
+        let half = Limit { nano_cpus: Some(500_000_000), memory_bytes: None, pids: None };
+        assert_eq!(limits_verdict(with(Some(half)).as_ref()), Bug::Gone);
+        assert_eq!(
+            limits_verdict(None),
+            Bug::Inconclusive(String::from(
+                "there is no service oxploy-whoami to read limits from"
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_document_has_no_paths_only_when_a_document_came_back() {
+        let document =
+            |paths: &str| answer(200, &format!(r#"{{"openapi":"3.1.0","paths":{paths}}}"#));
+        assert_eq!(openapi_verdict(Ok(document("{}"))), Bug::Present);
+        assert_eq!(openapi_verdict(Ok(answer(200, r#"{"openapi":"3.1.0"}"#))), Bug::Present);
+        assert_eq!(openapi_verdict(Ok(document(r#"{"/health":{}}"#))), Bug::Gone);
+        // Nothing came back to count the paths of: the server's own words, a page, or no answer.
+        let missing = r#"{"title":"Not Found"}"#;
+        assert_eq!(
+            openapi_verdict(Ok(answer(404, missing))),
+            Bug::Inconclusive(String::from(
+                r#"the server answered 404 Not Found {"title":"Not Found"}, which is no document"#
+            ))
+        );
+        let not_json = openapi_verdict(Ok(answer(200, "<h1>oxploy</h1>")));
+        assert!(
+            matches!(
+                &not_json,
+                Bug::Inconclusive(why)
+                    if why.starts_with("the server answered 200 OK with a body that is not JSON: ")
+            ),
+            "{not_json:?}"
+        );
+        // The request the smoke sends, to a port nothing listens on.
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let client = ApiClient::anonymous(&format!("http://127.0.0.1:{port}/api/v1/")).unwrap();
+        let error = client.get("settings/openapi").await.unwrap_err();
+        let why = match openapi_verdict(Err(error)) {
+            Bug::Inconclusive(why) => why,
+            other => panic!("a request nobody answered is {other:?}"),
+        };
+        assert!(why.starts_with("the server could not be asked for the document: http: "), "{why}");
+    }
+
+    #[test]
+    fn a_bug_that_could_not_be_judged_fails_the_run_under_the_name_of_its_check() {
+        let (out, written) = Out::buffer();
+        let mut env = Env::new(&Options::stand_in(), out).unwrap();
+        env.known_bug(
+            || crash_loop_bug("0/1"),
+            "P04.S03",
+            crash_loop_verdict(&ended("done")),
+            "failed deploy detection",
+        );
+        env.known_bug(
+            || crash_loop_bug(""),
+            "P04.S03",
+            crash_loop_verdict(&refused()),
+            "failed deploy detection",
+        );
+        env.known_bug(
+            || String::from("a member with no project access can read an app by id"),
+            "P14.S01",
+            access_verdict(&answer(500, r#"{"title":"Internal Server Error"}"#)),
+            "resource-level access",
+        );
+        assert_eq!(
+            text(&written),
+            "BUG    a crash-looping container reports deployment 'done' (replicas 0/1) -> P04.S03\n\
+             FAIL   failed deploy detection: a crash-looping container reports deployment 'done' \
+             (P04.S03) was not judged: the server did not accept the deploy: 403 Forbidden \
+             {\"title\":\"Forbidden\"}\n\
+             FAIL   resource-level access: a member with no project access can read an app by id \
+             (P14.S01) was not judged: the server answered 500 Internal Server Error \
+             {\"title\":\"Internal Server Error\"}, neither with the application nor with a refusal\n"
+        );
+        assert_eq!(env.failed_checks(), ["failed deploy detection", "resource-level access"]);
+        assert_eq!(env.check_summary(), "0 passed, 2 failed, 1 known bugs");
+    }
+
+    fn text(written: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(written.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap()
+    }
 }

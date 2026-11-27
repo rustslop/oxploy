@@ -5,6 +5,18 @@ use std::fmt::{Display, Write};
 use crate::Failure;
 use crate::report::Out;
 
+/// What a check for a known bug saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bug {
+    /// The product did what the bug breaks, and the bug showed.
+    Present,
+    /// The product did what the bug breaks, and the bug did not show.
+    Gone,
+    /// The product never did what the bug breaks, so whether the bug is
+    /// there is not known. Why it did not is here, for the line.
+    Inconclusive(String),
+}
+
 /// Every check of one scenario, with the lines it printed.
 #[derive(Debug)]
 pub struct Checks {
@@ -60,22 +72,30 @@ impl Checks {
     /// A product bug that another plan step fixes. It is reported and never
     /// counted as a failure, so a run can pass while the bug is still there.
     /// When the bug is gone the line says so: `fixed_name` is the check it
-    /// should become.
+    /// should become. When the check could not judge, because the product
+    /// never did what the bug would have shown in, it fails under that name
+    /// and the line says why: a bug nobody saw is not a bug that is gone.
     pub fn known_bug(
         &mut self,
         bug: impl FnOnce() -> String,
         step: &'static str,
-        still_present: bool,
+        seen: Bug,
         fixed_name: &str,
     ) {
-        if still_present {
-            self.out.line(format!("BUG    {} -> {step}", bug()));
-            self.known_bugs += 1;
-        } else {
-            self.out.line(format!(
-                "FIXED  {fixed_name}: remove the workaround and update docs ({step})"
-            ));
-            self.fixed += 1;
+        match seen {
+            Bug::Present => {
+                self.out.line(format!("BUG    {} -> {step}", bug()));
+                self.known_bugs += 1;
+            }
+            Bug::Gone => {
+                self.out.line(format!(
+                    "FIXED  {fixed_name}: remove the workaround and update docs ({step})"
+                ));
+                self.fixed += 1;
+            }
+            Bug::Inconclusive(why) => {
+                self.fail(fixed_name, format!("{} ({step}) was not judged: {why}", bug()));
+            }
         }
     }
 
@@ -161,7 +181,7 @@ mod tests {
         checks.known_bug(
             || String::from("CPU and memory limits are never applied"),
             "P04.S01",
-            true,
+            Bug::Present,
             "resource limits",
         );
         assert_eq!(text(&written), "BUG    CPU and memory limits are never applied -> P04.S01\n");
@@ -173,13 +193,40 @@ mod tests {
     fn a_known_bug_that_is_gone_says_so() {
         let (out, written) = Out::buffer();
         let mut checks = Checks::new(out);
-        checks.known_bug(|| String::from("unused"), "P16.S01", false, "OpenAPI");
+        checks.known_bug(|| String::from("unused"), "P16.S01", Bug::Gone, "OpenAPI");
         assert_eq!(
             text(&written),
             "FIXED  OpenAPI: remove the workaround and update docs (P16.S01)\n"
         );
         assert_eq!(checks.failed(), Vec::<String>::new());
         assert_eq!(checks.summary(), "0 passed, 0 failed, 0 known bugs, 1 no longer present");
+    }
+
+    #[test]
+    fn a_known_bug_nobody_could_have_seen_fails_the_check_and_is_not_counted_as_gone() {
+        let (out, written) = Out::buffer();
+        let mut checks = Checks::new(out);
+        checks.known_bug(
+            || String::from("a crash-looping container reports deployment 'done'"),
+            "P04.S03",
+            Bug::Inconclusive(String::from(
+                "the server did not accept the deploy: 403 Forbidden {\"title\":\"Forbidden\"}",
+            )),
+            "failed deploy detection",
+        );
+        assert_eq!(
+            text(&written),
+            "FAIL   failed deploy detection: a crash-looping container reports deployment 'done' \
+             (P04.S03) was not judged: the server did not accept the deploy: 403 Forbidden \
+             {\"title\":\"Forbidden\"}\n"
+        );
+        assert_eq!(checks.failed(), ["failed deploy detection"]);
+        // It is a failure like any other, and nothing says a bug is gone.
+        assert_eq!(checks.summary(), "0 passed, 1 failed, 0 known bugs");
+
+        checks.known_bug(|| String::from("unused"), "P16.S01", Bug::Present, "OpenAPI");
+        checks.known_bug(|| String::from("unused"), "P04.S01", Bug::Gone, "resource limits");
+        assert_eq!(checks.summary(), "0 passed, 1 failed, 1 known bugs, 1 no longer present");
     }
 
     #[test]

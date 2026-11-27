@@ -11,7 +11,8 @@
 #
 # Output lines:
 #   PASS  works
-#   FAIL  was expected to work and did not (exit code 1)
+#   FAIL  was expected to work and did not (exit code 1); so is a check for a known bug that
+#         could not judge, because the product never did what the bug would have shown in
 #   BUG   a known bug is still present; the check names the fix step
 #   FIXED a known bug has gone: remove its workaround and update the docs
 #
@@ -52,8 +53,6 @@ set +m
 
 pass()  { echo "PASS   $1"; }
 fail()  { echo "FAIL   $1: ${2:-}"; FAILS=$((FAILS + 1)); }
-bug()   { echo "BUG    $1 -> $2"; }
-fixed() { echo "FIXED  $1: remove the workaround and update docs"; }
 is()    { [ "$2" = "$3" ] && pass "$1" || fail "$1" "expected '$3', got '$2'"; }
 # A missing prerequisite stops the run. Carrying on would report false results.
 need()  { [ -n "$2" ] || { echo "ABORT  $1 is empty. Server log tail:"; tail -5 "$W/server.log" | cut -c1-200; exit 1; }; }
@@ -118,6 +117,100 @@ zero_downtime() { # LABEL LOOP APP LOOP_FILE
   [ "$made" -lt "$total" ] || { fail "$1" "the redeploy ended after the loop's last request, so no request met it"; return 1; }
   [ "$failed" = 0 ] || { fail "$1" "$failed of $total requests did not answer 200"; return 1; }
   pass "$1: $total of $total requests answered 200"
+}
+
+# ---- probes for known bugs ----
+# A check for a known bug says one of three things, from what the probe saw. The bug is there, or it is
+# gone: the product did what the bug would have shown in. Or the product never did that, because a
+# deploy was refused or never ended, an answer was neither the thing nor a refusal, or there was
+# nothing to read. That third one fails the check under the name it has once the bug is gone: a bug
+# nobody could look for is not a bug that is gone.
+known_bug() { # BUG STEP SEEN FIXED_NAME
+  case "$3" in
+    present) echo "BUG    $1 -> $2" ;;
+    gone) echo "FIXED  $4: remove the workaround and update docs" ;;
+    *) fail "$4" "$1 ($2) was not judged: $3" ;;
+  esac
+}
+
+# Sends POST /applications/ID/deploy and waits for the deployment, for a check that looks for a known
+# bug in what the deploy did. Prints how the deployment ended, `timeout` when it had not after ROUNDS
+# tries, or `not run: ...` when the server did not take the request, which is then not waited for.
+deploy_watched() { # ID ROUNDS
+  local answer body code rc
+  answer=$(curl -s -m "${TMO:-30}" -w '\n%{http_code}' -X POST "$API/applications/$1/deploy" -H "Cookie: __Host-oxploy_session=$COOKIE" -H 'content-type: application/json' -d '{}'); rc=$?
+  body=${answer%$'\n'*}; code=${answer##*$'\n'}
+  [ "$rc" = 0 ] || { echo "not run: the server could not be asked to deploy: no answer within ${TMO:-30} s (curl exit $rc)"; return; }
+  case "$code" in 2*) ;; *) echo "not run: the server did not accept the deploy: HTTP $code: $(last_line "$body")"; return ;; esac
+  wait_deploy "application/$1" "$2"
+}
+
+# What deploy_watched printed, as the probes take it: SEEN is nothing when the deployment ended, however
+# it ended, and why the bug could not be looked for when it did not.
+deploy_seen() { # ENDING
+  case "$1" in
+    'not run: '*) SEEN="the deploy did not run (${1#not run: })" ;;
+    timeout) SEEN="the deploy ended as timeout" ;;
+    *) SEEN="" ;;
+  esac
+}
+
+# Whether a container that exits at once is reported `done` (P04.S03). ENDING is what deploy_watched
+# printed for its deploy and REPLICAS what its service showed. Only a deploy the server took, whose
+# deployment then ended `done`, says so.
+crash_reports_done() { # ENDING REPLICAS
+  local text="a crash-looping container reports deployment 'done'"
+  [ -n "$2" ] && text="$text (replicas $2)"
+  deploy_seen "$1"
+  if [ -z "$SEEN" ]; then [ "$1" = done ] && SEEN=present || SEEN=gone; fi
+  known_bug "$text" P04.S03 "$SEEN" "failed deploy detection"
+}
+
+# Whether a member with no access to a project can read one of its applications by id (P14.S01), from
+# the status CODE the server answered that member. Only a refusal says the bug is gone: 403, and the
+# 404 that P14.S01 promises for what is not the member's. Any other answer is neither.
+member_reads_app() { # CODE
+  local text="a member with no project access can read an app by id"
+  case "$1" in
+    200) known_bug "$text" P14.S01 present "resource-level access" ;;
+    403|404) known_bug "$text" P14.S01 gone "resource-level access" ;;
+    *) known_bug "$text" P14.S01 "the server answered $1, neither with the application nor with a refusal" "resource-level access" ;;
+  esac
+}
+
+# Whether an application assigned to a remote server was deployed to the local host (P03.S02). ENDING
+# is what deploy_watched printed for its deploy and HERE `yes` when a service of it is on the local
+# host. A service that is there says the bug is there, whatever became of the deployment; one that is
+# not says it is gone only after a deploy that ran to its end.
+remote_deploys_here() { # ENDING HERE
+  local text="an app assigned to a remote server deploys to the local host"
+  if [ "$2" = yes ]; then SEEN=present; else deploy_seen "$1"; [ -z "$SEEN" ] && SEEN=gone; fi
+  known_bug "$text" P03.S02 "$SEEN" "remote server routing"
+}
+
+# Whether CPU and memory limits are on the whoami service (P04.S01), from what `docker service inspect`
+# answered: RC is what it exited with and LIMITS what it printed of the task template's limits. Without
+# the service there is nothing to read limits from.
+limits_are_set() { # RC LIMITS
+  local text="CPU and memory limits are never applied"
+  if [ "$1" != 0 ] || [ -z "$2" ]; then known_bug "$text" P04.S01 "there is no service oxploy-whoami to read limits from (docker exit $1)" "resource limits"
+  elif [ "$2" = "{}" ]; then known_bug "$text" P04.S01 present "resource limits"
+  else known_bug "$text" P04.S01 gone "resource limits"; fi
+}
+
+# Asks for the OpenAPI document at URL and says whether it has no paths (P16.S01). Only a document can
+# be counted: no answer, a status that is not a success, or a body that is not the document's JSON say
+# nothing about the bug.
+openapi_has_paths() { # URL
+  local answer body code paths rc text="OpenAPI document has 0 paths"
+  answer=$(curl -s -m "${TMO:-30}" -w '\n%{http_code}' "$1" -H "Cookie: __Host-oxploy_session=$COOKIE"); rc=$?
+  body=${answer%$'\n'*}; code=${answer##*$'\n'}
+  [ "$rc" = 0 ] || { known_bug "$text" P16.S01 "the server could not be asked for the document: no answer within ${TMO:-30} s (curl exit $rc)" "OpenAPI"; return; }
+  case "$code" in 2*) ;; *) known_bug "$text" P16.S01 "the server answered HTTP $code, which is no document" "OpenAPI"; return ;; esac
+  paths=$(printf '%s\n' "$body" | j "len(d.get('paths',{}))" 2>/dev/null)
+  if [ -z "$paths" ]; then known_bug "$text" P16.S01 "the server answered HTTP $code with a body that is no OpenAPI document" "OpenAPI"
+  elif [ "$paths" = 0 ]; then known_bug "$text" P16.S01 present "OpenAPI"
+  else known_bug "$text" P16.S01 gone "OpenAPI"; fi
 }
 
 # Stop early if a port is taken: talking to a stale server gives false results.
@@ -219,8 +312,8 @@ api POST "/applications/$A/start" '{}' >/dev/null; sleep 10
 is "start restores service" "$(route whoami.smoke.test)" 200
 
 echo "== Settings that must reach the container"
-lim=$(dd service inspect oxploy-whoami --format '{{json .Spec.TaskTemplate.Resources.Limits}}')
-[ "$lim" = "{}" ] && bug "CPU and memory limits are never applied" "P04.S01" || fixed "resource limits"
+lim=$(dd service inspect oxploy-whoami --format '{{json .Spec.TaskTemplate.Resources.Limits}}'); lim_rc=$?
+limits_are_set "$lim_rc" "$lim"
 api POST "/applications/$A/save-environment" '{"env_vars":{"FOO":"bar"}}' >/dev/null
 api POST "/applications/$A/deploy" '{}' >/dev/null; wait_deploy "application/$A" 30 >/dev/null
 e=$(dd service inspect oxploy-whoami --format '{{json .Spec.TaskTemplate.ContainerSpec.Env}}')
@@ -231,10 +324,9 @@ is "a typo in a request field is rejected" "$(status PATCH "/applications/$A" '{
 echo "== Failed containers"
 # alpine exits immediately, so this service can never stay up.
 B=$(api POST /applications "{\"name\":\"crashes\",\"project_id\":\"$P\",\"source_type\":\"docker\",\"docker_image\":\"alpine:3\"}" | j "d['id']"); need "crash application id" "$B"
-api POST "/applications/$B/deploy" '{}' >/dev/null
-s=$(wait_deploy "application/$B" 20); sleep 10
+s=$(deploy_watched "$B" 20); sleep 10
 r=$(dd service ls --format '{{.Replicas}}' -f name=oxploy-crashes)
-if [ "$s" = done ]; then bug "a crash-looping container reports deployment 'done' (replicas $r)" "P04.S03"; else fixed "failed deploy detection"; fi
+crash_reports_done "$s" "$r"
 api DELETE "/applications/$B" >/dev/null
 
 echo "== Build from Git"
@@ -289,8 +381,7 @@ echo "== Access control"
 api POST /users "{\"email\":\"member@example.com\",\"password\":\"$PW\"}" >/dev/null
 COOKIE=$(login member@example.com); need "member login cookie" "$COOKIE"
 is "member cannot create a project" "$(status POST /projects '{"name":"x"}')" 403
-c=$(status GET "/applications/$A")
-[ "$c" = 200 ] && bug "a member with no project access can read an app by id" "P14.S01" || fixed "resource-level access"
+member_reads_app "$(status GET "/applications/$A")"
 COOKIE=$ADMIN_COOKIE
 
 echo "== Database credentials are enforced"
@@ -384,16 +475,18 @@ fi
 echo "== Multi-server"
 SID=$(api POST /servers "{\"name\":\"remote\",\"ip_address\":\"203.0.113.10\",\"port\":22,\"username\":\"root\",\"organization_id\":\"$ORG\"}" | j "d['id']"); need "server id" "$SID"
 R=$(api POST /applications "{\"name\":\"remoteapp\",\"project_id\":\"$P\",\"server_id\":\"$SID\",\"source_type\":\"docker\",\"docker_image\":\"traefik/whoami:v1.10\"}" | j "d['id']"); need "remote application id" "$R"
-api POST "/applications/$R/deploy" '{}' >/dev/null; sleep 14
-if dd service ls --format '{{.Name}}' | grep -q remoteapp; then
-  bug "an app assigned to a remote server deploys to the local host" "P03.S02"
-else
-  fixed "remote server routing"
-fi
+s=$(deploy_watched "$R" 30)
+# A service can be a moment behind the deployment that made it, so the list is asked again before a
+# missing one is believed. A deploy that did not run made nothing, so one look is enough.
+here=no
+for _ in 1 2 3 4 5; do
+  if dd service ls --format '{{.Name}}' | grep -q remoteapp; then here=yes; break; fi
+  case "$s" in 'not run: '*|timeout) break ;; *) sleep 2 ;; esac
+done
+remote_deploys_here "$s" "$here"
 
 echo "== API document"
-p=$(api GET /settings/openapi | j "len(d.get('paths',{}))")
-[ "$p" = 0 ] && bug "OpenAPI document has 0 paths" "P16.S01" || fixed "OpenAPI"
+openapi_has_paths "$API/settings/openapi"
 
 echo "== Delete"
 is "application delete" "$(status DELETE "/applications/$G")" 200

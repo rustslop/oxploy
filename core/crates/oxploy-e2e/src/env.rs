@@ -21,7 +21,7 @@ use crate::api::newest;
 use crate::api::{
     CreateOrganization, CreateServer, GenerateSshKey, Organization, Prerequisites, Response, SshKey,
 };
-use crate::checks::Checks;
+use crate::checks::{Bug, Checks};
 use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
@@ -470,15 +470,17 @@ impl Env {
         self.checks.fail(label, detail);
     }
 
-    /// A product bug that another plan step fixes: reported, never a failure.
+    /// A product bug that another plan step fixes. It is never a failure
+    /// while the check saw whether it is there; one that could not judge
+    /// is, and its line says why ([`Bug`]).
     pub fn known_bug(
         &mut self,
         bug: impl FnOnce() -> String,
         step: &'static str,
-        still_present: bool,
+        seen: Bug,
         fixed_name: &str,
     ) {
-        self.checks.known_bug(bug, step, still_present, fixed_name);
+        self.checks.known_bug(bug, step, seen, fixed_name);
     }
 
     /// A prerequisite the scenario cannot go on without.
@@ -1233,7 +1235,7 @@ impl Env {
         self.checks.known_bug(
             || format!("the server cannot log in to node B with the key it generated: {said}{why}"),
             "P03.S01",
-            !accepted,
+            if accepted { Bug::Gone } else { Bug::Present },
             "the server's key",
         );
         if accepted {

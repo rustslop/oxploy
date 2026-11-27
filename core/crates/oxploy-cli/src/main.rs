@@ -2,7 +2,6 @@
 #![deny(unsafe_code)]
 // A CLI prints to stdout by design; the deny lints otherwise stay enforced.
 #![allow(clippy::print_stdout)]
-#![cfg_attr(test, allow(clippy::expect_used))]
 
 use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;

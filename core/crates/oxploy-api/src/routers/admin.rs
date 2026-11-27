@@ -1,6 +1,6 @@
 //! Admin setup and management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use crate::error::ApiError;
 use crate::state::AppState;
 use axum::{

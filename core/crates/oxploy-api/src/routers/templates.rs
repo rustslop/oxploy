@@ -4,8 +4,6 @@
 //! Reads template TOML files from a configurable directory and exposes
 //! list, detail, preview, and deploy endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements)]
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 

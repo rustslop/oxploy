@@ -1,7 +1,5 @@
 //! Gitea API client.
 
-#![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::unused_async)]
-
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 

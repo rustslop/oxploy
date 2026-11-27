@@ -3,8 +3,6 @@
 //! Service name suffixing: renames keys and updates cross-references
 //! (`depends_on`, `container_name`, `links`, `extends`, `volumes_from`).
 
-#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
-
 use crate::compose::ComposeSpecification;
 use crate::compose::randomize::add_suffix;
 use std::collections::HashMap;

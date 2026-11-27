@@ -21,7 +21,7 @@
 //! Maps to: dokploy enterprise whitelabel — clean-room build from public
 //! behaviour only (decision D-12).
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use axum::Json;
 use axum::extract::{Multipart, State};

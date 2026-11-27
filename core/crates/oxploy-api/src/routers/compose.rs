@@ -1,11 +1,6 @@
 //! Compose management endpoints.
 
-#![allow(
-    missing_docs,
-    clippy::missing_errors_doc,
-    clippy::items_after_statements,
-    clippy::double_ended_iterator_last
-)]
+#![allow(missing_docs, clippy::double_ended_iterator_last)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};

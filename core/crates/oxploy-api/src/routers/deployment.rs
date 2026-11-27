@@ -1,6 +1,6 @@
 //! Deployment management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_wildcard_for_single_variants)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;

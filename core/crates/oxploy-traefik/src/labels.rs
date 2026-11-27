@@ -9,7 +9,7 @@
 //! patterns (compose labels, redirects) that mirror dokploy's
 //! `createDomainLabels`.
 
-#![allow(clippy::redundant_clone, clippy::branches_sharing_code)]
+#![allow(clippy::redundant_clone)]
 
 use std::collections::HashMap;
 

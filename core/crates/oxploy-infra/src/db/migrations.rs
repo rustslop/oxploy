@@ -3,7 +3,7 @@
 //! All migrations are append-only (per project convention rule 10).
 //! Uses `sea_orm_migration` for schema management.
 
-#![allow(missing_debug_implementations, missing_docs)]
+#![allow(missing_debug_implementations)]
 
 pub use sea_orm_migration::prelude::*;
 

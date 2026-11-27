@@ -10,8 +10,6 @@
 //! against actual requirements by deploying an OpenTelemetry Collector
 //! container per server.
 
-#![allow(missing_docs)]
-
 mod audit;
 
 pub use audit::audit_middleware_with_state;

@@ -6,7 +6,7 @@
 //! [`super::proxy_sync`] so edits apply without a redeploy
 //! (proxy-domains tasks 1–3).
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;

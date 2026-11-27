@@ -89,7 +89,7 @@ impl super::NotificationSender for TeamsSender {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::channels::NotificationSender as _;
 

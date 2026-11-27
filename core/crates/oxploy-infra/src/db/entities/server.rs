@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Server.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use super::enums::{ServerStatus, ServerTypeEnum};
 use sea_orm::entity::prelude::*;

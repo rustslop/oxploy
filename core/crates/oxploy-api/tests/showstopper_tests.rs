@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used)]
 //! Regression tests for the bugs that stopped a clean install (P00.S09).
 //!
 //! `scripts/smoke.sh` proves these on real infrastructure. These tests keep

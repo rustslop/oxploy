@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used)]
 //! Clean-room review guardrails (P00.S05).
 //!
 //! Guardrails for decision D-12.

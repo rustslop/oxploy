@@ -12,16 +12,10 @@
 //! 6. Update deployment status in DB
 
 #![allow(
-    clippy::match_bool,
     clippy::unnecessary_struct_initialization,
-    clippy::used_underscore_binding,
     clippy::similar_names,
     clippy::unnecessary_cast,
-    clippy::cast_lossless,
-    clippy::useless_conversion,
-    clippy::single_match_else,
-    clippy::match_same_arms,
-    clippy::match_like_matches_macro
+    clippy::single_match_else
 )]
 
 use std::collections::HashMap;

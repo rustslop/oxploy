@@ -3,14 +3,7 @@
 //!
 //! Each function wraps a SeaORM active-model operation with tracing spans.
 
-#![allow(
-    clippy::missing_errors_doc,
-    missing_docs,
-    clippy::doc_markdown,
-    clippy::too_many_arguments,
-    clippy::wildcard_imports,
-    unused_imports
-)]
+#![allow(missing_docs, clippy::too_many_arguments, clippy::wildcard_imports, unused_imports)]
 
 use sea_orm::PaginatorTrait;
 use sea_orm::*;

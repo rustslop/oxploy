@@ -3,8 +3,6 @@
 //! Network suffixing: renames root keys and updates service references.
 //! `oxploy-network` is never suffixed.
 
-#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
-
 use crate::compose::randomize::add_suffix;
 use crate::compose::{ComposeSpecification, OXPLOY_NETWORK};
 use std::collections::HashMap;

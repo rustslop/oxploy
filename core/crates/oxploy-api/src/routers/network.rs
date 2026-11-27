@@ -16,7 +16,7 @@
 //! remote-server network management needs a per-server DockerClient and is
 //! punted (see STATE.md servers-monitoring notes).
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;

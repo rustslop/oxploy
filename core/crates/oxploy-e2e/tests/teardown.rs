@@ -8,7 +8,7 @@
 //! cd core && cargo test -p oxploy-e2e --test teardown -- --ignored --nocapture
 //! ```
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::HashMap;
 

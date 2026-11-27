@@ -1,6 +1,6 @@
 //! Integration tests for GitHub API client with wiremock.
 
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::expect_used)]
 
 use oxploy_providers::github::GitHubClient;
 use oxploy_providers::webhook::GitProvider;

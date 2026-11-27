@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 //! P00.S06 — no endpoint returns fake success (REP-006, decision D-13).
 //!
 //! Unimplemented work answers `501` problem+json with a clear message, a

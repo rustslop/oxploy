@@ -4,12 +4,7 @@
 //! and returns `DbErr` on failure. IDs are generated via ULID; text timestamps use
 //! RFC 3339 via `chrono::Utc`.
 
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::doc_markdown,
-    clippy::too_many_lines,
-    clippy::wildcard_imports
-)]
+#![allow(clippy::wildcard_imports)]
 
 use sea_orm::sea_query::Expr;
 use sea_orm::*;

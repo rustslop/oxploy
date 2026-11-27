@@ -2,7 +2,7 @@
 //!
 //! Maps to: dokploy/packages/server/src/routes/tag.ts
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use garde::Validate;

@@ -2,8 +2,6 @@
 //!
 //! Config suffixing: renames root keys and updates service references.
 
-#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
-
 use crate::compose::ComposeSpecification;
 use crate::compose::randomize::add_suffix;
 use std::collections::HashMap;

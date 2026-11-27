@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Runtime rebrand guardrail (P00.S04 / REP-004).
 //!
 //! The step's original verify gate

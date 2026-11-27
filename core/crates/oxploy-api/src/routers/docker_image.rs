@@ -4,7 +4,7 @@
 //!           dokploy/apps/dokploy/server/api/routers/docker-disk-usage.ts
 //!           (new upstream 2026-08 — apps-builds task 13)
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;

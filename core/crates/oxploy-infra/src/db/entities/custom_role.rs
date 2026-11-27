@@ -4,7 +4,7 @@
 //! do not read; the feature is built from public behaviour and our own
 //! RBAC (decision D-12), so nothing here maps to an upstream file.
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 

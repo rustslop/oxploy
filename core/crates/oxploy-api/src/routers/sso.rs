@@ -12,7 +12,7 @@
 //! follows the Apache-licensed `dokploy/packages/server/src/db/schema/sso.ts`
 //! (credited in NOTICE), and the REST surface is ours (decision D-17).
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use axum::{
     Json,

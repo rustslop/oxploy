@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! SCIM 2.0 provisioning handler tests (IAM-020, RFC 7644 §3.3).
 //!
 //! These run in the default build: the cloud gate is gone (IAM-025 /

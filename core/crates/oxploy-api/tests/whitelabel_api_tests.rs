@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Whitelabel settings endpoint tests (IAM-028, P14.S09).
 //!
 //! These run in the default build: the cloud gate is gone (IAM-025 /

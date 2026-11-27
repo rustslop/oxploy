@@ -9,7 +9,7 @@
 //! documented for the compose pipeline (compose-templates plan cross-ref);
 //! this router exposes CRUD + testConnection + listSecretNames.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::crypto;
 use crate::error::ApiError;

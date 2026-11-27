@@ -6,7 +6,7 @@
 //! backups, domains, servers) plus the running/queued deployment split —
 //! the single query set the admin Overview page consumes.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;

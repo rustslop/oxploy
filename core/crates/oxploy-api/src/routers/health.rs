@@ -1,7 +1,5 @@
 //! Health check endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
-
 use axum::Json;
 use axum::Router;
 use axum::extract::State;

@@ -6,8 +6,6 @@
 //! container device mapping configuration for GPU workloads.
 //! Ships in every build (IAM-025 removed the cloud gate).
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
-
 use std::future::Future;
 
 use serde::{Deserialize, Serialize};

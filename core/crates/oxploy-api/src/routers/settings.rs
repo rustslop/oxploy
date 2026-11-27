@@ -1,6 +1,6 @@
 //! Platform settings endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 use std::collections::HashMap;
 
 use crate::error::{ApiError, traefik_required_error};

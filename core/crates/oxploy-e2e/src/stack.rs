@@ -42,7 +42,8 @@ pub struct Ready {
     pub url: String,
     /// The email the admin logs in with.
     pub email: String,
-    /// The admin's password.
+    /// The admin's password, made up for this run: the ready line is the one
+    /// place it is written.
     pub password: String,
     /// The project the admin's pages list.
     pub project: String,
@@ -70,7 +71,8 @@ impl Ready {
     }
 
     /// One line, `name=value` after `OXPLOY_E2E: stack ready`. The regex in
-    /// `admin/playwright.config.ts` reads each value by its name.
+    /// `admin/playwright.config.ts` reads each value by its name. It carries
+    /// the admin's password, so it is not for a log that others can read.
     #[must_use]
     pub fn line(&self) -> String {
         format!(
@@ -315,9 +317,11 @@ mod tests {
     use std::path::Path;
 
     /// The line `admin/tests/e2e-stack.test.ts` reads with the regex of
-    /// `admin/playwright.config.ts`: both sides are held to this text.
+    /// `admin/playwright.config.ts`: both sides are held to this text. Its
+    /// password is an example: the stack's own is made up for each run, and
+    /// this line is the one place it is written.
     const LINE: &str = "OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com \
-                        password=Sm0ke-Test-Passw0rd! project=browser application=browser-app \
+                        password=made-up-for-this-line project=browser application=browser-app \
                         compose=browser-compose database=browser-db";
 
     fn stand_in(bind: Option<&str>, admin_dir: Option<&Path>) -> (Options, tempfile::TempDir) {
@@ -336,12 +340,28 @@ mod tests {
         args.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].as_str())
     }
 
+    /// The value of `name` in a ready line: what follows its `=`, up to the
+    /// next space. That is the part the regex in `admin/playwright.config.ts`
+    /// reads.
+    fn value_of<'a>(line: &'a str, name: &str) -> &'a str {
+        let start = line.find(&format!("{name}=")).unwrap() + name.len() + 1;
+        let end = line[start..].find(' ').map_or(line.len(), |space| start + space);
+        &line[start..end]
+    }
+
     #[test]
     fn a_ready_line_carries_what_a_browser_suite_needs() {
         let (options, _root) = stand_in(Some("0.0.0.0:3000"), None);
         let (out, _) = Out::buffer();
         let env = Env::new(&options, out).unwrap();
-        assert_eq!(Ready::of(&env).line(), LINE);
+        let ready = Ready::of(&env);
+        // The password is the one this run made up, and the line carries it whole: the browser
+        // suite has no other way to learn it.
+        assert_eq!(ready.password, env.admin_password());
+        assert_eq!(value_of(&ready.line(), "password"), env.admin_password());
+        // Every other field is where the fixture has it.
+        let fixture = format!("password={}", value_of(LINE, "password"));
+        assert_eq!(ready.line(), LINE.replace(&fixture, &format!("password={}", ready.password)));
         // One line, and no field that a space could end early.
         assert!(!LINE.contains('\n'));
         for field in LINE.split(' ').skip(3) {

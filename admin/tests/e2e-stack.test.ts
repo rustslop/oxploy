@@ -37,12 +37,16 @@ function lineFromTheRunner(): string {
 const FIELDS = {
 	oxploy_e2e_url: "http://127.0.0.1:3000",
 	oxploy_e2e_email: "admin@example.com",
-	oxploy_e2e_password: "Sm0ke-Test-Passw0rd!",
+	// No stack's password: the runner makes one up for each run and prints it in this line alone.
+	oxploy_e2e_password: "made-up-for-this-line",
 	oxploy_e2e_project: "browser",
 	oxploy_e2e_application: "browser-app",
 	oxploy_e2e_compose: "browser-compose",
 	oxploy_e2e_database: "browser-db",
 };
+
+/** Shaped like the password of a real run, which the runner makes up as 64 hex characters (`Env::new` in env.rs). */
+const MADE_UP = "3f9a0c1d7e2b4059".repeat(4);
 
 describe("the E2E stack's ready line (admin suite vs oxploy-e2e --stack)", () => {
 	afterEach(() => {
@@ -60,9 +64,16 @@ describe("the E2E stack's ready line (admin suite vs oxploy-e2e --stack)", () =>
 		expect(readyLine().test(`run 01jw: oxploy ./oxploy\n${line}\nPASS   the SPA's entry script is served\n`)).toBe(true);
 	});
 
+	it("reads whole the password a run made up, which is what a real line carries", () => {
+		const line = lineFromTheRunner().replace(`password=${FIELDS.oxploy_e2e_password}`, `password=${MADE_UP}`);
+		expect(readyLine().exec(line)?.groups?.oxploy_e2e_password).toBe(MADE_UP);
+	});
+
 	it("reaches the specs from the environment Playwright keeps the groups in", async () => {
-		// Playwright upper-cases each group's name for the environment.
-		for (const [group, value] of Object.entries(FIELDS)) {
+		// Playwright upper-cases each group's name for the environment. The password is never the
+		// fixture's, since each run makes up its own: the specs have the environment alone to learn it from.
+		const kept = { ...FIELDS, oxploy_e2e_password: MADE_UP };
+		for (const [group, value] of Object.entries(kept)) {
 			vi.stubEnv(group.toUpperCase(), value);
 		}
 		vi.resetModules();
@@ -70,7 +81,7 @@ describe("the E2E stack's ready line (admin suite vs oxploy-e2e --stack)", () =>
 		expect(stack).toEqual({
 			url: "http://127.0.0.1:3000",
 			email: "admin@example.com",
-			password: "Sm0ke-Test-Passw0rd!",
+			password: MADE_UP,
 			project: "browser",
 			application: "browser-app",
 			compose: "browser-compose",

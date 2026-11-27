@@ -250,7 +250,9 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
             RuntimeEnvVar {
                 name: "OXPLOY_E2E_BIND",
                 default: "unset (a free loopback port)",
-                description: "Where the E2E server under test listens, such as 0.0.0.0:3000",
+                description: "Where the E2E server under test listens, such as 0.0.0.0:3000; an \
+                              address other machines reach exposes its admin console to them, in \
+                              front of a privileged Docker host",
             },
         ],
     ),

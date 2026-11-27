@@ -16,6 +16,11 @@
 //!    green while its honesty re-audit recorded stable 1.100.0 against the
 //!    1.99.1 pin — a claim carried by the next quarterly bump is 🟡 with a
 //!    step, P00.S13, not ✅).
+//! 6. The plan states that baseline as it is: every value `docs/plans/`
+//!    gives the allowance baseline is the one pinned here. Audit 1 found
+//!    the pin at 242 and REP-008, JOB-016 and REP-026 still saying 241,
+//!    because the commit that moved the constant corrected one row (TST-013)
+//!    and no other.
 //!
 //! Written without a single `unwrap`/`expect` on purpose: the file that
 //! guards the "no new allows" rule would be the wrong place for one.
@@ -55,6 +60,11 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// 241 -> 242 (audit 1): +2 for the two test modules that prove a database
 /// test goes unrun where there is no database (oxploy-test-support), less the
 /// dead file-level `expect_used` allowance of its `db.rs` (the crate root has it).
+///
+/// `docs/plans/` states this value in rows of its own, and
+/// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
+/// together: a commit that moves this constant updates the plan's statements
+/// of it in the same commit, or fails that test.
 const ALLOW_ATTRIBUTE_BASELINE: usize = 242;
 
 /// The two attribute openings the scan counts. Assembled with `concat!` so
@@ -196,6 +206,48 @@ fn the_plans_do_disclose_toolchain_drift_for_the_scanner_to_check() {
     );
 }
 
+/// Audit 1 (2026-11-27). 0110b66 moved `ALLOW_ATTRIBUTE_BASELINE` from 241 to
+/// 242 and appended the correction to one row, TST-013. Three other rows kept
+/// the old value as if it were the present one: REP-008 said "the `allow`/
+/// `expect` baseline is still 241" and "the baseline stayed 241", JOB-016
+/// said "with the allowance baseline still 241", and REP-026 said "the
+/// baseline of 241" — all in rows a reader takes as a statement of HEAD.
+///
+/// The constant and the plan are edited by different steps, so the next bump
+/// that forgets the plan has to redden a test run and not wait for an audit.
+/// A statement of a past value is still free, anywhere but right after the
+/// word: "the count was 241 then" is how the plan writes it.
+#[test]
+fn the_plan_states_the_allowance_baseline_the_guard_holds() {
+    let stale: Vec<String> = stated_allowance_baselines()
+        .into_iter()
+        .filter(|(_, _, value)| *value != ALLOW_ATTRIBUTE_BASELINE)
+        .map(|(file, line, value)| format!("docs/plans/{file}:{line}: gives it as {value}"))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "docs/plans gives the lint-allowance baseline a value other than the one this guard holds, \
+         {ALLOW_ATTRIBUTE_BASELINE}. Either the constant moved and the plan did not follow, or a \
+         past value stands after the word `baseline`, where only the held value may; write a past \
+         one after something else, as in \"the count was 241 then\":\n  {}",
+        stale.join("\n  ")
+    );
+}
+
+/// The other test is only meaningful if the scanner finds a statement of the
+/// baseline at all: a rewording that orphans its three conditions would make
+/// it vacuously green.
+#[test]
+fn the_plans_do_state_the_allowance_baseline_for_the_scanner_to_check() {
+    let stated = stated_allowance_baselines();
+    assert!(
+        !stated.is_empty(),
+        "no line under docs/plans gives the allowance baseline a value any more; if the plans \
+         genuinely stopped stating it, delete this guard pair with the last statement — otherwise \
+         the scanner lost the wording and the check above went vacuous"
+    );
+}
+
 /// The wording a feature row's honesty re-audit uses to disclose that stable
 /// moved past the pin after the pin was set. The phrase is part of the
 /// contract this guard pins; the vacuity test above fails if a reword
@@ -207,15 +259,7 @@ const DRIFT_MARKER: &str = "stable has since moved to ";
 /// disclosure.
 fn drift_disclosures() -> Vec<(String, usize, String, Vec<u32>)> {
     let mut out = Vec::new();
-    let plans = repo_root().join("docs/plans");
-    let Ok(entries) = fs::read_dir(plans) else { return out };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
-        .collect();
-    files.sort();
-    for path in files {
+    for path in plan_files() {
         let Ok(text) = fs::read_to_string(&path) else { continue };
         let file =
             path.file_name().map_or_else(|| "?".to_string(), |n| n.to_string_lossy().to_string());
@@ -273,6 +317,182 @@ fn version_after_marker(text: &str) -> Option<Vec<u32>> {
 /// `[1, 100, 0]` -> `1.100.0`, for failure messages people can read.
 fn dotted(version: &[u32]) -> String {
     version.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".")
+}
+
+/// The word every statement of the allowance baseline is built around.
+const BASELINE_WORD: &str = "baseline";
+
+/// What tells a sentence that speaks of a baseline which one it means: the
+/// allowances by name (`allow`, `expect`: so `allowance` and the constant's
+/// name count) or this file, which holds exactly one baseline. A sentence
+/// that names neither speaks of another baseline and is not read.
+const ALLOWANCE_MARKERS: [&str; 3] = ["allow", "expect", "toolchain_tests"];
+
+/// Every `(file, line, value)` where `docs/plans/*.md` gives the
+/// lint-allowance baseline a value.
+/// Around each whole-word `baseline`, three conditions make a statement:
+///
+/// 1. Its sentence, from where it begins to where it ends, carries a marker
+///    of `ALLOWANCE_MARKERS`, before the word or after it. A semicolon ends
+///    no sentence, because "…; the baseline stayed 241" is one; the end of a
+///    sentence is a `.` that a space or the line's end follows, so the dots
+///    of `1.100.0`, `P01.S02` and `toolchain_tests.rs` end nothing.
+/// 2. An integer comes before the clause ends, at a `;`, at the end of the
+///    table cell (`|`) or at the end of the sentence.
+/// 3. That integer is a number on its own and not part of an id, a version
+///    or a date: `TST-013`, `P01.S02`, `76bdf88` and `2026-11-23` hold none,
+///    where `241.`, `242,` and `242)` are numbers.
+///
+/// The first such integer is the value, so a clause may put no other number
+/// after the word.
+fn stated_allowance_baselines() -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    for path in plan_files() {
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let file =
+            path.file_name().map_or_else(|| "?".to_string(), |n| n.to_string_lossy().to_string());
+        for (index, line) in text.lines().enumerate() {
+            let lower = line.to_lowercase();
+            for at in word_offsets(&lower, BASELINE_WORD) {
+                let sentence = &lower[sentence_start(&lower, at)..sentence_end(&lower, at)];
+                if !ALLOWANCE_MARKERS.iter().any(|marker| sentence.contains(marker)) {
+                    continue;
+                }
+                let clause = &lower[at..clause_end(&lower, at)];
+                if let Some(value) = first_integer(clause) {
+                    out.push((file.clone(), index + 1, value));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Byte offsets of the whole-word occurrences of the ASCII `word` in `line`,
+/// compared without regard to ASCII case. A letter, a digit or an `_` on
+/// either side makes the hit another word, so `ALLOW_ATTRIBUTE_BASELINE` is
+/// not `baseline`.
+fn word_offsets(line: &str, word: &str) -> Vec<usize> {
+    let bytes = line.as_bytes();
+    let needle = word.as_bytes();
+    let mut out = Vec::new();
+    let Some(last) = bytes.len().checked_sub(needle.len()) else {
+        return out;
+    };
+    for at in 0..=last {
+        let end = at + needle.len();
+        let joined = (at > 0 && is_word_byte(bytes[at - 1]))
+            || (end < bytes.len() && is_word_byte(bytes[end]));
+        if !joined && bytes[at..end].eq_ignore_ascii_case(needle) {
+            out.push(at);
+        }
+    }
+    out
+}
+
+/// A byte that continues a word: a letter, a digit or `_`.
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Where the sentence holding the word at byte `at` begins: the start of the
+/// line, the start of its table cell, or just after the last end of a
+/// sentence before `at`.
+fn sentence_start(line: &str, at: usize) -> usize {
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    for before in 0..at {
+        match bytes[before] {
+            b'|' => start = before + 1,
+            b'.' if ends_sentence(bytes, before) => start = before + 1,
+            _ => {}
+        }
+    }
+    start
+}
+
+/// Where the sentence holding the word at byte `at` ends, as an offset the
+/// caller can slice to: at the end of the table cell, at the end of the
+/// sentence, or at the line's end.
+fn sentence_end(line: &str, at: usize) -> usize {
+    let bytes = line.as_bytes();
+    for after in at..bytes.len() {
+        match bytes[after] {
+            b'|' => return after,
+            b'.' if ends_sentence(bytes, after) => return after,
+            _ => {}
+        }
+    }
+    bytes.len()
+}
+
+/// Where the clause holding the word at byte `at` ends, as an offset the
+/// caller can slice to: where its sentence ends, or at the first `;` before
+/// that.
+fn clause_end(line: &str, at: usize) -> usize {
+    let end = sentence_end(line, at);
+    let semicolon = line.as_bytes()[at..end].iter().position(|&byte| byte == b';');
+    semicolon.map_or(end, |offset| at + offset)
+}
+
+/// Whether the `.` at `at` ends a sentence: a space or the line's end
+/// follows it.
+fn ends_sentence(bytes: &[u8], at: usize) -> bool {
+    at + 1 == bytes.len() || bytes[at + 1] == b' '
+}
+
+/// The first number in `text`: a run of digits with no letter, digit, `_`,
+/// `.` or `-` right before it and no letter, digit or `_` right after, and not
+/// running on through a `.` or a `-` into more digits, as a version and a
+/// date do.
+fn first_integer(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if !bytes[at].is_ascii_digit() {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && bytes[at].is_ascii_digit() {
+            at += 1;
+        }
+        let glued_before = start > 0 && is_id_byte(bytes[start - 1]);
+        let glued_after = at < bytes.len() && is_word_byte(bytes[at]);
+        let runs_on = at + 1 < bytes.len()
+            && matches!(bytes[at], b'.' | b'-')
+            && bytes[at + 1].is_ascii_digit();
+        if glued_before || glued_after || runs_on {
+            continue;
+        }
+        if let Ok(value) = text[start..at].parse() {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// A byte that glues digits into an id, a version or a date.
+fn is_id_byte(byte: u8) -> bool {
+    is_word_byte(byte) || matches!(byte, b'.' | b'-')
+}
+
+/// Every `.md` file under `docs/plans`, sorted by name: the feature tables
+/// and the steps. None if the directory cannot be read, which the vacuity
+/// guards of the scanners over it report.
+fn plan_files() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(repo_root().join("docs/plans")) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "md") {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Every `.rs` file under `core/crates`, sources and tests alike.

@@ -22,8 +22,6 @@ sha2 = "0.10"
 jsonwebtoken = "10"
 
 [dev-dependencies]
-rstest = { workspace = true }
-insta = { workspace = true }
 wiremock = { workspace = true }
 tokio = { workspace = true }
 

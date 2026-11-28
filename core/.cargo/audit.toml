@@ -16,6 +16,11 @@
 # script; the advisories list no fixed version). The lru pair the
 # 2026-11-06 run reported (RUSTSEC-2026-0002, RUSTSEC-2026-0253) cleared with
 # aws-sdk-s3 1.152.0, which takes lru 0.18.5.
+#
+# zip 3.0.0 left the tree on 2026-11-28 (P00.S16): utoipa-swagger-ui 9.0.2,
+# the only crate that pulled it, was a dependency of oxploy-api that no
+# target loaded. Its four ignores here and its two vulnerabilities
+# (RUSTSEC-2026-0545, -0548) went with it.
 
 [advisories]
 ignore = [
@@ -55,13 +60,4 @@ ignore = [
     # ssh-key) only sign with our own keys and never decrypt attacker
     # controlled RSA ciphertext, which is what the attack requires.
     "RUSTSEC-2023-0071",
-    # zip 3.0.0 (RUSTSEC-2026-0367/-0368/-0369/-0429, symlink/SUID/abort
-    # issues in ZipArchive::extract) is a build-time dependency of
-    # utoipa-swagger-ui 9.0.2, used once at compile time to embed the bundled
-    # Swagger UI assets. No attacker-controlled archive is ever extracted.
-    # The fix (zip 9) needs a utoipa-swagger-ui major bump; follow-up.
-    "RUSTSEC-2026-0367",
-    "RUSTSEC-2026-0368",
-    "RUSTSEC-2026-0369",
-    "RUSTSEC-2026-0429",
 ]

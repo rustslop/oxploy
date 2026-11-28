@@ -43,7 +43,7 @@
 - **Features:** PLT-007
 - **Depends on:** P00.S07
 - **Files:** `core/crates/oxploy-api/src/routers/mod.rs`, `core/crates/oxploy-cli/src/main.rs`
-- **Do:** Consider `docs.rs` from P00.S07. Annotate handlers and request and response types with `utoipa`, starting with the highest-traffic ones. Serve `/api/openapi.json`, and make `oxploy openapi` print the same. Add a test that lists every route that has no annotation, with an allow-list that must reach zero by the end of this step. Error responses use problem+json in the document.
+- **Do:** Consider `docs.rs` from P00.S07. Annotate handlers and request and response types with `utoipa`, starting with the highest-traffic ones. Serve `/api/openapi.json`, and make `oxploy openapi` print the same. Add a test that lists every route that has no annotation, with an allow-list that must reach zero by the end of this step. Error responses use problem+json in the document. (`utoipa` and `utoipa-swagger-ui` are no longer in the manifests: P00.S16 removed both on 2026-11-28, because no target of `oxploy-api` loaded them, and the workspace now denies a dependency nothing uses. Add them back here, with the code that uses them.)
 - **Acceptance:** Every route is in the document. `oxploy openapi` output validates with an OpenAPI linter.
 - **Verify:** `cargo test -p oxploy-api openapi_ && cargo run -p oxploy-cli -- openapi > /dev/null`
 - **Size:** XL

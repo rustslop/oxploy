@@ -10,11 +10,9 @@ repository.workspace = true
 oxploy-domain = { path = "../oxploy-domain" }
 oxploy-infra = { path = "../oxploy-infra" }
 oxploy-auth = { path = "../oxploy-auth" }
-oxploy-providers = { path = "../oxploy-providers" }
 oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
-oxploy-templates = { path = "../oxploy-templates" }
 tokio = { workspace = true, features = ["process", "fs"] }
 tokio-cron-scheduler = { workspace = true }
 croner = { workspace = true }
@@ -22,7 +20,6 @@ chrono-tz = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-bytes = { workspace = true }
 time = { workspace = true }
 bollard = { workspace = true }
 sea-orm = { workspace = true }
@@ -31,12 +28,9 @@ serde_yaml = { workspace = true }
 tempfile = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
-rand = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-rstest = { workspace = true }
-insta = { workspace = true }
 oxploy-test-support = { path = "../oxploy-test-support" }
 tracing-subscriber = { workspace = true }
 

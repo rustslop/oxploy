@@ -9,8 +9,9 @@
 //!    CI can never quietly test a different compiler than the repo pins.
 //! 4. New clippy findings from a bump are fixed, not silenced: the count of
 //!    `allow`/`expect` lint-suppression attributes under `core/crates`, the
-//!    inner ones since P00.S15, is pinned here, so a bump may not buy silence
-//!    by adding attributes.
+//!    inner ones since P00.S15 and those written as a `cfg_attr` since
+//!    P00.S17, is pinned here, so a bump may not buy silence by adding
+//!    attributes.
 //! 5. The plan row stays honest about going stale: a feature row under
 //!    `docs/plans/` whose own evidence discloses a stable release newer than
 //!    the pin may not claim ✅ (the 2026-11-19 final audit found REP-008
@@ -31,7 +32,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::iter::Peekable;
 use std::path::{Path, PathBuf};
+use std::str::Chars;
 
 /// The current stable release (2026-11-23; `rustup check` offers nothing
 /// newer). Update this constant, `core/rust-toolchain.toml`, `core/Cargo.toml`
@@ -73,13 +76,24 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// rule 10 forbids the edit (REP-032), and the rest are live. The outer count
 /// fell by one in the same step, an `expect` rustc reported unfulfilled
 /// (`setup_traefik_sync`, REP-029): 241 + 213. Three inner allowances written
-/// as a `cfg_attr` are not counted yet (REP-030).
+/// as a `cfg_attr` were not counted yet (REP-030).
+///
+/// 454 -> 458 (P00.S17, REP-030): the scan counts an allowance written as a
+/// `cfg_attr` as well, inner or outer, for what the attribute carries.
+/// `cfg_attr(test, ` stood between `#![` and `allow(`, and the scan passed
+/// the attribute by. Three are inner, the crate roots of `oxploy-api`,
+/// `oxploy-infra` and `oxploy-e2e`, live when P00.S15 removed every inner
+/// allowance. One is outer, on the module of `oxploy-api`'s routers that
+/// nothing outside the `billing` feature uses, and the Do of that step had
+/// not seen it: live, since without it `cargo clippy -p oxploy-api --lib`
+/// reports four items of the module as never used. None was added or
+/// removed: 241 + 213 + 4.
 ///
 /// `docs/plans/` states this value in rows of its own, and
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 454;
+const ALLOW_ATTRIBUTE_BASELINE: usize = 458;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:
@@ -91,6 +105,17 @@ const ALLOWANCE_OPENINGS: [&str; 4] = [
     concat!("#![allo", "w("),
     concat!("#![expec", "t("),
 ];
+
+/// The opening of a `cfg_attr`, inner and outer (P00.S17: an allowance under
+/// a condition counts like the others). An opening alone makes the line
+/// count for nothing: the line is one when the attribute carries an
+/// allowance of `CARRIED_ALLOWANCES`, read from the attribute up to the `)`
+/// that closes it. Assembled as the needles above are.
+const CONDITIONAL_OPENINGS: [&str; 2] = [concat!("#![cfg_at", "tr("), concat!("#[cfg_at", "tr(")];
+
+/// What a `cfg_attr` carries that makes it an allowance: `allow` or
+/// `expect`, a word of its own and followed by `(`.
+const CARRIED_ALLOWANCES: [&str; 2] = ["allow", "expect"];
 
 /// Repo root (`core/crates/oxploy-api` -> 3 levels up).
 fn repo_root() -> PathBuf {
@@ -173,9 +198,9 @@ fn no_allow_attributes_were_added_by_the_toolchain_bump() {
     assert_eq!(
         count, ALLOW_ATTRIBUTE_BASELINE,
         "core/crates now carries {count} `allow`/`expect` suppression attributes \
-         (baseline {ALLOW_ATTRIBUTE_BASELINE}, outer and inner). Fix the finding, remove \
-         an old allowance, or change this baseline in the same commit with a written \
-         reason"
+         (baseline {ALLOW_ATTRIBUTE_BASELINE}, outer and inner, plain or under a `cfg_attr`). Fix \
+         the finding, remove an old allowance, or change this baseline in the same commit with a \
+         written reason"
     );
 }
 
@@ -188,10 +213,9 @@ const INNER_ALLOW_ATTRIBUTE: &str = concat!("#![all", "ow(clippy::unwrap_used)]"
 const INNER_EXPECT_ATTRIBUTE: &str = concat!("#![exp", "ect(clippy::unwrap_used)]");
 
 /// An attribute written where the code under `core/crates` writes its inner
-/// allowances: at the top of a file, indented inside a test module, and with
-/// its lint list on the lines below the opening. Each comes as `(where, the
-/// text with it, the same text without it)`.
-fn placements(attribute: &str) -> Vec<(&'static str, String, String)> {
+/// allowances: at the top of a file and indented inside a test module. Each
+/// comes as `(where, the text with it, the same text without it)`.
+fn sites(attribute: &str) -> Vec<(&'static str, String, String)> {
     vec![
         (
             "at the top of a file",
@@ -203,15 +227,22 @@ fn placements(attribute: &str) -> Vec<(&'static str, String, String)> {
             format!("mod tests {{\n    {attribute}\n    use super::*;\n}}\n"),
             "mod tests {\n    use super::*;\n}\n".to_string(),
         ),
-        (
-            "with its lint list on the lines below",
-            format!(
-                "{}\nfn main() {{}}\n",
-                attribute.replace("clippy::unwrap_used)]", "\n    clippy::unwrap_used,\n)]")
-            ),
-            "fn main() {}\n".to_string(),
-        ),
     ]
+}
+
+/// `sites`, and the attribute at the top of a file with its lint list on the
+/// lines below the opening.
+fn placements(attribute: &str) -> Vec<(&'static str, String, String)> {
+    let mut out = sites(attribute);
+    out.push((
+        "with its lint list on the lines below",
+        format!(
+            "{}\nfn main() {{}}\n",
+            attribute.replace("clippy::unwrap_used)]", "\n    clippy::unwrap_used,\n)]")
+        ),
+        "fn main() {}\n".to_string(),
+    ));
+    out
 }
 
 /// P00.S15 (REP-026). An inner allowance is an allowance. The Acceptance of
@@ -265,6 +296,152 @@ fn a_comment_quoting_an_opening_is_not_an_allowance() {
             allowance_lines(plain),
             "a doc comment quoting {opening} is not an allowance"
         );
+    }
+}
+
+/// The openings of a `cfg_attr`, inner and outer (P00.S17), apart from the
+/// attribute as the needles above are: the scan reads this file too.
+const INNER_CFG_ATTR_OPENING: &str = concat!("#![cfg_at", "tr(");
+const OUTER_CFG_ATTR_OPENING: &str = concat!("#[cfg_at", "tr(");
+
+/// What the code under `core/crates` writes under the condition, and the
+/// lint list it carries: line 9 of `oxploy-api/src/lib.rs` and line 1338 of
+/// `oxploy-api/src/routers/mod.rs`.
+const UNDER_TEST: &str = "test";
+const WITHOUT_BILLING: &str = "not(feature = \"billing\")";
+const CRATE_ROOT_LINTS: &str = "allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)";
+const STRIPE_MODULE_LINTS: &str = "allow(dead_code)";
+
+/// An allowance under a condition, in the two shapes the scan has to tell
+/// apart: as the code writes it, and with its condition and its lint list on
+/// separate lines. Each comes as `(shape, the attribute)`.
+fn conditional_allowances(
+    opening: &str,
+    condition: &str,
+    lints: &str,
+) -> Vec<(&'static str, String)> {
+    vec![
+        ("as the code writes it", format!("{opening}{condition}, {lints})]")),
+        (
+            "with its condition and its lint list on separate lines",
+            format!("{opening}\n    {condition},\n    {lints},\n)]"),
+        ),
+    ]
+}
+
+/// P00.S17 (REP-030). An allowance under a condition is an allowance. The
+/// Acceptance of that step, in both of its halves, for an inner `cfg_attr`
+/// and an outer one, for `allow(` and for `expect(`, in each shape and in
+/// each place the code writes one.
+#[test]
+fn an_allowance_under_a_condition_counts_like_the_others() {
+    let forms = [
+        (INNER_CFG_ATTR_OPENING, UNDER_TEST, CRATE_ROOT_LINTS, INNER_ALLOW_ATTRIBUTE),
+        (INNER_CFG_ATTR_OPENING, UNDER_TEST, "expect(clippy::unwrap_used)", INNER_EXPECT_ATTRIBUTE),
+        (OUTER_CFG_ATTR_OPENING, WITHOUT_BILLING, STRIPE_MODULE_LINTS, OUTER_ALLOW_ATTRIBUTE),
+        (OUTER_CFG_ATTR_OPENING, WITHOUT_BILLING, "expect(dead_code)", OUTER_EXPECT_ATTRIBUTE),
+    ];
+    for (opening, condition, lints, unconditional) in forms {
+        let plain = sites(unconditional);
+        for (shape, conditional) in conditional_allowances(opening, condition, lints) {
+            for (place, (where_, with, without)) in sites(&conditional).into_iter().enumerate() {
+                assert_eq!(
+                    allowance_lines(&with),
+                    allowance_lines(&without) + 1,
+                    "adding {conditional} {where_}, {shape}, must raise the count the guard sees"
+                );
+                assert_eq!(
+                    allowance_lines(&without),
+                    allowance_lines(&with) - 1,
+                    "deleting {conditional} {where_}, {shape}, must lower the count the guard sees"
+                );
+                assert_eq!(
+                    allowance_lines(&with),
+                    allowance_lines(&plain[place].1),
+                    "{conditional} {where_}, {shape}, must count like {unconditional}"
+                );
+            }
+        }
+    }
+}
+
+/// P00.S17 (REP-030). What a `cfg_attr` carries is read from the attribute
+/// alone, as Rust reads it: an `allow(` in a string or a comment of the
+/// attribute is none, a `)` in one does not close it, and what stands after
+/// the attribute is not its own. Each case is `(what it pins, the text, how
+/// many lines the guard must see)`. The cases that end in 1 are read past a
+/// literal or a comment to the allowance behind it.
+#[test]
+fn a_cfg_attr_is_an_allowance_for_what_it_carries_in_code_alone() {
+    let plain = INNER_ALLOW_ATTRIBUTE;
+    let inner = INNER_CFG_ATTR_OPENING;
+    let cases = vec![
+        (
+            "another attribute, and no allowance",
+            format!("{inner}docsrs, feature(doc_auto_cfg))]"),
+            0,
+        ),
+        ("a lint level that is no allowance", format!("{inner}test, warn(unused))]"), 0),
+        ("a word that ends in allow", format!("{inner}test, disallow(unused))]"), 0),
+        ("an allow( quoted in a string", format!("{inner}docsrs, doc = \"allow(unused)\")]"), 0),
+        (
+            "an allow( quoted in a raw string",
+            format!("{inner}docsrs, doc = r#\"see \"allow(unused)\" in prose\"#, feature(y))]"),
+            0,
+        ),
+        (
+            "an allow( quoted in a line comment inside the attribute",
+            format!("{inner}\n    test,\n    // allow(unused) was here\n    feature(y),\n)]"),
+            0,
+        ),
+        (
+            "an allow( quoted in a block comment nested in another",
+            format!(
+                "{inner}\n    test, /* outer /* nested */ allow(unused) */\n    feature(y),\n)]"
+            ),
+            0,
+        ),
+        (
+            "a string of the attribute",
+            format!("{inner}docsrs, doc = \"see allow(unused) in prose\", allow(unused))]"),
+            1,
+        ),
+        ("a ) quoted in a string", format!("{inner}docsrs, doc = \":-)\", allow(unused))]"), 1),
+        (
+            "a ) quoted in a raw string",
+            format!("{inner}docsrs, doc = r##\"a )\"# and a quote\"##, allow(unused))]"),
+            1,
+        ),
+        ("a character literal", format!("{inner}docsrs, doc = ')', allow(unused))]"), 1),
+        ("a raw identifier", format!("{inner}docsrs, doc(r#Try), allow(unused))]"), 1),
+        (
+            "a line comment inside the attribute",
+            format!("{inner}\n    test, // under test only\n    allow(unused),\n)]"),
+            1,
+        ),
+        (
+            "a block comment inside the attribute",
+            format!("{inner}\n    test, /* ( */\n    allow(unused),\n)]"),
+            1,
+        ),
+        (
+            "an inner allowance on the line after the attribute",
+            format!("{inner}docsrs, doc = \":-)\")]\n{plain}"),
+            1,
+        ),
+        (
+            "an inner allowance after an attribute of several lines",
+            format!("{inner}\n    docsrs,\n    feature(doc_auto_cfg),\n)]\n{plain}"),
+            1,
+        ),
+        (
+            "a doc comment quoting the whole conditional allowance",
+            format!("//! The crate root says `{inner}test, allow(unused))`.\nfn main() {{}}\n"),
+            0,
+        ),
+    ];
+    for (what, text, expected) in cases {
+        assert_eq!(allowance_lines(&text), expected, "{what}:\n{text}");
     }
 }
 
@@ -749,15 +926,190 @@ fn plan_files() -> Vec<PathBuf> {
 }
 
 /// How many lines of `text` hold an `allow`/`expect` suppression attribute,
-/// outer or inner.
+/// outer or inner, written plain or as a `cfg_attr` that carries one.
 ///
 /// A line counts when its code holds an opening: the part before any `//`
 /// comment. An attribute always opens before any comment of its line, and a
-/// comment that quotes an opening describes an allowance and is none.
+/// comment that quotes an opening describes an allowance and is none. A
+/// `cfg_attr` counts for what it carries, on the line of its opening or on a
+/// line below it: the attribute is read as far as the `)` that closes it.
 fn allowance_lines(text: &str) -> usize {
-    text.lines()
-        .filter(|line| ALLOWANCE_OPENINGS.iter().any(|opening| code_of(line).contains(opening)))
-        .count()
+    let mut held = BTreeSet::new();
+    let mut start = 0;
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let code = code_of(line);
+        if ALLOWANCE_OPENINGS.iter().any(|opening| code.contains(opening))
+            || opens_conditional_allowance(code, &text[start..])
+        {
+            held.insert(index);
+        }
+        start += line.len();
+    }
+    held.len()
+}
+
+/// Whether the code of a line opens a `cfg_attr` that carries an allowance.
+/// `tail` is the text from the start of that line, so that an attribute
+/// opened in the code is read on into the lines below it.
+fn opens_conditional_allowance(code: &str, tail: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = conditional_opening_at(code, from) {
+        if carries_allowance(&tail[at..]) {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
+}
+
+/// Where the first opening of a `cfg_attr` stands in `code`, from `from` on.
+fn conditional_opening_at(code: &str, from: usize) -> Option<usize> {
+    CONDITIONAL_OPENINGS
+        .iter()
+        .filter_map(|opening| code[from..].find(opening))
+        .map(|at| from + at)
+        .min()
+}
+
+/// Whether the `cfg_attr` attribute that opens where `tail` begins carries
+/// an allowance: `allow(` or `expect(` as a word of its own, in code, from
+/// the `(` that opens the attribute to the one that closes it.
+///
+/// The text is read as Rust reads it, so that the attribute ends where it
+/// ends: a parenthesis inside a string or a character literal closes nothing,
+/// and neither a literal nor a comment carries an allowance.
+fn carries_allowance(tail: &str) -> bool {
+    let Some((_, arguments)) = tail.split_once('(') else {
+        return false;
+    };
+    let mut chars = arguments.chars().peekable();
+    let (mut depth, mut carried) = (1usize, false);
+    while depth > 0 {
+        let Some(c) = chars.next() else { break };
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '"' => skip_string(&mut chars),
+            '/' if chars.peek() == Some(&'/') => skip_line_comment(&mut chars),
+            '/' if chars.peek() == Some(&'*') => skip_block_comment(&mut chars),
+            '\'' => skip_char_literal(&mut chars),
+            _ if is_word_char(c) => {
+                let (read, after) = (word(&mut chars, c), chars.peek().copied());
+                match (read.as_str(), after) {
+                    ("r" | "br", Some('"')) => skip_raw_string(&mut chars),
+                    ("r" | "br", Some('#')) if raw_string_opens(&chars) => {
+                        skip_raw_string(&mut chars);
+                    }
+                    ("b", Some('"')) => skip_string(&mut chars),
+                    (lint, Some('(')) if CARRIED_ALLOWANCES.contains(&lint) => carried = true,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    carried
+}
+
+/// Whether a raw string literal opens at the `#` that stands to be read: as
+/// many `#`s and then a `"`, where a raw identifier has a letter.
+fn raw_string_opens(chars: &Peekable<Chars<'_>>) -> bool {
+    let mut look = chars.clone();
+    while look.next_if(|c| *c == '#').is_some() {}
+    look.peek() == Some(&'"')
+}
+
+/// A word of the text: `first` and each character after it that continues an
+/// identifier. The character that ends it stays to be read.
+fn word(chars: &mut Peekable<Chars<'_>>, first: char) -> String {
+    let mut word = String::from(first);
+    while let Some(c) = chars.next_if(|c| is_word_char(*c)) {
+        word.push(c);
+    }
+    word
+}
+
+/// Whether `c` continues an identifier: a letter, a digit or `_`.
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The rest of a string literal, from after its opening `"`: `\` takes the
+/// character after it, and an unescaped `"` ends it.
+fn skip_string(chars: &mut Peekable<Chars<'_>>) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let _ = chars.next();
+            }
+            '"' => break,
+            _ => {}
+        }
+    }
+}
+
+/// The rest of a raw string literal, from before the `#`s that open it: up
+/// to the `"` that as many `#`s follow.
+fn skip_raw_string(chars: &mut Peekable<Chars<'_>>) {
+    let opening = hashes(chars);
+    let _ = chars.next();
+    while let Some(c) = chars.next() {
+        if c == '"' && hashes(chars) == opening {
+            break;
+        }
+    }
+}
+
+/// The `#`s that stand to be read, and past them.
+fn hashes(chars: &mut Peekable<Chars<'_>>) -> usize {
+    let mut count = 0;
+    while chars.next_if(|c| *c == '#').is_some() {
+        count += 1;
+    }
+    count
+}
+
+/// The rest of a `//` comment, from its second `/`: to the end of its line.
+fn skip_line_comment(chars: &mut Peekable<Chars<'_>>) {
+    let _ = chars.find(|c| *c == '\n');
+}
+
+/// The rest of a `/* */` comment, from its `*`, with a comment nested in it
+/// counted as one.
+fn skip_block_comment(chars: &mut Peekable<Chars<'_>>) {
+    let mut depth = 1usize;
+    while depth > 0 {
+        match chars.next() {
+            Some('*') if chars.peek() == Some(&'/') => {
+                let _ = chars.next();
+                depth -= 1;
+            }
+            Some('/') if chars.peek() == Some(&'*') => {
+                let _ = chars.next();
+                depth += 1;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+}
+
+/// The rest of a character literal, from after its opening `'`: its one
+/// character, an escape included, and the `'` that ends it. A lifetime opens
+/// no literal: its first letter is read here and nothing after it.
+fn skip_char_literal(chars: &mut Peekable<Chars<'_>>) {
+    let escaped = chars.peek() == Some(&'\\');
+    let _ = chars.next();
+    if escaped {
+        let unicode = chars.peek() == Some(&'u');
+        let _ = chars.next();
+        if unicode {
+            let _ = chars.find(|c| *c == '}');
+        }
+    }
+    if chars.peek() == Some(&'\'') {
+        let _ = chars.next();
+    }
 }
 
 /// The part of `line` that is code: what stands before any `//` comment.

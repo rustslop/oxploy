@@ -16,7 +16,6 @@ oxploy-auth = { path = "../oxploy-auth" }
 oxploy-infra = { path = "../oxploy-infra" }
 oxploy-api = { path = "../oxploy-api" }
 oxploy-jobs = { path = "../oxploy-jobs" }
-oxploy-monitoring = { path = "../oxploy-monitoring" }
 oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-caddy = { path = "../oxploy-caddy" }
@@ -27,9 +26,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
-serde = { workspace = true }
 sea-orm = { workspace = true }
-sea-orm-migration = { workspace = true }
 ulid = { workspace = true }
 axum = { workspace = true }
 bollard = { workspace = true }

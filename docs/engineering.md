@@ -45,6 +45,7 @@ The category comes first (`docker`, `push`, `stashes`, `hardware`), so a change 
 - Explicit `db.begin()` for multi-table writes.
 - Comment the cancellation safety of each `select!` arm.
 - Migrations are append-only.
+- A dependency that no target loads fails the build: `cargo::unused_dependencies` is `deny` in the workspace `[lints]`. It does not see one that another dependency already pulls in (REP-033), so a crate lists what its own code uses.
 
 ## API
 

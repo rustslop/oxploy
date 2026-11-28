@@ -12,6 +12,10 @@
 # sea-orm 1.1.20, anyhow 1.0.104 is past its unsoundness advisory, and
 # phonenumber moved to the fixed quick-xml 0.41.
 #
+# P00.S16 (2026-11-28) cleared four more: zip 3 left the tree with
+# utoipa-swagger-ui, which no target of oxploy-api loaded, and took its two
+# vulnerabilities (RUSTSEC-2026-0545, -0548) with it.
+#
 # The AWS SDK is held at its 2026-10-01 release train (aws-config 1.12.0,
 # aws-types 1.6.0, aws-smithy-http-client 1.5.0), retested at the 1.100.0 bump
 # (P00.S08, 2026-11-23). `cargo update` on its own does not keep that set: it
@@ -22,7 +26,8 @@
 # (P18.S09 takes russh to >= 0.65.0). That AWS set is what still pins
 # h2 0.3.27, rustls 0.21.12, rustls-webpki 0.101.7 and pin-utils here, so the
 # ignore list is unchanged; `cargo deny check` on 2026-11-23 matched every
-# entry and reported no `advisory-not-detected`. Retest at the quarterly
+# entry and reported no `advisory-not-detected`, and so did the run of
+# 2026-11-28 after P00.S16. Retest at the quarterly
 # toolchain update (docs/README.md) and when russh or the AWS SDK move.
 #
 # Vulnerabilities (real CVEs) stay denied: every entry below carries a written
@@ -54,10 +59,6 @@ ignore = [
     { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.101.7 via the AWS SDK" },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via aws-sigv4 1.6.0, and 0.7.0-rc.28 pinned by the crypto-primes pre-release in russh's forked ssh-key; no in-range fix while the AWS SDK set is pinned (see the section header). The affected operations run on keys we generate" },
     { id = "RUSTSEC-2023-0071", reason = "rsa has no fixed release upstream; both copies (jsonwebtoken 10.4.0 via octocrab, and russh's forked ssh-key) only sign with our own keys, never decrypt attacker ciphertext" },
-    { id = "RUSTSEC-2026-0367", reason = "zip 3 is utoipa-swagger-ui's build dep embedding bundled assets; extract() is never called on attacker input" },
-    { id = "RUSTSEC-2026-0368", reason = "zip 3 is utoipa-swagger-ui's build dep embedding bundled assets; extract() is never called on attacker input" },
-    { id = "RUSTSEC-2026-0369", reason = "zip 3 is utoipa-swagger-ui's build dep embedding bundled assets; extract() is never called on attacker input" },
-    { id = "RUSTSEC-2026-0429", reason = "zip 3 is utoipa-swagger-ui's build dep embedding bundled assets; extract() is never called on attacker input" },
 ]
 
 [licenses]

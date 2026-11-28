@@ -72,10 +72,15 @@ too_many_lines = "allow"
 useless_conversion = "allow"
 explicit_iter_loop = "allow"
 
+[workspace.lints.cargo]
+# A dependency a crate lists and no target of it loads fails the build
+# (P00.S16, REP-027). The lint leaves two things alone: a crate that another
+# dependency already pulls in (REP-033), and [dev-dependencies].
+unused_dependencies = "deny"
+
 [workspace.dependencies]
 # Async runtime
 tokio = { version = "1", features = ["full"] }
-tokio-stream = "0.1"
 futures = "0.3"
 futures-util = "0.3"
 
@@ -143,10 +148,6 @@ aws-config = "1"
 # OAuth / Git providers
 octocrab = "0.50"
 
-# OpenAPI
-utoipa = { version = "5", features = ["axum_extras"] }
-utoipa-swagger-ui = { version = "9", features = ["axum"] }
-
 # CLI
 clap = { version = "4", features = ["derive", "env"] }
 
@@ -157,9 +158,6 @@ chrono-tz = "0.10"
 
 # System info
 sysinfo = "0.33"
-
-# Bytes
-bytes = "1"
 
 # Rate limiting
 tower_governor = "0.8"
@@ -207,5 +205,4 @@ insta = { version = "1", features = ["yaml"] }
 wiremock = "0.6"
 testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
-proptest = "1"
 async-trait = "0.1"

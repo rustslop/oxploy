@@ -1,6 +1,6 @@
 //! GitHub API client.
 
-#![allow(clippy::redundant_clone, clippy::map_unwrap_or)]
+#![allow(clippy::map_unwrap_or)]
 
 use octocrab::Octocrab;
 use serde::{Deserialize, Serialize};
@@ -182,10 +182,7 @@ impl GitHubClient {
                 .as_ref()
                 .map(|u| u.to_string())
                 .unwrap_or_else(|| format!("https://github.com/{owner}/{repo}.git")),
-            ssh_url: r
-                .ssh_url
-                .clone()
-                .unwrap_or_else(|| format!("git@github.com:{owner}/{repo}.git")),
+            ssh_url: r.ssh_url.unwrap_or_else(|| format!("git@github.com:{owner}/{repo}.git")),
         })
     }
 

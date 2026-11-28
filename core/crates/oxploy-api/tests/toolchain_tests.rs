@@ -23,6 +23,10 @@
 //!    the pin at 242 and REP-008, JOB-016 and REP-026 still saying 241,
 //!    because the commit that moved the constant corrected one row (TST-013)
 //!    and no other.
+//! 7. No file-level allowance silences a lint that reports code nothing
+//!    uses, an unused import, an unread binding or a redundant clone
+//!    (P00.S18): such an allowance covers every item of its file, the code
+//!    outside any test module included.
 //!
 //! Written without a single `unwrap`/`expect` on purpose: the file that
 //! guards the "no new allows" rule would be the wrong place for one.
@@ -30,11 +34,11 @@
 //! Next bump (quarterly, see docs/README.md): update `EXPECTED_TOOLCHAIN`
 //! together with the three files it is checked against.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
-use std::str::Chars;
 
 /// The current stable release (2026-11-23; `rustup check` offers nothing
 /// newer). Update this constant, `core/rust-toolchain.toml`, `core/Cargo.toml`
@@ -89,11 +93,26 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// reports four items of the module as never used. None was added or
 /// removed: 241 + 213 + 4.
 ///
+/// 458 -> 455 (P00.S18, REP-031): no file-level allowance silences a lint
+/// that reports code nothing uses, an unused import, a binding nothing
+/// reads or a redundant clone. `no_file_level_allowance_silences_a_lint_that_reports_unused_code`
+/// reads the root of every file for one. Six carried one, and each is gone
+/// with the code that needed it. Four are the files that step names: the
+/// unused `sea_orm::QueryResult` of `oxploy-infra`'s `services/infra.rs`,
+/// the four bindings the `infra_auth_tests` of `oxploy-test-support` never
+/// read, and the three clones in the unit tests of `oxploy-auth`'s `rbac.rs`
+/// and `session.rs`. Two the Do of that step had not seen, and the
+/// Acceptance's "no file-level allowance of `core/crates`" covers them too:
+/// a clone outside any test module in `oxploy-providers`'s `github.rs` and
+/// in `oxploy-traefik`'s `labels.rs`. Three attributes went whole, the
+/// single-lint ones of `rbac.rs`, `session.rs` and `labels.rs`; the other
+/// three lost one lint of a list and stand: 241 + 213 + 4 - 3.
+///
 /// `docs/plans/` states this value in rows of its own, and
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 458;
+const ALLOW_ATTRIBUTE_BASELINE: usize = 455;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:
@@ -442,6 +461,364 @@ fn a_cfg_attr_is_an_allowance_for_what_it_carries_in_code_alone() {
     ];
     for (what, text, expected) in cases {
         assert_eq!(allowance_lines(&text), expected, "{what}:\n{text}");
+    }
+}
+
+/// P00.S18 (REP-031). The lints that report code nothing uses: an import, a
+/// binding and a clone.
+const UNUSED_CODE_LINTS: [&str; 3] =
+    ["unused_imports", "unused_variables", "clippy::redundant_clone"];
+
+/// The groups that hold a lint of `UNUSED_CODE_LINTS` in the pinned
+/// toolchain, probed on rustc and clippy 1.100.0: rustc's `unused` holds the
+/// first two, clippy keeps `clippy::redundant_clone` in its nursery, and
+/// `warnings` holds every lint.
+const UNUSED_CODE_LINT_GROUPS: [&str; 3] = ["unused", "warnings", "clippy::nursery"];
+
+/// Whether a lint an `allow` names silences one of `UNUSED_CODE_LINTS`:
+/// itself, with or without its `rustc::` tool, or a group that holds it.
+fn silences_an_unused_code_lint(lint: &str) -> bool {
+    let lint = lint.strip_prefix("rustc::").unwrap_or(lint);
+    UNUSED_CODE_LINTS.contains(&lint) || UNUSED_CODE_LINT_GROUPS.contains(&lint)
+}
+
+/// P00.S18 (REP-031). Which lints an `allow` may name for the guard to read
+/// it: the three by name, with or without the `rustc::` tool, and the groups
+/// that hold them. A lint that reports something else, and a group that holds
+/// none of the three, is not read; `clippy::perf` and `clippy::all` are among
+/// those, since clippy 1.100.0 keeps `clippy::redundant_clone` in its nursery.
+#[test]
+fn a_lint_silences_an_unused_code_lint_by_its_name_or_by_a_group_holding_it() {
+    let silencing = [
+        "unused_imports",
+        "rustc::unused_imports",
+        "unused_variables",
+        "rustc::unused_variables",
+        "clippy::redundant_clone",
+        "unused",
+        "warnings",
+        "clippy::nursery",
+    ];
+    for lint in silencing {
+        assert!(
+            silences_an_unused_code_lint(lint),
+            "{lint} silences a lint that reports unused code"
+        );
+    }
+    let other = [
+        "clippy::unwrap_used",
+        "missing_docs",
+        "dead_code",
+        "unused_mut",
+        "clippy::perf",
+        "clippy::all",
+        "clippy::map_unwrap_or",
+        "rustc::dead_code",
+    ];
+    for lint in other {
+        assert!(!silences_an_unused_code_lint(lint), "{lint} silences none of the three");
+    }
+}
+
+/// P00.S18 (REP-031). The Acceptance of that step, in its first clause: no
+/// file-level allowance under `core/crates` silences `unused_imports`,
+/// `unused_variables` or `clippy::redundant_clone` for code outside a test
+/// module. A file-level allowance is an inner attribute at the root of a
+/// file, and it covers every item of the file, so it covers that code by
+/// standing where it does. The alternative the Do of that step leaves, an
+/// allowance that covers only the test module needing it, stands inside the
+/// module or on its declaration, where the scan does not read it.
+#[test]
+fn no_file_level_allowance_silences_a_lint_that_reports_unused_code() {
+    let root = repo_root();
+    let mut found = Vec::new();
+    for path in rust_sources() {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for (line, lints) in file_level_allowances(&text) {
+            let silenced: Vec<&str> = lints
+                .iter()
+                .filter(|lint| silences_an_unused_code_lint(lint))
+                .map(String::as_str)
+                .collect();
+            if silenced.is_empty() {
+                continue;
+            }
+            let file = path.strip_prefix(&root).unwrap_or(&path).display();
+            found.push(format!("{}:{line}: {}", file, silenced.join(", ")));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "core/crates carries a file-level allowance that silences a lint reporting code nothing \
+         uses, an unused import, a binding nothing reads or a redundant clone. It covers every item \
+         of its file, the code outside any test module included. Fix the code so that the allowance \
+         goes, or let it cover the test module alone that needs it (P00.S18, REP-031):\n  {}",
+        found.join("\n  ")
+    );
+}
+
+/// The scan is only good for the tree if it reads real files as it reads the
+/// fixtures. `core/crates/oxploy-api/src/lib.rs` carries the two forms a
+/// file-level allowance takes in the tree: one under a condition, and a list
+/// on several lines with a comment inside. A change to what that file allows
+/// at its root changes this pin with it.
+#[test]
+fn the_scan_reads_the_file_level_allowances_the_tree_carries() {
+    let text = read_repo_file("core/crates/oxploy-api/src/lib.rs");
+    let read: Vec<Vec<String>> =
+        file_level_allowances(&text).into_iter().map(|(_, lints)| lints).collect();
+    let expected = vec![
+        ["clippy::unwrap_used", "clippy::expect_used", "clippy::panic"]
+            .map(str::to_string)
+            .to_vec(),
+        [
+            "clippy::cast_possible_truncation",
+            "clippy::items_after_statements",
+            "clippy::similar_names",
+            "clippy::option_if_let_else",
+            "clippy::manual_let_else",
+        ]
+        .map(str::to_string)
+        .to_vec(),
+    ];
+    assert_eq!(
+        read, expected,
+        "the scan no longer reads the file-level allowances of core/crates/oxploy-api/src/lib.rs as it \
+         did; if that file's root changed, change this pin with it, and if not, the scan lost a form"
+    );
+}
+
+/// The opening of a plain inner allowance, for a fixture whose lint list
+/// stands on the lines below it. Assembled as the needles of the count are,
+/// since the count reads this file too.
+const INNER_ALLOW_OPENING: &str = concat!("#![all", "ow(");
+
+/// An inner allowance of `lints` on one line, as the code writes it.
+fn inner_allowance(lints: &str) -> String {
+    INNER_ALLOW_ATTRIBUTE.replace("clippy::unwrap_used", lints)
+}
+
+/// One file-level allowance as the cases below expect it: the line of its
+/// opening and the lints it allows.
+fn allowance_at(line: usize, lints: &[&str]) -> FileLevelAllowance {
+    (line, lints.iter().map(|lint| (*lint).to_string()).collect())
+}
+
+/// P00.S18 (REP-031). What the scan reads of a file: the inner attributes at
+/// its root, as the code under `core/crates` writes them, and nothing else.
+/// Each case is `(what it pins, the text, the file-level allowances it
+/// holds)`. The cases that hold none are the forms the Acceptance leaves
+/// alone, and the text that is no allowance at all.
+#[test]
+fn file_level_allowances_are_read_from_the_root_of_a_file_alone() {
+    let plain = "fn main() {}\n";
+    let opening = INNER_ALLOW_OPENING;
+    let conditional = INNER_CFG_ATTR_OPENING;
+    let cases: Vec<(&str, String, Vec<FileLevelAllowance>)> = vec![
+        (
+            "one lint, as the code writes it",
+            format!("{}\n{plain}", inner_allowance("unused_imports")),
+            vec![allowance_at(1, &["unused_imports"])],
+        ),
+        (
+            "a list with the lint last, as the services of `oxploy-infra` wrote it",
+            format!(
+                "{}\n{plain}",
+                inner_allowance(
+                    "missing_docs, clippy::too_many_arguments, clippy::wildcard_imports, unused_imports"
+                )
+            ),
+            vec![allowance_at(
+                1,
+                &[
+                    "missing_docs",
+                    "clippy::too_many_arguments",
+                    "clippy::wildcard_imports",
+                    "unused_imports",
+                ],
+            )],
+        ),
+        (
+            "after the doc comments of the file",
+            format!(
+                "//! Infrastructure CRUD services.\n//!\n//! Each function wraps an operation.\n\n{}\n{plain}",
+                inner_allowance("unused_variables")
+            ),
+            vec![allowance_at(5, &["unused_variables"])],
+        ),
+        (
+            "after a block doc comment",
+            format!("/*! Services,\n * wrapped. */\n{}\n{plain}", inner_allowance("unused_variables")),
+            vec![allowance_at(3, &["unused_variables"])],
+        ),
+        (
+            "with its lint list on the lines below",
+            format!("{opening}\n    clippy::unwrap_used,\n    unused_imports,\n)]\n{plain}"),
+            vec![allowance_at(1, &["clippy::unwrap_used", "unused_imports"])],
+        ),
+        (
+            "with a comment inside its list",
+            format!(
+                "{opening}\n    // conversions against the DB layer;\n    unused_imports,\n)]\n{plain}"
+            ),
+            vec![allowance_at(1, &["unused_imports"])],
+        ),
+        (
+            "under a condition, as the code writes it",
+            format!("{conditional}test, allow(unused_variables))]\n{plain}"),
+            vec![allowance_at(1, &["unused_variables"])],
+        ),
+        (
+            "under a condition, with its lint list on the lines below",
+            format!(
+                "{conditional}\n    test,\n    allow(\n        clippy::unwrap_used,\n        unused_variables,\n    ),\n)]\n{plain}"
+            ),
+            vec![allowance_at(1, &["clippy::unwrap_used", "unused_variables"])],
+        ),
+        (
+            "named with its tool",
+            format!("{}\n{plain}", inner_allowance("rustc::unused_imports")),
+            vec![allowance_at(1, &["rustc::unused_imports"])],
+        ),
+        (
+            "a group of rustc",
+            format!("{}\n{plain}", inner_allowance("unused")),
+            vec![allowance_at(1, &["unused"])],
+        ),
+        (
+            "the nursery of clippy",
+            format!("{}\n{plain}", inner_allowance("clippy::nursery")),
+            vec![allowance_at(1, &["clippy::nursery"])],
+        ),
+        (
+            "every warning",
+            format!("{}\n{plain}", inner_allowance("warnings")),
+            vec![allowance_at(1, &["warnings"])],
+        ),
+        (
+            "a lint with a reason",
+            format!(
+                "{}\n{plain}",
+                inner_allowance("unused_imports, reason = \"an import nothing uses\"")
+            ),
+            vec![allowance_at(1, &["unused_imports"])],
+        ),
+        (
+            "two allowances, each on its own line",
+            format!(
+                "{}\n{}\n{plain}",
+                inner_allowance("unused_imports"),
+                inner_allowance("missing_docs")
+            ),
+            vec![allowance_at(1, &["unused_imports"]), allowance_at(2, &["missing_docs"])],
+        ),
+        (
+            "after an inner attribute that is no allowance",
+            format!("#![warn(missing_docs)]\n{}\n{plain}", inner_allowance("unused_variables")),
+            vec![allowance_at(2, &["unused_variables"])],
+        ),
+        (
+            "past a string of the head naming the lint",
+            format!(
+                "#![doc = \"unused_imports is named here\"]\n{}\n{plain}",
+                inner_allowance("unused_variables")
+            ),
+            vec![allowance_at(2, &["unused_variables"])],
+        ),
+        (
+            "past a string of the head quoting a whole allowance",
+            format!(
+                "#![doc = \"the file said {}\"]\n{}\n{plain}",
+                inner_allowance("unused_imports"),
+                inner_allowance("unused_variables")
+            ),
+            vec![allowance_at(2, &["unused_variables"])],
+        ),
+        (
+            "inside a test module",
+            format!(
+                "#[cfg(test)]\nmod tests {{\n    use super::*;\n    {}\n}}\n",
+                inner_allowance("unused_variables")
+            ),
+            vec![],
+        ),
+        (
+            "on the declaration of a test module",
+            format!("#[cfg(test)]\n{opening}\n    clippy::unwrap_used,\n    unused_imports,\n)]\nmod tests {{\n}}\n"),
+            vec![],
+        ),
+        (
+            "on an item",
+            format!(
+                "{}\nfn main() {{}}\n",
+                OUTER_ALLOW_ATTRIBUTE.replace("clippy::unwrap_used", "unused_variables")
+            ),
+            vec![],
+        ),
+        (
+            "a level that is no allowance",
+            "#![warn(unused_imports)]\n#![deny(unused_variables)]\n#![forbid(unused_imports)]\nfn main() {}\n"
+                .to_string(),
+            vec![],
+        ),
+        (
+            "an expectation, which asks for the lint instead of silencing it",
+            format!(
+                "{}\n{plain}",
+                INNER_EXPECT_ATTRIBUTE.replace("clippy::unwrap_used", "unused_imports")
+            ),
+            vec![],
+        ),
+        (
+            "a condition that carries no allowance",
+            format!("{conditional}docsrs, doc = \"allow(unused_imports)\")]\n{plain}"),
+            vec![],
+        ),
+        ("a word that ends in allow", format!("{conditional}test, disallow(unused))]\n{plain}"), vec![]),
+        (
+            "a doc comment quoting one",
+            format!("//! The former file-level `{}` is gone.\n{plain}", inner_allowance("unused_imports")),
+            vec![],
+        ),
+        (
+            "a block doc comment quoting one",
+            format!("/*! {} */\n{plain}", inner_allowance("unused_imports")),
+            vec![],
+        ),
+        (
+            "a comment of the head quoting one",
+            format!("// {}\n{plain}", inner_allowance("unused_imports")),
+            vec![],
+        ),
+        (
+            "a comment inside an attribute",
+            format!(
+                "{conditional}\n    // {}\n    feature(y),\n)]\n{plain}",
+                inner_allowance("unused_imports")
+            ),
+            vec![],
+        ),
+        (
+            "a raw string inside an attribute",
+            format!(
+                "{conditional}docsrs, doc = r#\"{}\"#, feature(y))]\n{plain}",
+                inner_allowance("unused_imports")
+            ),
+            vec![],
+        ),
+        (
+            "an allowance of a lint the Acceptance does not name, which the scan still reads",
+            format!(
+                "#![warn(missing_docs)]\n{}\n{plain}",
+                inner_allowance("clippy::cast_possible_wrap")
+            ),
+            vec![allowance_at(2, &["clippy::cast_possible_wrap"])],
+        ),
+    ];
+    for (what, text, expected) in cases {
+        assert_eq!(file_level_allowances(&text), expected, "{what}:\n{text}");
     }
 }
 
@@ -948,6 +1325,59 @@ fn allowance_lines(text: &str) -> usize {
     held.len()
 }
 
+/// One file-level allowance as `file_level_allowances` reads it: the line of
+/// its opening and the lints the `allow` names.
+type FileLevelAllowance = (usize, Vec<String>);
+
+/// The file-level allowances of `text`: for each inner attribute at the root
+/// of the file that carries an `allow`, itself or as a `cfg_attr` carries
+/// it, the line of its opening and the lints the `allow` names.
+///
+/// The inner attributes of a file all stand before its first item, so the
+/// file is read as far as that item and no further: an allowance inside a
+/// module after it, in a test module for one, covers that module alone. The
+/// doc comments of the file are comments to the scan, like any other.
+fn file_level_allowances(text: &str) -> Vec<FileLevelAllowance> {
+    let line = Cell::new(1usize);
+    let mut chars = text
+        .chars()
+        .inspect(|c| {
+            if *c == '\n' {
+                line.set(line.get() + 1);
+            }
+        })
+        .peekable();
+    let mut allowances = Vec::new();
+    // The end of the file ends the read by itself: a change to the arm that
+    // ends it at the first item can then only misread a file, which a test
+    // reports, and never read past the end, which nothing would report.
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {}
+            '/' if chars.peek() == Some(&'/') => skip_line_comment(&mut chars),
+            '/' if chars.peek() == Some(&'*') => skip_block_comment(&mut chars),
+            '#' if chars.peek() == Some(&'!') => {
+                let opening = line.get();
+                let _ = chars.next();
+                if chars.peek() != Some(&'[') {
+                    break;
+                }
+                let _ = chars.next();
+                let lints: Vec<String> = carried_lists_until(&mut chars, '[', ']')
+                    .into_iter()
+                    .filter(|(kind, _)| *kind == "allow")
+                    .flat_map(|(_, lints)| lints)
+                    .collect();
+                if !lints.is_empty() {
+                    allowances.push((opening, lints));
+                }
+            }
+            _ => break,
+        }
+    }
+    allowances
+}
+
 /// Whether the code of a line opens a `cfg_attr` that carries an allowance.
 /// `tail` is the text from the start of that line, so that an attribute
 /// opened in the code is read on into the lines below it.
@@ -974,46 +1404,147 @@ fn conditional_opening_at(code: &str, from: usize) -> Option<usize> {
 /// Whether the `cfg_attr` attribute that opens where `tail` begins carries
 /// an allowance: `allow(` or `expect(` as a word of its own, in code, from
 /// the `(` that opens the attribute to the one that closes it.
+fn carries_allowance(tail: &str) -> bool {
+    tail.split_once('(').is_some_and(|(_, arguments)| {
+        !carried_lists_until(&mut arguments.chars().peekable(), '(', ')').is_empty()
+    })
+}
+
+/// A token of Rust source as the scans read an attribute: a word, or one of
+/// the signs an attribute is built from.
+#[derive(Debug, PartialEq, Eq)]
+enum Token {
+    /// An identifier: a lint, a tool, or the `allow` or the `expect` a
+    /// `cfg_attr` carries.
+    Word(String),
+    /// `(`, `)`, `[`, `]`, `,`, `=` or `:`.
+    Sign(char),
+}
+
+/// The next token of the source `chars` reads that an attribute is built
+/// from: a word, or one of `(`, `)`, `[`, `]`, `,`, `=` and `:`. A string
+/// literal, a character literal and a comment are read past as Rust reads
+/// them, whichever sign or word they show, and every other character is
+/// passed over. `None` at the end of the text.
 ///
-/// The text is read as Rust reads it, so that the attribute ends where it
+/// The text is read as Rust reads it, so that an attribute ends where it
 /// ends: a parenthesis inside a string or a character literal closes nothing,
 /// and neither a literal nor a comment carries an allowance.
-fn carries_allowance(tail: &str) -> bool {
-    let Some((_, arguments)) = tail.split_once('(') else {
-        return false;
-    };
-    let mut chars = arguments.chars().peekable();
-    let (mut depth, mut carried) = (1usize, false);
-    while depth > 0 {
-        let Some(c) = chars.next() else { break };
+fn next_token<I>(chars: &mut Peekable<I>) -> Option<Token>
+where
+    I: Iterator<Item = char> + Clone,
+{
+    loop {
+        let c = chars.next()?;
         match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            '"' => skip_string(&mut chars),
-            '/' if chars.peek() == Some(&'/') => skip_line_comment(&mut chars),
-            '/' if chars.peek() == Some(&'*') => skip_block_comment(&mut chars),
-            '\'' => skip_char_literal(&mut chars),
+            '"' => skip_string(chars),
+            '/' if chars.peek() == Some(&'/') => skip_line_comment(chars),
+            '/' if chars.peek() == Some(&'*') => skip_block_comment(chars),
+            '\'' => skip_char_literal(chars),
             _ if is_word_char(c) => {
-                let (read, after) = (word(&mut chars, c), chars.peek().copied());
+                let (read, after) = (word(chars, c), chars.peek().copied());
                 match (read.as_str(), after) {
-                    ("r" | "br", Some('"')) => skip_raw_string(&mut chars),
-                    ("r" | "br", Some('#')) if raw_string_opens(&chars) => {
-                        skip_raw_string(&mut chars);
+                    ("r" | "br" | "cr", Some('"')) => skip_raw_string(chars),
+                    ("r" | "br" | "cr", Some('#')) if raw_string_opens(chars) => {
+                        skip_raw_string(chars);
                     }
-                    ("b", Some('"')) => skip_string(&mut chars),
-                    (lint, Some('(')) if CARRIED_ALLOWANCES.contains(&lint) => carried = true,
-                    _ => {}
+                    ("b" | "c", Some('"')) => skip_string(chars),
+                    ("b", Some('\'')) => skip_char_literal(chars),
+                    _ => return Some(Token::Word(read)),
                 }
             }
+            '(' | ')' | '[' | ']' | ',' | '=' | ':' => return Some(Token::Sign(c)),
             _ => {}
         }
     }
-    carried
+}
+
+/// The allowance lists among the tokens `chars` reads, up to the `closing`
+/// sign that ends them, `opening` being the one a nested pair starts with:
+/// for each `allow` or `expect` of `CARRIED_ALLOWANCES`, as a word of its own
+/// and followed by `(`, that word and the lints it names.
+fn carried_lists_until<I>(
+    chars: &mut Peekable<I>,
+    opening: char,
+    closing: char,
+) -> Vec<(&'static str, Vec<String>)>
+where
+    I: Iterator<Item = char> + Clone,
+{
+    let mut lists = Vec::new();
+    let mut carried: Option<&'static str> = None;
+    let mut depth = 1usize;
+    while depth > 0 {
+        match next_token(chars) {
+            None => break,
+            Some(Token::Sign('(')) => {
+                if let Some(kind) = carried.take() {
+                    lists.push((kind, lint_list(chars)));
+                } else if opening == '(' {
+                    depth += 1;
+                }
+            }
+            Some(Token::Sign(c)) if c == opening => depth += 1,
+            Some(Token::Sign(c)) if c == closing => depth -= 1,
+            Some(Token::Word(read)) => {
+                carried = CARRIED_ALLOWANCES.iter().find(|kind| **kind == read).copied();
+            }
+            Some(_) => carried = None,
+        }
+    }
+    lists
+}
+
+/// The lints an `allow` or an `expect` names: `chars` reads from after its
+/// `(` to the `)` that closes it. The items of the list are lints, paths
+/// such as `clippy::redundant_clone`, each one followed by a comma; a
+/// `reason = "..."` names none.
+fn lint_list<I>(chars: &mut Peekable<I>) -> Vec<String>
+where
+    I: Iterator<Item = char> + Clone,
+{
+    let mut lints = Vec::new();
+    let mut item = String::new();
+    let mut depth = 1usize;
+    while depth > 0 {
+        match next_token(chars) {
+            None => break,
+            Some(Token::Sign('(')) => depth += 1,
+            Some(Token::Sign(')')) => {
+                depth -= 1;
+                if depth == 0 {
+                    end_item(&mut item, &mut lints);
+                }
+            }
+            Some(Token::Sign(',')) if depth == 1 => end_item(&mut item, &mut lints),
+            Some(Token::Sign(c)) if depth == 1 => item.push(c),
+            Some(Token::Word(read)) if depth == 1 => item.push_str(&read),
+            Some(_) => {}
+        }
+    }
+    lints
+}
+
+/// The end of an item of a lint list: a lint is kept, and an empty item or a
+/// `reason = "..."` is dropped.
+fn end_item(item: &mut String, lints: &mut Vec<String>) {
+    if item.is_empty() || item.contains('=') {
+        item.clear();
+    } else {
+        lints.push(std::mem::take(item));
+    }
 }
 
 /// Whether a raw string literal opens at the `#` that stands to be read: as
 /// many `#`s and then a `"`, where a raw identifier has a letter.
-fn raw_string_opens(chars: &Peekable<Chars<'_>>) -> bool {
+///
+/// The readers from here to `skip_char_literal` take the characters of Rust
+/// source as any iterator yields them: `str::chars` for the arguments of one
+/// attribute, and a line-counting one for the root of a file.
+fn raw_string_opens<I>(chars: &Peekable<I>) -> bool
+where
+    I: Iterator<Item = char> + Clone,
+{
     let mut look = chars.clone();
     while look.next_if(|c| *c == '#').is_some() {}
     look.peek() == Some(&'"')
@@ -1021,7 +1552,10 @@ fn raw_string_opens(chars: &Peekable<Chars<'_>>) -> bool {
 
 /// A word of the text: `first` and each character after it that continues an
 /// identifier. The character that ends it stays to be read.
-fn word(chars: &mut Peekable<Chars<'_>>, first: char) -> String {
+fn word<I>(chars: &mut Peekable<I>, first: char) -> String
+where
+    I: Iterator<Item = char>,
+{
     let mut word = String::from(first);
     while let Some(c) = chars.next_if(|c| is_word_char(*c)) {
         word.push(c);
@@ -1036,7 +1570,10 @@ fn is_word_char(c: char) -> bool {
 
 /// The rest of a string literal, from after its opening `"`: `\` takes the
 /// character after it, and an unescaped `"` ends it.
-fn skip_string(chars: &mut Peekable<Chars<'_>>) {
+fn skip_string<I>(chars: &mut Peekable<I>)
+where
+    I: Iterator<Item = char>,
+{
     while let Some(c) = chars.next() {
         match c {
             '\\' => {
@@ -1050,7 +1587,10 @@ fn skip_string(chars: &mut Peekable<Chars<'_>>) {
 
 /// The rest of a raw string literal, from before the `#`s that open it: up
 /// to the `"` that as many `#`s follow.
-fn skip_raw_string(chars: &mut Peekable<Chars<'_>>) {
+fn skip_raw_string<I>(chars: &mut Peekable<I>)
+where
+    I: Iterator<Item = char>,
+{
     let opening = hashes(chars);
     let _ = chars.next();
     while let Some(c) = chars.next() {
@@ -1061,7 +1601,10 @@ fn skip_raw_string(chars: &mut Peekable<Chars<'_>>) {
 }
 
 /// The `#`s that stand to be read, and past them.
-fn hashes(chars: &mut Peekable<Chars<'_>>) -> usize {
+fn hashes<I>(chars: &mut Peekable<I>) -> usize
+where
+    I: Iterator<Item = char>,
+{
     let mut count = 0;
     while chars.next_if(|c| *c == '#').is_some() {
         count += 1;
@@ -1070,13 +1613,19 @@ fn hashes(chars: &mut Peekable<Chars<'_>>) -> usize {
 }
 
 /// The rest of a `//` comment, from its second `/`: to the end of its line.
-fn skip_line_comment(chars: &mut Peekable<Chars<'_>>) {
+fn skip_line_comment<I>(chars: &mut Peekable<I>)
+where
+    I: Iterator<Item = char>,
+{
     let _ = chars.find(|c| *c == '\n');
 }
 
 /// The rest of a `/* */` comment, from its `*`, with a comment nested in it
 /// counted as one.
-fn skip_block_comment(chars: &mut Peekable<Chars<'_>>) {
+fn skip_block_comment<I>(chars: &mut Peekable<I>)
+where
+    I: Iterator<Item = char>,
+{
     let mut depth = 1usize;
     while depth > 0 {
         match chars.next() {
@@ -1097,7 +1646,10 @@ fn skip_block_comment(chars: &mut Peekable<Chars<'_>>) {
 /// The rest of a character literal, from after its opening `'`: its one
 /// character, an escape included, and the `'` that ends it. A lifetime opens
 /// no literal: its first letter is read here and nothing after it.
-fn skip_char_literal(chars: &mut Peekable<Chars<'_>>) {
+fn skip_char_literal<I>(chars: &mut Peekable<I>)
+where
+    I: Iterator<Item = char>,
+{
     let escaped = chars.peek() == Some(&'\\');
     let _ = chars.next();
     if escaped {

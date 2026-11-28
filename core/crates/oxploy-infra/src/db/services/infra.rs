@@ -3,7 +3,7 @@
 //!
 //! Each function wraps a SeaORM active-model operation with tracing spans.
 
-#![allow(missing_docs, clippy::too_many_arguments, clippy::wildcard_imports, unused_imports)]
+#![allow(missing_docs, clippy::too_many_arguments, clippy::wildcard_imports)]
 
 use sea_orm::PaginatorTrait;
 use sea_orm::*;
@@ -46,7 +46,6 @@ pub async fn paginate<E: EntityTrait>(
     page: u64,
     per_page: u64,
 ) -> Result<PaginatedResult<E::Model>, DbErr> {
-    use sea_orm::QueryResult;
     let total: u64 = E::find()
         .into_json()
         .count(db)

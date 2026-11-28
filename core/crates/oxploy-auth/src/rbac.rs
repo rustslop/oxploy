@@ -3,8 +3,6 @@
 //! Provides the [`AuthContext`] struct that carries user identity and permissions
 //! through request handling, along with functions for enforcing permission checks.
 
-#![allow(clippy::redundant_clone)]
-
 use oxploy_domain::id::{OrganizationId, UserId};
 use oxploy_domain::permissions::{Action, PermissionSet, ResourceAccess, ResourceType};
 
@@ -350,7 +348,7 @@ mod tests {
     #[test]
     fn test_auth_context_owner() {
         let user_id = UserId::new();
-        let ctx = AuthContext::from_role(user_id.clone(), MemberRole::Owner);
+        let ctx = AuthContext::from_role(user_id, MemberRole::Owner);
 
         assert!(ctx.is_owner());
         assert!(ctx.is_admin());
@@ -476,7 +474,7 @@ mod tests {
     fn test_api_key_context() {
         let user_id = UserId::new();
         let perms = PermissionSet::member_role();
-        let ctx = AuthContext::api_key_context(user_id.clone(), perms);
+        let ctx = AuthContext::api_key_context(user_id, perms);
 
         assert!(ctx.is_api_key);
         assert_eq!(ctx.member_role, MemberRole::Member);

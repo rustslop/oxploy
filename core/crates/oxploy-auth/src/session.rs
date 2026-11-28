@@ -7,8 +7,6 @@
 //! **Security:** Session tokens are SHA-256 hashed before storage so the raw
 //! token never touches the database. Lookup is performed against the hash.
 
-#![allow(clippy::redundant_clone)]
-
 use tracing::instrument;
 
 use std::collections::HashMap;
@@ -425,7 +423,7 @@ mod tests {
     async fn test_session_validity() {
         let user_id = UserId::new();
         let token = generate_session_token().unwrap();
-        let session = Session::new(user_id.clone(), token, None, None);
+        let session = Session::new(user_id, token, None, None);
 
         assert!(session.is_valid());
         assert!(!session.is_expired());

@@ -3,7 +3,7 @@
 //! Uses the shared `create_test_db_auth()` helper from `oxploy_test_support`
 //! so that table-creation DDL is not duplicated across test files.
 
-#![allow(clippy::expect_used, clippy::items_after_statements, unused_variables)]
+#![allow(clippy::expect_used, clippy::items_after_statements)]
 
 use chrono::{TimeDelta, Utc};
 use oxploy_infra::db::services::auth::*;
@@ -410,6 +410,13 @@ async fn test_delete_api_key_cascade_with_user() {
     .await
     .expect("create api key failed");
 
+    let found = find_api_key_by_prefix(&db, "usr_").await.expect("query failed");
+    assert_eq!(
+        found.map(|found| found.id),
+        Some(key.id),
+        "the key is found by its prefix before its user is deleted"
+    );
+
     delete_user(&db, &user.id).await.expect("delete user failed");
 
     let found = find_api_key_by_prefix(&db, "usr_").await.expect("query failed");
@@ -732,9 +739,18 @@ async fn test_full_user_lifecycle() {
     // 6. Verify all entities exist.
     assert!(find_user_by_id(&db, &user.id).await.expect("q").is_some());
     assert!(find_account_by_id(&db, &account.id).await.expect("q").is_some());
-    assert!(find_two_factor_by_user(&db, &user.id).await.expect("q").is_some());
-    assert!(find_session_by_token(&db, "lc_token").await.expect("q").is_some());
-    assert!(find_api_key_by_prefix(&db, "lc_").await.expect("q").is_some());
+    assert_eq!(
+        find_two_factor_by_user(&db, &user.id).await.expect("q").map(|found| found.id),
+        Some(two_factor.id)
+    );
+    assert_eq!(
+        find_session_by_token(&db, "lc_token").await.expect("q").map(|found| found.id),
+        Some(session.id)
+    );
+    assert_eq!(
+        find_api_key_by_prefix(&db, "lc_").await.expect("q").map(|found| found.id),
+        Some(api_key.id)
+    );
 
     // 7. Delete user -- cascades should remove everything.
     delete_user(&db, &user.id).await.expect("delete user failed");

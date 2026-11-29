@@ -20,6 +20,7 @@ TABLES = {
     NORMAL: ("[dependencies]", "libraries and binaries", "no library or binary"),
     DEV: ("[dev-dependencies]", "test targets", "no test target"),
 }
+LIBRARY_OR_BINARY = {"lib", "bin", "proc-macro"}
 
 
 class CouldNotRun(Exception):
@@ -116,7 +117,7 @@ def unit_of(invocation: dict, crates: list[Crate]) -> tuple[Crate, Unit] | None:
     if crate is None:
         return None
     kinds = crate.target_kinds.get(source, set())
-    kind = DEV if "--test" in args or (kinds and not kinds & {"lib", "bin"}) else NORMAL
+    kind = DEV if "--test" in args or (kinds and not kinds & LIBRARY_OR_BINARY) else NORMAL
     unit = Unit(
         kind=kind,
         source=str(source.relative_to(crate.root)),

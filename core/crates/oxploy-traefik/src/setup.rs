@@ -442,7 +442,7 @@ pub fn setup_traefik_sync(base_path: &Path) -> Result<(), TraefikError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

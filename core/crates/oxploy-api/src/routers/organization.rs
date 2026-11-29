@@ -854,7 +854,6 @@ async fn send_invitation_email(state: &AppState, to: &str, invite_url: &str) -> 
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

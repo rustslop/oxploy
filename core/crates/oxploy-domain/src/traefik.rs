@@ -487,7 +487,7 @@ pub fn router_name(domain_type: DomainType, app_name: &str, idx: usize) -> Strin
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     /// Regression (P00.S09): Traefik refuses a whole file with one unknown key,
     /// so `load_balancer` and `entrypoints` meant no application domain routed.

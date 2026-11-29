@@ -20,7 +20,7 @@ pub enum ProxyError {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::panic)]
 mod tests {
     use super::*;
 

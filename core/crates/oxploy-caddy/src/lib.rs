@@ -162,7 +162,7 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<(), ProxyError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

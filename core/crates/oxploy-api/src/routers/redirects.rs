@@ -224,7 +224,6 @@ pub async fn generate_redirect_config(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

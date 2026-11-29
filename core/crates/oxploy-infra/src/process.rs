@@ -59,7 +59,6 @@ pub trait ProcessExecutor {
     /// collecting the full output.
     ///
     /// This mirrors Dokploy's `execAsyncRemote` third argument `onData`.
-    #[allow(clippy::type_complexity)]
     async fn exec_streaming<F>(
         &self,
         command: &str,

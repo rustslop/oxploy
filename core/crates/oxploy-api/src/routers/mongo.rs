@@ -212,7 +212,6 @@ async fn deploy_mongo_impl(
         .and_then(|p| u16::try_from(p).ok())
         .map_or_default(|p| vec![(p, INTERNAL_PORT, "tcp")]);
     let binds = vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)];
-    #[allow(clippy::redundant_clone)]
     match state
         .docker
         .create_and_start_full(
@@ -809,7 +808,6 @@ pub async fn update_mongo(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

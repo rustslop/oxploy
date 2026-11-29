@@ -93,7 +93,6 @@ fn is_loopback_bind(bind: &str) -> bool {
 
 /// Start the HTTP server with graceful shutdown.
 // Complexity is inherent: startup sequence wires every subsystem in order.
-#[allow(clippy::cognitive_complexity)]
 pub async fn run(args: ServeArgs) -> Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Oxploy starting");
 
@@ -355,7 +354,7 @@ async fn verify_infrastructure(docker: &oxploy_infra::docker::DockerClient) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

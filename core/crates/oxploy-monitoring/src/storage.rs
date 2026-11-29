@@ -177,7 +177,7 @@ impl SampleStore {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::cast_precision_loss)]
+#[allow(clippy::expect_used, clippy::cast_precision_loss)]
 mod tests {
     use super::*;
     use std::fs;

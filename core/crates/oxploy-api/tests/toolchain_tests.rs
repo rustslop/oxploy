@@ -27,6 +27,9 @@
 //!    uses, an unused import, an unread binding or a redundant clone
 //!    (P00.S18): such an allowance covers every item of its file, the code
 //!    outside any test module included.
+//! 8. No `allow` on an item under `cfg(test)` repeats a lint a root already
+//!    allows under test (P00.S21, REP-035), and no database router holds an
+//!    allowance of `clippy::redundant_clone` (REP-034).
 //!
 //! Written without a single `unwrap`/`expect` on purpose: the file that
 //! guards the "no new allows" rule would be the wrong place for one.
@@ -108,11 +111,33 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// single-lint ones of `rbac.rs`, `session.rs` and `labels.rs`; the other
 /// three lost one lint of a list and stand: 241 + 213 + 4 - 3.
 ///
+/// 455 -> 340 (P00.S21, REP-035): the outer allowances were measured as the
+/// inner ones were in P00.S15. Every outer allowance under `core/crates` was
+/// deleted at once, 242 attributes holding 425 lint allowances, and
+/// `cargo clippy --workspace --all-targets` ran on the stripped tree in the
+/// two configurations CI checks, with the lints the workspace denies passed as
+/// `-W` so that none fails the crate before its dependents are checked. Each
+/// lint that then fired was given to the innermost deleted allowance that
+/// lists it and encloses the firing. 146 lint allowances own a firing and are
+/// live; 279 own none and are dead. Of those, 122 name a lint the crate root
+/// already allows under test, as `#![cfg_attr(test, allow(…))]` does in
+/// `oxploy-api` and `oxploy-infra`; 23 name a lint the workspace keeps at
+/// `allow`, `clippy::cognitive_complexity` 21 times and
+/// `clippy::missing_errors_doc` twice; and 134 name a lint that is enabled and
+/// does not fire under the item, the six of `clippy::redundant_clone` in the
+/// database routers among them (REP-034). 115 attributes went whole and 54
+/// lost lints of a list: 242 - 115. One dead lint allowance stays, inside a
+/// migration the ledger freezes: an accepted exception by D-20 (REP-037), and
+/// `the_frozen_migrations_carry_exactly_the_recorded_outer_allowances` counts
+/// the outer allowances of the files the ledger lists, so that the exception
+/// cannot grow quietly. Stripped and measured again on the finished tree, each of the
+/// 147 lint allowances that remain owns a firing but that one: 127 + 213.
+///
 /// `docs/plans/` states this value in rows of its own, and
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 455;
+const ALLOW_ATTRIBUTE_BASELINE: usize = 340;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:
@@ -970,6 +995,568 @@ fn the_dead_inner_allowances_that_stay_are_the_recorded_frozen_migrations() {
     );
 }
 
+/// The database routers of `oxploy-api`, each of which starts a container
+/// (P00.S21, REP-034).
+const DATABASE_ROUTERS: [&str; 6] = ["libsql", "redis", "mysql", "mariadb", "mongo", "postgres"];
+
+/// P00.S21 (REP-034). The Acceptance of that step, in its first clause: the
+/// six routers hold no allowance of `clippy::redundant_clone`, by its name or
+/// through a group that holds it, inner or outer. A statement-level one stood
+/// on the `match` that starts the container in each, and silenced nothing.
+#[test]
+fn no_database_router_holds_an_allowance_of_a_redundant_clone() {
+    let mut found = Vec::new();
+    for router in DATABASE_ROUTERS {
+        let path = format!("core/crates/oxploy-api/src/routers/{router}.rs");
+        let text = read_repo_file(&path);
+        assert!(
+            !text.starts_with("# missing file"),
+            "the database router {path} is gone; point this guard at where it went"
+        );
+        for allowance in allowance_attributes(&text) {
+            let silenced: Vec<&str> = allowance
+                .lints
+                .iter()
+                .filter(|lint| silences_an_unused_code_lint(lint))
+                .map(String::as_str)
+                .collect();
+            if !silenced.is_empty() {
+                found.push(format!("{}:{}: {}", path, allowance.line, silenced.join(", ")));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a database router holds an allowance of `clippy::redundant_clone`, which silences nothing in \
+         it. Delete the allowance (P00.S21, REP-034):\n  {}",
+        found.join("\n  ")
+    );
+}
+
+/// The directories under `src/` that hold targets with a crate root of their
+/// own: a binary, an integration test, a bench or an example, which the root
+/// of the library or of the main binary does not cover.
+const OWN_ROOT_TARGETS: [&str; 4] = ["bin", "tests", "benches", "examples"];
+
+/// The lints both lists hold, for a crate whose library and whose main binary
+/// each have a root: a file under its `src/` belongs to one or the other, so
+/// what may be read of it is what both roots allow.
+fn common_lints(one: &[String], other: &[String]) -> Vec<String> {
+    one.iter().filter(|lint| other.contains(lint)).cloned().collect()
+}
+
+/// Whether the allowances under test of a root, `allowed`, hold `lint`: the
+/// root names the lint itself, with or without the `rustc::` tool, or names
+/// `warnings`, which holds every lint. A narrower group the root names is not
+/// read, so that the guard stays with what it can prove.
+fn a_root_allows(lint: &str, allowed: &[String]) -> bool {
+    let lint = lint.strip_prefix("rustc::").unwrap_or(lint);
+    allowed
+        .iter()
+        .any(|root| root.strip_prefix("rustc::").unwrap_or(root) == lint || root == "warnings")
+}
+
+/// Whether an outer allowance of `lint` in the file `path` is one that
+/// `DEAD_OUTER_ALLOWANCES_OF_FROZEN_MIGRATIONS` records as dead, by the file's
+/// name: the exception of the guard below, and nothing else is.
+fn a_recorded_dead_allowance(path: &Path, lint: &str) -> bool {
+    let name = path.file_name().map_or("", |name| name.to_str().unwrap_or(""));
+    DEAD_OUTER_ALLOWANCES_OF_FROZEN_MIGRATIONS
+        .iter()
+        .any(|(file, dead)| *file == name && dead.contains(&lint))
+}
+
+/// P00.S21 (REP-035). The Acceptance of that step, in its second clause, for
+/// the class of dead outer allowance a scan can prove. A root that allows
+/// lints under test, `#![cfg_attr(test, allow(…))]` at the root of a crate or
+/// at the root of a file, allows them for all it covers in every test build,
+/// and an item under `cfg(test)` exists in test builds alone: an outer `allow`
+/// on such an item that names one of those lints silences nothing. The crate
+/// roots of `oxploy-api` and `oxploy-infra` allowed three lints under test,
+/// and 122 allowances on test modules repeated them.
+///
+/// An `expect` is not read: it asks for the lint instead of silencing it. Nor
+/// is a `warn` or a `deny` that an enclosing module raises again, which no
+/// file under `core/crates` writes; one would make the allowance needed. The
+/// one exception is the recorded dead lint of a frozen migration, an accepted
+/// exception by D-20 (REP-037), and
+/// `the_frozen_migrations_carry_exactly_the_recorded_outer_allowances` holds
+/// the record to the files the ledger lists.
+#[test]
+fn no_allowance_of_an_item_under_test_repeats_what_a_root_allows_under_test() {
+    let root = repo_root();
+    let mut found = Vec::new();
+    let mut roots_that_allow = 0usize;
+    for dir in subdirectories(&root.join("core/crates")) {
+        let roots: Vec<String> = ["src/lib.rs", "src/main.rs"]
+            .iter()
+            .map(|file| dir.join(file))
+            .filter(|path| path.is_file())
+            .filter_map(|path| fs::read_to_string(path).ok())
+            .collect();
+        let Some(crate_allowed) = roots
+            .iter()
+            .map(|text| test_allowances_at_root(text))
+            .reduce(|one, other| common_lints(&one, &other))
+        else {
+            continue;
+        };
+        roots_that_allow += usize::from(!crate_allowed.is_empty());
+        let src = dir.join("src");
+        for path in rust_files_in(&src) {
+            let own_target = path
+                .strip_prefix(&src)
+                .ok()
+                .and_then(|under| under.components().next())
+                .and_then(|first| first.as_os_str().to_str());
+            if own_target.is_some_and(|first| OWN_ROOT_TARGETS.contains(&first)) {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut allowed = test_allowances_at_root(&text);
+            allowed.extend(crate_allowed.iter().cloned());
+            for allowance in allowance_attributes(&text) {
+                if allowance.inner || allowance.kind != "allow" || !allowance.under_test {
+                    continue;
+                }
+                let repeats: Vec<&str> = allowance
+                    .lints
+                    .iter()
+                    .filter(|lint| {
+                        a_root_allows(lint, &allowed) && !a_recorded_dead_allowance(&path, lint)
+                    })
+                    .map(String::as_str)
+                    .collect();
+                if repeats.is_empty() {
+                    continue;
+                }
+                let file = path.strip_prefix(&root).unwrap_or(&path).display();
+                found.push(format!(
+                    "{}:{}: {} (a root already allows it under test)",
+                    file,
+                    allowance.line,
+                    repeats.join(", ")
+                ));
+            }
+        }
+    }
+    assert!(
+        roots_that_allow > 0,
+        "no crate root under core/crates allows a lint under test any more; this guard reads nothing \
+         then, and goes with the last such root"
+    );
+    assert!(
+        found.is_empty(),
+        "an item under `cfg(test)` carries an `allow` for a lint a root already allows under test, \
+         which silences nothing. Delete the lint from the attribute (P00.S21, REP-035):\n  {}",
+        found.join("\n  ")
+    );
+}
+
+/// The outer allowances the migrations the ledger freezes carry (P00.S21,
+/// REP-037), file by file: two live ones and one dead. Frozen history wins, a
+/// decision of 2026-11-29: a migration the ledger
+/// `core/crates/oxploy-infra/tests/migrations-append-only.txt` records is not
+/// changed by a byte, rule 10 of `docs/engineering.md` and D-16, so the dead
+/// one is an accepted exception.
+const OUTER_ALLOWANCES_OF_FROZEN_MIGRATIONS: [(&str, &[&str]); 2] = [
+    ("m20250511_000004_create_project_tables.rs", &["dead_code", "dead_code"]),
+    ("m20261105_000001_normalize_stored_env.rs", &["clippy::unwrap_used"]),
+];
+
+/// The one of them that is dead: the crate root of `oxploy-infra` allows the
+/// lint under test, so the allowance silences nothing in the test module it
+/// stands on.
+const DEAD_OUTER_ALLOWANCES_OF_FROZEN_MIGRATIONS: [(&str, &[&str]); 1] =
+    [("m20261105_000001_normalize_stored_env.rs", &["clippy::unwrap_used"])];
+
+/// The pairs of file and lint a list records, sorted.
+fn recorded(list: &[(&str, &[&str])]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = list
+        .iter()
+        .flat_map(|(file, lints)| {
+            lints.iter().map(move |lint| ((*file).to_string(), (*lint).to_string()))
+        })
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+/// P00.S21 (REP-037). The exception is pinned by counting, so that it cannot
+/// grow quietly. The files the ledger lists hold exactly the outer allowances
+/// recorded above, each of a file the ledger freezes; and exactly one of
+/// them is one a scan can prove dead, an `allow` on an item under test that
+/// names a lint a root allows under test, the one recorded as dead.
+#[test]
+fn the_frozen_migrations_carry_exactly_the_recorded_outer_allowances() {
+    let frozen = frozen_migrations();
+    let infra = repo_root().join("core/crates/oxploy-infra");
+    let crate_allowed = ["src/lib.rs", "src/main.rs"]
+        .iter()
+        .map(|file| infra.join(file))
+        .filter(|path| path.is_file())
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .map(|text| test_allowances_at_root(&text))
+        .reduce(|one, other| common_lints(&one, &other))
+        .unwrap_or_default();
+    let mut counted: Vec<(String, String)> = Vec::new();
+    let mut provably_dead: Vec<(String, String)> = Vec::new();
+    let dir = infra.join("src/db/migrations");
+    for path in rust_files_in(&dir) {
+        let name =
+            path.file_name().map_or_else(|| "?".to_string(), |n| n.to_string_lossy().to_string());
+        if !frozen.contains(&name) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut allowed = test_allowances_at_root(&text);
+        allowed.extend(crate_allowed.iter().cloned());
+        for allowance in allowance_attributes(&text) {
+            if allowance.inner {
+                continue;
+            }
+            for lint in &allowance.lints {
+                counted.push((name.clone(), lint.clone()));
+                let repeats = allowance.kind == "allow"
+                    && allowance.under_test
+                    && a_root_allows(lint, &allowed);
+                if repeats {
+                    provably_dead.push((name.clone(), lint.clone()));
+                }
+            }
+        }
+    }
+    counted.sort();
+    provably_dead.sort();
+    let mut wrong = Vec::new();
+    let outer = recorded(&OUTER_ALLOWANCES_OF_FROZEN_MIGRATIONS);
+    if counted != outer {
+        wrong.push(format!(
+            "the migrations the ledger freezes carry {counted:?} as outer allowances, and the list \
+             records {outer:?}"
+        ));
+    }
+    let dead = recorded(&DEAD_OUTER_ALLOWANCES_OF_FROZEN_MIGRATIONS);
+    if provably_dead != dead {
+        wrong.push(format!(
+            "the outer allowances a scan can prove dead in the migrations the ledger freezes are \
+             {provably_dead:?}, and the exception recorded is {dead:?}"
+        ));
+    }
+    for (name, _) in &OUTER_ALLOWANCES_OF_FROZEN_MIGRATIONS {
+        if !frozen.iter().any(|frozen| frozen == name) {
+            wrong
+                .push(format!("{name} is recorded in the list, and the ledger does not freeze it"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the outer allowances of the migrations the ledger freezes are an accepted exception, and \
+         the recorded ones alone:\n  {}",
+        wrong.join("\n  ")
+    );
+}
+
+/// The opening of a plain outer allowance, for a fixture whose lint list
+/// stands on the lines below it. Assembled as the needles of the count are,
+/// since the count reads this file too.
+const OUTER_ALLOW_OPENING: &str = concat!("#[all", "ow(");
+
+/// An allowance of `lints` on one line, outer or inner, as the code writes it.
+fn outer_allowance(lints: &str) -> String {
+    OUTER_ALLOW_ATTRIBUTE.replace("clippy::unwrap_used", lints)
+}
+
+/// An outer allowance under a condition, on one line: the attribute as
+/// `oxploy-api`'s routers write the one they carry.
+fn outer_conditional_allowance(condition: &str, lints: &str) -> String {
+    format!("{OUTER_CFG_ATTR_OPENING}{condition}, allow({lints}))]")
+}
+
+/// One allowance as the cases below expect it.
+fn read_at(
+    line: usize,
+    inner: bool,
+    kind: &'static str,
+    lints: &[&str],
+    under_test: bool,
+) -> AllowanceAttribute {
+    AllowanceAttribute {
+        line,
+        inner,
+        kind,
+        lints: lints.iter().map(|lint| (*lint).to_string()).collect(),
+        under_test,
+    }
+}
+
+/// P00.S21 (REP-035). What the walk reads of a file: every allowance, inner
+/// or outer, with the line of its opening, and whether its item stands under
+/// test. Each case is `(what it pins, the text, the allowances it holds)`.
+/// The cases that end in `true` read a `cfg` that holds under test on the
+/// item alone; the one inside a test module shows what is not read.
+#[test]
+fn allowance_attributes_are_read_from_the_whole_of_a_file() {
+    let one = "clippy::unwrap_used";
+    let plain = "fn f() {}\n";
+    let cases: Vec<(&str, String, Vec<AllowanceAttribute>)> = vec![
+        (
+            "one lint on an item",
+            format!("{}\n{plain}", outer_allowance("unused_variables")),
+            vec![read_at(1, false, "allow", &["unused_variables"], false)],
+        ),
+        (
+            "a list on the lines below, with a comment inside",
+            format!(
+                "{OUTER_ALLOW_OPENING}\n    clippy::unwrap_used,\n    // why\n    unused_variables,\n)]\n{plain}"
+            ),
+            vec![read_at(1, false, "allow", &["clippy::unwrap_used", "unused_variables"], false)],
+        ),
+        (
+            "under a condition, as the code writes it",
+            format!("{}\n{plain}", outer_conditional_allowance(WITHOUT_BILLING, "dead_code")),
+            vec![read_at(1, false, "allow", &["dead_code"], false)],
+        ),
+        (
+            "an expectation",
+            format!("{OUTER_EXPECT_ATTRIBUTE}\n{plain}"),
+            vec![read_at(1, false, "expect", &[one], false)],
+        ),
+        (
+            "after a cfg that holds under test",
+            format!("#[cfg(test)]\n{}\nmod tests {{\n}}\n", outer_allowance(one)),
+            vec![read_at(2, false, "allow", &[one], true)],
+        ),
+        (
+            "before a cfg that holds under test",
+            format!("{}\n#[cfg(test)]\nmod tests {{\n}}\n", outer_allowance(one)),
+            vec![read_at(1, false, "allow", &[one], true)],
+        ),
+        (
+            "with a derive between it and the cfg",
+            format!("#[cfg(test)]\n#[derive(Debug)]\n{}\nstruct S;\n", outer_allowance(one)),
+            vec![read_at(3, false, "allow", &[one], true)],
+        ),
+        (
+            "after cfg(all(test, …))",
+            format!(
+                "#[cfg(all(test, feature = \"x\"))]\n{}\nmod tests {{\n}}\n",
+                outer_allowance(one)
+            ),
+            vec![read_at(2, false, "allow", &[one], true)],
+        ),
+        (
+            "after cfg(any(test, …))",
+            format!(
+                "#[cfg(any(test, feature = \"x\"))]\n{}\nmod tests {{\n}}\n",
+                outer_allowance(one)
+            ),
+            vec![read_at(2, false, "allow", &[one], true)],
+        ),
+        (
+            "after cfg(all(any(not(test), feature = \"x\"), test))",
+            format!(
+                "#[cfg(all(any(not(test), feature = \"x\"), test))]\n{}\nmod tests {{\n}}\n",
+                outer_allowance(one)
+            ),
+            vec![read_at(2, false, "allow", &[one], true)],
+        ),
+        (
+            "after cfg(not(test))",
+            format!("#[cfg(not(test))]\n{}\nfn g() {{}}\n", outer_allowance(one)),
+            vec![read_at(2, false, "allow", &[one], false)],
+        ),
+        (
+            "after cfg(feature = \"test\")",
+            format!("#[cfg(feature = \"test\")]\n{}\nfn g() {{}}\n", outer_allowance(one)),
+            vec![read_at(2, false, "allow", &[one], false)],
+        ),
+        (
+            "after cfg(all(not(test), feature = \"x\"))",
+            format!(
+                "#[cfg(all(not(test), feature = \"x\"))]\n{}\nfn g() {{}}\n",
+                outer_allowance(one)
+            ),
+            vec![read_at(2, false, "allow", &[one], false)],
+        ),
+        (
+            "after the cfg of another item",
+            format!("#[cfg(test)]\nfn g() {{}}\n{}\n{plain}", outer_allowance(one)),
+            vec![read_at(3, false, "allow", &[one], false)],
+        ),
+        (
+            "inside an item under test, on a function of its test module",
+            format!(
+                "#[cfg(test)]\n{one}\nmod tests {{\n    fn h() {{\n        {two}\n        let x = 1;\n    }}\n}}\n",
+                one = outer_allowance(one),
+                two = outer_allowance("unused_variables")
+            ),
+            vec![
+                read_at(2, false, "allow", &[one], true),
+                read_at(5, false, "allow", &["unused_variables"], false),
+            ],
+        ),
+        (
+            "on two statements",
+            format!(
+                "fn f() {{\n    {a}\n    let x = 1;\n    {b}\n    let y = 2;\n}}\n",
+                a = outer_allowance("unused_variables"),
+                b = outer_allowance("clippy::redundant_clone")
+            ),
+            vec![
+                read_at(2, false, "allow", &["unused_variables"], false),
+                read_at(4, false, "allow", &["clippy::redundant_clone"], false),
+            ],
+        ),
+        (
+            "two on one line, both under test",
+            format!(
+                "#[cfg(test)] {a} {b} mod tests {{}}\n",
+                a = outer_allowance(one),
+                b = outer_allowance("dead_code")
+            ),
+            vec![
+                read_at(1, false, "allow", &[one], true),
+                read_at(1, false, "allow", &["dead_code"], true),
+            ],
+        ),
+        (
+            "inner at the root of a file, then outer",
+            format!(
+                "{}\n{}\n{plain}",
+                inner_allowance("missing_docs"),
+                outer_allowance("dead_code")
+            ),
+            vec![
+                read_at(1, true, "allow", &["missing_docs"], false),
+                read_at(2, false, "allow", &["dead_code"], false),
+            ],
+        ),
+        (
+            "inner under a condition at the root, as the crate roots write it",
+            format!(
+                "{}\n{plain}",
+                conditional_allowances(INNER_CFG_ATTR_OPENING, UNDER_TEST, CRATE_ROOT_LINTS)[0].1
+            ),
+            vec![read_at(
+                1,
+                true,
+                "allow",
+                &["clippy::unwrap_used", "clippy::expect_used", "clippy::panic"],
+                false,
+            )],
+        ),
+        (
+            "a reason names no lint",
+            format!("{}\n{plain}", outer_allowance("unused_variables, reason = \"x\"")),
+            vec![read_at(1, false, "allow", &["unused_variables"], false)],
+        ),
+        ("a word that ends in allow", "#[disallow(unused)]\nfn f() {}\n".to_string(), vec![]),
+        (
+            "a level that is no allowance",
+            "#[warn(unused_variables)]\n#![deny(dead_code)]\nfn f() {}\n".to_string(),
+            vec![],
+        ),
+        (
+            "a doc comment quoting one",
+            format!("//! The former `{a}` is gone.\n{plain}", a = outer_allowance(one)),
+            vec![],
+        ),
+        (
+            "a line comment quoting one",
+            format!("// {a}\n{plain}", a = outer_allowance(one)),
+            vec![],
+        ),
+        (
+            "a string quoting one",
+            format!("let s = \"{a}\";\n{plain}", a = outer_allowance(one)),
+            vec![],
+        ),
+        (
+            "a raw string quoting one, a cfg and a closing brace",
+            format!(
+                "let s = r#\"{a} #[cfg(test)] }} \"#;\n{b}\n{plain}",
+                a = outer_allowance(one),
+                b = outer_allowance("dead_code")
+            ),
+            vec![read_at(2, false, "allow", &["dead_code"], false)],
+        ),
+        (
+            "a byte string and a byte character",
+            format!(
+                "let a = b\"{a}\"; let c = b'#';\n{b}\n{plain}",
+                a = outer_allowance(one),
+                b = outer_allowance("dead_code")
+            ),
+            vec![read_at(2, false, "allow", &["dead_code"], false)],
+        ),
+        (
+            "a character literal holding a bracket and a hash",
+            format!("let c = '['; let d = '#';\n{a}\n{plain}", a = outer_allowance(one)),
+            vec![read_at(2, false, "allow", &[one], false)],
+        ),
+        (
+            "a lifetime and a label",
+            format!(
+                "impl<'a> T<'a> for U<'a> {{\n    fn f(&'a self) {{}}\n}}\n'outer: while ready() {{\n    break 'outer;\n}}\n#[cfg(test)]\n{a}\n{plain}",
+                a = outer_allowance(one)
+            ),
+            vec![read_at(8, false, "allow", &[one], true)],
+        ),
+        (
+            "a raw identifier",
+            format!("let r#allow = 1;\n{a}\n{plain}", a = outer_allowance(one)),
+            vec![read_at(2, false, "allow", &[one], false)],
+        ),
+        (
+            "after a block comment quoting one",
+            format!(
+                "/* {a} */\n{b}\n{plain}",
+                a = outer_allowance(one),
+                b = outer_allowance("dead_code")
+            ),
+            vec![read_at(2, false, "allow", &["dead_code"], false)],
+        ),
+    ];
+    for (what, text, expected) in cases {
+        assert_eq!(allowance_attributes(&text), expected, "{what}:\n{text}");
+    }
+}
+
+/// The walk is only good for the tree if it reads real files as it reads the
+/// fixtures. The crate root of `oxploy-api` allows three lints under test, as
+/// a `cfg_attr` on one line, and the queue of `oxploy-jobs` carries a test
+/// module whose allowance stands under `cfg(test)`. A change to either file
+/// changes this pin with it.
+#[test]
+fn the_walk_reads_the_crate_root_and_a_test_module_the_tree_carries() {
+    let lib = read_repo_file("core/crates/oxploy-api/src/lib.rs");
+    let under_test =
+        ["clippy::unwrap_used", "clippy::expect_used", "clippy::panic"].map(str::to_string);
+    assert_eq!(
+        test_allowances_at_root(&lib),
+        under_test,
+        "the walk no longer reads the test allowance of core/crates/oxploy-api/src/lib.rs as it did; \
+         if that root changed, change this pin with it, and if not, the walk lost a form"
+    );
+    let queue = read_repo_file("core/crates/oxploy-jobs/src/queue.rs");
+    let read: Vec<(usize, Vec<String>)> = allowance_attributes(&queue)
+        .into_iter()
+        .filter(|allowance| allowance.under_test)
+        .map(|allowance| (allowance.line, allowance.lints))
+        .collect();
+    assert_eq!(
+        read,
+        vec![(559, ["clippy::unwrap_used", "clippy::expect_used"].map(str::to_string).to_vec())],
+        "the walk no longer reads the allowance under test of core/crates/oxploy-jobs/src/queue.rs as \
+         it did; if that file changed, change this pin with it, and if not, the walk lost a form"
+    );
+}
+
 #[test]
 fn a_done_feature_row_may_not_disclose_a_stable_newer_than_the_pin() {
     let pin_text = read_repo_file("core/rust-toolchain.toml");
@@ -1338,6 +1925,24 @@ type FileLevelAllowance = (usize, Vec<String>);
 /// module after it, in a test module for one, covers that module alone. The
 /// doc comments of the file are comments to the scan, like any other.
 fn file_level_allowances(text: &str) -> Vec<FileLevelAllowance> {
+    root_attributes(text)
+        .into_iter()
+        .filter_map(|(opening, attribute)| {
+            let lints: Vec<String> = attribute
+                .lists
+                .into_iter()
+                .filter(|(kind, _)| *kind == "allow")
+                .flat_map(|(_, lints)| lints)
+                .collect();
+            (!lints.is_empty()).then_some((opening, lints))
+        })
+        .collect()
+}
+
+/// The inner attributes at the root of `text`, each with the line of its
+/// opening, as `file_level_allowances` reads the root: as far as the first
+/// item and no further.
+fn root_attributes(text: &str) -> Vec<(usize, Attribute)> {
     let line = Cell::new(1usize);
     let mut chars = text
         .chars()
@@ -1347,7 +1952,7 @@ fn file_level_allowances(text: &str) -> Vec<FileLevelAllowance> {
             }
         })
         .peekable();
-    let mut allowances = Vec::new();
+    let mut attributes = Vec::new();
     // The end of the file ends the read by itself: a change to the arm that
     // ends it at the first item can then only misread a file, which a test
     // reports, and never read past the end, which nothing would report.
@@ -1363,19 +1968,28 @@ fn file_level_allowances(text: &str) -> Vec<FileLevelAllowance> {
                     break;
                 }
                 let _ = chars.next();
-                let lints: Vec<String> = carried_lists_until(&mut chars, '[', ']')
-                    .into_iter()
-                    .filter(|(kind, _)| *kind == "allow")
-                    .flat_map(|(_, lints)| lints)
-                    .collect();
-                if !lints.is_empty() {
-                    allowances.push((opening, lints));
-                }
+                attributes.push((opening, read_attribute(&mut chars)));
             }
             _ => break,
         }
     }
-    allowances
+    attributes
+}
+
+/// The lints the inner attributes at the root of `text` allow under test
+/// alone, as `#![cfg_attr(test, allow(…))]` does (P00.S21, REP-035): in every
+/// test build the root allows them for all it covers.
+fn test_allowances_at_root(text: &str) -> Vec<String> {
+    root_attributes(text)
+        .into_iter()
+        .filter(|(_, attribute)| {
+            attribute.first.as_deref() == Some("cfg_attr")
+                && attribute.predicate.as_deref().is_some_and(names_test)
+        })
+        .flat_map(|(_, attribute)| attribute.lists)
+        .filter(|(kind, _)| *kind == "allow")
+        .flat_map(|(_, lints)| lints)
+        .collect()
 }
 
 /// Whether the code of a line opens a `cfg_attr` that carries an allowance.
@@ -1443,15 +2057,10 @@ where
             '\'' => skip_char_literal(chars),
             _ if is_word_char(c) => {
                 let (read, after) = (word(chars, c), chars.peek().copied());
-                match (read.as_str(), after) {
-                    ("r" | "br" | "cr", Some('"')) => skip_raw_string(chars),
-                    ("r" | "br" | "cr", Some('#')) if raw_string_opens(chars) => {
-                        skip_raw_string(chars);
-                    }
-                    ("b" | "c", Some('"')) => skip_string(chars),
-                    ("b", Some('\'')) => skip_char_literal(chars),
-                    _ => return Some(Token::Word(read)),
+                if skip_literal(&read, after, chars) {
+                    continue;
                 }
+                return Some(Token::Word(read));
             }
             '(' | ')' | '[' | ']' | ',' | '=' | ':' => return Some(Token::Sign(c)),
             _ => {}
@@ -1493,6 +2102,35 @@ where
         }
     }
     lists
+}
+
+/// Whether the word just read, `read`, opens a string or a character literal
+/// together with the character after it, `after`, which stays to be read: a
+/// raw string `r"…"`, with a `b` or `c` prefix and any number of `#`, a byte
+/// or a C string, or a byte character. The literal is read past, and the
+/// character after it stays.
+fn skip_literal<I>(read: &str, after: Option<char>, chars: &mut Peekable<I>) -> bool
+where
+    I: Iterator<Item = char> + Clone,
+{
+    match (read, after) {
+        ("r" | "br" | "cr", Some('"')) => {
+            skip_raw_string(chars);
+        }
+        ("r" | "br" | "cr", Some('#')) if raw_string_opens(chars) => {
+            skip_raw_string(chars);
+        }
+        ("b" | "c", Some('"')) => {
+            let _ = chars.next();
+            skip_string(chars);
+        }
+        ("b", Some('\'')) => {
+            let _ = chars.next();
+            skip_char_literal(chars);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// The lints an `allow` or an `expect` names: `chars` reads from after its
@@ -1664,6 +2302,210 @@ where
     }
 }
 
+/// An attribute as `read_attribute` reads it, from the `[` that opens it to
+/// the `]` that closes it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Attribute {
+    /// The attribute's first word: `allow`, `cfg`, `cfg_attr`, `derive`.
+    first: Option<String>,
+    /// The predicate of a `cfg`, or the one a `cfg_attr` opens with.
+    predicate: Option<Vec<Token>>,
+    /// Each `allow` or `expect` the attribute carries, with its kind and the
+    /// lints it names.
+    lists: Vec<(&'static str, Vec<String>)>,
+}
+
+impl Attribute {
+    /// Whether the attribute is a `cfg` that holds under test: `cfg(test)`,
+    /// or `all` or `any` with `test` among its own items.
+    fn holds_under_test(&self) -> bool {
+        self.first.as_deref() == Some("cfg") && self.predicate.as_deref().is_some_and(names_test)
+    }
+}
+
+/// The attribute `chars` reads from after the `[` that opens it, up to the `]`
+/// that closes it: its first word, the predicate of a `cfg` or of a
+/// `cfg_attr`, and each `allow` or `expect` it carries.
+fn read_attribute<I>(chars: &mut Peekable<I>) -> Attribute
+where
+    I: Iterator<Item = char> + Clone,
+{
+    let mut attribute = Attribute::default();
+    let mut carried: Option<&'static str> = None;
+    let mut depth = 1usize;
+    while depth > 0 {
+        match next_token(chars) {
+            None => break,
+            Some(Token::Sign('[')) => depth += 1,
+            Some(Token::Sign(']')) => depth -= 1,
+            Some(Token::Sign('(')) => {
+                let opens_predicate =
+                    matches!(attribute.first.as_deref(), Some("cfg" | "cfg_attr"))
+                        && attribute.predicate.is_none();
+                if opens_predicate {
+                    attribute.predicate = Some(predicate(chars));
+                } else if let Some(kind) = carried.take() {
+                    attribute.lists.push((kind, lint_list(chars)));
+                }
+            }
+            Some(Token::Word(word)) => {
+                carried = CARRIED_ALLOWANCES.iter().find(|kind| **kind == word).copied();
+                if attribute.first.is_none() {
+                    attribute.first = Some(word);
+                }
+            }
+            Some(_) => carried = None,
+        }
+    }
+    attribute
+}
+
+/// The predicate `chars` reads from after the `(` that opens it: its tokens
+/// up to the `)` that closes it or, in a `cfg_attr`, up to the comma that
+/// ends it and leaves the attributes it carries.
+fn predicate<I>(chars: &mut Peekable<I>) -> Vec<Token>
+where
+    I: Iterator<Item = char> + Clone,
+{
+    let mut tokens = Vec::new();
+    let mut depth = 1usize;
+    while depth > 0 {
+        match next_token(chars) {
+            None => break,
+            Some(Token::Sign('(')) => {
+                depth += 1;
+                tokens.push(Token::Sign('('));
+            }
+            Some(Token::Sign(')')) => {
+                depth -= 1;
+                if depth > 0 {
+                    tokens.push(Token::Sign(')'));
+                }
+            }
+            Some(Token::Sign(',')) if depth == 1 => break,
+            Some(token) => tokens.push(token),
+        }
+    }
+    tokens
+}
+
+/// Whether a predicate holds under test: `test` on its own, or `all` or
+/// `any` with such an item among its own. `not(test)`, a `feature = "…"` and
+/// an `all` without `test` do not.
+fn names_test(tokens: &[Token]) -> bool {
+    match tokens {
+        [Token::Word(word)] => word == "test",
+        [Token::Word(group), Token::Sign('('), list @ .., Token::Sign(')')]
+            if matches!(group.as_str(), "all" | "any") =>
+        {
+            list_items(list).into_iter().any(names_test)
+        }
+        _ => false,
+    }
+}
+
+/// The items of a predicate list: what stands between its commas, a comma
+/// inside a nested `all(…)` or `any(…)` ending none.
+fn list_items(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Sign('(') => depth += 1,
+            Token::Sign(')') => depth -= 1,
+            Token::Sign(',') if depth == 0 => {
+                items.push(&tokens[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&tokens[start..]);
+    items
+}
+
+/// One `allow`/`expect` attribute as `allowance_attributes` reads it.
+#[derive(Debug, PartialEq, Eq)]
+struct AllowanceAttribute {
+    /// The line of the attribute's `#`.
+    line: usize,
+    /// Whether the attribute is inner, `#![…]`.
+    inner: bool,
+    /// `allow` or `expect`.
+    kind: &'static str,
+    /// The lints the attribute names.
+    lints: Vec<String>,
+    /// Whether the item the attribute stands on carries a `cfg` that holds
+    /// under test, so that no build without `test` compiles it.
+    under_test: bool,
+}
+
+/// Every `allow`/`expect` attribute of `text`, inner or outer, plain or as a
+/// `cfg_attr` carries it, with the line of its opening. For an outer one, the
+/// walk reads the attributes that stand with it on its item, and the item
+/// alone: an allowance inside an item under test, on a function of a test
+/// module for one, is not read as standing under test.
+fn allowance_attributes(text: &str) -> Vec<AllowanceAttribute> {
+    let line = Cell::new(1usize);
+    let mut chars = text
+        .chars()
+        .inspect(|c| {
+            if *c == '\n' {
+                line.set(line.get() + 1);
+            }
+        })
+        .peekable();
+    let mut out = Vec::new();
+    let mut run: Vec<(usize, bool, Attribute)> = Vec::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '/' if chars.peek() == Some(&'/') => skip_line_comment(&mut chars),
+            '/' if chars.peek() == Some(&'*') => skip_block_comment(&mut chars),
+            '"' => skip_string(&mut chars),
+            '\'' => skip_char_literal(&mut chars),
+            '#' => {
+                let mut look = chars.clone();
+                let inner = look.peek() == Some(&'!');
+                if inner {
+                    let _ = look.next();
+                }
+                if look.next() == Some('[') {
+                    let _ = chars.next();
+                    if inner {
+                        let _ = chars.next();
+                    }
+                    run.push((line.get(), inner, read_attribute(&mut chars)));
+                }
+            }
+            c if is_word_char(c) => {
+                read_run(&mut run, &mut out);
+                let (read, after) = (word(&mut chars, c), chars.peek().copied());
+                skip_literal(&read, after, &mut chars);
+            }
+            ';' | '{' | '}' | ',' => read_run(&mut run, &mut out),
+            _ => {}
+        }
+    }
+    read_run(&mut run, &mut out);
+    out
+}
+
+/// The attributes that stand together on one item, `run`, once the item or
+/// what ends it is met: for each `allow`/`expect` among them, its line,
+/// whether it is inner, its kind and lints, and whether one of them is a
+/// `cfg` that holds under test.
+fn read_run(run: &mut Vec<(usize, bool, Attribute)>, out: &mut Vec<AllowanceAttribute>) {
+    let under_test = run.iter().any(|(_, _, attribute)| attribute.holds_under_test());
+    for (line, inner, attribute) in run.drain(..) {
+        for (kind, lints) in attribute.lists {
+            if !lints.is_empty() {
+                out.push(AllowanceAttribute { line, inner, kind, lints, under_test });
+            }
+        }
+    }
+}
+
 /// The part of `line` that is code: what stands before any `//` comment.
 fn code_of(line: &str) -> &str {
     line.split_once("//").map_or(line, |(code, _)| code)
@@ -1675,6 +2517,17 @@ fn holds_inner_opening(line: &str) -> bool {
         .iter()
         .filter(|opening| opening.starts_with("#!["))
         .any(|opening| code_of(line).contains(opening))
+}
+
+/// Every directory under `dir`, at depth one, sorted by path.
+fn subdirectories(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> =
+        entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
+    out.sort();
+    out
 }
 
 /// Every `.rs` file under `dir`, at any depth.

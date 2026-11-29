@@ -317,7 +317,6 @@ pub async fn get_app_stats(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

@@ -297,7 +297,6 @@ async fn local_addr_reachable_from(remote_ip: &str) -> Result<String, ApiError> 
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

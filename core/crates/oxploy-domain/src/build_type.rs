@@ -302,7 +302,6 @@ mod tests {
         assert_eq!(json, "\"dockerfile\"");
     }
 
-    #[allow(clippy::unwrap_used)]
     #[test]
     fn test_serde_rejects_unknown_variant() {
         let result = serde_json::from_str::<BuildType>("\"unknown_build_type\"");

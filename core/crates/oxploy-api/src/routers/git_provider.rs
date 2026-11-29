@@ -523,7 +523,6 @@ pub(crate) async fn spawn_matching_previews(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

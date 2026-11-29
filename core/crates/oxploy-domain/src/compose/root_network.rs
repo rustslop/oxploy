@@ -89,7 +89,7 @@ fn add_network_to_service(svc: &mut crate::compose::ServiceDefinition, network_n
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;

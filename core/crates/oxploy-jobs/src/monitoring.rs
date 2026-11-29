@@ -124,7 +124,7 @@ fn load_thresholds(data_dir: &str) -> AlertThreshold {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

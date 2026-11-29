@@ -415,7 +415,6 @@ fn merge_thresholds(current: AlertThreshold, new: AlertThreshold) -> AlertThresh
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

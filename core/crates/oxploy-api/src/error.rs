@@ -218,7 +218,6 @@ impl From<sea_orm::DbErr> for ApiError {
 
 impl From<oxploy_auth::AuthError> for ApiError {
     // Complexity is inherent: exhaustive error-mapping ladder over AuthError variants.
-    #[allow(clippy::cognitive_complexity)]
     fn from(err: oxploy_auth::AuthError) -> Self {
         use oxploy_auth::AuthError;
         match &err {
@@ -313,7 +312,6 @@ pub(crate) fn traefik_required_error(err: oxploy_infra::error::InfraError) -> Ap
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

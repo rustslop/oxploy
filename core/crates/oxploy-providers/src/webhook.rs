@@ -208,7 +208,7 @@ pub fn push_commit_message(provider: GitProvider, payload: &serde_json::Value) -
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

@@ -260,7 +260,7 @@ pub fn process_template(template: &CompleteTemplate, schema: &Schema) -> Process
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::helpers::Schema;

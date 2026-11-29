@@ -131,12 +131,10 @@ impl AuthError {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::panic)]
     fn error_display_messages() {
         assert_eq!(AuthError::InvalidCredentials.to_string(), "invalid credentials");
         assert_eq!(AuthError::SessionExpired.to_string(), "session expired");

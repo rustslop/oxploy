@@ -737,13 +737,7 @@ async fn dump_webserver(data_dir: Option<&str>) -> JobResult<Vec<u8>> {
     Ok(output.stdout)
 }
 #[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::case_sensitive_file_extension_comparisons,
-    clippy::wildcard_imports,
-    unused_imports
-)]
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 mod tests {
     use super::*;
 

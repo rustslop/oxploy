@@ -549,7 +549,6 @@ impl JobScheduler {
     /// untracked cron can never be retired again (the DST sweep retires by
     /// uuid). Removing the map entry first turned any inner failure into
     /// exactly that leak (final audit).
-    #[allow(clippy::significant_drop_tightening)]
     async fn remove_job_key(&self, key: &str) -> Result<(), JobError> {
         let tracked = self.job_ids.read().await.get(key).copied();
         if let Some(tracked) = tracked {
@@ -816,7 +815,6 @@ async fn dispatch_scheduled_job(
 ///
 /// Maps to: dokploy/packages/server/src/utils/schedules/utils.ts lines 60-66
 // Complexity is inherent to the schedule dispatch mirrors upstream Dokploy branch-per-target logic.
-#[allow(clippy::cognitive_complexity)]
 async fn dispatch_application_schedule(
     db: &DatabaseConnection,
     docker: &DockerClient,
@@ -894,7 +892,6 @@ async fn dispatch_application_schedule(
 ///
 /// Maps to: dokploy/packages/server/src/utils/schedules/utils.ts lines 68-72
 // Complexity is inherent to the schedule dispatch mirrors upstream Dokploy branch-per-target logic.
-#[allow(clippy::cognitive_complexity)]
 async fn dispatch_compose_schedule(
     db: &DatabaseConnection,
     docker: &DockerClient,
@@ -1016,7 +1013,6 @@ fn shell_to_str(shell: ShellType) -> &'static str {
 /// A non-zero exit is an error, so failures are recorded instead of being
 /// silently swallowed.
 // Complexity is inherent to the schedule dispatch mirrors upstream Dokploy branch-per-target logic.
-#[allow(clippy::cognitive_complexity)]
 async fn dispatch_server_schedule(
     db: &DatabaseConnection,
     schedule_id: &str,

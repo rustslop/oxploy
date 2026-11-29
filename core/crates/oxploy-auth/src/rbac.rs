@@ -309,7 +309,7 @@ pub fn require_scoped_permission<T: ScopedResource>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use std::str::FromStr;
 
@@ -484,7 +484,6 @@ mod tests {
     fn test_scoped_permission_allows_within_scope() {
         use oxploy_domain::id::ApplicationId;
 
-        #[allow(dead_code)]
         struct TestApp(ApplicationId);
         impl ScopedResource for TestApp {
             fn is_within_scope(&self, access: &ResourceAccess) -> bool {
@@ -510,7 +509,6 @@ mod tests {
     fn test_scoped_permission_denies_outside_scope() {
         use oxploy_domain::id::ApplicationId;
 
-        #[allow(dead_code)]
         struct TestApp(ApplicationId);
         impl ScopedResource for TestApp {
             fn is_within_scope(&self, access: &ResourceAccess) -> bool {

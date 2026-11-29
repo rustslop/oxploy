@@ -751,7 +751,6 @@ async fn serve_image(state: &AppState, slot: Slot) -> Result<Response, ApiError>
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

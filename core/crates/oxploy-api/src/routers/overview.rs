@@ -132,7 +132,6 @@ pub async fn overview(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

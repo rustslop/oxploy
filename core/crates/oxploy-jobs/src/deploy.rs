@@ -246,7 +246,6 @@ pub async fn run_application_deploy(
 }
 
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
-#[allow(clippy::cognitive_complexity)]
 async fn run_application_deploy_inner(
     db: &DatabaseConnection,
     docker: &DockerClient,
@@ -589,7 +588,6 @@ pub async fn run_compose_deploy(
 }
 
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
-#[allow(clippy::cognitive_complexity)]
 async fn run_compose_deploy_inner(
     db: &DatabaseConnection,
     docker: &DockerClient,
@@ -838,7 +836,6 @@ fn build_compose_git_url(
 /// sources, or return the stored raw compose file. Returns the YAML content
 /// and the compose file path relative to the code directory.
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
-#[allow(clippy::cognitive_complexity)]
 async fn resolve_compose_source(
     db: &DatabaseConnection,
     compose: &oxploy_infra::db::entities::compose::Model,
@@ -1148,7 +1145,6 @@ async fn connect_traefik_to_network(network: &str) {
 /// finding 11 — previously status=error with `error_message` NULL and an
 /// empty log).
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
-#[allow(clippy::cognitive_complexity)]
 async fn mark_deployment_error(
     db: &DatabaseConnection,
     deployment_id: &str,
@@ -2424,7 +2420,6 @@ fn write_traefik_yaml_atomically(path: &std::path::Path, yaml: &str) -> Result<(
 /// concatenation. Custom compose commands reach this function only after
 /// [`crate::compose_builder::sanitize_command`] rejected shell metacharacters.
 #[instrument(skip(args, log_path), fields(args = args.join(" ")))]
-#[allow(clippy::needless_pass_by_value)]
 async fn run_docker_args(
     args: &[String],
     cwd: Option<&std::path::Path>,

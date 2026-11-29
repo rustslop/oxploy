@@ -145,7 +145,6 @@ pub fn build_verification_url(base_url: &str, kind: VerificationKind, token: &st
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

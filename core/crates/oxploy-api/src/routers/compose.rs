@@ -504,7 +504,6 @@ pub async fn delete_compose(
 /// Tear down a compose's docker artifacts and on-disk code directory
 /// (best-effort per step; mirrors upstream `removeCompose`).
 // Complexity is inherent: teardown must try every artifact cleanup even when earlier steps fail.
-#[allow(clippy::cognitive_complexity)]
 async fn remove_compose_artifacts(
     compose: &oxploy_infra::db::entities::compose::Model,
     delete_volumes: bool,
@@ -2096,7 +2095,6 @@ pub async fn ai_deploy(
     deploy_template(auth, State(state), Json(inner)).await
 }
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

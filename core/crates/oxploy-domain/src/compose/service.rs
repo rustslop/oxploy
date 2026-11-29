@@ -139,7 +139,7 @@ fn rename_service(name: &str, rename_map: &HashMap<String, String>, suffix: &str
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;

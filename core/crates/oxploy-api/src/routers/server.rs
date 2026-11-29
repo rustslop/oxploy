@@ -831,7 +831,6 @@ pub async fn check_server_prerequisites(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use oxploy_infra::db::entities::enums::{ServerStatus, ServerTypeEnum};

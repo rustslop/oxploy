@@ -209,7 +209,6 @@ pub async fn terminal_ws(
 
 /// Handle interactive SSH/Docker terminal session.
 // Complexity is inherent: interactive terminal loop: select over PTY/stdin/reauth/ping arms.
-#[allow(clippy::cognitive_complexity)]
 async fn handle_terminal(
     mut socket: WebSocket,
     state: AppState,
@@ -356,7 +355,6 @@ async fn handle_terminal(
 
 /// Handle Docker exec terminal when container_id is provided.
 // Complexity is inherent: interactive exec loop: select over stdout/stdin/reauth/ping arms.
-#[allow(clippy::cognitive_complexity)]
 async fn handle_docker_exec_terminal(
     socket: &mut WebSocket,
     state: &AppState,
@@ -559,7 +557,6 @@ pub async fn container_terminal_ws(
 /// Bidirectional terminal: create a Docker exec, relay WebSocket input as
 /// stdin, stream exec stdout/stderr back as WebSocket messages.
 // Complexity is inherent: interactive container loop: select over attach/stdin/reauth/ping arms.
-#[allow(clippy::cognitive_complexity)]
 async fn handle_container_terminal(
     mut socket: WebSocket,
     state: AppState,
@@ -702,7 +699,6 @@ pub async fn deployment_logs_ws(
 /// the event bus provides instant status transitions (building, running,
 /// done, error).
 // Complexity is inherent: live log tail: select over follow stream/reauth/ping arms.
-#[allow(clippy::cognitive_complexity)]
 async fn stream_deployment_logs(
     mut socket: WebSocket,
     state: AppState,

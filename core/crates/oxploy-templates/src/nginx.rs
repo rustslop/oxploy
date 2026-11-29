@@ -20,7 +20,6 @@ pub fn reverse_proxy_config(upstream_host: &str, upstream_port: u16, server_name
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

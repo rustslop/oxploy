@@ -521,7 +521,7 @@ pub fn parse_stored_env(stored: &str) -> Vec<(String, String)> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::{normalize_env_input, parse_stored_env};
     use serde_json::json;

@@ -138,7 +138,6 @@ fn calculate_cpu_percent(stats: &ContainerStatsResponse) -> f64 {
 
     let total_usage = cpu_usage.total_usage.unwrap_or(0) as f64;
     let system_usage = cpu.system_cpu_usage.unwrap_or(0) as f64;
-    #[allow(clippy::cast_precision_loss)]
     let online_cpus = f64::from(cpu.online_cpus.unwrap_or(1));
 
     // Check for precpu stats to compute a proper delta.
@@ -229,7 +228,7 @@ pub fn collect_host() -> MonitorResult<HostMetrics> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use bollard::models::{

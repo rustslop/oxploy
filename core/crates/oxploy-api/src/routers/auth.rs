@@ -1189,7 +1189,6 @@ pub async fn oauth_callback(
 
 /// urlencode tests mirror oxploy-domain::sso but kept local (private helper).
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod oauth_tests {
     use super::*;
 
@@ -1374,7 +1373,6 @@ async fn send_verification_email_helper(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

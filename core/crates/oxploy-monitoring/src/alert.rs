@@ -249,7 +249,7 @@ pub async fn evaluate_and_dispatch(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::float_cmp)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 

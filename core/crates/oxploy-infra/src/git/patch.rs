@@ -269,7 +269,6 @@ fn delete_patch_file(target: &Path) -> Result<(), InfraError> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

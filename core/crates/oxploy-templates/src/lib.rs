@@ -28,12 +28,7 @@ pub enum TemplateError {
 pub type TemplateResult<T> = Result<T, TemplateError>;
 
 #[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::literal_string_with_formatting_args
-)]
+#[allow(clippy::unwrap_used, clippy::literal_string_with_formatting_args)]
 mod tests {
 
     use std::collections::HashMap;

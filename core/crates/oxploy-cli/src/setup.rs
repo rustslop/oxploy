@@ -50,7 +50,6 @@ pub const DATA_SUBDIRS: &[&str] = &[
 
 /// Run the setup command.
 // Complexity is inherent: setup wizard runs provisioning steps in order.
-#[allow(clippy::cognitive_complexity)]
 pub async fn run(
     proxy_str: &str,
     data_dir: &str,
@@ -123,7 +122,6 @@ pub async fn run(
 }
 
 // Complexity is inherent: swarm init must handle already-initialized and node-type cases.
-#[allow(clippy::cognitive_complexity)]
 async fn init_swarm(docker: &DockerClient, advertise_addr: Option<&str>) -> Result<()> {
     match docker.is_swarm_active().await {
         Ok(true) => {
@@ -216,7 +214,6 @@ pub fn create_data_dirs(base: &Path) -> Result<()> {
 }
 
 // Complexity is inherent: proxy bootstrap branches on traefik/caddy and existing containers.
-#[allow(clippy::cognitive_complexity)]
 async fn start_proxy_container(
     docker: &DockerClient,
     proxy: &dyn ReverseProxy,
@@ -509,7 +506,6 @@ fn remap_traefik_ports_with(
 }
 
 // Complexity is inherent: postgres bootstrap handles first-run vs existing deployment.
-#[allow(clippy::cognitive_complexity)]
 async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
     let service_name = POSTGRES_SERVICE_NAME;
     let cred_path = std::path::Path::new(data_dir).join(".postgres-connection");
@@ -631,7 +627,7 @@ fn generate_password() -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 

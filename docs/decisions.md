@@ -74,3 +74,6 @@ Procedures, scripted actions and Git-based resource sync are in scope, in P20. T
 
 ### D-18: Keep the Rust stack
 Axum, SeaORM, bollard, git2 (plus the `git` CLI for LFS), russh, tokio-cron-scheduler. Remove only `apalis`. Update the toolchain each quarter. **Why:** all are in use and working, and changing them buys no feature.
+
+### D-20: A dead lint allowance inside a frozen migration stays
+A migration that the sha256 ledger `core/crates/oxploy-infra/tests/migrations-append-only.txt` records is not changed to remove a lint allowance that silences nothing. Frozen history wins, and the exception is pinned by a test that counts the allowances of the files the ledger lists, so that it cannot grow quietly. **Why:** decided on 2026-11-29 for the one outer allowance P00.S21 found (REP-037). Editing a frozen file to tidy an attribute trades a verified ledger for a cosmetic gain. The inner allowances of REP-032 are the same question and have their own row and step, REP-032 and P00.S19.

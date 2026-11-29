@@ -252,7 +252,6 @@ pub fn build_redirect_regex_middleware(
 /// Maps to: `dokploy buildTraefikMiddlewares`
 #[instrument(skip(security_configs, redirect_configs), fields(app = %app_name))]
 // Complexity is inherent to the 1:1 port of Dokploy middleware generation (per-kind match ladder).
-#[allow(clippy::cognitive_complexity)]
 pub fn generate_app_middlewares(
     app_name: &str,
     security_configs: &[SecurityConfig],
@@ -302,7 +301,6 @@ pub fn generate_app_middlewares(
 /// to include.
 #[instrument(skip(rate_limit, ip_whitelist, headers, strip_prefix), fields(app = %app_name))]
 // Complexity is inherent to the 1:1 port of Dokploy middleware generation (per-kind match ladder).
-#[allow(clippy::cognitive_complexity)]
 pub fn generate_app_advanced_middlewares(
     app_name: &str,
     rate_limit: Option<&RateLimitConfig>,
@@ -456,7 +454,7 @@ pub fn config_to_yaml(config: &TraefikDynamicConfig) -> Result<String, TraefikEr
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

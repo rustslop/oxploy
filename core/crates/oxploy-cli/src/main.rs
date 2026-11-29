@@ -515,7 +515,6 @@ async fn cmd_reset_2fa(email: &str, database_url: &str) -> anyhow::Result<()> {
 
 /// Poll the database connection until it succeeds or the timeout is reached.
 // Complexity is inherent: CLI retry ladder with distinct failure diagnosis per attempt stage.
-#[allow(clippy::cognitive_complexity)]
 async fn cmd_wait_for_db(
     database_url: &str,
     timeout_secs: u64,
@@ -797,7 +796,7 @@ fn mask_db_url(url: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use clap::Parser;

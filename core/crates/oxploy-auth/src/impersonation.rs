@@ -30,7 +30,6 @@ pub fn require_not_impersonated(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

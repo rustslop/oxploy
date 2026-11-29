@@ -283,7 +283,6 @@ pub async fn test_registry_connection(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

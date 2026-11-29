@@ -408,7 +408,6 @@ pub async fn run_schedule_manually(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

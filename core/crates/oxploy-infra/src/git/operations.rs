@@ -251,7 +251,6 @@ fn make_callbacks(auth: &GitAuth) -> Result<RemoteCallbacks<'static>, InfraError
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

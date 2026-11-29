@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 107 | 56 | 6 | 45 | 52% |
 | Temps | 128 | 34 | 5 | 89 | 27% |
 | Ployer | 38 | 20 | 5 | 13 | 53% |
-| Oxploy engineering (O) | 98 | 55 | 21 | 22 | 56% |
+| Oxploy engineering (O) | 99 | 56 | 21 | 22 | 57% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -38,7 +38,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 | Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 21 | 37 | 33 | 2 | 2 | 89% | 4 | — |
+| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 22 | 38 | 34 | 2 | 2 | 89% | 4 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 15 | 22 | 9 | 8 | 5 | 41% | 25 | P00 |
 | P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 19 | 4 | 7 | 8 | 21% | 22 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 3 | 15 | 10% | 35 | P00, P01, P02 |

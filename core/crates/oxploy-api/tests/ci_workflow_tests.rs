@@ -387,6 +387,14 @@ const STRAY_FINDING: &str = concat!(
     "subject/Cargo.toml:10: `stray` is listed in [dev-dependencies], ",
     "and no test target of `subject` loads it"
 );
+const PROC_MACRO_LIBRARY: &str = "use proc_macro::TokenStream;\n\n#[proc_macro]\npub fn helper(input: TokenStream) -> \
+     TokenStream {\n    let _ = used::used();\n    input\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn \
+     stray_is_two() {\n        assert_eq!(stray::stray(), 2);\n    }\n}\n";
+const PROC_MACRO_LINE: &str = "11 | pulled = { path = \"../pulled\" }";
+const PROC_MACRO_FINDING: &str = concat!(
+    "helper/Cargo.toml:11: `pulled` is listed in [dependencies], ",
+    "and no library or binary of `helper` loads it"
+);
 const NOTHING_FOUND: &str = "unused dependencies: none";
 const ONE_FOUND: &str = "unused dependencies: 1 found";
 
@@ -453,6 +461,26 @@ impl ThrowawayWorkspace {
         fs::create_dir_all(parent)
             .and_then(|()| fs::write(&path, text))
             .map_err(|e| format!("{} could not be written: {e}", path.display()))
+    }
+
+    fn add_proc_macro_crate(&self, dependencies: &[&str]) -> Result<(), String> {
+        self.write(
+            "Cargo.toml",
+            &THROWAWAY_WORKSPACE.replacen("\"subject\"]", "\"subject\", \"helper\"]", 1),
+        )?;
+        let mut manifest = String::from(
+            "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [lib]\nproc-macro = true\n\n[dependencies]\nused = { path = \"../used\" }\n",
+        );
+        for line in dependencies {
+            manifest.push_str(line);
+            manifest.push('\n');
+        }
+        manifest.push_str(
+            "\n[dev-dependencies]\nstray = { path = \"../stray\" }\n\n[lints]\nworkspace = true\n",
+        );
+        self.write("helper/Cargo.toml", &manifest)?;
+        self.write("helper/src/lib.rs", PROC_MACRO_LIBRARY)
     }
 
     fn source_mtime(&self) -> Result<SystemTime, String> {
@@ -668,5 +696,47 @@ fn hyphenated_variable_reaches_rustc() -> Result<(), String> {
              wrapper that drops what it is given makes the tree look broken. The script \
              printed\n{printed}"
         ),
+    )
+}
+
+#[test]
+fn the_script_passes_on_a_proc_macro_crate_whose_targets_load_its_entries() {
+    holds(&proc_macro_crate_with_every_entry_loaded_passes());
+}
+
+fn proc_macro_crate_with_every_entry_loaded_passes() -> Result<(), String> {
+    let workspace = ThrowawayWorkspace::new(&[], StrayUse::UnitTests)?;
+    workspace.add_proc_macro_crate(&[])?;
+    let (succeeded, printed) = workspace.run_script()?;
+    demand(
+        succeeded && printed.contains(NOTHING_FOUND),
+        format!(
+            "`helper` is a proc-macro crate: its library loads `used`, which it lists under \
+             `[dependencies]`, and its unit tests load `stray`, which it lists under \
+             `[dev-dependencies]`, so the script should pass. It printed\n{printed}"
+        ),
+    )
+}
+
+#[test]
+fn the_script_fails_on_a_dependency_of_a_proc_macro_crate_its_library_does_not_load() {
+    holds(&dependency_a_proc_macro_crate_does_not_load_is_reported());
+}
+
+fn dependency_a_proc_macro_crate_does_not_load_is_reported() -> Result<(), String> {
+    let workspace = ThrowawayWorkspace::new(&[], StrayUse::UnitTests)?;
+    workspace.add_proc_macro_crate(&[PULLED_LISTED])?;
+    let (succeeded, printed) = workspace.run_script()?;
+    demand(
+        !succeeded && printed.contains(PROC_MACRO_FINDING) && printed.contains(PROC_MACRO_LINE),
+        format!(
+            "`helper`, a proc-macro crate, lists `pulled`, which only `used`, its other \
+             dependency, pulls in, and no library of `helper` loads it: the script should fail \
+             and name its line, {PROC_MACRO_LINE:?}. It printed\n{printed}"
+        ),
+    )?;
+    demand(
+        printed.contains(ONE_FOUND),
+        format!("`pulled` should be the only finding; the script printed\n{printed}"),
     )
 }

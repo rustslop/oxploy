@@ -57,6 +57,9 @@ jobs:
         working-directory: core
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Unused dependencies, the ones cargo's own lint cannot see
+        run: python3 scripts/unused_dependencies.py
+
   test:
     name: test
     runs-on: ubuntu-latest

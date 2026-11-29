@@ -17,6 +17,9 @@
 //!    then, `billing` since IAM-025/P14.S02 renamed the last gate), which
 //!    re-runs fmt, clippy and the test suite with `--features billing` so
 //!    the gated code cannot silently rot again (REP-023).
+//! 3. The `check` job runs `python3 scripts/unused_dependencies.py` after
+//!    clippy (P00.S20, REP-033), and that script is itself proven below on
+//!    throwaway workspaces: it fails on what cargo's lint cannot see.
 //!
 //! These tests go red if someone edits `.github/workflows/ci.yml` in a way
 //! that would silently void the red/green protocol. The local half of the
@@ -24,13 +27,23 @@
 //! machine, clean tree passes them) was run by hand and is recorded in the
 //! REP-022 row; GitHub execution of the workflow remains the unproven half.
 //!
+//! The throwaway workspaces need `python3`, as the `check` job does. They
+//! build from nothing, with the cargo that built this binary and its sibling
+//! `rustc`, in an empty `CARGO_HOME`: no user configuration, no cache and no
+//! network take part.
+//!
 //! Written without a single `unwrap`/`expect`, matching the file this
 //! follows, `toolchain_tests.rs`.
 
+use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
 
 use oxploy_test_support::containers::REQUIRE_DATABASE_ENV;
+
+const UNUSED_DEPENDENCIES_SCRIPT: &str = "scripts/unused_dependencies.py";
 
 /// The workflow under guard. P00.S01 restored it; this file is what the
 /// red/green protocol observes.
@@ -111,6 +124,9 @@ fn job_block<'a>(lines: &[&'a str], job: &str) -> Vec<&'a str> {
         }
         if !inside {
             continue;
+        }
+        if line.starts_with("  ") && !line.starts_with("   ") {
+            break;
         }
         if line.trim().is_empty() {
             continue;
@@ -313,4 +329,344 @@ fn jobs_that_run_the_suite_require_the_database_so_none_of_them_can_skip_it() {
             own.iter().filter_map(|line| line.trim().strip_prefix("run: ")).collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn a_job_s_run_commands_end_at_the_next_job() {
+    let commands = job_run_commands(&workflow_text(), "check");
+    assert!(
+        !commands.iter().any(|cmd| cmd == "cargo test --workspace"),
+        "`job_run_commands(.., \"check\")` reads on into the jobs that follow `check`, so a \
+         command moved out of a job would still be found in it: {commands:?}"
+    );
+}
+
+#[test]
+fn check_job_runs_the_unused_dependencies_script_after_clippy() {
+    let commands = job_run_commands(&workflow_text(), "check");
+    let script = format!("python3 {UNUSED_DEPENDENCIES_SCRIPT}");
+    let script_at = commands.iter().position(|cmd| *cmd == script);
+    assert!(
+        script_at.is_some(),
+        "the `check` job does not run `python3 {UNUSED_DEPENDENCIES_SCRIPT}`; a dependency that \
+         another dependency pulls in, or a dev-dependency no test loads, would go unnoticed \
+         (REP-033).\nThe `check` job runs: {commands:?}"
+    );
+    assert!(
+        repo_root().join(UNUSED_DEPENDENCIES_SCRIPT).is_file(),
+        "{UNUSED_DEPENDENCIES_SCRIPT} is not in the tree, so the `check` job runs nothing"
+    );
+    let clippy_at = commands
+        .iter()
+        .position(|cmd| cmd == "cargo clippy --workspace --all-targets -- -D warnings");
+    assert!(
+        clippy_at.is_some_and(|clippy| script_at.is_some_and(|script| clippy < script)),
+        "`python3 {UNUSED_DEPENDENCIES_SCRIPT}` must run after clippy in the `check` job.\nThe \
+         `check` job runs: {commands:?}"
+    );
+}
+
+const THROWAWAY_WORKSPACE: &str = "[workspace]\nresolver = \"3\"\nmembers = [\"pulled\", \"used\", \"stray\", \"subject\"]\n\n\
+     [workspace.lints.cargo]\nunused_dependencies = \"deny\"\n";
+const SUBJECT_LIBRARY: &str = "pub fn subject() -> u32 { used::used() }\n\n#[cfg(test)]\nmod tests {\n    \
+     #[test]\n    fn subject_is_one() {\n        assert_eq!(super::subject(), 1);\n    }\n";
+const STRAY_UNIT_TEST: &str =
+    "\n    #[test]\n    fn stray_is_two() {\n        assert_eq!(stray::stray(), 2);\n    }\n";
+const SUBJECT_INTEGRATION_TEST: &str =
+    "#[test]\nfn subject_is_one() {\n    assert_eq!(subject::subject(), 1);\n}\n";
+const STRAY_INTEGRATION_TEST: &str = "#[test]\nfn stray_is_two() {\n    assert_eq!(stray::stray(), 2);\n}\n\
+     #[test]\nfn subject_is_one() {\n    assert_eq!(subject::subject(), 1);\n}\n";
+const PULLED_LISTED: &str = "pulled = { path = \"../pulled\" }";
+const PULLED_LINE: &str = "8 | pulled = { path = \"../pulled\" }";
+const STRAY_LINE: &str = "10 | stray = { path = \"../stray\" }";
+const PULLED_FINDING: &str = concat!(
+    "subject/Cargo.toml:8: `pulled` is listed in [dependencies], ",
+    "and no library or binary of `subject` loads it"
+);
+const STRAY_FINDING: &str = concat!(
+    "subject/Cargo.toml:10: `stray` is listed in [dev-dependencies], ",
+    "and no test target of `subject` loads it"
+);
+const NOTHING_FOUND: &str = "unused dependencies: none";
+const ONE_FOUND: &str = "unused dependencies: 1 found";
+
+#[derive(Clone, Copy)]
+enum StrayUse {
+    Nothing,
+    UnitTests,
+    IntegrationTest,
+}
+
+struct ThrowawayWorkspace {
+    dir: tempfile::TempDir,
+}
+
+impl ThrowawayWorkspace {
+    fn new(dependencies: &[&str], stray_used_by: StrayUse) -> Result<Self, String> {
+        let dir = tempfile::tempdir().map_err(|e| format!("no temporary directory: {e}"))?;
+        let workspace = Self { dir };
+        let member = |name: &str, dependencies: &str| {
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                 [dependencies]\n{dependencies}[lints]\nworkspace = true\n"
+            )
+        };
+        let mut subject = String::from(
+            "[package]\nname = \"subject\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [dependencies]\nused = { path = \"../used\" }\n",
+        );
+        subject.push_str(&dependencies.join("\n"));
+        subject.push_str(
+            "\n[dev-dependencies]\nstray = { path = \"../stray\" }\n\n[lints]\nworkspace = true\n",
+        );
+        let mut library = String::from(SUBJECT_LIBRARY);
+        let integration_test = match stray_used_by {
+            StrayUse::UnitTests => {
+                library.push_str(STRAY_UNIT_TEST);
+                SUBJECT_INTEGRATION_TEST
+            }
+            StrayUse::IntegrationTest => STRAY_INTEGRATION_TEST,
+            StrayUse::Nothing => SUBJECT_INTEGRATION_TEST,
+        };
+        library.push_str("}\n");
+        let files = [
+            ("Cargo.toml", THROWAWAY_WORKSPACE.to_owned()),
+            ("pulled/Cargo.toml", member("pulled", "")),
+            ("pulled/src/lib.rs", "pub fn pulled() -> u32 { 1 }\n".to_owned()),
+            ("used/Cargo.toml", member("used", "pulled = { path = \"../pulled\" }\n")),
+            ("used/src/lib.rs", "pub fn used() -> u32 { pulled::pulled() }\n".to_owned()),
+            ("stray/Cargo.toml", member("stray", "")),
+            ("stray/src/lib.rs", "pub fn stray() -> u32 { 2 }\n".to_owned()),
+            ("subject/Cargo.toml", subject),
+            ("subject/src/lib.rs", library),
+            ("subject/tests/it.rs", integration_test.to_owned()),
+        ];
+        for (relative, text) in files {
+            workspace.write(relative, &text)?;
+        }
+        Ok(workspace)
+    }
+
+    fn write(&self, relative: &str, text: &str) -> Result<(), String> {
+        let path = self.dir.path().join(relative);
+        let parent = path.parent().ok_or_else(|| format!("{} has no parent", path.display()))?;
+        fs::create_dir_all(parent)
+            .and_then(|()| fs::write(&path, text))
+            .map_err(|e| format!("{} could not be written: {e}", path.display()))
+    }
+
+    fn source_mtime(&self) -> Result<SystemTime, String> {
+        let path = self.dir.path().join("subject/src/lib.rs");
+        fs::metadata(&path)
+            .and_then(|metadata| metadata.modified())
+            .map_err(|e| format!("{} has no modification time: {e}", path.display()))
+    }
+
+    fn run_script(&self) -> Result<(bool, String), String> {
+        let cargo = std::env::var_os("CARGO")
+            .or_else(|| option_env!("CARGO").map(OsString::from))
+            .ok_or_else(|| "no `CARGO` names the cargo that built this test".to_owned())?;
+        let script = repo_root().join(UNUSED_DEPENDENCIES_SCRIPT);
+        let mut command = Command::new("python3");
+        command.arg(&script).arg(self.dir.path()).current_dir(repo_root()).env_clear();
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        command
+            .env("CARGO", &cargo)
+            .env("CARGO_HOME", self.dir.path().join("cargo-home"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("CARGO_TARGET_DIR", self.dir.path().join("target"));
+        let rustc = Path::new(&cargo)
+            .parent()
+            .map(|directory| directory.join("rustc"))
+            .filter(|rustc| rustc.is_file());
+        if let Some(rustc) = rustc {
+            command.env("RUSTC", rustc);
+        }
+        let output = command.output().map_err(|e| {
+            format!(
+                "python3, which the `check` job needs as well, could not run {}: {e}",
+                script.display()
+            )
+        })?;
+        let mut printed = String::from_utf8_lossy(&output.stdout).into_owned();
+        printed.push_str(&String::from_utf8_lossy(&output.stderr));
+        Ok((output.status.success(), printed))
+    }
+}
+
+fn holds(outcome: &Result<(), String>) {
+    let reason = match outcome {
+        Ok(()) => "",
+        Err(reason) => reason.as_str(),
+    };
+    assert!(outcome.is_ok(), "{reason}");
+}
+
+fn demand(condition: bool, message: String) -> Result<(), String> {
+    if condition { Ok(()) } else { Err(message) }
+}
+
+#[test]
+fn the_script_fails_on_a_dependency_another_dependency_pulls_in() {
+    holds(&dependency_another_pulls_in_is_reported());
+}
+
+fn dependency_another_pulls_in_is_reported() -> Result<(), String> {
+    let workspace = ThrowawayWorkspace::new(&[PULLED_LISTED], StrayUse::UnitTests)?;
+    let (succeeded, printed) = workspace.run_script()?;
+    demand(
+        !succeeded && printed.contains(PULLED_FINDING) && printed.contains(PULLED_LINE),
+        format!(
+            "`subject` lists `pulled`, which only `used`, its other dependency, pulls in: the \
+             script should fail and name its line, {PULLED_LINE:?}. It printed\n{printed}"
+        ),
+    )?;
+    demand(
+        printed.contains(ONE_FOUND) && !printed.contains("`stray` is listed"),
+        format!(
+            "the unit tests of `subject` load `stray`, so `pulled` should be the only finding; \
+             the script printed\n{printed}"
+        ),
+    )?;
+    demand(
+        !printed.contains("unused dependency `pulled`"),
+        format!(
+            "cargo itself reported `pulled`, so this workspace no longer shows what its lint \
+             cannot see; the script printed\n{printed}"
+        ),
+    )
+}
+
+#[test]
+fn the_script_fails_on_a_dev_dependency_no_test_target_loads() {
+    holds(&dev_dependency_no_test_loads_is_reported());
+}
+
+fn dev_dependency_no_test_loads_is_reported() -> Result<(), String> {
+    let workspace = ThrowawayWorkspace::new(&[], StrayUse::Nothing)?;
+    let (succeeded, printed) = workspace.run_script()?;
+    demand(
+        !succeeded && printed.contains(STRAY_FINDING) && printed.contains(STRAY_LINE),
+        format!(
+            "`subject` lists `stray` under `[dev-dependencies]` and no test target of it loads \
+             `stray`: the script should fail and name its line, {STRAY_LINE:?}. It printed\n\
+             {printed}"
+        ),
+    )?;
+    demand(
+        printed.contains(ONE_FOUND),
+        format!("`stray` should be the only finding; the script printed\n{printed}"),
+    )
+}
+
+#[test]
+fn the_script_passes_when_the_unit_tests_load_the_dev_dependency() {
+    holds(&every_entry_loaded_passes(StrayUse::UnitTests));
+}
+
+#[test]
+fn the_script_passes_when_an_integration_test_loads_the_dev_dependency() {
+    holds(&every_entry_loaded_passes(StrayUse::IntegrationTest));
+}
+
+fn every_entry_loaded_passes(stray_used_by: StrayUse) -> Result<(), String> {
+    let workspace = ThrowawayWorkspace::new(&[], stray_used_by)?;
+    let (succeeded, printed) = workspace.run_script()?;
+    demand(
+        !printed.contains("jobserver"),
+        format!(
+            "rustc could not reach cargo's jobserver through the script's wrapper and said so; \
+             the script printed\n{printed}"
+        ),
+    )?;
+    demand(
+        succeeded && printed.contains(NOTHING_FOUND),
+        format!(
+            "every entry of `subject` is loaded by a target of its kind: the script should \
+             pass. It printed\n{printed}"
+        ),
+    )
+}
+
+#[test]
+fn the_script_reads_the_lists_again_on_a_tree_cargo_has_already_built() {
+    holds(&second_run_on_a_built_tree());
+}
+
+fn second_run_on_a_built_tree() -> Result<(), String> {
+    let workspace = ThrowawayWorkspace::new(&[PULLED_LISTED], StrayUse::UnitTests)?;
+    let before = workspace.source_mtime()?;
+    let (first_succeeded, first) = workspace.run_script()?;
+    let (second_succeeded, second) = workspace.run_script()?;
+    demand(
+        !first_succeeded
+            && !second_succeeded
+            && first.contains(PULLED_FINDING)
+            && second.contains(PULLED_FINDING),
+        format!(
+            "rustc prints its list only for a unit it compiles, so a second run on a tree cargo \
+             has already built must find `pulled` again.\nThe first run printed\n{first}\nThe \
+             second run printed\n{second}"
+        ),
+    )?;
+    let after = workspace.source_mtime()?;
+    demand(
+        after == before,
+        format!(
+            "the script leaves the sources as it finds them: `subject/src/lib.rs` was modified \
+             at {before:?} and is now at {after:?}"
+        ),
+    )
+}
+
+#[test]
+fn the_script_does_not_pass_when_cargo_check_fails() {
+    holds(&failed_check_is_not_a_pass());
+}
+
+fn failed_check_is_not_a_pass() -> Result<(), String> {
+    let workspace = ThrowawayWorkspace::new(&[], StrayUse::UnitTests)?;
+    workspace.write("subject/src/lib.rs", "this does not compile\n")?;
+    let (succeeded, printed) = workspace.run_script()?;
+    demand(
+        !succeeded && !printed.contains(NOTHING_FOUND),
+        format!(
+            "`cargo check` fails on this tree, so the script read no list and must not pass. It \
+             printed\n{printed}"
+        ),
+    )
+}
+
+#[test]
+fn the_script_hands_rustc_the_variables_cargo_names_with_a_hyphen() {
+    holds(&hyphenated_variable_reaches_rustc());
+}
+
+fn hyphenated_variable_reaches_rustc() -> Result<(), String> {
+    let workspace = ThrowawayWorkspace::new(&[], StrayUse::UnitTests)?;
+    workspace.write(
+        "Cargo.toml",
+        &THROWAWAY_WORKSPACE.replacen("\"subject\"]", "\"subject\", \"runner-e2e\"]", 1),
+    )?;
+    workspace.write(
+        "runner-e2e/Cargo.toml",
+        "[package]\nname = \"runner-e2e\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\n\n[lints]\nworkspace = true\n",
+    )?;
+    workspace.write("runner-e2e/src/main.rs", "fn main() {}\n")?;
+    workspace.write(
+        "runner-e2e/tests/it.rs",
+        "#[test]\nfn the_runner_is_built() {\n    let _ = env!(\"CARGO_BIN_EXE_runner-e2e\");\n}\n",
+    )?;
+    let (succeeded, printed) = workspace.run_script()?;
+    demand(
+        succeeded && printed.contains(NOTHING_FOUND),
+        format!(
+            "cargo names `CARGO_BIN_EXE_runner-e2e` for the integration test it checks; a \
+             wrapper that drops what it is given makes the tree look broken. The script \
+             printed\n{printed}"
+        ),
+    )
 }

@@ -189,6 +189,14 @@ def findings_in(crate: Crate) -> list[tuple[bool, str]]:
                 found.append((False, f"{where}: rustc printed no unused_extern message for {unit.source} of {crate.name}"))
         for entry in entries:
             offered_to = [unit for unit in units if entry.extern in unit.offered]
+            if units and not offered_to:
+                found.append(
+                    (
+                        False,
+                        f"{where}: `{entry.key}` is listed in {table} of `{crate.name}`, "
+                        f"and cargo offered it to none of its {targets}",
+                    )
+                )
             if offered_to and all(entry.extern in (unit.unused or set()) for unit in offered_to):
                 head = f"`{entry.key}` is listed in {table}, and {nobody} of `{crate.name}` loads it"
                 lines = manifest_lines(crate, entry)
@@ -310,7 +318,10 @@ def main() -> int:
             "invocation, it runs rustc and keeps the arguments and stderr, and each unused_extern\n"
             "message is read. The timestamps go back afterwards. A dependency is reported when no\n"
             "library or binary of its crate loads it, a dev-dependency when no test target does, each\n"
-            "with its manifest line. The cargo is `CARGO` from the environment, else `cargo` on PATH.\n"
+            "with its manifest line. An entry that cargo offers to no unit it compiles, an optional\n"
+            "dependency that no enabled feature turns on or one listed for a target the host is not,\n"
+            "is in no list, and fails the run. The cargo is `CARGO` from the environment, else `cargo`\n"
+            "on PATH.\n"
             "\n"
             "Exit status: 0 nothing found, 1 something found or a list could not be read, 2 the check\n"
             "could not run."

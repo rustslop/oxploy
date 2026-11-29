@@ -397,6 +397,19 @@ const PROC_MACRO_FINDING: &str = concat!(
 );
 const NOTHING_FOUND: &str = "unused dependencies: none";
 const ONE_FOUND: &str = "unused dependencies: 1 found";
+const NOT_ESTABLISHED: &str = "unused dependencies: not established";
+const PULLED_OPTIONAL: &str = "pulled = { path = \"../pulled\", optional = true }";
+const PULLED_FOR_WINDOWS: [&str; 3] = ["", "[target.'cfg(windows)'.dependencies]", PULLED_LISTED];
+const PULLED_FOR_WINDOWS_TESTS: [&str; 3] =
+    ["", "[target.'cfg(windows)'.dev-dependencies]", PULLED_LISTED];
+const OFFERED_TO_NO_LIBRARY: &str = concat!(
+    "`pulled` is listed in [dependencies] of `subject`, ",
+    "and cargo offered it to none of its libraries and binaries"
+);
+const OFFERED_TO_NO_TEST: &str = concat!(
+    "`pulled` is listed in [dev-dependencies] of `subject`, ",
+    "and cargo offered it to none of its test targets"
+);
 
 #[derive(Clone, Copy)]
 enum StrayUse {
@@ -738,5 +751,58 @@ fn dependency_a_proc_macro_crate_does_not_load_is_reported() -> Result<(), Strin
     demand(
         printed.contains(ONE_FOUND),
         format!("`pulled` should be the only finding; the script printed\n{printed}"),
+    )
+}
+
+#[test]
+fn the_script_does_not_pass_on_an_optional_dependency_no_feature_enables() {
+    holds(&entry_no_target_is_offered_is_not_established(
+        &[PULLED_OPTIONAL],
+        OFFERED_TO_NO_LIBRARY,
+    ));
+}
+
+#[test]
+fn the_script_does_not_pass_on_a_dependency_listed_for_a_target_that_does_not_match() {
+    holds(&entry_no_target_is_offered_is_not_established(
+        &PULLED_FOR_WINDOWS,
+        OFFERED_TO_NO_LIBRARY,
+    ));
+}
+
+#[test]
+fn the_script_does_not_pass_on_a_dev_dependency_listed_for_a_target_that_does_not_match() {
+    holds(&entry_no_target_is_offered_is_not_established(
+        &PULLED_FOR_WINDOWS_TESTS,
+        OFFERED_TO_NO_TEST,
+    ));
+}
+
+/// An entry that cargo offers to no unit it compiles never reaches a list,
+/// so the script reads nothing about it: an optional dependency that no
+/// feature turns on, or one listed for a target the host is not. It must not
+/// pass on that entry, nor count it among the entries a target loads; the run
+/// is not established, as when a unit prints no message. `unread` is the line
+/// the script must print for the entry.
+fn entry_no_target_is_offered_is_not_established(
+    dependencies: &[&str],
+    unread: &str,
+) -> Result<(), String> {
+    let workspace = ThrowawayWorkspace::new(dependencies, StrayUse::UnitTests)?;
+    let (succeeded, printed) = workspace.run_script()?;
+    demand(
+        !succeeded && !printed.contains(NOTHING_FOUND),
+        format!(
+            "cargo offers `pulled` to no target of `subject` of the kind that lists it, so no \
+             list the script read names it: the script must not pass, nor count `pulled` among the \
+             entries a target loads. It printed\n{printed}"
+        ),
+    )?;
+    demand(
+        printed.contains(unread) && printed.contains(NOT_ESTABLISHED),
+        format!(
+            "the script should say that `pulled` was offered to no target and that a list could \
+             not be read, {unread:?} and {NOT_ESTABLISHED:?}. It printed\n{printed}"
+        ),
     )
 }

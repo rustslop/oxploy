@@ -1350,12 +1350,12 @@ fn allowance_attributes_are_read_from_the_whole_of_a_file() {
             vec![read_at(2, false, "allow", &[one], true)],
         ),
         (
-            "after cfg(any(test, …))",
+            "after cfg(any(test, …)), which holds with the feature and without test",
             format!(
                 "#[cfg(any(test, feature = \"x\"))]\n{}\nmod tests {{\n}}\n",
                 outer_allowance(one)
             ),
-            vec![read_at(2, false, "allow", &[one], true)],
+            vec![read_at(2, false, "allow", &[one], false)],
         ),
         (
             "after cfg(all(any(not(test), feature = \"x\"), test))",
@@ -1524,6 +1524,67 @@ fn allowance_attributes_are_read_from_the_whole_of_a_file() {
     ];
     for (what, text, expected) in cases {
         assert_eq!(allowance_attributes(&text), expected, "{what}:\n{text}");
+    }
+}
+
+#[test]
+fn an_item_is_under_test_alone_only_where_its_cfg_keeps_it_to_test_builds() {
+    let one = "clippy::unwrap_used";
+    let cases = [
+        (
+            "an all that holds an all that holds test",
+            "all(all(test, feature = \"x\"), feature = \"y\")",
+            true,
+        ),
+        (
+            "an all that holds test and an any of features",
+            "all(test, any(feature = \"x\", debug_assertions))",
+            true,
+        ),
+        ("an any of test and a feature", "any(test, feature = \"x\")", false),
+        (
+            "an any of test and its negation, which holds in every build",
+            "any(not(test), test)",
+            false,
+        ),
+        (
+            "an all that holds an any of test and a feature",
+            "all(any(test, feature = \"x\"), feature = \"y\")",
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, cfg, under_test) in cases {
+        let text = format!("#[cfg({cfg})]\n{}\nfn g() {{}}\n", outer_allowance(one));
+        let read: Vec<bool> =
+            allowance_attributes(&text).into_iter().map(|allowance| allowance.under_test).collect();
+        if read != [under_test] {
+            wrong.push(format!("{what}, cfg({cfg}): read as {read:?}, and must be [{under_test}]"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the walk reads a `cfg` as holding under test alone where a build without `test` holds it, \
+         or fails to read one that holds in no such build:\n  {}",
+        wrong.join("\n  ")
+    );
+}
+
+#[test]
+fn a_root_that_allows_under_any_test_and_a_feature_is_read_as_allowing_under_test() {
+    let under_test =
+        ["clippy::unwrap_used", "clippy::expect_used", "clippy::panic"].map(str::to_string);
+    let roots = conditional_allowances(
+        INNER_CFG_ATTR_OPENING,
+        "any(test, feature = \"x\")",
+        CRATE_ROOT_LINTS,
+    );
+    for (shape, attribute) in roots {
+        assert_eq!(
+            test_allowances_at_root(&format!("{attribute}\nfn f() {{}}\n")),
+            under_test,
+            "{shape}: {attribute}"
+        );
     }
 }
 
@@ -2316,10 +2377,9 @@ struct Attribute {
 }
 
 impl Attribute {
-    /// Whether the attribute is a `cfg` that holds under test: `cfg(test)`,
-    /// or `all` or `any` with `test` among its own items.
-    fn holds_under_test(&self) -> bool {
-        self.first.as_deref() == Some("cfg") && self.predicate.as_deref().is_some_and(names_test)
+    fn holds_under_test_alone(&self) -> bool {
+        self.first.as_deref() == Some("cfg")
+            && self.predicate.as_deref().is_some_and(holds_under_test_alone)
     }
 }
 
@@ -2399,6 +2459,16 @@ fn names_test(tokens: &[Token]) -> bool {
             if matches!(group.as_str(), "all" | "any") =>
         {
             list_items(list).into_iter().any(names_test)
+        }
+        _ => false,
+    }
+}
+
+fn holds_under_test_alone(tokens: &[Token]) -> bool {
+    match tokens {
+        [Token::Word(word)] => word == "test",
+        [Token::Word(group), Token::Sign('('), list @ .., Token::Sign(')')] if group == "all" => {
+            list_items(list).into_iter().any(holds_under_test_alone)
         }
         _ => false,
     }
@@ -2491,12 +2561,8 @@ fn allowance_attributes(text: &str) -> Vec<AllowanceAttribute> {
     out
 }
 
-/// The attributes that stand together on one item, `run`, once the item or
-/// what ends it is met: for each `allow`/`expect` among them, its line,
-/// whether it is inner, its kind and lints, and whether one of them is a
-/// `cfg` that holds under test.
 fn read_run(run: &mut Vec<(usize, bool, Attribute)>, out: &mut Vec<AllowanceAttribute>) {
-    let under_test = run.iter().any(|(_, _, attribute)| attribute.holds_under_test());
+    let under_test = run.iter().any(|(_, _, attribute)| attribute.holds_under_test_alone());
     for (line, inner, attribute) in run.drain(..) {
         for (kind, lints) in attribute.lists {
             if !lints.is_empty() {

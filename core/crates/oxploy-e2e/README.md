@@ -81,7 +81,7 @@ deploys.
 | Scenario | Proves | Status |
 |---|---|---|
 | `doctor` | The harness works on this machine: a clean environment comes up, the product installs in it, the admin can log in, and it is all removed again. 10 checks in 95 seconds on the Docker test bed (software-emulated VM). | Passes |
-| `smoke` | Every check of `scripts/smoke.sh`, in one clean environment: install, auth, an image app with a domain, zero-downtime redeploy, lifecycle, env vars, a crash-looping container, a Git build, compose, Postgres persistence, backup and restore, notifications, access control, database credentials, a remote server assignment, the API document and delete. 14 minutes 53 seconds on the Docker test bed (software-emulated VM). | Passes, with 5 known bugs |
+| `smoke` | Every check of `scripts/smoke.sh`, in one clean environment: install, auth, an image app with a domain, zero-downtime redeploy, lifecycle, env vars, a crash-looping container, a Git build, compose, Postgres persistence, backup and restore, notifications, access control, database credentials, a remote server assignment, the API document and delete. 16 to 17 minutes on the Docker test bed (software-emulated VM), the first run on a fresh VM included. | Passes, with 5 known bugs |
 | `app_image_deploy` | Docker image app deploys, gets a domain, and answers through the proxy | Passes |
 | `app_git_dockerfile` | Public Git repo with a Dockerfile builds and serves | Passes |
 | `app_git_nixpacks` | Same repo without a Dockerfile, using Nixpacks | Waits for P05.S01 |
@@ -187,6 +187,16 @@ there. On the Docker test bed that is about a second. In it, a write to a
 managed database failed with `database "app" does not exist`, and once in
 thirteen environments `oxploy migrate` could not connect and no scenario
 started.
+
+On a slow Docker host a database's first start can outlast its own image's
+entrypoint. On the Docker test bed (software-emulated VM) the first start of
+`mariadb:11` died that way in one of three runs on 2026-11-30. Its entrypoint
+starts a temporary server and asks it 31 times, a second apart, before it
+gives up with `Unable to start server.`. When it lives, that server answers
+after about 21 seconds and port 3306 opens about 69 seconds after the
+container. The smoke fails then, as it should: the product starts the
+container with no restart policy and leaves its row `done` (DBS-026,
+P07.S01). What makes the start slow on a given run is not known.
 
 ## Two nodes
 
@@ -336,8 +346,14 @@ Ctrl-C ends the runner at once. A runner killed with `SIGKILL` cannot clean
 up, so anything it left can be removed by hand:
 
 ```bash
-docker rm -f $(docker ps -aq --filter label=oxploy-e2e.run)
+docker rm -f -v $(docker ps -aq --filter label=oxploy-e2e.run)
 ```
+
+The `-v` matters: each of the three images declares a volume
+(`/var/lib/docker`, `/var/lib/postgresql/data` and `/data`), and the daemon
+makes an anonymous one for every container. Those carry no label of the run,
+so a removal without `-v` leaves three volumes on the daemon for every run
+cleaned up that way.
 
 The work directory is not under `/tmp`: the `docker:dind` image mounts its
 own empty `/tmp` over it, which hides the proxy's config files from the
@@ -425,11 +441,20 @@ runner's command line has its own two.
 
 One test needs a Docker daemon and pulls three images, so it is ignored by
 default. It is the acceptance line "containers are removed afterwards, even
-on failure", through the real runner:
+on failure", through the real runner: a scenario that cannot pass leaves
+nothing on the daemon, and dumps the server log and `docker service ps`
+before it tears down. It has to run on the Docker host itself, as the
+runner does: the throwaway containers publish their ports on that host's
+loopback alone.
 
 ```bash
 cd core && cargo test -p oxploy-e2e --test teardown -- --ignored --nocapture
 ```
+
+Where that host is another machine, the runner has to be there first, at
+the path the test was built with. `just e2e --list` brings it and does
+nothing else on that machine: it builds, copies both binaries through
+`OXPLOY_E2E_SSH`, and lists the scenarios.
 
 ## Adding a scenario
 

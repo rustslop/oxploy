@@ -1,5 +1,7 @@
 //! The acceptance line "containers are removed afterwards, even on failure",
-//! through the real runner.
+//! through the real runner: a scenario that cannot pass leaves nothing on the
+//! daemon, and says what it saw before it goes (the server log, then
+//! `docker service ps`).
 //!
 //! It needs a Docker daemon and pulls three images, so it is not part of
 //! `cargo test --workspace`:
@@ -7,6 +9,11 @@
 //! ```text
 //! cd core && cargo test -p oxploy-e2e --test teardown -- --ignored --nocapture
 //! ```
+//!
+//! The runner has to run on the Docker host itself: its throwaway containers
+//! publish their ports on that host's loopback alone, which no other machine
+//! reaches. So the test has to run there too, as `just e2e` has the runner
+//! run there through `OXPLOY_E2E_SSH`.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -52,8 +59,20 @@ fn a_failed_scenario_removes_its_containers() {
             "stdout:\n{stdout}"
         );
         assert!(stdout.contains("scenario doctor: FAIL"), "stdout:\n{stdout}");
-        // 3. The runner says what it removed.
-        assert!(stdout.contains("removed 3 container(s)"), "stdout:\n{stdout}");
+        // 3. The runner says what it saw, then what it removed: the server log, `docker service ps`, the teardown.
+        //    Neither dump has anything to show here, since the product never started; the sections are there all the same, and say so.
+        let at = |marker: &str| {
+            stdout
+                .find(marker)
+                .unwrap_or_else(|| panic!("no {marker:?} in:\n{stdout}"))
+        };
+        let dump = at("---- server log: ");
+        let ps = at("---- docker service ps ----");
+        let teardown = at("removed 3 container(s)");
+        assert!(
+            dump < ps && ps < teardown,
+            "the server log dump, `docker service ps` and the teardown are out of order in:\n{stdout}"
+        );
         // 4. Nothing of this run is left on the daemon.
         let first = stdout.lines().next().unwrap();
         let Some(run_id) =

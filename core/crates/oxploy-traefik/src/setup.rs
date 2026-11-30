@@ -3,9 +3,6 @@
 //! Creates the required directory layout for Traefik's file provider and
 //! writes the default dynamic and static configuration files.
 
-// J-39 (run 6): the blanket `clippy::cognitive_complexity` allow was removed
-// from this list; the one function that genuinely exceeds the threshold
-// carries a targeted, reasoned `#[expect]` at its definition instead.
 #![allow(clippy::default_trait_access)]
 
 use std::collections::HashMap;

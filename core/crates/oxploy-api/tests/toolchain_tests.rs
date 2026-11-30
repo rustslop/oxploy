@@ -30,6 +30,8 @@
 //! 8. No `allow` on an item under `cfg(test)` repeats a lint a root already
 //!    allows under test (P00.S21, REP-035), and no database router holds an
 //!    allowance of `clippy::redundant_clone` (REP-034).
+//! 9. No comment under `core/crates` writes the `expect` attribute in a file
+//!    that carries none (REP-042): it speaks of an allowance that is not there.
 //!
 //! Written without a single `unwrap`/`expect` on purpose: the file that
 //! guards the "no new allows" rule would be the wrong place for one.
@@ -1618,6 +1620,91 @@ fn the_walk_reads_the_crate_root_and_a_test_module_the_tree_carries() {
     );
 }
 
+const EXPECT_NAMED_IN_PROSE: &str = concat!("`#[expec", "t]`");
+
+#[test]
+fn a_comment_names_an_expect_by_its_bracket_and_code_or_the_bare_word_names_none() {
+    let cases = [
+        ("a plain comment", format!("// carries {EXPECT_NAMED_IN_PROSE} at its definition"), true),
+        ("a doc comment", format!("/// carries {EXPECT_NAMED_IN_PROSE} at its definition"), true),
+        (
+            "an inner doc comment",
+            format!("//! carries {EXPECT_NAMED_IN_PROSE} at its definition"),
+            true,
+        ),
+        ("the inner form", format!("// the former `{INNER_EXPECT_ATTRIBUTE}`"), true),
+        ("without backticks", format!("// carries {OUTER_EXPECT_ATTRIBUTE}"), true),
+        ("after code on its line", format!("fn f() {{}} // carries {EXPECT_NAMED_IN_PROSE}"), true),
+        ("the attribute in code", OUTER_EXPECT_ATTRIBUTE.to_string(), false),
+        ("the word said of the method", "// no `expect` on an Option here".to_string(), false),
+        (
+            "the word said as a verb",
+            "// the caller is expected to check, and we expect it".to_string(),
+            false,
+        ),
+        (
+            "a string literal in code",
+            format!("let written = \"carries {EXPECT_NAMED_IN_PROSE} in prose\";"),
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, line, names) in cases {
+        let text = format!("fn g() {{}}\n{line}\nfn h() {{}}\n");
+        let read = comments_naming_an_expect(&text);
+        let must: Vec<(usize, &str)> = if names { vec![(2, line.as_str())] } else { Vec::new() };
+        if read != must {
+            wrong.push(format!("{what}, `{line}`: read as {read:?}, and must be {must:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a comment is read as naming an `expect` by other than the attribute as written, or code or \
+         the bare word is read as naming one:\n  {}",
+        wrong.join("\n  ")
+    );
+}
+
+const THIS_GUARD_FILE: &str = "tests/toolchain_tests.rs";
+
+#[test]
+fn no_comment_names_an_expect_its_file_does_not_carry() {
+    let root = repo_root();
+    let mut named = Vec::new();
+    let mut named_in_this_guard = 0usize;
+    for path in rust_sources() {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let comments = comments_naming_an_expect(&text);
+        if comments.is_empty() {
+            continue;
+        }
+        if path.ends_with(THIS_GUARD_FILE) {
+            named_in_this_guard += comments.len();
+            continue;
+        }
+        if allowance_attributes(&text).iter().any(|allowance| allowance.kind == "expect") {
+            continue;
+        }
+        let file = path.strip_prefix(&root).unwrap_or(&path).display();
+        named.extend(comments.iter().map(|(line, comment)| format!("{file}:{line}: {comment}")));
+    }
+    assert!(
+        named_in_this_guard > 0,
+        "no comment of this file names an `expect` any more, so the walk read no real line of the \
+         tree as naming one. Point it at where the attribute openings are named now, or drop this \
+         pin with the last such line"
+    );
+    assert!(
+        named.is_empty(),
+        "core/crates carries a comment that writes the `expect` attribute in a file that holds \
+         none, so it speaks of an allowance that is not there. Delete the sentence, or say what the \
+         file does (REP-042):\n  {}",
+        named.join("\n  ")
+    );
+}
+
 #[test]
 fn a_done_feature_row_may_not_disclose_a_stable_newer_than_the_pin() {
     let pin_text = read_repo_file("core/rust-toolchain.toml");
@@ -2575,6 +2662,20 @@ fn read_run(run: &mut Vec<(usize, bool, Attribute)>, out: &mut Vec<AllowanceAttr
 /// The part of `line` that is code: what stands before any `//` comment.
 fn code_of(line: &str) -> &str {
     line.split_once("//").map_or(line, |(code, _)| code)
+}
+
+fn comment_of(line: &str) -> &str {
+    line.split_once("//").map_or("", |(_, comment)| comment)
+}
+
+const EXPECT_ATTRIBUTE_AS_WRITTEN: &str = concat!("[expec", "t");
+
+fn comments_naming_an_expect(text: &str) -> Vec<(usize, &str)> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| comment_of(line).contains(EXPECT_ATTRIBUTE_AS_WRITTEN))
+        .map(|(at, line)| (at + 1, line.trim()))
+        .collect()
 }
 
 /// Whether `line` opens an inner allowance, of the form that starts `#![`.

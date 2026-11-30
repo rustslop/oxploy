@@ -47,7 +47,7 @@ Where the code is today, and where it needs to go. For the reasoning, see [decis
 | `oxploy-notifications` | 12 channels, fan-out | 3,700 | Events, throttling (P13) |
 | `oxploy-templates` | Template engine and registry | 2,898 | Magic variables, catalog (P06) |
 | `oxploy-test-support` | Test fixtures | 1,637 | Real Postgres (P01) |
-| `oxploy-e2e` | End-to-end runner and scenarios (`just e2e`) | 7,847 | Record the green `smoke` run and delete `scripts/smoke.sh` (P01.S07), the suite in CI (P01.S09); the plans after P01 add their scenarios to `core/crates/oxploy-e2e/src/scenarios` |
+| `oxploy-e2e` | End-to-end runner and scenarios (`just e2e`) | 7,847 | Delete `scripts/smoke.sh` (P01.S07), the suite in CI (P01.S09); the plans after P01 add their scenarios to `core/crates/oxploy-e2e/src/scenarios` |
 | *new* `oxploy-cloud` | Hetzner, Vultr, DigitalOcean, Hostinger | | P11.S07 |
 | *new* `oxploy-agent` | Optional metrics agent | | P12.S01 |
 

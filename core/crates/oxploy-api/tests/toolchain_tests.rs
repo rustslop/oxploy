@@ -1590,6 +1590,85 @@ fn a_root_that_allows_under_any_test_and_a_feature_is_read_as_allowing_under_tes
     }
 }
 
+#[test]
+fn a_root_is_read_as_allowing_under_test_only_where_its_condition_holds_in_every_test_build() {
+    let lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::panic"].map(str::to_string);
+    let cases = [
+        ("test on its own", UNDER_TEST, true),
+        ("an any of test and a feature", "any(test, feature = \"x\")", true),
+        ("an any of not test and test, which holds in every build", "any(not(test), test)", true),
+        (
+            "an all of test and an any that holds whenever test is set",
+            "all(test, any(test, feature = \"x\"))",
+            true,
+        ),
+        (
+            "an any of test and an all that holds with the feature and without test",
+            "any(test, all(test, feature = \"x\"))",
+            true,
+        ),
+        ("an all with a comma after its last item", "all(test,)", true),
+        ("an all that names nothing, which rustc holds in every build", "all()", true),
+        (
+            "an all in the shape rustfmt gives a long list",
+            "all(\n    test,\n    any(test, feature = \"x\"),\n)",
+            true,
+        ),
+        ("an all of test and a feature", "all(test, feature = \"x\")", false),
+        (
+            "an all of test, an any and a feature",
+            "all(test, any(test, feature = \"x\"), feature = \"y\")",
+            false,
+        ),
+        ("an any of not test and a feature", "any(not(test), feature = \"x\")", false),
+        ("an all of test and its negation, which holds in no build", "all(test, not(test))", false),
+        ("an any that names nothing", "any()", false),
+        ("not test", "not(test)", false),
+        ("a feature", "feature = \"x\"", false),
+        ("an all of two features", "all(feature = \"x\", feature = \"y\")", false),
+        ("a name the reader proves nothing from, debug_assertions", "debug_assertions", false),
+    ];
+    let mut wrong = Vec::new();
+    for (what, condition, under_test) in cases {
+        for (shape, attribute) in
+            conditional_allowances(INNER_CFG_ATTR_OPENING, condition, CRATE_ROOT_LINTS)
+        {
+            let read = test_allowances_at_root(&format!("{attribute}\nfn f() {{}}\n"));
+            let must: &[String] = if under_test { &lints } else { &[] };
+            if read != must {
+                wrong.push(format!(
+                    "{what}, cfg_attr({condition}, …), {shape}: read as {read:?}, and must be {must:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a root is read as allowing its lints under test where its condition does not hold in every \
+         test build, or is not read where it does:\n  {}",
+        wrong.join("\n  ")
+    );
+}
+
+#[test]
+fn the_three_roots_of_the_tree_are_still_read_as_allowing_under_test_what_they_allow() {
+    let three = ["clippy::unwrap_used", "clippy::expect_used", "clippy::panic"].map(str::to_string);
+    let two = ["clippy::expect_used", "clippy::unwrap_used"].map(str::to_string);
+    let roots: [(&str, Vec<String>); 3] = [
+        ("core/crates/oxploy-api/src/lib.rs", three.to_vec()),
+        ("core/crates/oxploy-infra/src/lib.rs", two.to_vec()),
+        ("core/crates/oxploy-e2e/src/lib.rs", three.to_vec()),
+    ];
+    for (file, under_test) in roots {
+        assert_eq!(
+            test_allowances_at_root(&read_repo_file(file)),
+            under_test,
+            "the walk no longer reads the test allowance of {file} as it did; if that root changed, \
+             change this pin with it, and if not, the walk lost a form"
+        );
+    }
+}
+
 /// The walk is only good for the tree if it reads real files as it reads the
 /// fixtures. The crate root of `oxploy-api` allows three lints under test, as
 /// a `cfg_attr` on one line, and the queue of `oxploy-jobs` carries a test
@@ -2124,15 +2203,12 @@ fn root_attributes(text: &str) -> Vec<(usize, Attribute)> {
     attributes
 }
 
-/// The lints the inner attributes at the root of `text` allow under test
-/// alone, as `#![cfg_attr(test, allow(…))]` does (P00.S21, REP-035): in every
-/// test build the root allows them for all it covers.
 fn test_allowances_at_root(text: &str) -> Vec<String> {
     root_attributes(text)
         .into_iter()
         .filter(|(_, attribute)| {
             attribute.first.as_deref() == Some("cfg_attr")
-                && attribute.predicate.as_deref().is_some_and(names_test)
+                && attribute.predicate.as_deref().is_some_and(holds_in_every_test_build)
         })
         .flat_map(|(_, attribute)| attribute.lists)
         .filter(|(kind, _)| *kind == "allow")
@@ -2536,16 +2612,18 @@ where
     tokens
 }
 
-/// Whether a predicate holds under test: `test` on its own, or `all` or
-/// `any` with such an item among its own. `not(test)`, a `feature = "…"` and
-/// an `all` without `test` do not.
-fn names_test(tokens: &[Token]) -> bool {
+fn holds_in_every_test_build(tokens: &[Token]) -> bool {
     match tokens {
         [Token::Word(word)] => word == "test",
-        [Token::Word(group), Token::Sign('('), list @ .., Token::Sign(')')]
-            if matches!(group.as_str(), "all" | "any") =>
-        {
-            list_items(list).into_iter().any(names_test)
+        [Token::Word(group), Token::Sign('('), list @ .., Token::Sign(')')] => {
+            let items = list_items(list);
+            match group.as_str() {
+                "any" => items.into_iter().any(holds_in_every_test_build),
+                "all" => {
+                    items.into_iter().all(|item| item.is_empty() || holds_in_every_test_build(item))
+                }
+                _ => false,
+            }
         }
         _ => false,
     }

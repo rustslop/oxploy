@@ -27,9 +27,11 @@
 //!    uses, an unused import, an unread binding or a redundant clone
 //!    (P00.S18): such an allowance covers every item of its file, the code
 //!    outside any test module included.
-//! 8. No `allow` on an item under `cfg(test)` repeats a lint a root already
-//!    allows under test (P00.S21, REP-035), and no database router holds an
-//!    allowance of `clippy::redundant_clone` (REP-034).
+//! 8. No `allow` that exists in test builds alone, on an item under
+//!    `cfg(test)` or carried by a `cfg_attr` that holds under test, repeats a
+//!    lint a root already allows under test (P00.S21, REP-035; P00.S27,
+//!    REP-043), and no database router holds an allowance of
+//!    `clippy::redundant_clone` (REP-034).
 //! 9. No comment under `core/crates` writes the `expect` attribute in a file
 //!    that carries none (REP-042): it speaks of an allowance that is not there.
 //!
@@ -1068,14 +1070,18 @@ fn a_recorded_dead_allowance(path: &Path, lint: &str) -> bool {
         .any(|(file, dead)| *file == name && dead.contains(&lint))
 }
 
-/// P00.S21 (REP-035). The Acceptance of that step, in its second clause, for
-/// the class of dead outer allowance a scan can prove. A root that allows
+/// P00.S21 (REP-035) and P00.S27 (REP-043). The class of dead outer allowance
+/// a scan can prove, which the guard below walks a tree for: the one the test
+/// under it reads, and the trees the test after it writes. A root that allows
 /// lints under test, `#![cfg_attr(test, allow(…))]` at the root of a crate or
 /// at the root of a file, allows them for all it covers in every test build,
-/// and an item under `cfg(test)` exists in test builds alone: an outer `allow`
-/// on such an item that names one of those lints silences nothing. The crate
-/// roots of `oxploy-api` and `oxploy-infra` allowed three lints under test,
-/// and 122 allowances on test modules repeated them.
+/// and an allowance that exists in test builds alone silences nothing of those
+/// lints. Two exist there alone: an outer `allow` on an item under
+/// `cfg(test)`, which exists there since its item does, and one that an outer
+/// `cfg_attr` carries under a condition that holds under test alone,
+/// `#[cfg_attr(test, allow(…))]`, which does wherever its item stands. The
+/// crate roots of `oxploy-api` and `oxploy-infra` allowed three lints under
+/// test, and 122 allowances on test modules repeated them.
 ///
 /// An `expect` is not read: it asks for the lint instead of silencing it. Nor
 /// is a `warn` or a `deny` that an enclosing module raises again, which no
@@ -1084,12 +1090,15 @@ fn a_recorded_dead_allowance(path: &Path, lint: &str) -> bool {
 /// exception by D-20 (REP-037), and
 /// `the_frozen_migrations_carry_exactly_the_recorded_outer_allowances` holds
 /// the record to the files the ledger lists.
-#[test]
-fn no_allowance_of_an_item_under_test_repeats_what_a_root_allows_under_test() {
-    let root = repo_root();
+///
+/// What the walk does not read is left alone: an allowance under a condition
+/// that holds in a build without `test`, `#[cfg_attr(any(test, feature = "x"),
+/// allow(…))]` among them, may be needed there. The side that keeps one in the
+/// tree, and not the side that orders a wrong deletion.
+fn guard_allowances_under_test(crates: &Path) -> Result<(), String> {
     let mut found = Vec::new();
     let mut roots_that_allow = 0usize;
-    for dir in subdirectories(&root.join("core/crates")) {
+    for dir in subdirectories(crates) {
         let roots: Vec<String> = ["src/lib.rs", "src/main.rs"]
             .iter()
             .map(|file| dir.join(file))
@@ -1134,7 +1143,7 @@ fn no_allowance_of_an_item_under_test_repeats_what_a_root_allows_under_test() {
                 if repeats.is_empty() {
                     continue;
                 }
-                let file = path.strip_prefix(&root).unwrap_or(&path).display();
+                let file = path.strip_prefix(crates).unwrap_or(&path).display();
                 found.push(format!(
                     "{}:{}: {} (a root already allows it under test)",
                     file,
@@ -1144,16 +1153,182 @@ fn no_allowance_of_an_item_under_test_repeats_what_a_root_allows_under_test() {
             }
         }
     }
-    assert!(
-        roots_that_allow > 0,
-        "no crate root under core/crates allows a lint under test any more; this guard reads nothing \
-         then, and goes with the last such root"
+    if roots_that_allow == 0 {
+        return Err(
+            "no crate root under core/crates allows a lint under test any more; this guard reads \
+             nothing then, and goes with the last such root"
+                .to_string(),
+        );
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "an `allow` that exists in test builds alone, on an item under `cfg(test)` or carried by \
+         a `cfg_attr` that holds under test, names a lint a root already allows under test, which \
+         silences nothing. Delete the lint from the attribute (P00.S21, REP-035; P00.S27, \
+         REP-043):\n  {}",
+        found.join("\n  ")
+    ))
+}
+
+#[test]
+fn no_allowance_of_an_item_under_test_repeats_what_a_root_allows_under_test() {
+    let failure = guard_allowances_under_test(&repo_root().join("core/crates")).err();
+    assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+}
+
+/// A case of the test below: what it pins, the files of the crate by their
+/// names under its `src/`, and what the guard names, each as
+/// `file:line: lints`.
+type GuardCase = (&'static str, Vec<(&'static str, String)>, Vec<String>);
+
+/// A tree for a case of the test below, under the system temp dir: the one
+/// crate `probe`, holding each of `files` under its `src/`. It is named for
+/// this process and the case, so that test binaries and cases running together
+/// read no tree of another, and the caller removes it.
+fn probe_tree(case: &str, files: &[(&str, String)]) -> Result<PathBuf, std::io::Error> {
+    let tree = std::env::temp_dir().join(format!("oxploy-toolchain-{}/{case}", std::process::id()));
+    let _ = fs::remove_dir_all(&tree);
+    let src = tree.join("crates/probe/src");
+    fs::create_dir_all(&src)?;
+    for (file, text) in files {
+        fs::write(src.join(file), text)?;
+    }
+    Ok(tree)
+}
+
+/// P00.S27 (REP-043). The Acceptance of that step, on trees this test writes:
+/// a crate whose root allows a lint under test, and an item every build
+/// compiles. The root stands on the first line of the library and the item
+/// right after it. The first case is the tree the Acceptance describes, and the
+/// order it fails on names the allowance and says to delete the lint. The
+/// cases after it hold the guard to what it leaves alone: an allowance a build
+/// without `test` may need, an expectation, one for a lint the root allows not,
+/// one under `not(test)`, and a plain `allow` beside a carried one, which is
+/// left alone while the carried one beside it is named.
+#[test]
+fn the_guard_reports_an_allowance_a_cfg_attr_carries_under_test_on_an_item_every_build_compiles() {
+    let one = "clippy::unwrap_used";
+    let repeated = "(a root already allows it under test)";
+    let root = inner_conditional_allowance(UNDER_TEST, one);
+    let carried = outer_conditional_allowance(UNDER_TEST, one);
+    let cases: Vec<GuardCase> = vec![
+        (
+            "carried by a cfg_attr that holds under test, on an item every build compiles",
+            vec![("lib.rs", format!("{root}\n{carried}\npub fn f() {{}}\n"))],
+            vec![format!("probe/src/lib.rs:2: {one} {repeated}")],
+        ),
+        (
+            "carried by a cfg_attr that holds with a feature and without test",
+            vec![(
+                "lib.rs",
+                format!(
+                    "{root}\n{}\npub fn f() {{}}\n",
+                    outer_conditional_allowance("any(test, feature = \"x\")", one)
+                ),
+            )],
+            vec![],
+        ),
+        (
+            "a plain allow beside the carried one",
+            vec![(
+                "lib.rs",
+                format!("{root}\n{}\n{carried}\npub fn f() {{}}\n", outer_allowance(one)),
+            )],
+            vec![format!("probe/src/lib.rs:3: {one} {repeated}")],
+        ),
+        (
+            "an expectation carried by a cfg_attr that holds under test",
+            vec![(
+                "lib.rs",
+                format!(
+                    "{root}\n{OUTER_CFG_ATTR_OPENING}{UNDER_TEST}, expect({one}))]\npub fn f() {{}}\n"
+                ),
+            )],
+            vec![],
+        ),
+        (
+            "carried under test for a lint the root allows not under test",
+            vec![(
+                "lib.rs",
+                format!(
+                    "{}\n{carried}\npub fn f() {{}}\n",
+                    inner_conditional_allowance(UNDER_TEST, "dead_code")
+                ),
+            )],
+            vec![],
+        ),
+        (
+            "carried under test for two lints, one the root allows not",
+            vec![(
+                "lib.rs",
+                format!(
+                    "{root}\n{}\npub fn f() {{}}\n",
+                    outer_conditional_allowance(UNDER_TEST, &format!("dead_code, {one}"))
+                ),
+            )],
+            vec![format!("probe/src/lib.rs:2: {one} {repeated}")],
+        ),
+        (
+            "carried by a cfg_attr that holds wherever test is not",
+            vec![(
+                "lib.rs",
+                format!(
+                    "{root}\n{}\npub fn f() {{}}\n",
+                    outer_conditional_allowance("not(test)", one)
+                ),
+            )],
+            vec![],
+        ),
+        (
+            "carried under test in a file whose own root allows the lint under test",
+            vec![
+                (
+                    "lib.rs",
+                    format!(
+                        "{}\npub mod m;\n",
+                        inner_conditional_allowance(UNDER_TEST, "clippy::panic")
+                    ),
+                ),
+                ("m.rs", format!("{root}\n{carried}\npub fn f() {{}}\n")),
+            ],
+            vec![format!("probe/src/m.rs:2: {one} {repeated}")],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (case, (what, files, named)) in cases.into_iter().enumerate() {
+        let report = match probe_tree(&format!("case-{case}"), &files) {
+            Ok(tree) => {
+                let report = guard_allowances_under_test(&tree.join("crates"));
+                let _ = fs::remove_dir_all(&tree);
+                report
+            }
+            Err(error) => Err(format!("no tree under the temp dir for the case: {error}")),
+        };
+        let must = if named.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "an `allow` that exists in test builds alone, on an item under `cfg(test)` or \
+                 carried by a `cfg_attr` that holds under test, names a lint a root already allows \
+                 under test, which silences nothing. Delete the lint from the attribute (P00.S21, \
+                 REP-035; P00.S27, REP-043):\n  {}",
+                named.join("\n  ")
+            ))
+        };
+        if report != must {
+            wrong.push(format!("{what}: the guard reports {report:?}, and must {must:?}"));
+        }
+    }
+    let _ = fs::remove_dir(
+        std::env::temp_dir().join(format!("oxploy-toolchain-{}", std::process::id())),
     );
     assert!(
-        found.is_empty(),
-        "an item under `cfg(test)` carries an `allow` for a lint a root already allows under test, \
-         which silences nothing. Delete the lint from the attribute (P00.S21, REP-035):\n  {}",
-        found.join("\n  ")
+        wrong.is_empty(),
+        "the guard does not report an allowance a `cfg_attr` carries under test on an item every \
+         build compiles, which silences nothing, or reports one it must leave alone:\n  {}",
+        wrong.join("\n  ")
     );
 }
 
@@ -1279,6 +1454,12 @@ fn outer_conditional_allowance(condition: &str, lints: &str) -> String {
     format!("{OUTER_CFG_ATTR_OPENING}{condition}, allow({lints}))]")
 }
 
+/// An inner allowance under a condition, on one line: the attribute as the
+/// crate roots write the one they carry.
+fn inner_conditional_allowance(condition: &str, lints: &str) -> String {
+    format!("{INNER_CFG_ATTR_OPENING}{condition}, allow({lints}))]")
+}
+
 /// One allowance as the cases below expect it.
 fn read_at(
     line: usize,
@@ -1296,11 +1477,13 @@ fn read_at(
     }
 }
 
-/// P00.S21 (REP-035). What the walk reads of a file: every allowance, inner
-/// or outer, with the line of its opening, and whether its item stands under
-/// test. Each case is `(what it pins, the text, the allowances it holds)`.
-/// The cases that end in `true` read a `cfg` that holds under test on the
-/// item alone; the one inside a test module shows what is not read.
+/// P00.S21 (REP-035) and P00.S27 (REP-043). What the walk reads of a file:
+/// every allowance, inner or outer, with the line of its opening, and whether
+/// it exists in test builds alone. Each case is `(what it pins, the text, the
+/// allowances it holds)`. The cases that end in `true` read a `cfg` that holds
+/// under test on the item alone, or an outer `cfg_attr` that carries the
+/// allowance under such a condition; the one inside a test module shows what
+/// is not read.
 #[test]
 fn allowance_attributes_are_read_from_the_whole_of_a_file() {
     let one = "clippy::unwrap_used";
@@ -1322,6 +1505,60 @@ fn allowance_attributes_are_read_from_the_whole_of_a_file() {
             "under a condition, as the code writes it",
             format!("{}\n{plain}", outer_conditional_allowance(WITHOUT_BILLING, "dead_code")),
             vec![read_at(1, false, "allow", &["dead_code"], false)],
+        ),
+        (
+            "carried by a cfg_attr that holds under test, on an item every build compiles",
+            format!("{}\n{plain}", outer_conditional_allowance(UNDER_TEST, one)),
+            vec![read_at(1, false, "allow", &[one], true)],
+        ),
+        (
+            "carried by a cfg_attr that holds with a feature and without test",
+            format!("{}\n{plain}", outer_conditional_allowance("any(test, feature = \"x\")", one)),
+            vec![read_at(1, false, "allow", &[one], false)],
+        ),
+        (
+            "a plain allow beside one a cfg_attr carries under test",
+            format!(
+                "{}\n{}\n{plain}",
+                outer_allowance(one),
+                outer_conditional_allowance(UNDER_TEST, "dead_code")
+            ),
+            vec![
+                read_at(1, false, "allow", &[one], false),
+                read_at(2, false, "allow", &["dead_code"], true),
+            ],
+        ),
+        (
+            "carried by a cfg_attr that holds under test, after a cfg that does not keep the item \
+             to test builds",
+            format!(
+                "#[cfg(feature = \"x\")]\n{}\n{plain}",
+                outer_conditional_allowance(UNDER_TEST, one)
+            ),
+            vec![read_at(2, false, "allow", &[one], true)],
+        ),
+        (
+            "carried by a cfg_attr that holds under an all of test and a feature",
+            format!("{}\n{plain}", outer_conditional_allowance("all(test, feature = \"x\")", one)),
+            vec![read_at(1, false, "allow", &[one], true)],
+        ),
+        (
+            "carried by a cfg_attr that holds wherever test is not",
+            format!("{}\n{plain}", outer_conditional_allowance("not(test)", one)),
+            vec![read_at(1, false, "allow", &[one], false)],
+        ),
+        (
+            "an expectation carried by a cfg_attr that holds under test",
+            format!("{OUTER_CFG_ATTR_OPENING}{UNDER_TEST}, expect({one}))]\n{plain}"),
+            vec![read_at(1, false, "expect", &[one], true)],
+        ),
+        (
+            "carried by a cfg_attr that holds under test, with its condition and its lint list on \
+             separate lines",
+            format!(
+                "{OUTER_CFG_ATTR_OPENING}\n    {UNDER_TEST},\n    allow(\n        {one},\n    ),\n)]\n{plain}"
+            ),
+            vec![read_at(1, false, "allow", &[one], true)],
         ),
         (
             "an expectation",
@@ -1439,7 +1676,8 @@ fn allowance_attributes_are_read_from_the_whole_of_a_file() {
             ],
         ),
         (
-            "inner under a condition at the root, as the crate roots write it",
+            "inner under a condition that holds under test at the root, as the crate roots write \
+             it, which the walk reads by the cfg of its item alone",
             format!(
                 "{}\n{plain}",
                 conditional_allowances(INNER_CFG_ATTR_OPENING, UNDER_TEST, CRATE_ROOT_LINTS)[0].1
@@ -1529,34 +1767,35 @@ fn allowance_attributes_are_read_from_the_whole_of_a_file() {
     }
 }
 
+/// Conditions a `cfg` of an item and an outer `cfg_attr` open with, and
+/// whether each holds in no build without `test`: the reader of an item says
+/// so of both (P00.S25, REP-040; P00.S27, REP-043). Each is `(what it pins,
+/// the condition, under test alone)`.
+const UNDER_TEST_ALONE_CONDITIONS: [(&str, &str, bool); 5] = [
+    (
+        "an all that holds an all that holds test",
+        "all(all(test, feature = \"x\"), feature = \"y\")",
+        true,
+    ),
+    (
+        "an all that holds test and an any of features",
+        "all(test, any(feature = \"x\", debug_assertions))",
+        true,
+    ),
+    ("an any of test and a feature", "any(test, feature = \"x\")", false),
+    ("an any of test and its negation, which holds in every build", "any(not(test), test)", false),
+    (
+        "an all that holds an any of test and a feature",
+        "all(any(test, feature = \"x\"), feature = \"y\")",
+        false,
+    ),
+];
+
 #[test]
 fn an_item_is_under_test_alone_only_where_its_cfg_keeps_it_to_test_builds() {
     let one = "clippy::unwrap_used";
-    let cases = [
-        (
-            "an all that holds an all that holds test",
-            "all(all(test, feature = \"x\"), feature = \"y\")",
-            true,
-        ),
-        (
-            "an all that holds test and an any of features",
-            "all(test, any(feature = \"x\", debug_assertions))",
-            true,
-        ),
-        ("an any of test and a feature", "any(test, feature = \"x\")", false),
-        (
-            "an any of test and its negation, which holds in every build",
-            "any(not(test), test)",
-            false,
-        ),
-        (
-            "an all that holds an any of test and a feature",
-            "all(any(test, feature = \"x\"), feature = \"y\")",
-            false,
-        ),
-    ];
     let mut wrong = Vec::new();
-    for (what, cfg, under_test) in cases {
+    for (what, cfg, under_test) in UNDER_TEST_ALONE_CONDITIONS {
         let text = format!("#[cfg({cfg})]\n{}\nfn g() {{}}\n", outer_allowance(one));
         let read: Vec<bool> =
             allowance_attributes(&text).into_iter().map(|allowance| allowance.under_test).collect();
@@ -1568,6 +1807,40 @@ fn an_item_is_under_test_alone_only_where_its_cfg_keeps_it_to_test_builds() {
         wrong.is_empty(),
         "the walk reads a `cfg` as holding under test alone where a build without `test` holds it, \
          or fails to read one that holds in no such build:\n  {}",
+        wrong.join("\n  ")
+    );
+}
+
+/// P00.S27 (REP-043). An allowance an outer `cfg_attr` carries exists in the
+/// builds its condition holds, alone: under test alone where the condition
+/// holds in no build without `test`, as a `cfg` of the item does. The reader
+/// of the item reads it, with the conditions of `UNDER_TEST_ALONE_CONDITIONS`
+/// and in each shape the code writes one.
+#[test]
+fn an_allowance_a_cfg_attr_carries_is_under_test_alone_only_where_its_condition_is() {
+    let one = "clippy::unwrap_used";
+    let mut wrong = Vec::new();
+    for (what, condition, under_test) in UNDER_TEST_ALONE_CONDITIONS {
+        let shapes =
+            conditional_allowances(OUTER_CFG_ATTR_OPENING, condition, &format!("allow({one})"));
+        for (shape, attribute) in shapes {
+            let text = format!("{attribute}\nfn g() {{}}\n");
+            let read: Vec<bool> = allowance_attributes(&text)
+                .into_iter()
+                .map(|allowance| allowance.under_test)
+                .collect();
+            if read != [under_test] {
+                wrong.push(format!(
+                    "{what}, cfg_attr({condition}, …), {shape}: read as {read:?}, and must be \
+                     [{under_test}]"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the walk reads an allowance a `cfg_attr` carries as under test alone where a build without \
+         `test` holds its condition, or fails to read one that holds in no such build:\n  {}",
         wrong.join("\n  ")
     );
 }
@@ -2540,8 +2813,17 @@ struct Attribute {
 }
 
 impl Attribute {
-    fn holds_under_test_alone(&self) -> bool {
+    /// Whether the attribute is a `cfg` that holds under test alone, so that
+    /// no build without `test` compiles the item it stands on.
+    fn keeps_item_under_test_alone(&self) -> bool {
         self.first.as_deref() == Some("cfg")
+            && self.predicate.as_deref().is_some_and(holds_under_test_alone)
+    }
+
+    /// Whether the attribute is a `cfg_attr` whose condition holds under test
+    /// alone, so that no build without `test` carries what it does.
+    fn carries_under_test_alone(&self) -> bool {
+        self.first.as_deref() == Some("cfg_attr")
             && self.predicate.as_deref().is_some_and(holds_under_test_alone)
     }
 }
@@ -2671,16 +2953,23 @@ struct AllowanceAttribute {
     kind: &'static str,
     /// The lints the attribute names.
     lints: Vec<String>,
-    /// Whether the item the attribute stands on carries a `cfg` that holds
-    /// under test, so that no build without `test` compiles it.
+    /// Whether the allowance exists in test builds alone, as far as the walk
+    /// reads it: the item the attribute stands on carries a `cfg` that holds
+    /// under test, so that no build without `test` compiles it, or an outer
+    /// `cfg_attr` carries it under such a condition, so that no such build
+    /// carries it. An inner allowance is read by the first alone, which never
+    /// holds of one: the guards read this flag of an outer allowance, and a
+    /// root by `test_allowances_at_root`, with the reader of a root.
     under_test: bool,
 }
 
 /// Every `allow`/`expect` attribute of `text`, inner or outer, plain or as a
-/// `cfg_attr` carries it, with the line of its opening. For an outer one, the
-/// walk reads the attributes that stand with it on its item, and the item
-/// alone: an allowance inside an item under test, on a function of a test
-/// module for one, is not read as standing under test.
+/// `cfg_attr` carries it, with the line of its opening, and whether it exists
+/// in test builds alone: a plain one where its item does, and one an outer
+/// `cfg_attr` carries where the condition of the `cfg_attr` holds under test
+/// alone. The walk reads the attributes that stand with an outer one on its
+/// item, and the item alone: an allowance inside an item under test, on a
+/// function of a test module for one, is not read as standing under test.
 fn allowance_attributes(text: &str) -> Vec<AllowanceAttribute> {
     let line = Cell::new(1usize);
     let mut chars = text
@@ -2726,12 +3015,26 @@ fn allowance_attributes(text: &str) -> Vec<AllowanceAttribute> {
     out
 }
 
+/// The allowances of one run of attributes, each read on its own (P00.S27,
+/// REP-043): under test where the run holds a `cfg` that keeps the item to
+/// test builds, and, for what an outer `cfg_attr` carries, where the condition
+/// of that `cfg_attr` holds under test alone. A plain `allow` that stands with
+/// a `cfg_attr(test, allow(…))` on an item every build compiles exists in
+/// every build, and is not under test.
 fn read_run(run: &mut Vec<(usize, bool, Attribute)>, out: &mut Vec<AllowanceAttribute>) {
-    let under_test = run.iter().any(|(_, _, attribute)| attribute.holds_under_test_alone());
+    let item_under_test =
+        run.iter().any(|(_, _, attribute)| attribute.keeps_item_under_test_alone());
     for (line, inner, attribute) in run.drain(..) {
+        let carried_under_test = !inner && attribute.carries_under_test_alone();
         for (kind, lints) in attribute.lists {
             if !lints.is_empty() {
-                out.push(AllowanceAttribute { line, inner, kind, lints, under_test });
+                out.push(AllowanceAttribute {
+                    line,
+                    inner,
+                    kind,
+                    lints,
+                    under_test: item_under_test || carried_under_test,
+                });
             }
         }
     }

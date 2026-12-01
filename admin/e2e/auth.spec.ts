@@ -9,6 +9,8 @@ test("the sign-in page signs the admin in", async ({ page }) => {
 	await page.getByLabel("Email").fill(stack.email);
 	await page.getByLabel("Password").fill(stack.password);
 	await page.getByRole("button", { name: "Login", exact: true }).click();
-	await expect(page).toHaveURL(/\/dashboard$/);
+	// The same wait as setup.ts: the sign-in is an Argon2 verification, and this one
+	// runs beside the other specs rather than alone.
+	await expect(page).toHaveURL(/\/dashboard$/, { timeout: 30_000 });
 	await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
 });

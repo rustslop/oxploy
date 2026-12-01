@@ -229,16 +229,24 @@ fn limits_verdict(service: Option<&ServiceDetails>) -> Bug {
 }
 
 /// Whether a member with no access to a project can read one of its
-/// applications by id (P14.S01), from what the server answered that member.
-/// Only a refusal says the bug is gone: 403, and the 404 that P14.S01
-/// promises for what is not the member's. Any other answer is neither.
-fn access_verdict(response: &Response) -> Bug {
-    match response.code() {
+/// applications by id (P14.S01), from what the server answered the admin and
+/// that member for the same path. Only a refusal for an application the admin
+/// can read says the bug is gone: 403, and the 404 that P14.S01 promises for
+/// what is not the member's. If the admin cannot read it, a 404 says nothing
+/// about access control; any other answer to the member is neither.
+fn access_verdict(as_admin: &Response, as_member: &Response) -> Bug {
+    if as_admin.code() != 200 {
+        return Bug::Inconclusive(format!(
+            "the admin could not read the application: {}",
+            as_admin.problem()
+        ));
+    }
+    match as_member.code() {
         200 => Bug::Present,
         403 | 404 => Bug::Gone,
         _ => Bug::Inconclusive(format!(
             "the server answered {}, neither with the application nor with a refusal",
-            response.problem()
+            as_member.problem()
         )),
     }
 }
@@ -490,11 +498,13 @@ async fn access_control(env: &mut Env, api: &ApiClient, state: &State) -> Result
         .need("member login cookie", env.login("member@example.com", env.admin_password()).await)?;
     let response = member.post("projects", json!({ "name": "x" })).await?;
     env.eq("member cannot create a project", &response.code(), &403);
-    let response = member.get(&format!("applications/{}", state.app)).await?;
+    let path = format!("applications/{}", state.app);
+    let as_admin = api.get(&path).await?;
+    let as_member = member.get(&path).await?;
     env.known_bug(
         || String::from("a member with no project access can read an app by id"),
         "P14.S01",
-        access_verdict(&response),
+        access_verdict(&as_admin, &as_member),
         "resource-level access",
     );
     Ok(())
@@ -852,11 +862,12 @@ mod tests {
 
     #[test]
     fn only_a_refusal_says_a_member_can_no_longer_read_an_app_by_id() {
-        assert_eq!(access_verdict(&answer(200, r#"{"id":"a1"}"#)), Bug::Present);
+        let readable = answer(200, r#"{"id":"a1"}"#);
+        assert_eq!(access_verdict(&readable, &answer(200, r#"{"id":"a1"}"#)), Bug::Present);
         // P14.S01 answers 404 for what is not the member's; its scenario asks for 403.
         for code in [403, 404] {
             assert_eq!(
-                access_verdict(&answer(code, r#"{"title":"Forbidden"}"#)),
+                access_verdict(&readable, &answer(code, r#"{"title":"Forbidden"}"#)),
                 Bug::Gone,
                 "{code}"
             );
@@ -866,8 +877,31 @@ mod tests {
             let why = format!(
                 "the server answered {status} X, neither with the application nor with a refusal"
             );
-            assert_eq!(access_verdict(&answer(code, "X")), Bug::Inconclusive(why), "{code}");
+            assert_eq!(
+                access_verdict(&readable, &answer(code, "X")),
+                Bug::Inconclusive(why),
+                "{code}"
+            );
         }
+        // A 404 for an application that is not there is no refusal: the admin must be able to read
+        // the same application before the member's 404 or 403 counts as the bug being gone.
+        let missing = answer(404, r#"{"title":"Not Found"}"#);
+        let why_missing =
+            r#"the admin could not read the application: 404 Not Found {"title":"Not Found"}"#;
+        for code in [403, 404, 200] {
+            assert_eq!(
+                access_verdict(&missing, &answer(code, r#"{"title":"Not Found"}"#)),
+                Bug::Inconclusive(why_missing.to_owned()),
+                "admin 404 with member {code}"
+            );
+        }
+        let broken = answer(500, r#"{"title":"Internal Server Error"}"#);
+        assert_eq!(
+            access_verdict(&broken, &answer(404, r#"{"title":"Not Found"}"#)),
+            Bug::Inconclusive(String::from(
+                r#"the admin could not read the application: 500 Internal Server Error {"title":"Internal Server Error"}"#
+            ))
+        );
     }
 
     #[test]
@@ -945,7 +979,19 @@ mod tests {
         env.known_bug(
             || String::from("a member with no project access can read an app by id"),
             "P14.S01",
-            access_verdict(&answer(500, r#"{"title":"Internal Server Error"}"#)),
+            access_verdict(
+                &answer(200, r#"{"id":"a1"}"#),
+                &answer(500, r#"{"title":"Internal Server Error"}"#),
+            ),
+            "resource-level access",
+        );
+        env.known_bug(
+            || String::from("a member with no project access can read an app by id"),
+            "P14.S01",
+            access_verdict(
+                &answer(404, r#"{"title":"Not Found"}"#),
+                &answer(404, r#"{"title":"Not Found"}"#),
+            ),
             "resource-level access",
         );
         assert_eq!(
@@ -956,10 +1002,16 @@ mod tests {
              {\"title\":\"Forbidden\"}\n\
              FAIL   resource-level access: a member with no project access can read an app by id \
              (P14.S01) was not judged: the server answered 500 Internal Server Error \
-             {\"title\":\"Internal Server Error\"}, neither with the application nor with a refusal\n"
+             {\"title\":\"Internal Server Error\"}, neither with the application nor with a refusal\n\
+             FAIL   resource-level access: a member with no project access can read an app by id \
+             (P14.S01) was not judged: the admin could not read the application: 404 Not Found \
+             {\"title\":\"Not Found\"}\n"
         );
-        assert_eq!(env.failed_checks(), ["failed deploy detection", "resource-level access"]);
-        assert_eq!(env.check_summary(), "0 passed, 2 failed, 1 known bugs");
+        assert_eq!(
+            env.failed_checks(),
+            ["failed deploy detection", "resource-level access", "resource-level access"]
+        );
+        assert_eq!(env.check_summary(), "0 passed, 3 failed, 1 known bugs");
     }
 
     fn text(written: &Arc<Mutex<Vec<u8>>>) -> String {

@@ -437,9 +437,10 @@ pack), the sink, the request loop, how a redeploy under one is judged (one
 the server refused, never answered, or that did not end `done` fails the
 check, and so do too few requests and a failed one), how each probe for a
 known bug of `smoke` is judged (the bug there, gone, or not judged: a deploy
-the server refused or that never ended, an answer that is neither the
-application nor a refusal, a service or a document that is not there fail
-the check and never print `FIXED`), what a request through
+the server refused or that never ended, an application the admin cannot read,
+an answer that is neither the application nor a refusal, a service or a
+document that is not there fail the check and never print `FIXED`), what a
+request through
 the proxy brings back, what a failed `oxploy` command repeats of its error,
 the units of the resource limits, the admin's password (made up for each
 run, and within what the product takes of one), and the stack for the

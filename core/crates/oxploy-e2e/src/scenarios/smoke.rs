@@ -1,4 +1,8 @@
-//! The checks of `scripts/smoke.sh`, in one clean environment.
+//! The checks of the old smoke script, in one clean environment.
+//!
+//! That script was P00.S09's, which the runner replaced and P01.S07 deleted.
+//! Other comments here and in the client say where a check or a helper came
+//! from in it.
 //!
 //! Five product bugs are reported on purpose and do not fail the run: each
 //! line names the plan step that fixes it. When one of them is gone the line

@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 107 | 56 | 6 | 45 | 52% |
 | Temps | 128 | 34 | 5 | 89 | 27% |
 | Ployer | 38 | 20 | 5 | 13 | 53% |
-| Oxploy engineering (O) | 104 | 62 | 21 | 21 | 60% |
+| Oxploy engineering (O) | 104 | 63 | 20 | 21 | 61% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -39,7 +39,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 39 | 2 | 2 | 91% | 4 | — |
-| P01 | [Test harness](plans/01-test-harness.md) | 15 | 22 | 10 | 8 | 4 | 45% | 17 | P00 |
+| P01 | [Test harness](plans/01-test-harness.md) | 15 | 22 | 11 | 7 | 4 | 50% | 16 | P00 |
 | P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 19 | 4 | 7 | 8 | 21% | 22 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 3 | 15 | 10% | 35 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 9 | 37 | 7 | 3 | 27 | 19% | 50 | P00, P01, P02, P03 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 631 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 630 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 
@@ -76,7 +76,7 @@ Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify ro
 
 | Status | Meaning |
 |---|---|
-| ✅ Done | Works end to end. The row cites its evidence: "live" means it ran in `scripts/smoke.sh`, otherwise code and tests |
+| ✅ Done | Works end to end. The row cites its evidence: "live" means it ran in the smoke script of P00.S09 (scripts/smoke.sh, which P01.S07 deleted); a run of the E2E runner is cited as `just e2e smoke`, with where it ran; otherwise code and tests |
 | 🟡 Partial | Some of it works. The row says what does not |
 | ❌ To do | Does not exist, or does not work at all |
 
@@ -94,7 +94,7 @@ python3 scripts/check_plan.py --next
 
 ### Milestone 1: It installs and deploys
 
-*Exit test: `scripts/smoke.sh` passes on a clean machine with no workarounds.*
+*Exit test: `just e2e smoke` passes on a clean machine with no workarounds.*
 
 | Do | Why |
 |---|---|
@@ -197,7 +197,7 @@ It fails when:
 - the order of work below breaks a dependency, or leaves out a plan
 - this scoreboard is out of date
 
-So the chain holds: **reference unit → feature → step → acceptance test**. The checker proves that the plan is connected. It cannot prove that the plan is right. Only running the code does that, which is why `scripts/smoke.sh` exists, and why P01 replaces it with a full suite.
+So the chain holds: **reference unit → feature → step → acceptance test**. The checker proves that the plan is connected. It cannot prove that the plan is right. Only running the code does that, which is why `just e2e smoke` exists, and why P01 grows it into a full suite.
 
 When you finish a step: update its feature rows, then run `python3 scripts/check_plan.py --write`, and commit the result with the code.
 

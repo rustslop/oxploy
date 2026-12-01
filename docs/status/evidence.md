@@ -19,12 +19,12 @@ What was actually checked, how, and what it did not cover. First audited on 2026
 
 ## Live smoke test
 
-`scripts/smoke.sh` runs the real binary against real Postgres, with Swarm and Traefik inside Docker-in-Docker. Your Docker host stays untouched, and containers are removed afterwards. It ran on a Debian 13 x86_64 server. **Result: 46 passed, 5 known bugs reported, 0 unexpected failures, and no manual workarounds.**
+The smoke script of P00.S09 (scripts/smoke.sh) ran the real binary against real Postgres, with Swarm and Traefik inside Docker-in-Docker. Your Docker host stayed untouched, and containers were removed afterwards. It ran on a Debian 13 x86_64 server. **Result: 46 passed, 5 known bugs reported, 0 unexpected failures, and no manual workarounds.**
 
-Run it yourself:
+P01.S07 deleted the script on 2026-12-01. Its checks run in the `smoke` scenario of the E2E runner (P01.S02), which is the end-to-end check to run:
 
 ```bash
-cd core && cargo build -p oxploy-cli && cd .. && OXPLOY_BIN=core/target/debug/oxploy scripts/smoke.sh
+just e2e smoke
 ```
 
 ### Worked
@@ -68,7 +68,7 @@ cd core && cargo build -p oxploy-cli && cd .. && OXPLOY_BIN=core/target/debug/ox
 
 ### Bugs fixed in P00.S09
 
-Each has a regression test, and the smoke test checks the ones that touch a deploy.
+Each has a regression test, and `just e2e smoke` checks the ones that touch a deploy.
 
 | Bug | Row |
 |---|---|
@@ -84,7 +84,7 @@ Each has a regression test, and the smoke test checks the ones that touch a depl
 | Redis and LibSQL had no enforced password | REP-020 |
 | A build path of `/` could build from the host's root. Found in code | REP-021 |
 
-The smoke script keeps its files outside `/tmp`, because the Docker-in-Docker image mounts its own empty `/tmp` over it. That hid the proxy's config on Linux and made every domain return 404. It was a flaw in the script, not the product.
+The smoke script kept its files outside `/tmp`, because the Docker-in-Docker image mounts its own empty `/tmp` over it. That hid the proxy's config on Linux and made every domain return 404. It was a flaw in the script, not the product; the E2E runner keeps its work directory outside `/tmp` for the same reason.
 
 ## Code review findings
 
@@ -136,7 +136,7 @@ Guardrails added: `core/crates/oxploy-api/tests/cleanroom_tests.rs` fails the bu
 
 | Evidence level | Meaning | Count as ✅? |
 |---|---|---|
-| **Live** | Ran in `scripts/smoke.sh`; the row says "live" | Yes |
+| **Live** | Ran in the smoke script of P00.S09, which P01.S07 deleted; the row says "live" | Yes |
 | **Tests** | Automated tests exercise real behaviour | Yes |
 | **Code** | Read the code path end to end, with no test against real infrastructure | Yes, with the row citing the code. P01 upgrades these to live |
 

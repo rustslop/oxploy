@@ -10,7 +10,7 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| ENV-001 | Project, environment and service variables | DC | ✅ | Live on Linux in `scripts/smoke.sh` at service level. Project and environment levels merge in `core/crates/oxploy-jobs/src/deploy.rs`, and are covered by code and tests only | — |
+| ENV-001 | Project, environment and service variables | DC | ✅ | Live on Linux in scripts/smoke.sh at service level. Project and environment levels merge in `core/crates/oxploy-jobs/src/deploy.rs`, and are covered by code and tests only | — |
 | ENV-002 | References with cycle detection | D | ✅ | `${{project.X}}`, `${{environment.X}}`, `${{X}}` in the same file | — |
 | ENV-003 | Preview-only variables | DC | ✅ | `preview_env` column | — |
 | ENV-004 | Team and server level variables | C | ❌ | Coolify `SharedEnvironmentVariable`; no table | P15.S01 |

@@ -4,7 +4,7 @@
 
 **Goal:** every operation runs on the server the resource belongs to.
 
-**Why this is urgent:** selecting a remote server does not deploy there today. The deploy handler passes the local client (`core/crates/oxploy-api/src/routers/application.rs:633`), and `server_id` only feeds the lock and concurrency counters (`core/crates/oxploy-jobs/src/deploy.rs:267`). The app lands on the Oxploy host with no error, which `scripts/smoke.sh` demonstrates. Routers use `state.docker` 124 times; `connect_via_ssh` has one caller, for build servers (`core/crates/oxploy-jobs/src/deploy.rs:1739`).
+**Why this is urgent:** selecting a remote server does not deploy there today. The deploy handler passes the local client (`core/crates/oxploy-api/src/routers/application.rs:633`), and `server_id` only feeds the lock and concurrency counters (`core/crates/oxploy-jobs/src/deploy.rs:267`). The app lands on the Oxploy host with no error, which the smoke script of P00.S09 demonstrated and `just e2e smoke` still reports as its known bug `remote server routing` (P03.S02). Routers use `state.docker` 124 times; `connect_via_ssh` has one caller, for build servers (`core/crates/oxploy-jobs/src/deploy.rs:1739`).
 
 **Done means:** a two-node E2E proves each resource type lands on, and is operated on, the correct node.
 

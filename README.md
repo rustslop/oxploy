@@ -13,7 +13,7 @@ A self-hosted deployment platform in Rust: every feature of [Dokploy](https://do
 | `website/` | Marketing site (Astro), separate from the product |
 | `docs/` | [Master plan](docs/README.md), sub-plans, decisions, evidence |
 | `core/crates/oxploy-e2e/` | End-to-end runner and scenarios: `just e2e` (P01.S02, P01.S03) |
-| `scripts/` | Plan checker, live smoke test, reference sync |
+| `scripts/` | Plan checker, reference sync |
 | `ref/` | Reference projects, ignored by git. Get them with `scripts/sync_refs.sh` |
 
 ## Develop
@@ -39,7 +39,7 @@ just check
 Check the real binary end to end, on a throwaway Docker-in-Docker host:
 
 ```bash
-cd core && cargo build -p oxploy-cli && cd .. && OXPLOY_BIN=core/target/debug/oxploy scripts/smoke.sh
+just e2e smoke
 ```
 
 Validate the plan, or see what is ready to work on:

@@ -88,7 +88,7 @@ just check        # clippy -D warnings + fmt --check + admin check
 ```
 
 ```bash
-OXPLOY_BIN=core/target/debug/oxploy scripts/smoke.sh    # live end-to-end check
+just e2e smoke    # end-to-end check on a throwaway Docker-in-Docker host
 ```
 
 ```bash

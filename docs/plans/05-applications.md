@@ -54,7 +54,7 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| SRC-001 | Public Git URL | DC | ✅ | Live on Linux in `scripts/smoke.sh`: builds from a local smart-HTTP repository written by the test, set through `custom_git_url`. No third-party repository was used | — |
+| SRC-001 | Public Git URL | DC | ✅ | Live on Linux in scripts/smoke.sh: builds from a local smart-HTTP repository written by the test, set through `custom_git_url`. No third-party repository was used | — |
 | SRC-002 | Private Git with deploy key | DC | 🟡 | The URL bug is fixed, and the key is resolved in `core/crates/oxploy-jobs/src/deploy.rs`. Not run live with a real private repository | P05.S05 |
 | SRC-003 | GitHub, GitLab, Gitea, Bitbucket | DC | ✅ | Clone with provider token; `save-*-provider` routes | — |
 | SRC-004 | Docker image | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1918`; live | — |

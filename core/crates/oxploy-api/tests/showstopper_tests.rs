@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used)]
 //! Regression tests for the bugs that stopped a clean install (P00.S09).
 //!
-//! `scripts/smoke.sh` proves these on real infrastructure. These tests keep
-//! each one fixed without needing it.
+//! `just e2e smoke`, the smoke scenario of the E2E runner, proves these on
+//! real infrastructure. These tests keep each one fixed without needing
+//! Docker.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

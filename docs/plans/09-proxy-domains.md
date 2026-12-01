@@ -12,7 +12,7 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| PRX-001 | Traefik install and dynamic config | DC | ✅ | Live on Linux in `scripts/smoke.sh`: setup installs Traefik, on the shared network, and it accepts the generated files | — |
+| PRX-001 | Traefik install and dynamic config | DC | ✅ | Live on Linux in scripts/smoke.sh: setup installs Traefik, on the shared network, and it accepts the generated files | — |
 | PRX-002 | Atomic config writes | O | ✅ | `core/crates/oxploy-traefik/src/writer.rs` | — |
 | PRX-003 | Edit Traefik files, env, ports | DC | ✅ | `core/crates/oxploy-api/src/routers/settings.rs:330` | — |
 | PRX-004 | Traefik dashboard toggle | D | ✅ | `POST /settings/toggle-dashboard` | — |
@@ -39,7 +39,7 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| DOM-001 | Domain create, read, update, delete | DC | ✅ | Live on Linux in `scripts/smoke.sh`: a domain created through the API routes to its app. CRUD: `core/crates/oxploy-api/src/routers/domain.rs` | — |
+| DOM-001 | Domain create, read, update, delete | DC | ✅ | Live on Linux in scripts/smoke.sh: a domain created through the API routes to its app. CRUD: `core/crates/oxploy-api/src/routers/domain.rs` | — |
 | DOM-002 | Let's Encrypt over HTTP | DC | ✅ | Resolver in generated Traefik config | — |
 | DOM-003 | Wildcard certificates over DNS-01 | DC | ✅ | `core/crates/oxploy-cli/src/setup.rs:109` | — |
 | DOM-004 | Custom certificates | DC | ✅ | `core/crates/oxploy-api/src/routers/certificate.rs:58` | — |

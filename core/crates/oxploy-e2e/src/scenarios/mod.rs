@@ -36,7 +36,7 @@ pub fn all() -> Vec<Scenario> {
         ),
         Scenario::runnable(
             "smoke",
-            "Every check of scripts/smoke.sh, in one clean environment",
+            "Every check of the old smoke script, in one clean environment",
             smoke::run,
         ),
         Scenario::runnable(
@@ -141,8 +141,12 @@ mod tests {
         ("rbac_denied", "P14.S01"),
     ];
 
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    }
+
     fn plans() -> Vec<PathBuf> {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/plans");
+        let dir = repo_root().join("docs/plans");
         std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -246,5 +250,132 @@ mod tests {
             .expect("the runner has no scenario two_node_smoke");
         assert_eq!(scenario.waits_for, None, "it has to pass today");
         assert_eq!(scenario.topology, Topology::TwoNodes);
+    }
+
+    /// The smoke script the runner replaced, and the test of its database helpers. P01.S07
+    /// deleted both. Each is spelled in two parts, so that this file does not carry the names
+    /// it forbids in every file that is not Markdown.
+    const GONE: [&str; 2] =
+        [concat!("scripts/smoke", ".sh"), concat!("scripts/test_smoke_db_", "helpers.sh")];
+
+    /// Every file of the repository. Left out is what holds none of its content: its history and
+    /// every other dot-directory but `.github`, the reference projects, and what a build, an
+    /// install or a test run leaves behind.
+    fn repository_files() -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![repo_root()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if kind.is_dir() {
+                    if is_repository_dir(&name) {
+                        stack.push(path);
+                    }
+                } else if kind.is_file() {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn is_repository_dir(name: &str) -> bool {
+        match name {
+            ".github" => true,
+            "ref" | "target" | "node_modules" | "dist" | "playwright-report" | "test-results"
+            | "__pycache__" => false,
+            _ => !name.starts_with('.') && !name.starts_with('_'),
+        }
+    }
+
+    /// The first of `GONE` a line cites. Markdown has prose, which may name what a file was:
+    /// there a citation is the name between backticks, or anywhere in a fenced code block. No
+    /// other file has prose: in code the name would be a path a program uses, and in a comment
+    /// it has no purpose. There the name itself is the citation.
+    fn citation(line: &str, markdown: bool, fenced: &mut bool) -> Option<&'static str> {
+        if !markdown {
+            return GONE.iter().copied().find(|name| line.contains(name));
+        }
+        if line.trim_start().starts_with("```") {
+            *fenced = !*fenced;
+            return None;
+        }
+        let mut open = false;
+        for (at, character) in line.char_indices() {
+            if character == '`' {
+                open = !open;
+            } else if *fenced || open {
+                for name in GONE {
+                    if line[at..].starts_with(name) {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// P01.S07, the last of its Do text: the script and the test of its helpers are deleted, and
+    /// no file of the repository cites either again.
+    #[test]
+    fn the_smoke_script_is_gone_and_nothing_cites_it_as_a_file_or_a_command() {
+        let root = repo_root();
+        let mut offenders: Vec<String> = GONE
+            .iter()
+            .filter(|name| root.join(name).exists())
+            .map(|name| format!("{name}: still in the tree"))
+            .collect();
+        for path in repository_files() {
+            let Ok(bytes) = std::fs::read(&path) else {
+                offenders.push(format!("{} (unreadable)", path.display()));
+                continue;
+            };
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            let markdown = path.extension().is_some_and(|extension| extension == "md");
+            let mut fenced = false;
+            for (number, line) in text.lines().enumerate() {
+                if let Some(name) = citation(line, markdown, &mut fenced) {
+                    let where_ = if markdown { " in a code span or a code block" } else { "" };
+                    offenders.push(format!("{}:{} {name}{where_}", path.display(), number + 1));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "P01.S07 deleted the smoke script and the test of its helpers. A dated row of a \
+             Markdown file may name either in prose; no other file may name either. For a file \
+             to open or a command to run, point at `just e2e smoke`:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    /// P01.S07 moved every reference that named the smoke script as the check to run to the
+    /// runner. These four documents are where it told people to run it.
+    #[test]
+    fn the_documents_that_sent_people_to_the_smoke_script_send_them_to_the_runner() {
+        let without: Vec<&str> =
+            ["CLAUDE.md", "README.md", "docs/engineering.md", "docs/README.md"]
+                .into_iter()
+                .filter(|document| {
+                    let text = std::fs::read_to_string(repo_root().join(document))
+                        .unwrap_or_else(|error| panic!("{document} cannot be read: {error}"));
+                    !text.contains("just e2e smoke")
+                })
+                .collect();
+        assert!(
+            without.is_empty(),
+            "these do not name `just e2e smoke`, the end-to-end check to run: {without:?}"
+        );
     }
 }

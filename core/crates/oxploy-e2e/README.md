@@ -8,6 +8,10 @@ nodes" below. With `--stack` it keeps one environment up for the admin's
 browser suite instead of running a scenario (P01.S05, TST-010): see "A stack
 for the browser suite".
 
+It replaced the smoke script of P00.S09, whose checks the `smoke` scenario
+runs; P01.S07 deleted the script, so `just e2e smoke` is the end-to-end
+check to run for anything that touches a deploy.
+
 ## What the runner does
 
 For every scenario, the runner:
@@ -81,7 +85,7 @@ deploys.
 | Scenario | Proves | Status |
 |---|---|---|
 | `doctor` | The harness works on this machine: a clean environment comes up, the product installs in it, the admin can log in, and it is all removed again. 10 checks in 95 seconds on the Docker test bed (software-emulated VM). | Passes |
-| `smoke` | Every check of `scripts/smoke.sh`, in one clean environment: install, auth, an image app with a domain, zero-downtime redeploy, lifecycle, env vars, a crash-looping container, a Git build, compose, Postgres persistence, backup and restore, notifications, access control, database credentials, a remote server assignment, the API document and delete. 16 to 17 minutes on the Docker test bed (software-emulated VM), the first run on a fresh VM included. | Passes, with 5 known bugs |
+| `smoke` | Every check of the old smoke script, in one clean environment: install, auth, an image app with a domain, zero-downtime redeploy, lifecycle, env vars, a crash-looping container, a Git build, compose, Postgres persistence, backup and restore, notifications, access control, database credentials, a remote server assignment, the API document and delete. 16 to 17 minutes on the Docker test bed (software-emulated VM), the first run on a fresh VM included. | Passes, with 5 known bugs |
 | `app_image_deploy` | Docker image app deploys, gets a domain, and answers through the proxy | Passes |
 | `app_git_dockerfile` | Public Git repo with a Dockerfile builds and serves | Passes |
 | `app_git_nixpacks` | Same repo without a Dockerfile, using Nixpacks | Waits for P05.S01 |
@@ -414,8 +418,13 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-110 tests need no Docker: the check log, the runner's selection, outcome
-handling and topologies, the scenario registry against the plan, the
+112 tests need no Docker: the check log, the runner's selection, outcome
+handling and topologies, the scenario registry against the plan, the smoke
+script the runner replaced staying deleted, with no file of the repository
+citing it as a file or a command again (P01.S07: a test finds each line where
+a Markdown file puts the script or the test of its helpers in a code span or a
+code block, and each line of any other file that names either),
+the documents that sent people to that script sending them to the runner, the
 placement helper (a service on node B and not on node A, and the three ways
 that is not so), what node B runs when it starts, the image it runs and the
 build context that makes it, a container's reachability from what the daemon

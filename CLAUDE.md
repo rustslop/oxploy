@@ -14,7 +14,7 @@ python3 scripts/check_plan.py --next
 
 ## Rules that matter most
 
-1. **Do not trust a claim you have not run.** Green unit tests hid a clean install that could not deploy. Run `scripts/smoke.sh`, and later `just e2e`, for anything touching deploys.
+1. **Do not trust a claim you have not run.** Green unit tests hid a clean install that could not deploy. Run `just e2e smoke` for anything touching deploys.
 2. **Status is only ✅ with evidence.** A route, column or passing unit test does not make a feature done. See the [definition of done](docs/engineering.md#definition-of-done).
 3. **Work from a plan step.** Write the failing test from its Acceptance line first. Then update the feature rows and run `python3 scripts/check_plan.py --write` in the same commit.
 4. **Found something new? Add a row.** Do not leave it in a TODO comment or a chat message.
@@ -46,7 +46,7 @@ just check
 ```
 
 ```bash
-OXPLOY_BIN=core/target/debug/oxploy scripts/smoke.sh
+just e2e smoke
 ```
 
 ```bash
@@ -67,13 +67,13 @@ With neither, such a test goes unrun instead of failing: it begins with
 That is a pass that proves nothing about the database, so CI sets
 `OXPLOY_TEST_REQUIRE_DATABASE=1`, which turns it back into a failure.
 
-The E2E runner (P01.S02) is in `core/crates/oxploy-e2e`: `just e2e smoke` runs
-the checks of `scripts/smoke.sh` on a throwaway Docker-in-Docker host and
-removes every container afterwards. It needs Docker and the Docker CLI with
-Compose, nothing else. Until P01.S07 has let it pass on the Docker test bed,
-`scripts/smoke.sh` stays the end-to-end check to run. When the Docker host is
-another machine, set `OXPLOY_E2E_SSH` to a command prefix that runs commands
-there; `core/crates/oxploy-e2e/README.md` has the rest.
+The E2E runner (P01.S02) is in `core/crates/oxploy-e2e`: `just e2e smoke` is
+the end-to-end check to run. It has been since P01.S07 deleted the smoke
+script whose checks it runs, on a throwaway Docker-in-Docker host, removing
+every container afterwards. It needs Docker and the Docker CLI with Compose,
+nothing else. When the Docker host is another machine, set `OXPLOY_E2E_SSH`
+to a command prefix that runs commands there;
+`core/crates/oxploy-e2e/README.md` has the rest.
 
 `just e2e` with no name also runs the core scenarios of P01.S03, each in
 its own clean environment. Four of them wait for a feature that is not

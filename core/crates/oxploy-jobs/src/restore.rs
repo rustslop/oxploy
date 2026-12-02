@@ -5,12 +5,15 @@
 //! Pipeline:
 //! 1. Download the backup file from S3 via [`S3Service::get_object`]
 //! 2. Find the running container for the database service
-//! 3. Execute the engine-specific restore command via `docker exec -i`,
-//!    piping the backup data as stdin
+//! 3. Execute the engine-specific restore command inside the container
+//!    (`docker exec -i` for most engines, the Docker API for MySQL and
+//!    MariaDB, whose password goes in the environment of the exec), piping
+//!    the backup data as stdin
 //! 4. Verify the restore command succeeded
 
 use std::process::Stdio;
 
+use oxploy_infra::docker::DockerClient;
 use sea_orm::DatabaseConnection;
 use tracing::{info, instrument, warn};
 
@@ -30,13 +33,14 @@ use crate::{JobError, JobResult};
 ///
 /// Downloads the backup file from S3, finds the target container,
 /// and pipes the data into the appropriate restore command.
-#[instrument(skip(db, s3), fields(
+#[instrument(skip(db, docker, s3), fields(
     backup_id = %job.backup_id,
     app_name = %job.app_name,
     database_type = ?job.database_type,
 ))]
 pub async fn run_restore(
     db: &DatabaseConnection,
+    docker: &DockerClient,
     s3: &S3Service,
     job: RestoreJob,
 ) -> JobResult<RestoreResult> {
@@ -76,10 +80,11 @@ pub async fn run_restore(
             restore_postgres(&container_id, &job.database, &job.database_user, &data).await
         }
         DatabaseRestoreType::Mysql => {
-            restore_mysql(&container_id, &job.database, &job.database_password, &data).await
+            restore_mysql(docker, &container_id, &job.database, &job.database_password, &data).await
         }
         DatabaseRestoreType::Mariadb => {
             restore_mariadb(
+                docker,
                 &container_id,
                 &job.database,
                 &job.database_user,
@@ -270,52 +275,46 @@ async fn restore_postgres(
     Ok(())
 }
 
+/// The environment the MySQL and MariaDB clients get their password in.
+///
+/// `MYSQL_PWD` is read by `mysql` and `mariadb` in place of `-p`. A password
+/// that is empty sets nothing, so the client connects without one.
+fn password_env(password: &str) -> Vec<(&'static str, &str)> {
+    if password.is_empty() { Vec::new() } else { vec![("MYSQL_PWD", password)] }
+}
+
 /// Restore a MySQL database from a plain SQL dump.
 ///
-/// Pipes SQL into `mysql -u root -p'{password}' {database}`.
-#[instrument(skip(container_id, database, password, data), fields(
+/// Pipes SQL into `mysql -u root {database}`. The password travels in the
+/// `MYSQL_PWD` environment of the exec, which the Docker API carries, so it
+/// is on no command line of the host, and no shell reads it, so a single
+/// quote in it breaks nothing.
+#[instrument(skip(docker, container_id, database, password, data), fields(
     container_id = %container_id,
     database = %database,
 ))]
 async fn restore_mysql(
+    docker: &DockerClient,
     container_id: &str,
     database: &str,
     password: &str,
     data: &[u8],
 ) -> JobResult<()> {
-    let mut child = tokio::process::Command::new("docker")
-        .args([
-            "exec",
-            "-i",
+    let result = docker
+        .exec_with_stdin(
             container_id,
-            "sh",
-            "-c",
-            &format!("mysql -u root -p'{password}' {database}"),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::Other(format!("failed to spawn mysql restore: {e}")))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin
-            .write_all(data)
-            .await
-            .map_err(|e| JobError::RestoreFailed(format!("failed to write to mysql stdin: {e}")))?;
-        drop(stdin);
-    }
-
-    let output = child
-        .wait_with_output()
+            &["mysql", "-u", "root", database],
+            &password_env(password),
+            data,
+        )
         .await
-        .map_err(|e| JobError::Other(format!("mysql restore wait failed: {e}")))?;
+        .map_err(|e| JobError::Other(format!("failed to run the mysql restore: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if result.exit_code != 0 {
+        let stderr = result.stderr.trim();
         return Err(JobError::RestoreFailed(format!(
-            "mysql restore failed for {container_id}/{database}: {stderr}"
+            "mysql restore failed for {container_id}/{database} (exit {}): {stderr}",
+            result.exit_code
         )));
     }
 
@@ -325,50 +324,37 @@ async fn restore_mysql(
 
 /// Restore a MariaDB database from a plain SQL dump.
 ///
-/// Pipes SQL into `mariadb -u '{user}' -p'{password}' {database}`.
-#[instrument(skip(container_id, database, password, data), fields(
+/// Pipes SQL into `mariadb -u {username} {database}`. The password travels in
+/// the `MYSQL_PWD` environment of the exec, which the Docker API carries, so
+/// it is on no command line of the host, and no shell reads it, so a single
+/// quote in it breaks nothing.
+#[instrument(skip(docker, container_id, database, username, password, data), fields(
     container_id = %container_id,
     database = %database,
 ))]
 async fn restore_mariadb(
+    docker: &DockerClient,
     container_id: &str,
     database: &str,
     username: &str,
     password: &str,
     data: &[u8],
 ) -> JobResult<()> {
-    let mut child = tokio::process::Command::new("docker")
-        .args([
-            "exec",
-            "-i",
+    let result = docker
+        .exec_with_stdin(
             container_id,
-            "sh",
-            "-c",
-            &format!("mariadb -u '{username}' -p'{password}' {database}"),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::Other(format!("failed to spawn mariadb restore: {e}")))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin.write_all(data).await.map_err(|e| {
-            JobError::RestoreFailed(format!("failed to write to mariadb stdin: {e}"))
-        })?;
-        drop(stdin);
-    }
-
-    let output = child
-        .wait_with_output()
+            &["mariadb", "-u", username, database],
+            &password_env(password),
+            data,
+        )
         .await
-        .map_err(|e| JobError::Other(format!("mariadb restore wait failed: {e}")))?;
+        .map_err(|e| JobError::Other(format!("failed to run the mariadb restore: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if result.exit_code != 0 {
+        let stderr = result.stderr.trim();
         return Err(JobError::RestoreFailed(format!(
-            "mariadb restore failed for {container_id}/{database}: {stderr}"
+            "mariadb restore failed for {container_id}/{database} (exit {}): {stderr}",
+            result.exit_code
         )));
     }
 

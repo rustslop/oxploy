@@ -261,6 +261,7 @@ pub async fn github_webhook(
 
         let previews = super::git_provider::spawn_matching_previews(
             &state,
+            "github",
             payload_owner,
             payload_repo,
             base_branch,

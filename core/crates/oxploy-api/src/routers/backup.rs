@@ -666,6 +666,7 @@ pub async fn restore_backup(
         oxploy_infra::db::entities::enums::JobKind::Restore,
         &job,
         job.server_id.as_deref(),
+        crate::routers::actor_of(&auth),
     )
     .map_err(ApiError::from)?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
@@ -757,6 +758,7 @@ pub async fn restore_compose_volume(
         oxploy_infra::db::entities::enums::JobKind::VolumeRestore,
         &job,
         job.server_id.as_deref(),
+        crate::routers::actor_of(&auth),
     )
     .map_err(ApiError::from)?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
@@ -921,7 +923,15 @@ pub async fn manual_backup_postgres(
     let service_name = pg.app_name.clone();
     let database = pg.database_name;
 
-    let _job_id = enqueue_backup_job(state, backup, "postgres", &service_name, &database).await?;
+    let _job_id = enqueue_backup_job(
+        state,
+        backup,
+        "postgres",
+        &service_name,
+        &database,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "postgres backup job started".to_owned() }))
 }
 
@@ -947,7 +957,15 @@ pub async fn manual_backup_mysql(
     let service_name = mysql.app_name.clone();
     let database = mysql.database_name;
 
-    let _job_id = enqueue_backup_job(state, backup, "mysql", &service_name, &database).await?;
+    let _job_id = enqueue_backup_job(
+        state,
+        backup,
+        "mysql",
+        &service_name,
+        &database,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "mysql backup job started".to_owned() }))
 }
 
@@ -973,7 +991,15 @@ pub async fn manual_backup_mariadb(
     let service_name = mariadb.app_name.clone();
     let database = mariadb.database_name;
 
-    let _job_id = enqueue_backup_job(state, backup, "mariadb", &service_name, &database).await?;
+    let _job_id = enqueue_backup_job(
+        state,
+        backup,
+        "mariadb",
+        &service_name,
+        &database,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "mariadb backup job started".to_owned() }))
 }
 
@@ -1000,7 +1026,15 @@ pub async fn manual_backup_mongo(
     // Mongo uses `name` as the database name.
     let database = mongo.name;
 
-    let _job_id = enqueue_backup_job(state, backup, "mongo", &service_name, &database).await?;
+    let _job_id = enqueue_backup_job(
+        state,
+        backup,
+        "mongo",
+        &service_name,
+        &database,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "mongo backup job started".to_owned() }))
 }
 
@@ -1027,7 +1061,15 @@ pub async fn manual_backup_libsql(
     // LibSQL uses `name` as the database name.
     let database = libsql.name;
 
-    let _job_id = enqueue_backup_job(state, backup, "libsql", &service_name, &database).await?;
+    let _job_id = enqueue_backup_job(
+        state,
+        backup,
+        "libsql",
+        &service_name,
+        &database,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "libsql backup job started".to_owned() }))
 }
 
@@ -1051,7 +1093,15 @@ pub async fn manual_backup_compose(
     let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
     let database = backup.database.clone();
 
-    let _job_id = enqueue_backup_job(state, backup, "compose", &service_name, &database).await?;
+    let _job_id = enqueue_backup_job(
+        state,
+        backup,
+        "compose",
+        &service_name,
+        &database,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "compose backup job started".to_owned() }))
 }
 
@@ -1071,7 +1121,15 @@ pub async fn manual_backup_webserver(
     let service_name = backup.service_name.clone().unwrap_or_default();
     let database = backup.database.clone();
 
-    let _job_id = enqueue_backup_job(state, backup, "web-server", &service_name, &database).await?;
+    let _job_id = enqueue_backup_job(
+        state,
+        backup,
+        "web-server",
+        &service_name,
+        &database,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "web-server backup job started".to_owned() }))
 }
 
@@ -1133,6 +1191,7 @@ pub async fn restore_webserver(
         oxploy_infra::db::entities::enums::JobKind::WebServerRestore,
         &job,
         job.server_id.as_deref(),
+        crate::routers::actor_of(&auth),
     )
     .map_err(ApiError::from)?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
@@ -1353,6 +1412,7 @@ async fn enqueue_backup_job(
     database_type: &str,
     service_name: &str,
     database: &str,
+    actor: oxploy_jobs::queue::Actor,
 ) -> Result<String, ApiError> {
     let backup_type_str = if database_type == "web-server" {
         "web-server".to_owned()
@@ -1397,6 +1457,7 @@ async fn enqueue_backup_job(
         oxploy_infra::db::entities::enums::JobKind::Backup,
         &job,
         None,
+        actor,
     )
     .map_err(ApiError::from)?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;

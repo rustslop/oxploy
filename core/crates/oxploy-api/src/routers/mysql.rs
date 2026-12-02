@@ -178,12 +178,14 @@ pub async fn deploy_mysql(
         &id,
         &item.app_name,
         item.server_id,
+        crate::routers::actor_of(&auth),
     )
     .await
 }
 
 async fn deploy_mysql_impl(
     state: &AppState,
+    actor: oxploy_jobs::queue::Actor,
     id: &str,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     let item = oxploy_infra::db::services::infra::find_mysql_by_id(&state.db, id)
@@ -196,6 +198,7 @@ async fn deploy_mysql_impl(
         id,
         &item.app_name,
         item.server_id,
+        actor,
     )
     .await
 }
@@ -301,7 +304,7 @@ pub async fn save_connection_mysql(
     )
     .await?;
     if body.external_port.is_some() {
-        let _ = deploy_mysql_impl(&state, &id).await?;
+        let _ = deploy_mysql_impl(&state, crate::routers::actor_of(&auth), &id).await?;
     }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
@@ -652,7 +655,7 @@ pub async fn update_mysql(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to update mysql: {e}")))?;
     if body.redeploy {
-        let _ = deploy_mysql_impl(&state, &id).await?;
+        let _ = deploy_mysql_impl(&state, crate::routers::actor_of(&auth), &id).await?;
     }
     Ok(Json(MysqlResponse::from(updated)))
 }

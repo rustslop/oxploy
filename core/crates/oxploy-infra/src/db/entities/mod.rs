@@ -65,6 +65,7 @@ pub mod slack;
 pub mod ssh_key;
 pub mod sso_provider;
 pub mod tag;
+pub mod task_template;
 pub mod teams;
 pub mod telegram;
 pub mod two_factor;

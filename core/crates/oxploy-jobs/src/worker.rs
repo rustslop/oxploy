@@ -28,7 +28,7 @@ use crate::job::{
     BackupJob, CleanupJob, ComposeDeployJob, DatabaseDeployJob, DatabaseRestoreType, DeployJob,
     RestoreJob, VolumeRestoreJob, WebServerRestoreJob,
 };
-use crate::queue::{JobHandler, Ran, Worker};
+use crate::queue::{JobHandler, JobOutput, Ran, Worker};
 use crate::{JobError, JobResult, backup, cleanup, db_deploy, deploy, restore, secrets};
 
 /// Default polling interval when the queue has no claimable jobs.
@@ -69,7 +69,7 @@ impl QueueDispatcher {
 impl JobHandler for QueueDispatcher {
     /// The job, run on its own. Nothing asks it to stop, so its deploy is
     /// never given up.
-    async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+    async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<JobOutput> {
         Box::pin(self.run_job(db, job, &CancelScope::new())).await
     }
 
@@ -80,7 +80,7 @@ impl JobHandler for QueueDispatcher {
         db: &'a DatabaseConnection,
         job: &'a job::Model,
         cancel: &'a CancelScope,
-    ) -> JobResult<()> {
+    ) -> JobResult<JobOutput> {
         Box::pin(self.run_job(db, job, cancel)).await
     }
 }
@@ -91,7 +91,7 @@ impl QueueDispatcher {
         db: &DatabaseConnection,
         job: &job::Model,
         cancel: &CancelScope,
-    ) -> JobResult<()> {
+    ) -> JobResult<JobOutput> {
         match job.kind {
             JobKind::Deploy => {
                 let mut payload: DeployJob = serde_json::from_value(job.payload.clone())
@@ -107,25 +107,28 @@ impl QueueDispatcher {
                     payload.build_secrets = app.build_secrets;
                 }
                 if payload.is_preview {
-                    Box::pin(deploy::run_preview_deploy(db, &self.docker, payload, cancel)).await?;
+                    Ok(output(
+                        deploy::run_preview_deploy(db, &self.docker, payload, cancel).await?,
+                    )?)
                 } else {
-                    Box::pin(deploy::run_application_deploy(db, &self.docker, payload, cancel))
-                        .await?;
+                    Ok(output(
+                        Box::pin(deploy::run_application_deploy(db, &self.docker, payload, cancel))
+                            .await?,
+                    )?)
                 }
-                Ok(())
             }
             JobKind::ComposeDeploy => {
                 let payload: ComposeDeployJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid compose_deploy payload: {e}")))?;
-                deploy::run_compose_deploy(db, &self.docker, payload, cancel).await?;
-                Ok(())
+                Ok(output(deploy::run_compose_deploy(db, &self.docker, payload, cancel).await?)?)
             }
             JobKind::DatabaseDeploy => {
                 let payload: DatabaseDeployJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| {
                         JobError::Other(format!("invalid database_deploy payload: {e}"))
                     })?;
-                db_deploy::run_database_deploy(db, &self.docker, payload).await
+                db_deploy::run_database_deploy(db, &self.docker, payload).await?;
+                Ok(JobOutput::Null)
             }
             JobKind::Backup => {
                 let mut payload: BackupJob = serde_json::from_value(job.payload.clone())
@@ -135,8 +138,7 @@ impl QueueDispatcher {
                     payload.database_password =
                         resolve_backup_db_password(db, &payload.backup_id).await?;
                 }
-                backup::run_backup(db, &s3, payload).await?;
-                Ok(())
+                Ok(output(backup::run_backup(db, &s3, payload).await?)?)
             }
             JobKind::Restore => {
                 let mut payload: RestoreJob = serde_json::from_value(job.payload.clone())
@@ -148,15 +150,13 @@ impl QueueDispatcher {
                             .await?
                             .unwrap_or_default();
                 }
-                restore::run_restore(db, &s3, payload).await?;
-                Ok(())
+                Ok(output(restore::run_restore(db, &s3, payload).await?)?)
             }
             JobKind::VolumeRestore => {
                 let payload: VolumeRestoreJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid volume_restore payload: {e}")))?;
                 let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
-                restore::run_volume_restore(&s3, payload).await?;
-                Ok(())
+                Ok(output(restore::run_volume_restore(&s3, payload).await?)?)
             }
             JobKind::WebServerRestore => {
                 let payload: WebServerRestoreJob = serde_json::from_value(job.payload.clone())
@@ -164,17 +164,21 @@ impl QueueDispatcher {
                         JobError::Other(format!("invalid web_server_restore payload: {e}"))
                     })?;
                 let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
-                restore::run_webserver_restore(&s3, payload).await?;
-                Ok(())
+                Ok(output(restore::run_webserver_restore(&s3, payload).await?)?)
             }
             JobKind::Cleanup => {
                 let payload: CleanupJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid cleanup payload: {e}")))?;
-                cleanup::run_cleanup(db, &self.docker, payload).await?;
-                Ok(())
+                Ok(output(cleanup::run_cleanup(db, &self.docker, payload).await?)?)
             }
         }
     }
+}
+
+/// What a handler produced, as the `result` column keeps it.
+fn output<T: serde::Serialize>(produced: T) -> JobResult<JobOutput> {
+    serde_json::to_value(produced)
+        .map_err(|e| JobError::Other(format!("the job's result could not be encoded: {e}")))
 }
 
 async fn build_s3_for_destination(

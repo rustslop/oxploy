@@ -169,6 +169,7 @@ pub(crate) async fn enqueue_database_deploy(
     database_id: &str,
     app_name: &str,
     server_id: Option<String>,
+    actor: oxploy_jobs::queue::Actor,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     let log_path = format!(
         "{}/deployments/{kind_slug}-{database_id}/log",
@@ -195,6 +196,7 @@ pub(crate) async fn enqueue_database_deploy(
         oxploy_infra::db::entities::enums::JobKind::DatabaseDeploy,
         &payload,
         server_id.as_deref(),
+        actor,
     )
     .map_err(ApiError::from)?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
@@ -225,12 +227,14 @@ pub async fn deploy_postgres(
         &id,
         &item.app_name,
         item.server_id,
+        crate::routers::actor_of(&auth),
     )
     .await
 }
 
 async fn deploy_postgres_impl(
     state: &AppState,
+    actor: oxploy_jobs::queue::Actor,
     id: &str,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     let item = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, id)
@@ -243,6 +247,7 @@ async fn deploy_postgres_impl(
         id,
         &item.app_name,
         item.server_id,
+        actor,
     )
     .await
 }
@@ -356,7 +361,7 @@ pub async fn save_connection_postgres(
     )
     .await?;
     if body.external_port.is_some() {
-        let _ = deploy_postgres_impl(&state, &id).await?;
+        let _ = deploy_postgres_impl(&state, crate::routers::actor_of(&auth), &id).await?;
     }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
@@ -755,7 +760,7 @@ pub async fn update_postgres(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to update postgres: {e}")))?;
     if body.redeploy {
-        let _ = deploy_postgres_impl(&state, &id).await?;
+        let _ = deploy_postgres_impl(&state, crate::routers::actor_of(&auth), &id).await?;
     }
     Ok(Json(PostgresResponse::from(updated)))
 }

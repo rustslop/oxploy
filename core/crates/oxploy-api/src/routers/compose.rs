@@ -581,6 +581,7 @@ pub(crate) async fn enqueue_compose_deploy(
     compose: &oxploy_infra::db::entities::compose::Model,
     deployment: &oxploy_infra::db::entities::deployment::Model,
     fresh_volumes: bool,
+    actor: oxploy_jobs::queue::Actor,
 ) -> Result<String, ApiError> {
     let job = oxploy_jobs::job::ComposeDeployJob {
         deployment_id: deployment.deployment_id.clone(),
@@ -602,10 +603,43 @@ pub(crate) async fn enqueue_compose_deploy(
         oxploy_infra::db::entities::enums::JobKind::ComposeDeploy,
         &job,
         job.server_id.as_deref(),
+        actor,
     )
     .map_err(ApiError::from)?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
     Ok(queued.id)
+}
+
+/// Start a compose deployment the way the manual deploy route does: create
+/// its deployment record, mark the compose running, and enqueue the job.
+/// Returns `(deployment_id, job_id)`. A saved task of this kind runs this
+/// too (JOB-018).
+#[instrument(skip_all, fields(compose_id = %compose.compose_id, app_name = %compose.app_name))]
+pub(crate) async fn start_compose_deploy(
+    state: &AppState,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    fresh_volumes: bool,
+    actor: oxploy_jobs::queue::Actor,
+) -> Result<(String, String), ApiError> {
+    let id = compose.compose_id.clone();
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("compose-deploy-{}", compose.app_name),
+        format!("{}/deployments/compose-{id}/log", state.config.data_dir.trim_end_matches('/')),
+        None,
+        Some(id),
+    )
+    .await?;
+
+    // Update compose status to running
+    use oxploy_infra::db::entities::enums::ApplicationStatus;
+    let mut compose_active: oxploy_infra::db::entities::compose::ActiveModel =
+        compose.clone().into();
+    compose_active.compose_status = Set(ApplicationStatus::Running);
+    oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
+
+    let job_id = enqueue_compose_deploy(state, compose, &deployment, fresh_volumes, actor).await?;
+    Ok((deployment.deployment_id, job_id))
 }
 
 /// Deploy a compose service (create a deployment record and enqueue the job).
@@ -622,30 +656,15 @@ pub async fn deploy(
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let fresh_volumes = body.is_some_and(|Json(b)| b.fresh_volumes);
-
-    let deployment = oxploy_infra::db::services::core::create_deployment(
-        &state.db,
-        format!("compose-deploy-{}", compose.app_name),
-        format!("{}/deployments/compose-{id}/log", state.config.data_dir.trim_end_matches('/')),
-        None,
-        Some(id.clone()),
-    )
-    .await?;
-
-    // Update compose status to running
-    use oxploy_infra::db::entities::enums::ApplicationStatus;
-    let mut compose_active: oxploy_infra::db::entities::compose::ActiveModel =
-        compose.clone().into();
-    compose_active.compose_status = Set(ApplicationStatus::Running);
-    oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
-
-    let job_id = enqueue_compose_deploy(&state, &compose, &deployment, fresh_volumes).await?;
+    let (deployment_id, job_id) =
+        start_compose_deploy(&state, &compose, fresh_volumes, crate::routers::actor_of(&auth))
+            .await?;
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
         Json(serde_json::json!({
             "job_id": job_id,
-            "deploymentId": deployment.deployment_id,
+            "deploymentId": deployment_id,
             "status": "queued"
         })),
     ))
@@ -721,7 +740,14 @@ pub async fn deploy_by_token(
     .await?;
 
     let deployment_id = deployment.deployment_id.clone();
-    let _ = enqueue_compose_deploy(&state, &compose, &deployment, false).await?;
+    let _ = enqueue_compose_deploy(
+        &state,
+        &compose,
+        &deployment,
+        false,
+        oxploy_jobs::queue::Actor::DeployToken(compose.compose_id.clone()),
+    )
+    .await?;
 
     Ok(Json(serde_json::json!({
         "deployed": true,
@@ -1765,7 +1791,14 @@ pub async fn deploy_template(
         compose_active.compose_status = Set(ApplicationStatus::Running);
         let compose =
             oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
-        let _ = enqueue_compose_deploy(&state, &compose, &deployment, false).await?;
+        let _ = enqueue_compose_deploy(
+            &state,
+            &compose,
+            &deployment,
+            false,
+            crate::routers::actor_of(&auth),
+        )
+        .await?;
     }
 
     Ok(Json(serde_json::json!({
@@ -1896,7 +1929,14 @@ pub async fn import_compose(
     let compose =
         oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
 
-    let _ = enqueue_compose_deploy(&state, &compose, &deployment, false).await?;
+    let _ = enqueue_compose_deploy(
+        &state,
+        &compose,
+        &deployment,
+        false,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
 
     Ok(Json(serde_json::json!({
         "composeId": compose.compose_id,

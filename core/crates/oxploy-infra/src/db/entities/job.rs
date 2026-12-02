@@ -4,7 +4,7 @@ use std::fmt;
 
 use sea_orm::entity::prelude::*;
 
-use super::enums::{JobKind, JobStatus};
+use super::enums::{JobActor, JobKind, JobStatus};
 
 /// One queued, running or finished unit of long work.
 #[derive(Clone, PartialEq, DeriveEntityModel)]
@@ -38,6 +38,20 @@ pub struct Model {
     pub finished_at: Option<TimeDateTimeWithTimeZone>,
     /// Why the job failed.
     pub error: Option<String>,
+    /// What kind of principal started the job. `None` on a job that was queued
+    /// before the column existed.
+    pub actor_type: Option<JobActor>,
+    /// Who started the job: a user, an application, a Git provider or a
+    /// schedule, as `actor_type` says.
+    pub actor_id: Option<String>,
+    /// What the job acts on, in a form that holds no secret: an application, a
+    /// compose, a backup, a database or a server.
+    pub target: Option<String>,
+    /// How long workers have run the job in total, over every claim.
+    pub duration_ms: i64,
+    /// What the handler produced when the job ended `done`. A failed job keeps
+    /// its reason in `error`, and a cancelled job has none.
+    pub result: Option<Json>,
 }
 
 impl fmt::Debug for Model {
@@ -56,6 +70,11 @@ impl fmt::Debug for Model {
             .field("started_at", &self.started_at)
             .field("finished_at", &self.finished_at)
             .field("error", &self.error)
+            .field("actor_type", &self.actor_type)
+            .field("actor_id", &self.actor_id)
+            .field("target", &self.target)
+            .field("duration_ms", &self.duration_ms)
+            .field("result", &self.result)
             .finish()
     }
 }

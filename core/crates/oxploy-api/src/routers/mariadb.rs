@@ -178,12 +178,14 @@ pub async fn deploy_mariadb(
         &id,
         &item.app_name,
         item.server_id,
+        crate::routers::actor_of(&auth),
     )
     .await
 }
 
 async fn deploy_mariadb_impl(
     state: &AppState,
+    actor: oxploy_jobs::queue::Actor,
     id: &str,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     let item = oxploy_infra::db::services::infra::find_mariadb_by_id(&state.db, id)
@@ -196,6 +198,7 @@ async fn deploy_mariadb_impl(
         id,
         &item.app_name,
         item.server_id,
+        actor,
     )
     .await
 }
@@ -309,7 +312,7 @@ pub async fn save_connection_mariadb(
     )
     .await?;
     if body.external_port.is_some() {
-        let _ = deploy_mariadb_impl(&state, &id).await?;
+        let _ = deploy_mariadb_impl(&state, crate::routers::actor_of(&auth), &id).await?;
     }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
@@ -658,7 +661,7 @@ pub async fn update_mariadb(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to update mariadb: {e}")))?;
     if body.redeploy {
-        let _ = deploy_mariadb_impl(&state, &id).await?;
+        let _ = deploy_mariadb_impl(&state, crate::routers::actor_of(&auth), &id).await?;
     }
     Ok(Json(MariadbResponse::from(updated)))
 }

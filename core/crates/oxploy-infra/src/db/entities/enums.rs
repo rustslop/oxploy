@@ -519,6 +519,63 @@ impl fmt::Display for JobStatus {
     }
 }
 
+/// What kind of principal started a job (JOB-017, P02.S08).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "job_actor")]
+#[serde(rename_all = "snake_case")]
+pub enum JobActor {
+    /// A user with a session.
+    #[sea_orm(string_value = "user")]
+    User,
+    /// A user through an API key; `actor_id` is still the user.
+    #[sea_orm(string_value = "api_key")]
+    ApiKey,
+    /// The public deploy-by-token route of an application; `actor_id` is the application.
+    #[sea_orm(string_value = "deploy_token")]
+    DeployToken,
+    /// A Git provider webhook; `actor_id` is the provider.
+    #[sea_orm(string_value = "webhook")]
+    Webhook,
+    /// A cron schedule; `actor_id` is the schedule.
+    #[sea_orm(string_value = "schedule")]
+    Schedule,
+    /// The server itself: boot, a cron of its own, or a path that names no one.
+    #[sea_orm(string_value = "system")]
+    System,
+}
+
+impl JobActor {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::ApiKey => "api_key",
+            Self::DeployToken => "deploy_token",
+            Self::Webhook => "webhook",
+            Self::Schedule => "schedule",
+            Self::System => "system",
+        }
+    }
+}
+
+impl fmt::Display for JobActor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Service type enum (for mounts, backups, etc.).
 #[derive(
     Debug,

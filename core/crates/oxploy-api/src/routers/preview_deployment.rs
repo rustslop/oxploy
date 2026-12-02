@@ -295,6 +295,7 @@ pub async fn preview_deploy(
         oxploy_infra::db::entities::enums::JobKind::Deploy,
         &job,
         job.server_id.as_deref(),
+        crate::routers::actor_of(&auth),
     )
     .map_err(ApiError::from)?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;

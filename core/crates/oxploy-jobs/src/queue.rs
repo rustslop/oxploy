@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxploy_infra::db::entities::deployment;
-use oxploy_infra::db::entities::enums::{DeploymentStatus, JobKind, JobStatus};
+use oxploy_infra::db::entities::enums::{DeploymentStatus, JobActor, JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
 use oxploy_infra::db::services::core::generate_id;
 use sea_orm::sea_query::extension::postgres::PgExpr;
@@ -138,10 +138,80 @@ pub struct NewJob {
     payload: serde_json::Value,
     server_id: Option<String>,
     run_after: Option<OffsetDateTime>,
+    actor: Actor,
+    target: Option<String>,
+}
+
+/// Who put a job on the queue, for the task history (JOB-017).
+///
+/// Every enqueue names its actor: the constructor of [`NewJob`] takes one, so
+/// a path that starts a task cannot forget to say who started it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Actor {
+    /// A user with a session.
+    User(String),
+    /// A user through an API key.
+    ApiKey(String),
+    /// The public deploy-by-token route; the application it deploys.
+    DeployToken(String),
+    /// A Git provider webhook; the provider.
+    Webhook(String),
+    /// A cron schedule; its id.
+    Schedule(String),
+    /// The server itself.
+    System,
+}
+
+impl Actor {
+    /// The two columns the actor is stored in.
+    fn columns(&self) -> (Option<JobActor>, Option<String>) {
+        match self {
+            Self::User(id) => (Some(JobActor::User), Some(id.clone())),
+            Self::ApiKey(id) => (Some(JobActor::ApiKey), Some(id.clone())),
+            Self::DeployToken(id) => (Some(JobActor::DeployToken), Some(id.clone())),
+            Self::Webhook(id) => (Some(JobActor::Webhook), Some(id.clone())),
+            Self::Schedule(id) => (Some(JobActor::Schedule), Some(id.clone())),
+            Self::System => (Some(JobActor::System), None),
+        }
+    }
+}
+
+/// What a job acts on, read from the keys of its payload that name a thing
+/// and hold no secret. The whole payload is never shown, because it can hold
+/// one (JOB-003).
+fn target_of(kind: JobKind, payload: &serde_json::Value) -> Option<String> {
+    fn text<'a>(payload: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+        payload.get(key).and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
+    }
+    let app_name = text(payload, "app_name");
+    let named = |head: &str, name: Option<&str>| {
+        Some(name.map_or_else(|| head.to_owned(), |name| format!("{head}:{name}")))
+    };
+    match kind {
+        JobKind::Deploy => {
+            let head =
+                if payload.get("is_preview").and_then(serde_json::Value::as_bool) == Some(true) {
+                    "preview"
+                } else {
+                    "application"
+                };
+            named(head, app_name)
+        }
+        JobKind::ComposeDeploy => named("compose", app_name),
+        JobKind::DatabaseDeploy => {
+            let engine = text(payload, "database_type").unwrap_or("database");
+            named(engine, text(payload, "database_id"))
+        }
+        JobKind::Backup => named("backup", app_name),
+        JobKind::Restore => named("restore", app_name),
+        JobKind::VolumeRestore => named("volume", text(payload, "volume_name").or(app_name)),
+        JobKind::WebServerRestore => named("web-server", app_name),
+        JobKind::Cleanup => named("server", text(payload, "server_id")),
+    }
 }
 
 impl NewJob {
-    /// A job that is due now.
+    /// A job that is due now, started by `actor`.
     ///
     /// # Errors
     ///
@@ -150,12 +220,17 @@ impl NewJob {
         kind: JobKind,
         payload: impl Serialize,
         server_id: Option<&str>,
+        actor: Actor,
     ) -> Result<Self, QueueError> {
+        let payload = serde_json::to_value(payload)?;
+        let target = target_of(kind, &payload);
         Ok(Self {
             kind,
-            payload: serde_json::to_value(payload)?,
+            payload,
             server_id: server_id.filter(|id| !id.is_empty()).map(str::to_owned),
             run_after: None,
+            actor,
+            target,
         })
     }
 
@@ -163,6 +238,14 @@ impl NewJob {
     #[must_use]
     pub fn run_after(mut self, at: OffsetDateTime) -> Self {
         self.run_after = Some(at);
+        self
+    }
+
+    /// Names what the job acts on in the task history, in place of what
+    /// [`target_of`] reads from the payload. It must hold no secret.
+    #[must_use]
+    pub fn target(mut self, target: impl Into<String>) -> Self {
+        self.target = Some(target.into());
         self
     }
 }
@@ -174,6 +257,8 @@ impl std::fmt::Debug for NewJob {
             .field("payload", &"<not printed: it can hold secrets>")
             .field("server_id", &self.server_id)
             .field("run_after", &self.run_after)
+            .field("actor", &self.actor)
+            .field("target", &self.target)
             .finish()
     }
 }
@@ -242,6 +327,7 @@ async fn count_queued_builds<C: ConnectionTrait>(
 pub async fn enqueue(db: &DatabaseConnection, job: NewJob) -> Result<job::Model, QueueError> {
     let kind = job.kind;
     let server_id = job.server_id;
+    let (actor_type, actor_id) = job.actor.columns();
     let row = job::ActiveModel {
         id: Set(generate_id()),
         kind: Set(kind),
@@ -256,6 +342,11 @@ pub async fn enqueue(db: &DatabaseConnection, job: NewJob) -> Result<job::Model,
         started_at: NotSet,
         finished_at: NotSet,
         error: NotSet,
+        actor_type: Set(actor_type),
+        actor_id: Set(actor_id),
+        target: Set(job.target),
+        duration_ms: NotSet,
+        result: NotSet,
     };
 
     if concurrency::is_build_kind(kind) {
@@ -706,6 +797,17 @@ async fn move_to<C: ConnectionTrait>(
             .col_expr(job::Column::LockedBy, Expr::value(Option::<String>::None))
             .col_expr(job::Column::HeartbeatAt, Expr::value(Option::<OffsetDateTime>::None));
     }
+    // A job that leaves its worker for good has run since that worker claimed
+    // it, so that time is added to `duration_ms`. One whose worker died is not
+    // measured: nobody knows how long it ran before that.
+    if ends_the_hold {
+        update = update.col_expr(
+            job::Column::DurationMs,
+            Expr::cust(
+                "\"duration_ms\" + GREATEST(0, (EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - \"started_at\")) * 1000)::bigint)",
+            ),
+        );
+    }
 
     let mut rows = update.exec_with_returning(db).await?;
     if let Some(row) = rows.pop() {
@@ -932,15 +1034,20 @@ impl Drop for Heartbeat {
     }
 }
 
+/// What a handler produced: kept in `job.result` when the job ends `done`.
+/// A handler that produces nothing returns `Value::Null`.
+pub type JobOutput = serde_json::Value;
+
 /// What a worker does with a job it claimed.
 pub trait JobHandler: Send + Sync {
-    /// Run the job. `Ok(())` ends it as `done`; an error ends it as `failed`,
-    /// with the error's text in `error`.
+    /// Run the job. `Ok(output)` ends it as `done` and keeps `output` in
+    /// `result`; an error ends it as `failed`, with the error's text in
+    /// `error`.
     fn run(
         &self,
         db: &DatabaseConnection,
         job: &job::Model,
-    ) -> impl Future<Output = JobResult<()>> + Send;
+    ) -> impl Future<Output = JobResult<JobOutput>> + Send;
 
     /// [`run`](Self::run), with the [`CancelScope`] of the job, which is
     /// stopped when the job is asked to stop while it runs.
@@ -954,7 +1061,7 @@ pub trait JobHandler: Send + Sync {
         db: &'a DatabaseConnection,
         job: &'a job::Model,
         cancel: &'a CancelScope,
-    ) -> impl Future<Output = JobResult<()>> + Send {
+    ) -> impl Future<Output = JobResult<JobOutput>> + Send {
         async move {
             let _ = cancel;
             self.run(db, job).await
@@ -1244,7 +1351,8 @@ async fn let_go(
 /// the state it is in now. A handler that gave up on that request, with
 /// [`JobError::Cancelled`], ends the job as `cancelled`; one that finished
 /// anyway ends it `done` or `failed`. If the state changes again between the
-/// read and the move, both are done again, up to five times.
+/// read and the move, both are done again, up to five times. What the handler
+/// produced is kept in `result` once the job is `done`.
 ///
 /// A job that is `interrupted` or back in `queued` was taken from this worker
 /// while its handler ran: its heartbeat was found stale, and
@@ -1253,12 +1361,12 @@ async fn finish(
     db: &DatabaseConnection,
     job_id: &str,
     worker_id: &str,
-    result: JobResult<()>,
+    result: JobResult<JobOutput>,
 ) -> Result<job::Model, QueueError> {
     let gave_up = matches!(result, Err(JobError::Cancelled));
-    let (ended, error) = match result {
-        Ok(()) => (JobStatus::Done, None),
-        Err(e) => (JobStatus::Failed, Some(e.to_string())),
+    let (ended, error, output) = match result {
+        Ok(output) => (JobStatus::Done, None, Some(output)),
+        Err(e) => (JobStatus::Failed, Some(e.to_string()), None),
     };
     let mut retries_left = 5;
     loop {
@@ -1282,10 +1390,35 @@ async fn finish(
         )
         .await
         {
+            Ok(row) => {
+                if let Some(output) =
+                    output.filter(|output| row.status == JobStatus::Done && !output.is_null())
+                {
+                    record_result(db, job_id, output).await?;
+                }
+                return Ok(row);
+            }
             Err(QueueError::Conflict { .. }) if retries_left > 0 => retries_left -= 1,
             outcome => return outcome,
         }
     }
+}
+
+/// Keep what the handler produced on a job that ended `done`. The move that
+/// ended it comes first, so a job asked to stop that ended `cancelled` keeps
+/// no result.
+async fn record_result(
+    db: &DatabaseConnection,
+    job_id: &str,
+    output: JobOutput,
+) -> Result<(), QueueError> {
+    job::Entity::update_many()
+        .col_expr(job::Column::Result, Expr::value(output))
+        .filter(job::Column::Id.eq(job_id))
+        .filter(job::Column::Status.eq(JobStatus::Done))
+        .exec(db)
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1376,6 +1509,7 @@ mod tests {
             JobKind::Cleanup,
             json!({ "server_id": "srv-1", "prune_dangling": true, "min_age_hours": 24 }),
             Some("srv-1"),
+            Actor::System,
         )
         .unwrap()
     }
@@ -1456,10 +1590,10 @@ mod tests {
     }
 
     impl JobHandler for Succeeds {
-        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<JobOutput> {
             assert_eq!(stored(db, &job.id).await.status, JobStatus::Running);
             self.seen.lock().unwrap().push((job.id.clone(), job.kind, job.payload.clone()));
-            Ok(())
+            Ok(JobOutput::Null)
         }
     }
 
@@ -1468,7 +1602,7 @@ mod tests {
     struct Fails;
 
     impl JobHandler for Fails {
-        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<JobOutput> {
             assert_eq!(stored(db, &job.id).await.status, JobStatus::Running);
             Err(JobError::Other("the image build exited with 1".to_owned()))
         }
@@ -1480,7 +1614,7 @@ mod tests {
     struct AskedToStop;
 
     impl JobHandler for AskedToStop {
-        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<JobOutput> {
             transition(
                 db,
                 &job.id,
@@ -1491,7 +1625,7 @@ mod tests {
             )
             .await
             .unwrap();
-            Ok(())
+            Ok(JobOutput::Null)
         }
     }
 
@@ -1514,7 +1648,7 @@ mod tests {
     }
 
     impl JobHandler for WatchesHeartbeat {
-        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+        async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<JobOutput> {
             let started = Instant::now();
             let mut stamps = BTreeSet::from([job.heartbeat_at]);
             while stamps.len() <= self.refreshes && started.elapsed() < Duration::from_secs(10) {
@@ -1523,7 +1657,7 @@ mod tests {
             }
             *self.seen.lock().unwrap() = stamps.len() - 1;
             *self.took.lock().unwrap() = started.elapsed();
-            Ok(())
+            Ok(JobOutput::Null)
         }
     }
 
@@ -1574,7 +1708,9 @@ mod tests {
         assert!((delayed.run_after - later).abs() < time::Duration::milliseconds(1));
 
         let global =
-            enqueue(&db, NewJob::new(JobKind::Backup, json!({}), Some("")).unwrap()).await.unwrap();
+            enqueue(&db, NewJob::new(JobKind::Backup, json!({}), Some(""), Actor::System).unwrap())
+                .await
+                .unwrap();
         assert_eq!(global.server_id, None, "an empty server id means none");
     }
 
@@ -1584,8 +1720,13 @@ mod tests {
             return;
         }
         let db = test_db().await;
-        let new = NewJob::new(JobKind::Deploy, json!({ "git_token": "ghp_a_secret_token" }), None)
-            .unwrap();
+        let new = NewJob::new(
+            JobKind::Deploy,
+            json!({ "git_token": "ghp_a_secret_token" }),
+            None,
+            Actor::System,
+        )
+        .unwrap();
         let printed = format!("{new:?}");
         assert!(!printed.contains("ghp_a_secret_token"), "{printed}");
 
@@ -2342,7 +2483,9 @@ mod tests {
         }
         let db = test_db().await;
         for kind in JobKind::iter() {
-            let job = enqueue(&db, NewJob::new(kind, json!({}), None).unwrap()).await.unwrap();
+            let job = enqueue(&db, NewJob::new(kind, json!({}), None, Actor::System).unwrap())
+                .await
+                .unwrap();
             assert_eq!(stored(&db, &job.id).await.kind, kind);
             let json_name = serde_json::to_value(kind).unwrap().as_str().unwrap().to_owned();
             assert_eq!(

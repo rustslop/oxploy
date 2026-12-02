@@ -362,7 +362,12 @@ pub async fn run_schedule_manually(
                     .await?
                     .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
                 let deployment_id =
-                    crate::routers::application::spawn_application_deploy(&state, &app).await?;
+                    crate::routers::application::spawn_application_deploy(
+                        &state,
+                        &app,
+                        crate::routers::actor_of(&auth),
+                    )
+                    .await?;
                 let log_path = format!("{}/deployments/{app_id}/log", state.config.data_dir.trim_end_matches('/'));
                 return Ok(Json(serde_json::json!({
                     "deploymentId": deployment_id,
@@ -389,6 +394,7 @@ pub async fn run_schedule_manually(
                     &compose,
                     &deployment,
                     false,
+                    crate::routers::actor_of(&auth),
                 )
                 .await?;
                 return Ok(Json(serde_json::json!({

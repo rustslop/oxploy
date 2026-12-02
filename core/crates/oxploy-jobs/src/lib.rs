@@ -18,6 +18,7 @@ pub mod recovery;
 pub mod restore;
 pub mod scheduler;
 pub mod secrets;
+pub mod tasks;
 pub mod timezone;
 pub mod worker;
 

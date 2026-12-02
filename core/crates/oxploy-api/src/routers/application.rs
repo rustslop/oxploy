@@ -566,7 +566,8 @@ pub async fn deploy(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let (deployment_id, job_id) = enqueue_application_deploy(&state, &app).await?;
+    let (deployment_id, job_id) =
+        enqueue_application_deploy(&state, &app, crate::routers::actor_of(&auth)).await?;
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
@@ -585,8 +586,9 @@ pub async fn deploy(
 pub(crate) async fn spawn_application_deploy(
     state: &AppState,
     app: &oxploy_infra::db::entities::application::Model,
+    actor: oxploy_jobs::queue::Actor,
 ) -> Result<String, ApiError> {
-    let (deployment_id, _job_id) = enqueue_application_deploy(state, app).await?;
+    let (deployment_id, _job_id) = enqueue_application_deploy(state, app, actor).await?;
     Ok(deployment_id)
 }
 
@@ -596,6 +598,7 @@ pub(crate) async fn spawn_application_deploy(
 pub(crate) async fn enqueue_application_deploy(
     state: &AppState,
     app: &oxploy_infra::db::entities::application::Model,
+    actor: oxploy_jobs::queue::Actor,
 ) -> Result<(String, String), ApiError> {
     let id = app.application_id.clone();
     let deployment = oxploy_infra::db::services::core::create_deployment(
@@ -687,6 +690,7 @@ pub(crate) async fn enqueue_application_deploy(
         oxploy_infra::db::entities::enums::JobKind::Deploy,
         &job,
         job.server_id.as_deref(),
+        actor,
     )
     .map_err(ApiError::from)?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
@@ -749,7 +753,12 @@ pub async fn deploy_by_token(
         }
     }
 
-    let deployment_id = spawn_application_deploy(&state, &app).await?;
+    let deployment_id = spawn_application_deploy(
+        &state,
+        &app,
+        oxploy_jobs::queue::Actor::DeployToken(app.application_id.clone()),
+    )
+    .await?;
 
     Ok(Json(serde_json::json!({
         "deployed": true,
@@ -1805,7 +1814,8 @@ pub async fn deploy_nginx_quickstart(
     domain_active.update(&state.db).await?;
 
     // Auto-deploy the demo.
-    let deployment_id = spawn_application_deploy(&state, &app).await?;
+    let deployment_id =
+        spawn_application_deploy(&state, &app, crate::routers::actor_of(&auth)).await?;
 
     Ok(Json(serde_json::json!({
         "applicationId": app.application_id,

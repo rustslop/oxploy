@@ -55,6 +55,7 @@ pub mod settings;
 pub mod ssh_key;
 pub mod swarm;
 pub mod tag;
+pub mod task;
 pub mod templates;
 pub mod user;
 pub mod vault_provider;
@@ -70,6 +71,17 @@ use crate::ws;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, patch, post, put};
+
+/// Who starts a task from a request: the signed-in user, and whether they
+/// came with an API key (JOB-017).
+pub(crate) fn actor_of(auth: &crate::extractors::AuthUser) -> oxploy_jobs::queue::Actor {
+    let user_id = auth.user_id();
+    if auth.auth_context().is_api_key {
+        oxploy_jobs::queue::Actor::ApiKey(user_id)
+    } else {
+        oxploy_jobs::queue::Actor::User(user_id)
+    }
+}
 
 /// Build the `/api/v1` router with all resource groups.
 pub fn build_api_v1(state: &AppState) -> Router<AppState> {
@@ -355,6 +367,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Deployments
         .route("/deployments", get(deployment::list_deployments))
         .route("/deployments/queue", get(deployment::queue_list))
+        // Task history and saved tasks (JOB-017, JOB-018)
+        .route("/tasks", get(task::list_tasks))
+        .route("/tasks/{id}", get(task::get_task))
+        .route("/tasks/{id}/cancel", post(task::cancel_task))
+        .route("/task-templates", get(task::list_templates).post(task::create_template))
+        .route("/task-templates/{id}", get(task::get_template).delete(task::delete_template))
+        .route("/task-templates/{id}/run", post(task::run_template))
         .route("/deployments/type/{type}", get(deployment::list_by_type))
         .route("/deployments/centralized", get(deployment::list_centralized))
         .route("/deployments/application/{id}", get(deployment::list_by_application))

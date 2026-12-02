@@ -344,6 +344,7 @@ async fn spawn_deploys_for_apps(
             oxploy_infra::db::entities::enums::JobKind::Deploy,
             &job,
             job.server_id.as_deref(),
+            oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),
         )
         .map_err(ApiError::from)?;
         oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
@@ -364,6 +365,7 @@ async fn spawn_deploys_for_apps(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_matching_previews(
     state: &AppState,
+    provider_label: &str,
     owner: &str,
     repo: &str,
     base_branch: &str,
@@ -463,6 +465,7 @@ pub(crate) async fn spawn_matching_previews(
             oxploy_infra::db::entities::enums::JobKind::Deploy,
             &job,
             job.server_id.as_deref(),
+            oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),
         )
         .map_err(ApiError::from)?;
         oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;

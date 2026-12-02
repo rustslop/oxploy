@@ -418,7 +418,7 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-112 tests need no Docker: the check log, the runner's selection, outcome
+116 tests need no Docker: the check log, the runner's selection, outcome
 handling and topologies, the scenario registry against the plan, the smoke
 script the runner replaced staying deleted, with no file of the repository
 citing it as a file or a command again (P01.S07: a test finds each line where
@@ -439,7 +439,10 @@ check, and so do too few requests and a failed one), how each probe for a
 known bug of `smoke` is judged (the bug there, gone, or not judged: a deploy
 the server refused or that never ended, an application the admin cannot read,
 an answer that is neither the application nor a refusal, a service or a
-document that is not there fail the check and never print `FIXED`), what a
+document that is not there fail the check and never print `FIXED`), how the
+smoke's stop and start are judged (a stop the server refused or never
+answered fails its check with that answer, and so does a start after a stop
+that did not scale the service), what a
 request through
 the proxy brings back, what a failed `oxploy` command repeats of its error,
 the units of the resource limits, the admin's password (made up for each

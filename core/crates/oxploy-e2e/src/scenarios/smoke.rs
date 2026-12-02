@@ -16,7 +16,7 @@ use std::time::Duration;
 use super::steps::{
     DATABASE_DEPLOY, DB_PASSWORD, WHOAMI, WatchedDeploy, accepted, command_refused, command_works,
     deploy_database, deploy_watched, kept_serving, pg_ready, psql, redeploy_under_requests,
-    s3_answers,
+    s3_answers, why_not_accepted,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -127,16 +127,47 @@ async fn lifecycle(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), 
     let redeploy =
         redeploy_under_requests(env, api, &state.app, "whoami.smoke.test", "oxploy-whoami").await?;
     kept_serving(env, "no failed requests during a redeploy", &redeploy);
-    let _ = api.application(&state.app, ApplicationAction::Stop).await;
+    let stop = api.application(&state.app, ApplicationAction::Stop).await;
     // A task takes a while to shut down, and shows as 1/0 until it has.
     let _ = env.wait_service("oxploy-whoami", "0/0", 15).await?;
     let replicas = env.service_replicas("oxploy-whoami").await?;
-    env.eq("stop scales to zero", replicas.as_str(), "0/0");
-    let _ = api.application(&state.app, ApplicationAction::Start).await;
+    let stopped = scaled_to_zero(env, &stop, &replicas);
+    let start = api.application(&state.app, ApplicationAction::Start).await;
     tokio::time::sleep(Duration::from_secs(10)).await;
     let code = env.route("whoami.smoke.test").await;
-    env.eq("start restores service", &code, &200);
+    restored(env, &start, stopped, code);
     Ok(())
+}
+
+/// Record the stop check from the server's `answer` to the stop and the
+/// service's `replicas` afterwards. It passes only when the server took the
+/// stop and the service is at 0/0. What came short is in the line: a 500 the
+/// server gave the stop once failed here as `expected '0/0', got '1/1'`, with
+/// no word of the 500. Says whether the service was seen at 0/0.
+fn scaled_to_zero(env: &mut Env, answer: &Result<Response, E2eError>, replicas: &str) -> bool {
+    if let Some(reason) = why_not_accepted("stop", answer) {
+        env.fail("stop scales to zero", reason);
+        return false;
+    }
+    env.eq("stop scales to zero", replicas, "0/0");
+    replicas == "0/0"
+}
+
+/// Record the start check from the server's `answer` to the start and the
+/// proxy's `code` afterwards. It passes only when the service had been seen
+/// at 0/0, the server took the start and the application answers again: what
+/// answers after a stop that did not happen is what went on serving.
+fn restored(env: &mut Env, answer: &Result<Response, E2eError>, stopped: bool, code: u16) {
+    if let Some(reason) = why_not_accepted("start", answer) {
+        env.fail("start restores service", reason);
+    } else if !stopped {
+        env.fail(
+            "start restores service",
+            "the service was never seen at 0/0, so there was nothing to restore",
+        );
+    } else {
+        env.eq("start restores service", &code, &200);
+    }
 }
 
 async fn settings(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Failure> {
@@ -1012,6 +1043,110 @@ mod tests {
             ["failed deploy detection", "resource-level access", "resource-level access"]
         );
         assert_eq!(env.check_summary(), "0 passed, 3 failed, 1 known bugs");
+    }
+
+    // ---- stop and start ----
+
+    /// The labels the smoke gives these two checks.
+    const STOP: &str = "stop scales to zero";
+    const START: &str = "start restores service";
+
+    /// The 500 the server gave the stop in the run of P01.S14, as far as its
+    /// line could be known: the answer was thrown away there.
+    fn refused_action(action: &str) -> Response {
+        answer(
+            500,
+            &format!(
+                r#"{{"title":"Internal Server Error","detail":"failed to scale oxploy-whoami for the {action}"}}"#
+            ),
+        )
+    }
+
+    #[test]
+    fn a_stop_the_server_refused_fails_its_check_with_the_answer() {
+        let (out, written) = Out::buffer();
+        let mut env = Env::new(&Options::stand_in(), out).unwrap();
+        let stopped = scaled_to_zero(&mut env, &Ok(refused_action("stop")), "1/1");
+        assert!(!stopped);
+        assert_eq!(
+            text(&written),
+            "FAIL   stop scales to zero: the server did not accept the stop: 500 Internal Server \
+             Error {\"title\":\"Internal Server Error\",\"detail\":\"failed to scale \
+             oxploy-whoami for the stop\"}\n"
+        );
+        assert_eq!(env.failed_checks(), [STOP]);
+        assert_eq!(env.check_summary(), "0 passed, 1 failed, 0 known bugs");
+    }
+
+    #[tokio::test]
+    async fn a_stop_nobody_answered_fails_the_check_too() {
+        // The request the smoke sends, to a port nothing listens on.
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let client = ApiClient::anonymous(&format!("http://127.0.0.1:{port}/api/v1/")).unwrap();
+        let error = client.application("a1", ApplicationAction::Stop).await.unwrap_err();
+        let (out, written) = Out::buffer();
+        let mut env = Env::new(&Options::stand_in(), out).unwrap();
+        let stopped = scaled_to_zero(&mut env, &Err(error), "0/0");
+        assert!(!stopped, "a service at 0/0 that nobody was asked to scale was not stopped");
+        let line = text(&written);
+        assert!(
+            line.starts_with(
+                "FAIL   stop scales to zero: the server could not be asked to stop: http: "
+            ),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn an_accepted_stop_is_judged_by_the_service_alone() {
+        let (out, written) = Out::buffer();
+        let mut env = Env::new(&Options::stand_in(), out).unwrap();
+        let accepted = || Ok(answer(200, r#"{"ok":true}"#));
+        assert!(!scaled_to_zero(&mut env, &accepted(), "1/1"));
+        assert_eq!(
+            text(&written),
+            "FAIL   stop scales to zero: expected '0/0', got '1/1'\n",
+            "the line of a stop the server took and the service did not follow"
+        );
+        assert!(scaled_to_zero(&mut env, &accepted(), "0/0"));
+        assert_eq!(
+            text(&written),
+            "FAIL   stop scales to zero: expected '0/0', got '1/1'\nPASS   stop scales to zero\n"
+        );
+    }
+
+    #[test]
+    fn a_start_is_judged_by_its_answer_then_by_the_service_having_been_stopped() {
+        let (out, written) = Out::buffer();
+        let mut env = Env::new(&Options::stand_in(), out).unwrap();
+        restored(&mut env, &Ok(refused_action("start")), true, 200);
+        assert_eq!(
+            text(&written),
+            "FAIL   start restores service: the server did not accept the start: 500 Internal \
+             Server Error {\"title\":\"Internal Server Error\",\"detail\":\"failed to scale \
+             oxploy-whoami for the start\"}\n"
+        );
+        // A start after a stop that did not happen proves nothing: what answers is what went on serving.
+        restored(&mut env, &Ok(answer(200, r#"{"ok":true}"#)), false, 200);
+        assert_eq!(
+            text(&written),
+            "FAIL   start restores service: the server did not accept the start: 500 Internal \
+             Server Error {\"title\":\"Internal Server Error\",\"detail\":\"failed to scale \
+             oxploy-whoami for the start\"}\n\
+             FAIL   start restores service: the service was never seen at 0/0, so there was \
+             nothing to restore\n"
+        );
+        restored(&mut env, &Ok(answer(200, r#"{"ok":true}"#)), true, 502);
+        assert!(
+            text(&written).ends_with("FAIL   start restores service: expected '200', got '502'\n")
+        );
+        restored(&mut env, &Ok(answer(200, r#"{"ok":true}"#)), true, 200);
+        assert!(text(&written).ends_with("PASS   start restores service\n"));
+        assert_eq!(env.failed_checks(), [START, START, START]);
+        assert_eq!(env.check_summary(), "1 passed, 3 failed, 0 known bugs");
     }
 
     fn text(written: &Arc<Mutex<Vec<u8>>>) -> String {

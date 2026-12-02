@@ -73,6 +73,17 @@ impl DockerClient {
         Ok(Self { docker, cli_docker_host: Some("tcp://127.0.0.1:9".to_owned()) })
     }
 
+    /// Connect to a daemon over plain HTTP at `addr` (`host:port`).
+    ///
+    /// For a daemon that `DOCKER_HOST` names with `tcp://`, and for a test
+    /// that stands in for one on a local port.
+    #[instrument]
+    pub fn connect_http(addr: &str) -> Result<Self, InfraError> {
+        let version = ClientVersion { major_version: 1, minor_version: 45 };
+        let docker = Docker::connect_with_http(addr, 120, &version).map_err(InfraError::Docker)?;
+        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")) })
+    }
+
     /// Build a `docker` CLI command that targets this client's daemon.
     ///
     /// CLI-based builders must use this (not a bare `Command::new("docker")`)

@@ -13,8 +13,11 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{ApplicationStatus, BuildType, SourceType};
+use oxploy_infra::docker::DockerClient;
+use oxploy_infra::error::InfraError;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 use tracing::instrument;
 
 /// Response for application resources.
@@ -732,6 +735,119 @@ pub async fn deploy_by_token(
     })))
 }
 
+/// How many times stop and start each try to scale a service.
+const SCALE_TRIES: usize = 3;
+/// A try is not begun once the tries before it have taken this long
+/// together. The daemon's own failures come back at once, and only a daemon
+/// that hangs takes longer, which is waited for once and not three times.
+const SCALE_TRIES_WITHIN: Duration = Duration::from_secs(10);
+/// How long the first try waits before the second; the second waits twice
+/// that before the third.
+const SCALE_PAUSE: Duration = Duration::from_millis(250);
+
+/// What came of scaling an application's service.
+#[derive(Debug, PartialEq, Eq)]
+enum Scaled {
+    /// The daemon took the update.
+    Taken,
+    /// There is no service to scale, with the status the daemon said it by:
+    /// it was never deployed, or the daemon is no Swarm manager.
+    NoService(u16),
+}
+
+/// Scale `service` to `replicas`, asking again when the daemon fails on it.
+///
+/// One try asks whether the service is there, then scales it, which reads
+/// it again for its version and spec and sends the update with that version.
+/// A try that fails in a way that says nothing about the service is tried
+/// again, [`SCALE_TRIES`] times at most and only while the tries together
+/// have taken less than [`SCALE_TRIES_WITHIN`]. The daemon's failures that
+/// go by in a moment are these: an update the Swarm manager refuses because
+/// the service moved on between the read and the update (`update out of
+/// sequence`), or a read it could not answer. The last failure is the answer.
+/// Every failure is written to the log with what the daemon said, because
+/// the answer keeps its detail to itself: a stop that answered 500 from a
+/// daemon that was up left no other trace of its cause (APP-023).
+///
+/// # Errors
+///
+/// The last failure of the daemon, after every try.
+async fn scale(docker: &DockerClient, service: &str, replicas: u64) -> Result<Scaled, InfraError> {
+    let began = Instant::now();
+    let mut try_no = 1;
+    loop {
+        match scale_once(docker, service, replicas).await {
+            Ok(scaled) => return Ok(scaled),
+            Err(error) if try_again(try_no, began.elapsed()) => {
+                tracing::warn!(
+                    service,
+                    replicas,
+                    try_no,
+                    error = %error,
+                    "scaling the service failed, trying again"
+                );
+                tokio::time::sleep(SCALE_PAUSE * try_no as u32).await;
+                try_no += 1;
+            }
+            Err(error) => {
+                tracing::error!(
+                    service,
+                    replicas,
+                    tries = try_no,
+                    error = %error,
+                    "scaling the service failed"
+                );
+                return Err(error);
+            }
+        }
+    }
+}
+
+/// Whether the try that just failed is followed by another: not the last
+/// one, and not once the tries have gone on for [`SCALE_TRIES_WITHIN`].
+fn try_again(try_no: usize, so_far: Duration) -> bool {
+    try_no < SCALE_TRIES && so_far < SCALE_TRIES_WITHIN
+}
+
+/// Scale `service` to `replicas` once: ask whether it is there, then
+/// [`DockerClient::scale_service`]. A 404 or a 503 says there is no service
+/// to scale, wherever it comes in that, and is the status it comes back as.
+///
+/// # Errors
+///
+/// Any other failure of the daemon.
+async fn scale_once(
+    docker: &DockerClient,
+    service: &str,
+    replicas: u64,
+) -> Result<Scaled, InfraError> {
+    /// The status the daemon said there is no service by: 404, it was never
+    /// deployed; 503, the daemon is no Swarm manager, so no service can exist.
+    fn no_service(error: &InfraError) -> Option<u16> {
+        match error {
+            InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+                status_code: status @ (404 | 503),
+                ..
+            }) => Some(*status),
+            _ => None,
+        }
+    }
+
+    match docker.inspect_service(service).await {
+        Ok(_) => match docker.scale_service(service, replicas).await {
+            Ok(()) => Ok(Scaled::Taken),
+            Err(error) => match no_service(&error) {
+                Some(status) => Ok(Scaled::NoService(status)),
+                None => Err(error),
+            },
+        },
+        Err(error) => match no_service(&error) {
+            Some(status) => Ok(Scaled::NoService(status)),
+            None => Err(error),
+        },
+    }
+}
+
 /// Stop an application (scale Swarm service to 0 replicas).
 #[instrument(skip_all)]
 pub async fn stop(
@@ -746,24 +862,16 @@ pub async fn stop(
 
     // Scale the real Swarm service (oxploy-{app_name}) to 0. A 404 is not an
     // error (nothing to stop); neither is 503 — the daemon is not a swarm
-    // manager, so no Swarm service can exist. Any other inspect failure
-    // surfaces instead of being silently swallowed (wiring-fixes task 1).
+    // manager, so no Swarm service can exist. Any other failure is asked
+    // again, and the last one is the answer (wiring-fixes task 1, APP-023).
     let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
-    match state.docker.inspect_service(&service_name).await {
-        Ok(_) => {
-            state
-                .docker
-                .scale_service(&service_name, 0)
-                .await
-                .map_err(|e| ApiError::Internal(format!("failed to stop service: {e}")))?;
-        }
-        Err(oxploy_infra::error::InfraError::Docker(
-            bollard::errors::Error::DockerResponseServerError { status_code: 404 | 503, .. },
-        )) => {
-            tracing::info!(service = %service_name, "service absent, nothing to stop");
+    match scale(&state.docker, &service_name, 0).await {
+        Ok(Scaled::Taken) => {}
+        Ok(Scaled::NoService(status)) => {
+            tracing::info!(service = %service_name, status, "service absent, nothing to stop");
         }
         Err(e) => {
-            return Err(ApiError::Internal(format!("failed to inspect service: {e}")));
+            return Err(ApiError::Internal(format!("failed to stop service {service_name}: {e}")));
         }
     }
 
@@ -792,27 +900,16 @@ pub async fn start(
     // errors): 404 means no Swarm service exists yet (never deployed, or the
     // daemon was not a swarm manager when it was created) and 503 means the
     // daemon is not a swarm manager — in both cases there is nothing to
-    // scale and the start only updates the recorded status.
+    // scale and the start only updates the recorded status. Any other failure
+    // is asked again, and the last one is the answer (APP-023).
     let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
-    match state.docker.inspect_service(&service_name).await {
-        Ok(_) => {
-            state
-                .docker
-                .scale_service(&service_name, existing.replicas.max(1) as u64)
-                .await
-                .map_err(|e| ApiError::Internal(format!("failed to start service: {e}")))?;
-        }
-        Err(oxploy_infra::error::InfraError::Docker(
-            bollard::errors::Error::DockerResponseServerError { status_code, .. },
-        )) if status_code == 404 || status_code == 503 => {
-            tracing::info!(
-                service = %service_name,
-                status_code,
-                "no swarm service to scale, recording running status"
-            );
+    match scale(&state.docker, &service_name, existing.replicas.max(1) as u64).await {
+        Ok(Scaled::Taken) => {}
+        Ok(Scaled::NoService(status)) => {
+            tracing::info!(service = %service_name, status, "no swarm service to scale, recording running status");
         }
         Err(e) => {
-            return Err(ApiError::Internal(format!("failed to inspect service: {e}")));
+            return Err(ApiError::Internal(format!("failed to start service {service_name}: {e}")));
         }
     }
 
@@ -1895,6 +1992,108 @@ pub async fn move_application(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // -----------------------------------------------------------------------
+    // Scaling a service the daemon fails on (APP-023)
+    // -----------------------------------------------------------------------
+
+    use axum::http::StatusCode;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Whether a try that failed is followed by another: the first two are,
+    /// while the tries together took less than the window.
+    #[test]
+    fn a_failed_try_is_tried_again_twice_at_most_and_only_while_the_tries_were_quick() {
+        let quick = Duration::from_millis(3);
+        assert!(try_again(1, quick));
+        assert!(try_again(2, quick));
+        assert!(!try_again(SCALE_TRIES, quick), "the last try is the last");
+        let slow = SCALE_TRIES_WITHIN;
+        assert!(!try_again(1, slow), "a try that took the whole window is not repeated");
+        assert!(!try_again(2, slow));
+        assert!(try_again(2, slow.saturating_sub(Duration::from_millis(1))));
+    }
+
+    /// A daemon on a local port that fails every read of a service with a
+    /// 500 whose message is `message`, and counts the reads.
+    async fn failing_daemon(message: &'static str) -> (DockerClient, Arc<AtomicUsize>) {
+        async fn fail(
+            axum::extract::State((asks, message)): axum::extract::State<(
+                Arc<AtomicUsize>,
+                &'static str,
+            )>,
+        ) -> (StatusCode, axum::Json<serde_json::Value>) {
+            asks.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(serde_json::json!({"message": message})))
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let asks = Arc::new(AtomicUsize::new(0));
+        let router = axum::Router::new()
+            .route("/services/{name}", axum::routing::get(fail))
+            .with_state((asks.clone(), message));
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (DockerClient::connect_http(&addr.to_string()).unwrap(), asks)
+    }
+
+    /// A writer that records what is logged while it is the subscriber's.
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::writer::MakeWriter<'_> for Log {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// The tries are logged with what the daemon said, and the last one is
+    /// an error: the answer keeps its detail to itself, so a 500 from a
+    /// daemon that was up left no other trace of its cause. This is the only
+    /// test of this binary that reaches these lines, which it has to be: a
+    /// callsite's interest is decided for the whole process by the thread
+    /// that reaches it first.
+    #[tokio::test]
+    async fn a_scale_that_gives_up_logs_what_the_daemon_said() {
+        const SAID: &str = "rpc error: code = Unknown desc = said by the daemon";
+        let (docker, asks) = failing_daemon(SAID).await;
+        let log = Log::default();
+        let subscriber =
+            tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let error = scale(&docker, "oxploy-dead", 0).await.unwrap_err();
+
+        assert_eq!(asks.load(Ordering::SeqCst), SCALE_TRIES);
+        assert!(error.to_string().contains(SAID), "{error}");
+        let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let lines = |level: &str| {
+            logged
+                .lines()
+                .filter(|line| line.contains(&format!(" {level} ")) && line.contains(SAID))
+                .collect::<Vec<_>>()
+        };
+        let warnings = lines("WARN");
+        assert_eq!(warnings.len(), 2, "one warning per try that is followed by another:\n{logged}");
+        assert_eq!(lines("ERROR").len(), 1, "the try that gave up:\n{logged}");
+        for line in logged.lines().filter(|line| line.contains(SAID)) {
+            assert!(line.contains("oxploy-dead") && line.contains("replicas=0"), "{line}");
+        }
+        assert!(warnings[0].contains("try_no=1") && warnings[1].contains("try_no=2"), "{logged}");
+    }
 
     // -----------------------------------------------------------------------
     // ApplicationResponse (Serialize)

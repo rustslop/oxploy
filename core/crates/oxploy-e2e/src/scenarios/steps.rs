@@ -363,15 +363,28 @@ fn why_no_update_ran(
     answer: &Result<Response, E2eError>,
     ended: &Option<String>,
 ) -> Option<String> {
-    match (answer, ended) {
-        (Err(error), _) => Some(format!("the server could not be asked to {what}: {error}")),
-        (Ok(response), _) if !is_accepted(response) => {
+    if let Some(reason) = why_not_accepted(what, answer) {
+        return Some(reason);
+    }
+    let never_waited = || Some(format!("the {what} was accepted but never waited for"));
+    ended.as_ref().map_or_else(never_waited, |status| {
+        (status == "timeout").then(|| format!("the {what} ended as timeout"))
+    })
+}
+
+/// Why a request did not get the server to do what was asked of it.
+///
+/// It could not be asked in time, or the server did not take it. `None`
+/// when the server accepted it. `what` names the request, as the line says
+/// it: `redeploy`, `deploy`, `stop`.
+#[must_use]
+pub fn why_not_accepted(what: &str, answer: &Result<Response, E2eError>) -> Option<String> {
+    match answer {
+        Err(error) => Some(format!("the server could not be asked to {what}: {error}")),
+        Ok(response) if !is_accepted(response) => {
             Some(format!("the server did not accept the {what}: {}", response.problem()))
         }
-        (Ok(_), Some(status)) => {
-            (status == "timeout").then(|| format!("the {what} ended as timeout"))
-        }
-        (Ok(_), None) => Some(format!("the {what} was accepted but never waited for")),
+        Ok(_) => None,
     }
 }
 

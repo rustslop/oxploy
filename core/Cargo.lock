@@ -4219,6 +4219,7 @@ dependencies = [
  "tower-http",
  "tower_governor",
  "tracing",
+ "tracing-subscriber",
  "ulid",
  "url",
 ]

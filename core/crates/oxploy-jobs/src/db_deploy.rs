@@ -13,8 +13,9 @@ use oxploy_infra::db::services::infra::{
     update_mysql_status, update_postgres_status, update_redis_status,
 };
 use oxploy_infra::docker::DockerClient;
+use oxploy_infra::server::ServerContext;
 use sea_orm::DatabaseConnection;
-use tracing::{info, instrument};
+use tracing::{debug, info, instrument};
 
 use crate::job::{DatabaseDeployJob, DatabaseDeployType};
 use crate::{JobError, JobResult, secrets};
@@ -22,27 +23,37 @@ use crate::{JobError, JobResult, secrets};
 /// Execute a queued database container deployment.
 ///
 /// Loads credentials from the database record at execution time (never from
-/// the job payload), pulls the image, creates or recreates the container, and
-/// updates the database entity's `application_status`.
+/// the job payload), resolves the target [`ServerContext`], pulls the image,
+/// creates or recreates the container on the owning server, and updates the
+/// database entity's `application_status`.
 ///
 /// # Errors
 ///
-/// Returns [`JobError`] if the database record is missing, secret decryption
-/// fails, or Docker image pull / container start fails.
-#[instrument(skip_all, fields(deployment_id = %job.deployment_id, database_type = ?job.database_type, database_id = %job.database_id))]
-pub async fn run_database_deploy(
-    db: &DatabaseConnection,
-    docker: &DockerClient,
-    job: DatabaseDeployJob,
-) -> JobResult<()> {
+/// Returns [`JobError`] if the database record is missing, the target server
+/// cannot be resolved, secret decryption fails, or Docker image pull /
+/// container start fails.
+#[instrument(skip_all, fields(deployment_id = %job.deployment_id, database_type = ?job.database_type, database_id = %job.database_id, server_id = ?job.server_id))]
+pub async fn run_database_deploy(db: &DatabaseConnection, job: DatabaseDeployJob) -> JobResult<()> {
     info!("starting queued database deployment");
+    let server_id = job.server_id.as_deref();
     match job.database_type {
-        DatabaseDeployType::Postgres => deploy_postgres(db, docker, &job.database_id).await,
-        DatabaseDeployType::Mysql => deploy_mysql(db, docker, &job.database_id).await,
-        DatabaseDeployType::Mariadb => deploy_mariadb(db, docker, &job.database_id).await,
-        DatabaseDeployType::Mongo => deploy_mongo(db, docker, &job.database_id).await,
-        DatabaseDeployType::Redis => deploy_redis(db, docker, &job.database_id).await,
-        DatabaseDeployType::Libsql => deploy_libsql(db, docker, &job.database_id).await,
+        DatabaseDeployType::Postgres => deploy_postgres(db, &job.database_id, server_id).await,
+        DatabaseDeployType::Mysql => deploy_mysql(db, &job.database_id, server_id).await,
+        DatabaseDeployType::Mariadb => deploy_mariadb(db, &job.database_id, server_id).await,
+        DatabaseDeployType::Mongo => deploy_mongo(db, &job.database_id, server_id).await,
+        DatabaseDeployType::Redis => deploy_redis(db, &job.database_id, server_id).await,
+        DatabaseDeployType::Libsql => deploy_libsql(db, &job.database_id, server_id).await,
+    }
+}
+
+async fn ensure_oxploy_network(docker: &DockerClient) {
+    let network = oxploy_domain::compose::OXPLOY_NETWORK;
+    if docker.inspect_network(network).await.is_ok() {
+        return;
+    }
+    let driver = if docker.is_swarm_active().await.unwrap_or(false) { "overlay" } else { "bridge" };
+    if let Err(e) = docker.create_network(network, driver).await {
+        debug!(network, driver, error = %e, "oxploy-network create skipped");
     }
 }
 
@@ -87,6 +98,7 @@ struct ContainerSpec<'a> {
 }
 
 async fn pull_and_start_container(docker: &DockerClient, spec: ContainerSpec<'_>) -> JobResult<()> {
+    ensure_oxploy_network(docker).await;
     docker.pull_image_blocking(spec.docker_image).await?;
     match docker
         .create_and_start_full(
@@ -128,8 +140,8 @@ async fn pull_and_start_container(docker: &DockerClient, spec: ContainerSpec<'_>
 
 async fn deploy_postgres(
     db: &DatabaseConnection,
-    docker: &DockerClient,
     id: &str,
+    job_server_id: Option<&str>,
 ) -> JobResult<()> {
     let item = find_postgres_by_id(db, id).await?.ok_or_else(|| JobError::NotFound {
         resource_type: "postgres".into(),
@@ -137,6 +149,15 @@ async fn deploy_postgres(
     })?;
 
     update_postgres_status(db, id, ApplicationStatus::Running).await?;
+
+    let target_server_id = job_server_id.or(item.server_id.as_deref());
+    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = update_postgres_status(db, id, ApplicationStatus::Error).await;
+            return Err(JobError::Infra(e));
+        }
+    };
 
     let mut env = HashMap::new();
     env.insert("POSTGRES_DB".into(), item.database_name.clone());
@@ -155,7 +176,7 @@ async fn deploy_postgres(
     let binds = vec![format!("{}-data:/var/lib/postgresql/data", item.app_name)];
 
     let res = pull_and_start_container(
-        docker,
+        server_ctx.docker(),
         ContainerSpec {
             app_name: &item.app_name,
             docker_image: &item.docker_image,
@@ -173,12 +194,25 @@ async fn deploy_postgres(
     res
 }
 
-async fn deploy_mysql(db: &DatabaseConnection, docker: &DockerClient, id: &str) -> JobResult<()> {
+async fn deploy_mysql(
+    db: &DatabaseConnection,
+    id: &str,
+    job_server_id: Option<&str>,
+) -> JobResult<()> {
     let item = find_mysql_by_id(db, id)
         .await?
         .ok_or_else(|| JobError::NotFound { resource_type: "mysql".into(), id: id.to_owned() })?;
 
     update_mysql_status(db, id, ApplicationStatus::Running).await?;
+
+    let target_server_id = job_server_id.or(item.server_id.as_deref());
+    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = update_mysql_status(db, id, ApplicationStatus::Error).await;
+            return Err(JobError::Infra(e));
+        }
+    };
 
     let mut env = HashMap::new();
     env.insert("MYSQL_DATABASE".into(), item.database_name.clone());
@@ -198,7 +232,7 @@ async fn deploy_mysql(db: &DatabaseConnection, docker: &DockerClient, id: &str) 
     let binds = vec![format!("{}-data:/var/lib/mysql", item.app_name)];
 
     let res = pull_and_start_container(
-        docker,
+        server_ctx.docker(),
         ContainerSpec {
             app_name: &item.app_name,
             docker_image: &item.docker_image,
@@ -216,12 +250,25 @@ async fn deploy_mysql(db: &DatabaseConnection, docker: &DockerClient, id: &str) 
     res
 }
 
-async fn deploy_mariadb(db: &DatabaseConnection, docker: &DockerClient, id: &str) -> JobResult<()> {
+async fn deploy_mariadb(
+    db: &DatabaseConnection,
+    id: &str,
+    job_server_id: Option<&str>,
+) -> JobResult<()> {
     let item = find_mariadb_by_id(db, id)
         .await?
         .ok_or_else(|| JobError::NotFound { resource_type: "mariadb".into(), id: id.to_owned() })?;
 
     update_mariadb_status(db, id, ApplicationStatus::Running).await?;
+
+    let target_server_id = job_server_id.or(item.server_id.as_deref());
+    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = update_mariadb_status(db, id, ApplicationStatus::Error).await;
+            return Err(JobError::Infra(e));
+        }
+    };
 
     let mut env = HashMap::new();
     env.insert("MARIADB_DATABASE".into(), item.database_name.clone());
@@ -241,7 +288,7 @@ async fn deploy_mariadb(db: &DatabaseConnection, docker: &DockerClient, id: &str
     let binds = vec![format!("{}-data:/var/lib/mysql", item.app_name)];
 
     let res = pull_and_start_container(
-        docker,
+        server_ctx.docker(),
         ContainerSpec {
             app_name: &item.app_name,
             docker_image: &item.docker_image,
@@ -259,12 +306,25 @@ async fn deploy_mariadb(db: &DatabaseConnection, docker: &DockerClient, id: &str
     res
 }
 
-async fn deploy_mongo(db: &DatabaseConnection, docker: &DockerClient, id: &str) -> JobResult<()> {
+async fn deploy_mongo(
+    db: &DatabaseConnection,
+    id: &str,
+    job_server_id: Option<&str>,
+) -> JobResult<()> {
     let item = find_mongo_by_id(db, id)
         .await?
         .ok_or_else(|| JobError::NotFound { resource_type: "mongo".into(), id: id.to_owned() })?;
 
     update_mongo_status(db, id, ApplicationStatus::Running).await?;
+
+    let target_server_id = job_server_id.or(item.server_id.as_deref());
+    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = update_mongo_status(db, id, ApplicationStatus::Error).await;
+            return Err(JobError::Infra(e));
+        }
+    };
 
     let mut env = HashMap::new();
     env.insert("MONGO_INITDB_ROOT_USERNAME".into(), item.database_user.clone());
@@ -282,7 +342,7 @@ async fn deploy_mongo(db: &DatabaseConnection, docker: &DockerClient, id: &str) 
     let binds = vec![format!("{}-data:/data/db", item.app_name)];
 
     let res = pull_and_start_container(
-        docker,
+        server_ctx.docker(),
         ContainerSpec {
             app_name: &item.app_name,
             docker_image: &item.docker_image,
@@ -300,12 +360,25 @@ async fn deploy_mongo(db: &DatabaseConnection, docker: &DockerClient, id: &str) 
     res
 }
 
-async fn deploy_redis(db: &DatabaseConnection, docker: &DockerClient, id: &str) -> JobResult<()> {
+async fn deploy_redis(
+    db: &DatabaseConnection,
+    id: &str,
+    job_server_id: Option<&str>,
+) -> JobResult<()> {
     let item = find_redis_by_id(db, id)
         .await?
         .ok_or_else(|| JobError::NotFound { resource_type: "redis".into(), id: id.to_owned() })?;
 
     update_redis_status(db, id, ApplicationStatus::Running).await?;
+
+    let target_server_id = job_server_id.or(item.server_id.as_deref());
+    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = update_redis_status(db, id, ApplicationStatus::Error).await;
+            return Err(JobError::Infra(e));
+        }
+    };
 
     let db_password = decrypt_secret(&item.database_password)?;
     let mut cmd = vec!["redis-server".to_owned()];
@@ -338,7 +411,7 @@ async fn deploy_redis(db: &DatabaseConnection, docker: &DockerClient, id: &str) 
     let binds = vec![format!("{}-data:/data", item.app_name)];
 
     let res = pull_and_start_container(
-        docker,
+        server_ctx.docker(),
         ContainerSpec {
             app_name: &item.app_name,
             docker_image: &item.docker_image,
@@ -356,12 +429,25 @@ async fn deploy_redis(db: &DatabaseConnection, docker: &DockerClient, id: &str) 
     res
 }
 
-async fn deploy_libsql(db: &DatabaseConnection, docker: &DockerClient, id: &str) -> JobResult<()> {
+async fn deploy_libsql(
+    db: &DatabaseConnection,
+    id: &str,
+    job_server_id: Option<&str>,
+) -> JobResult<()> {
     let item = find_libsql_by_id(db, id)
         .await?
         .ok_or_else(|| JobError::NotFound { resource_type: "libsql".into(), id: id.to_owned() })?;
 
     update_libsql_status(db, id, ApplicationStatus::Running).await?;
+
+    let target_server_id = job_server_id.or(item.server_id.as_deref());
+    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;
+            return Err(JobError::Infra(e));
+        }
+    };
 
     let mut env = HashMap::new();
     env.insert(
@@ -392,7 +478,7 @@ async fn deploy_libsql(db: &DatabaseConnection, docker: &DockerClient, id: &str)
     let binds = vec![format!("{}-data:/var/lib/sqld", item.app_name)];
 
     let res = pull_and_start_container(
-        docker,
+        server_ctx.docker(),
         ContainerSpec {
             app_name: &item.app_name,
             docker_image: &item.docker_image,

@@ -205,6 +205,9 @@ pub struct BackupJob {
     /// Whether a web-server backup also exports the AES data-encryption key
     /// (upstream `includeEncryptionKey`; databases-backups task 12).
     pub include_encryption_key: bool,
+    /// Target server ID (or `None` for the local server).
+    #[serde(default)]
+    pub server_id: Option<String>,
     /// Optional deployment record ID linked to this backup run.
     #[serde(default)]
     pub deployment_id: Option<String>,
@@ -253,7 +256,7 @@ pub struct RestoreJob {
     pub prefix: String,
     /// Exact S3 key of the backup file to restore.
     pub s3_key: String,
-    /// Server ID (reserved for remote execution — Tier 1 #4).
+    /// Target server ID (or `None` for the local server).
     pub server_id: Option<String>,
     /// Log file path for streaming restore logs.
     pub log_path: Option<String>,
@@ -289,7 +292,7 @@ pub struct VolumeRestoreJob {
     pub s3_key: String,
     /// Target volume name to restore into.
     pub volume_name: String,
-    /// Server ID (reserved for remote execution).
+    /// Target server ID (or `None` for the local server).
     pub server_id: Option<String>,
     /// Log file path for streaming restore logs.
     pub log_path: Option<String>,
@@ -330,7 +333,7 @@ pub struct WebServerRestoreJob {
     pub s3_key: String,
     /// Data directory to restore into (default `/var/lib/oxploy`).
     pub data_dir: String,
-    /// Server ID (reserved for remote execution).
+    /// Target server ID (or `None` for the local server).
     pub server_id: Option<String>,
     /// Optional deployment record ID linked to this web-server restore run.
     #[serde(default)]
@@ -521,6 +524,7 @@ mod tests {
             database_password: None,
             data_dir: None,
             include_encryption_key: false,
+            server_id: None,
             deployment_id: None,
         };
         let json = serde_json::to_string(&job).unwrap();

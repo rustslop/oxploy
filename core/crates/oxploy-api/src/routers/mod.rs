@@ -1214,16 +1214,29 @@ pub(crate) fn sql_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
-/// Tear down a database-engine container by `app_name` during DELETE
-/// (J-4 fix, run 6): engine deletes previously removed only the DB rows and
-/// leaked the running container on `oxploy-network`. Best-effort — a 404
-/// means the engine was never deployed; other failures warn but do not
-/// block the row delete (mirrors the application delete teardown).
+/// Tear down a database-engine container by `app_name` on its owning server
+/// during DELETE (J-4 fix, run 6; P03.S03): resolves [`ServerContext`] for
+/// `server_id` and never falls back to local on remote resolution failure.
+/// Best-effort — a 404 means the engine was never deployed; other failures warn
+/// but do not block the row delete (mirrors the application delete teardown).
 pub(crate) async fn remove_engine_container(
-    docker: &oxploy_infra::docker::DockerClient,
+    db: &sea_orm::DatabaseConnection,
+    server_id: Option<&str>,
     app_name: &str,
 ) {
-    if let Err(e) = docker.remove_container(app_name, true).await {
+    let ctx = match oxploy_infra::server::ServerContext::resolve(db, server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            tracing::warn!(
+                container = %app_name,
+                server_id = ?server_id,
+                error = %e,
+                "failed to resolve server context to remove engine container during delete (continuing)"
+            );
+            return;
+        }
+    };
+    if let Err(e) = ctx.docker().remove_container(app_name, true).await {
         match e {
             oxploy_infra::error::InfraError::Docker(
                 bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },

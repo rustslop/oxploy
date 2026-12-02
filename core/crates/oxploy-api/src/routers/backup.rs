@@ -635,14 +635,14 @@ pub async fn restore_backup(
         _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
     };
 
-    // 4. Load database credentials from the linked entity
-    let (database_type, database_user, database_password) =
+    // 4. Load database credentials and owning server_id from the linked entity
+    let (database_type, database_user, database_password, server_id) =
         resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
 
     // 5. Determine service name for container lookup
     let service_name = backup.service_name.unwrap_or_else(|| backup.app_name.clone());
 
-    // 6. Build and spawn the restore job
+    // 6. Build and enqueue the restore job targeting the owning server
     let _db = state.db.clone();
     let enc_key = state.encryption_key.clone();
     let job = oxploy_jobs::job::RestoreJob {
@@ -654,7 +654,7 @@ pub async fn restore_backup(
         database: backup.database.clone(),
         prefix: backup.prefix.clone(),
         s3_key: s3_key.clone(),
-        server_id: None,
+        server_id,
         log_path: None,
         database_user,
         database_password: String::new(),
@@ -724,9 +724,12 @@ pub async fn restore_compose_volume(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
 
-    if backup.compose_id.is_none() {
-        return Err(ApiError::BadRequest("backup is not linked to a compose service".to_owned()));
-    }
+    let compose_id = backup.compose_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest("backup is not linked to a compose service".to_owned())
+    })?;
+    let compose = find_compose_by_id(&state.db, compose_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
 
     // 2. Load destination for S3 config
     let destination =
@@ -740,7 +743,7 @@ pub async fn restore_compose_volume(
         _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
     };
 
-    // 4. Build and spawn the volume restore job
+    // 4. Build and enqueue the volume restore job targeting the compose server
     let job = oxploy_jobs::job::VolumeRestoreJob {
         backup_id: backup.backup_id.clone(),
         destination_id: backup.destination_id.clone(),
@@ -748,7 +751,7 @@ pub async fn restore_compose_volume(
         prefix: backup.prefix.clone(),
         s3_key: s3_key.clone(),
         volume_name: body.volume_name.clone(),
-        server_id: None,
+        server_id: compose.server_id,
         log_path: None,
         deployment_id: None,
     };
@@ -827,12 +830,12 @@ async fn resolve_latest_s3_key(
     Ok(latest)
 }
 
-/// Resolve database credentials from the linked entity in the backup record.
+/// Resolve database credentials and owning server ID from the linked entity.
 async fn resolve_database_credentials(
     db: &sea_orm::DatabaseConnection,
     backup: &oxploy_infra::db::entities::backup::Model,
     encryption_key: Option<&Vec<u8>>,
-) -> Result<(oxploy_jobs::job::DatabaseRestoreType, String, String), ApiError> {
+) -> Result<(oxploy_jobs::job::DatabaseRestoreType, String, String, Option<String>), ApiError> {
     use oxploy_jobs::job::DatabaseRestoreType;
 
     // Check each FK in order of specificity
@@ -842,7 +845,7 @@ async fn resolve_database_credentials(
             .ok_or_else(|| ApiError::NotFound(format!("postgres {pg_id} not found")))?;
         let db_password = crypto::decrypt_value(encryption_key, &pg.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        return Ok((DatabaseRestoreType::Postgres, pg.database_user, db_password));
+        return Ok((DatabaseRestoreType::Postgres, pg.database_user, db_password, pg.server_id));
     }
 
     if let Some(ref mysql_id) = backup.mysql_id {
@@ -855,6 +858,7 @@ async fn resolve_database_credentials(
             DatabaseRestoreType::Mysql,
             String::new(), // MySQL uses root password, not user
             db_password,
+            mysql.server_id,
         ));
     }
 
@@ -864,7 +868,12 @@ async fn resolve_database_credentials(
             .ok_or_else(|| ApiError::NotFound(format!("mariadb {mariadb_id} not found")))?;
         let db_password = crypto::decrypt_value(encryption_key, &mariadb.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        return Ok((DatabaseRestoreType::Mariadb, mariadb.database_user, db_password));
+        return Ok((
+            DatabaseRestoreType::Mariadb,
+            mariadb.database_user,
+            db_password,
+            mariadb.server_id,
+        ));
     }
 
     if let Some(ref mongo_id) = backup.mongo_id {
@@ -873,14 +882,14 @@ async fn resolve_database_credentials(
             .ok_or_else(|| ApiError::NotFound(format!("mongo {mongo_id} not found")))?;
         let db_password = crypto::decrypt_value(encryption_key, &mongo.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        return Ok((DatabaseRestoreType::Mongo, mongo.database_user, db_password));
+        return Ok((DatabaseRestoreType::Mongo, mongo.database_user, db_password, mongo.server_id));
     }
 
     if let Some(ref libsql_id) = backup.libsql_id {
-        let _libsql = find_libsql_by_id(db, libsql_id)
+        let libsql = find_libsql_by_id(db, libsql_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("libsql {libsql_id} not found")))?;
-        return Ok((DatabaseRestoreType::Libsql, String::new(), String::new()));
+        return Ok((DatabaseRestoreType::Libsql, String::new(), String::new(), libsql.server_id));
     }
 
     Err(ApiError::BadRequest("backup record has no linked database entity".to_owned()))
@@ -929,6 +938,7 @@ pub async fn manual_backup_postgres(
         "postgres",
         &service_name,
         &database,
+        pg.server_id,
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -963,6 +973,7 @@ pub async fn manual_backup_mysql(
         "mysql",
         &service_name,
         &database,
+        mysql.server_id,
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -997,6 +1008,7 @@ pub async fn manual_backup_mariadb(
         "mariadb",
         &service_name,
         &database,
+        mariadb.server_id,
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -1032,6 +1044,7 @@ pub async fn manual_backup_mongo(
         "mongo",
         &service_name,
         &database,
+        mongo.server_id,
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -1067,6 +1080,7 @@ pub async fn manual_backup_libsql(
         "libsql",
         &service_name,
         &database,
+        libsql.server_id,
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -1086,9 +1100,12 @@ pub async fn manual_backup_compose(
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
     let backup = load_backup_for_manual_run(&state, &backup_id).await?;
 
-    if backup.compose_id.is_none() {
-        return Err(ApiError::BadRequest("backup is not linked to a compose service".to_owned()));
-    }
+    let compose_id = backup.compose_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest("backup is not linked to a compose service".to_owned())
+    })?;
+    let compose = find_compose_by_id(&state.db, compose_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
 
     let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
     let database = backup.database.clone();
@@ -1099,6 +1116,7 @@ pub async fn manual_backup_compose(
         "compose",
         &service_name,
         &database,
+        compose.server_id,
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -1127,6 +1145,7 @@ pub async fn manual_backup_webserver(
         "web-server",
         &service_name,
         &database,
+        None,
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -1217,7 +1236,7 @@ pub async fn restore_webserver(
 pub struct ListBackupFilesParams {
     /// S3 prefix or search path to filter files under.
     pub search: Option<String>,
-    /// Optional server ID (reserved for remote execution).
+    /// Optional server ID filter (S3 listing queries the backup's destination directly).
     pub server_id: Option<String>,
 }
 
@@ -1414,6 +1433,7 @@ async fn enqueue_backup_job(
     database_type: &str,
     service_name: &str,
     database: &str,
+    server_id: Option<String>,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<String, ApiError> {
     oxploy_jobs::backup::enqueue_backup(
@@ -1423,6 +1443,7 @@ async fn enqueue_backup_job(
         database_type,
         service_name,
         database,
+        server_id,
         actor,
     )
     .await

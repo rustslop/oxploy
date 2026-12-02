@@ -1,15 +1,14 @@
-//! Backup job logic — database dump, S3 upload, and rotation.
+//! Backup job logic — streaming database dump, S3 upload, and rotation.
 //!
 //! Maps to: dokploy/packages/server/src/services/backup.ts
 //!           dokploy/packages/server/src/utils/backup/
 //!
 //! Pipeline:
-//! 1. Acquire the backup config from DB (destination, database type, etc.)
-//! 2. Dump the database inside its container (`docker exec` for PostgreSQL and
-//!    LibSQL; the Docker API for MySQL and MariaDB, whose password goes in the
-//!    environment of the exec, and for MongoDB, whose password goes in a
-//!    temporary `--config` file)
-//! 3. Upload the dump to S3 via [`S3Service`]
+//! 1. Acquire the backup config from DB and resolve the owning [`ServerContext`]
+//! 2. Stream the database dump (or compose volume / web-server archive) directly
+//!    from the owning server through the Docker API / SSH without buffering the
+//!    whole dump on the Oxploy host
+//! 3. Stream parts to S3 via [`S3Service::start_stream_upload`]
 //! 4. Rotate old backups (keep latest N based on `keep_latest_count`)
 //!
 //! A backup is a `backup` job on the queue ([`queue`](crate::queue)), started
@@ -21,13 +20,15 @@
 use chrono::Utc;
 use oxploy_infra::db::entities::backup;
 use oxploy_infra::db::entities::enums::{BackupType, DatabaseType, JobKind};
-use oxploy_infra::db::services::core::create_deployment;
+use oxploy_infra::db::services::core::{create_deployment, find_compose_by_id};
 use oxploy_infra::db::services::infra::{
     find_destination_by_id, find_libsql_by_id, find_mariadb_by_id, find_mongo_by_id,
     find_mysql_by_id, find_postgres_by_id,
 };
-use oxploy_infra::docker::DockerClient;
+use oxploy_infra::docker::{AttachedContainer, AttachedExec, DockerClient, ExecChunk};
 use oxploy_infra::s3::S3Service;
+use oxploy_infra::server::ServerContext;
+use oxploy_infra::ssh::SshChunk;
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use tracing::{info, instrument, warn};
 
@@ -35,24 +36,29 @@ use crate::job::{BackupJob, BackupResult};
 use crate::queue::{Actor, NewJob, QueueError, enqueue_in};
 use crate::{JobError, JobResult};
 
+/// Maximum stderr bytes retained from a dump command for diagnostics.
+const MAX_STDERR_BYTES: usize = 65_536;
+
 // ---------------------------------------------------------------------------
 // Main backup entry point
 // ---------------------------------------------------------------------------
 
-/// Execute a database backup.
+/// Execute a database backup on the resource's owning server.
 ///
-/// Dumps the specified database, uploads to S3, and rotates old backups.
+/// Resolves [`ServerContext`] for `job.server_id`, streams the dump directly
+/// into S3 without buffering the whole archive on the Oxploy host, and rotates
+/// old backups.
 ///
 /// `job` is skipped from the tracing span: `BackupJob` derives `Debug` and
 /// carries the decrypted database password — it must never reach the logs.
-#[instrument(skip(db, docker, s3, job), fields(
+#[instrument(skip(db, s3, job), fields(
     backup_id = %job.backup_id,
     app_name = %job.app_name,
     database_type = %job.database_type,
+    server_id = ?job.server_id,
 ))]
 pub async fn run_backup(
     db: &DatabaseConnection,
-    docker: &DockerClient,
     s3: &S3Service,
     job: BackupJob,
 ) -> JobResult<BackupResult> {
@@ -67,7 +73,11 @@ pub async fn run_backup(
             id: job.destination_id.clone(),
         })?;
 
-    // 2. Build the S3 key
+    // 2. Resolve owning server context (never falls back to local for remote IDs)
+    let server_ctx =
+        ServerContext::resolve(db, job.server_id.as_deref()).await.map_err(JobError::Infra)?;
+
+    // 3. Build the S3 key
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
     let s3_key = if job.prefix.is_empty() {
         format!("backups/{}/{}/{}.dump", job.app_name, job.database_type, timestamp)
@@ -75,26 +85,23 @@ pub async fn run_backup(
         format!("{}/{}/{}/{}.dump", job.prefix, job.app_name, job.database_type, timestamp)
     };
 
-    // 3. Perform the backup (database dump, compose volume tar, or web-server archive)
-    let backup_data = if job.backup_type == "compose" {
-        dump_compose_volumes(&job.app_name, &job.service_name).await?
+    // 4. Stream the backup directly to S3 without buffering the whole dump
+    let size_bytes = if job.backup_type == "compose" {
+        stream_compose_volumes_to_s3(
+            server_ctx.docker(),
+            s3,
+            &s3_key,
+            &job.app_name,
+            &job.service_name,
+        )
+        .await?
     } else if job.backup_type == "web-server" {
-        dump_webserver(job.data_dir.as_deref()).await?
+        stream_webserver_to_s3(&server_ctx, s3, &s3_key, job.data_dir.as_deref()).await?
     } else {
-        dump_database(docker, &job).await?
+        stream_database_to_s3(server_ctx.docker(), s3, &s3_key, &job).await?
     };
-    let size_bytes = backup_data.len() as u64;
 
-    info!(
-        s3_key = %s3_key,
-        size_bytes,
-        "backup data ready, uploading to S3"
-    );
-
-    // 4. Upload to S3
-    s3.put_object(&s3_key, &backup_data).await.map_err(JobError::S3)?;
-
-    info!(s3_key = %s3_key, "backup uploaded to S3");
+    info!(s3_key = %s3_key, size_bytes, "backup streamed to S3");
 
     // databases-backups task 12: a web-server backup may also export the
     // AES data-encryption key (upstream includeEncryptionKey) so restores on
@@ -177,7 +184,8 @@ pub async fn run_backup(
 ///
 /// Returns [`QueueError::Database`] when the record or the job cannot be
 /// written, and [`QueueError::Json`] when the payload cannot be encoded.
-#[instrument(skip_all, fields(backup_id = %record.backup_id, database_type))]
+#[instrument(skip_all, fields(backup_id = %record.backup_id, database_type, server_id = ?server_id))]
+#[allow(clippy::too_many_arguments)]
 pub async fn enqueue_backup(
     db: &DatabaseConnection,
     data_dir: &str,
@@ -185,6 +193,7 @@ pub async fn enqueue_backup(
     database_type: &str,
     service_name: &str,
     database: &str,
+    server_id: Option<String>,
     actor: Actor,
 ) -> Result<String, QueueError> {
     let backup_type = if database_type == "web-server" {
@@ -214,9 +223,10 @@ pub async fn enqueue_backup(
         database_password: None,
         data_dir: Some(data_dir.to_owned()),
         include_encryption_key: record.include_encryption_key,
+        server_id: server_id.clone(),
         deployment_id: Some(deployment.deployment_id),
     };
-    let new_job = NewJob::new(JobKind::Backup, &job, None, actor)?;
+    let new_job = NewJob::new(JobKind::Backup, &job, server_id.as_deref(), actor)?;
     let queued = enqueue_in(&tx, new_job).await?;
     tx.commit().await?;
     Ok(queued.id)
@@ -245,7 +255,7 @@ pub async fn enqueue_scheduled(
     data_dir: &str,
     record: &backup::Model,
 ) -> JobResult<String> {
-    let (database_type, service_name, database) = manual_route(db, record).await?;
+    let (database_type, service_name, database, server_id) = manual_route(db, record).await?;
     enqueue_backup(
         db,
         data_dir,
@@ -253,6 +263,7 @@ pub async fn enqueue_scheduled(
         database_type,
         &service_name,
         &database,
+        server_id,
         Actor::Schedule(record.backup_id.clone()),
     )
     .await
@@ -260,17 +271,12 @@ pub async fn enqueue_scheduled(
 }
 
 /// What the manual route of the kind of `record` reads from the database: the
-/// database type it names the job by, and the service and the database it took
-/// from the engine row of the backup.
-///
-/// A backup is made with one service type, which fixes its `backup_type` and
-/// its `database_type` for good, and that pair tells the route: a compose
-/// backup archives volumes, a backup of the web server archives the data
-/// directory, and any other backs up the engine it is linked to.
+/// database type it names the job by, the service and database, and the owning
+/// server ID taken from the engine or compose row of the backup.
 async fn manual_route(
     db: &DatabaseConnection,
     record: &backup::Model,
-) -> JobResult<(&'static str, String, String)> {
+) -> JobResult<(&'static str, String, String, Option<String>)> {
     /// The error of a backup whose manual route answers 400, because it names
     /// no row of what it backs up.
     fn unlinked(engine: &str) -> JobError {
@@ -284,69 +290,210 @@ async fn manual_route(
 
     Ok(match (record.backup_type, record.database_type) {
         (BackupType::Compose, _) => {
-            if record.compose_id.is_none() {
-                return Err(unlinked("compose"));
-            }
+            let id = record.compose_id.as_deref().ok_or_else(|| unlinked("compose"))?;
+            let compose = find_compose_by_id(db, id).await?.ok_or_else(|| gone("compose", id))?;
             (
                 "compose",
                 record.service_name.clone().unwrap_or_else(|| record.app_name.clone()),
                 record.database.clone(),
+                compose.server_id,
             )
         }
         (BackupType::Database, DatabaseType::Postgres) => {
             let id = record.postgres_id.as_deref().ok_or_else(|| unlinked("postgres"))?;
             let postgres =
                 find_postgres_by_id(db, id).await?.ok_or_else(|| gone("postgres", id))?;
-            ("postgres", postgres.app_name, postgres.database_name)
+            ("postgres", postgres.app_name, postgres.database_name, postgres.server_id)
         }
         (BackupType::Database, DatabaseType::Mysql) => {
             let id = record.mysql_id.as_deref().ok_or_else(|| unlinked("mysql"))?;
             let mysql = find_mysql_by_id(db, id).await?.ok_or_else(|| gone("mysql", id))?;
-            ("mysql", mysql.app_name, mysql.database_name)
+            ("mysql", mysql.app_name, mysql.database_name, mysql.server_id)
         }
         (BackupType::Database, DatabaseType::Mariadb) => {
             let id = record.mariadb_id.as_deref().ok_or_else(|| unlinked("mariadb"))?;
             let mariadb = find_mariadb_by_id(db, id).await?.ok_or_else(|| gone("mariadb", id))?;
-            ("mariadb", mariadb.app_name, mariadb.database_name)
+            ("mariadb", mariadb.app_name, mariadb.database_name, mariadb.server_id)
         }
         (BackupType::Database, DatabaseType::Mongo) => {
             let id = record.mongo_id.as_deref().ok_or_else(|| unlinked("mongo"))?;
             let mongo = find_mongo_by_id(db, id).await?.ok_or_else(|| gone("mongo", id))?;
-            ("mongo", mongo.app_name, mongo.name)
+            ("mongo", mongo.app_name, mongo.name, mongo.server_id)
         }
         (BackupType::Database, DatabaseType::Libsql) => {
             let id = record.libsql_id.as_deref().ok_or_else(|| unlinked("libsql"))?;
             let libsql = find_libsql_by_id(db, id).await?.ok_or_else(|| gone("libsql", id))?;
-            ("libsql", libsql.app_name, libsql.name)
+            ("libsql", libsql.app_name, libsql.name, libsql.server_id)
         }
-        (BackupType::Database, DatabaseType::WebServer) => {
-            ("web-server", record.service_name.clone().unwrap_or_default(), record.database.clone())
-        }
+        (BackupType::Database, DatabaseType::WebServer) => (
+            "web-server",
+            record.service_name.clone().unwrap_or_default(),
+            record.database.clone(),
+            None,
+        ),
     })
 }
 
 // ---------------------------------------------------------------------------
-// Database dump
+// Streaming dump helpers
 // ---------------------------------------------------------------------------
 
-/// Dump a database container.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Stream stdout chunks from an attached container exec directly to S3.
 ///
-/// Supports postgres, mariadb, mysql, mongo, and libsql database types.
-/// The dump is returned as raw bytes.
-#[instrument(skip(docker, job), fields(
+/// Aborts any in-progress multipart upload if the stream fails or the process
+/// exits non-zero, so no partial backup object is ever finalized in S3.
+async fn stream_exec_to_s3(
+    mut exec: AttachedExec,
+    s3: &S3Service,
+    s3_key: &str,
+    label: &str,
+) -> JobResult<u64> {
+    let mut uploader = s3.start_stream_upload(s3_key);
+    let mut stderr = String::new();
+
+    loop {
+        match exec.next_chunk().await {
+            Ok(Some(ExecChunk::Stdout(bytes))) => {
+                if let Err(e) = uploader.write_chunk(&bytes).await {
+                    uploader.abort().await;
+                    return Err(JobError::S3(e));
+                }
+            }
+            Ok(Some(ExecChunk::Stderr(text))) => {
+                if stderr.len() < MAX_STDERR_BYTES {
+                    stderr.push_str(&text);
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                uploader.abort().await;
+                return Err(JobError::Other(format!("{label} stream failed: {e}")));
+            }
+        }
+    }
+
+    let exit_code = match exec.finish().await {
+        Ok(code) => code,
+        Err(e) => {
+            uploader.abort().await;
+            return Err(JobError::Other(format!("{label} exit check failed: {e}")));
+        }
+    };
+
+    if exit_code != 0 {
+        uploader.abort().await;
+        return Err(JobError::DeployFailed(format!(
+            "{label} failed (exit {exit_code}): {}",
+            stderr.trim()
+        )));
+    }
+
+    uploader.finish().await.map_err(JobError::S3)
+}
+
+/// Stream stdout chunks from a short-lived helper container directly to S3,
+/// removing the container on both success and failure.
+async fn stream_container_to_s3(
+    mut container: AttachedContainer,
+    s3: &S3Service,
+    s3_key: &str,
+    label: &str,
+) -> JobResult<u64> {
+    let mut uploader = s3.start_stream_upload(s3_key);
+    let mut stderr = String::new();
+
+    loop {
+        match container.next_chunk().await {
+            Ok(Some(ExecChunk::Stdout(bytes))) => {
+                if let Err(e) = uploader.write_chunk(&bytes).await {
+                    uploader.abort().await;
+                    container.cleanup().await;
+                    return Err(JobError::S3(e));
+                }
+            }
+            Ok(Some(ExecChunk::Stderr(text))) => {
+                if stderr.len() < MAX_STDERR_BYTES {
+                    stderr.push_str(&text);
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                uploader.abort().await;
+                container.cleanup().await;
+                return Err(JobError::Other(format!("{label} stream failed: {e}")));
+            }
+        }
+    }
+
+    let exit_code = match container.finish().await {
+        Ok(code) => code,
+        Err(e) => {
+            uploader.abort().await;
+            return Err(JobError::Other(format!("{label} wait failed: {e}")));
+        }
+    };
+
+    if exit_code != 0 {
+        uploader.abort().await;
+        return Err(JobError::DeployFailed(format!(
+            "{label} failed (exit {exit_code}): {}",
+            stderr.trim()
+        )));
+    }
+
+    uploader.finish().await.map_err(JobError::S3)
+}
+
+/// Resolve a container identifier on `docker` for a database service name,
+/// checking Swarm service labels first and falling back to the container name.
+async fn resolve_db_container(docker: &DockerClient, service_name: &str) -> String {
+    if let Ok(Some(id)) = docker.find_swarm_container(service_name).await {
+        return id;
+    }
+    service_name.to_owned()
+}
+
+// ---------------------------------------------------------------------------
+// Database dump (streaming over Docker API)
+// ---------------------------------------------------------------------------
+
+/// Stream a database dump directly from the target server's container into S3.
+#[instrument(skip(docker, s3, job), fields(
     app_name = %job.app_name,
     service_name = %job.service_name,
     database_type = %job.database_type,
+    s3_key = %s3_key,
 ))]
-async fn dump_database(docker: &DockerClient, job: &BackupJob) -> JobResult<Vec<u8>> {
+async fn stream_database_to_s3(
+    docker: &DockerClient,
+    s3: &S3Service,
+    s3_key: &str,
+    job: &BackupJob,
+) -> JobResult<u64> {
+    let container = resolve_db_container(docker, &job.service_name).await;
     match job.database_type.as_str() {
         "postgres" => {
-            dump_postgres(&job.service_name, &job.database, job.database_user.as_deref()).await
+            dump_postgres_to_s3(
+                docker,
+                s3,
+                s3_key,
+                &container,
+                &job.database,
+                job.database_user.as_deref(),
+                job.database_password.as_deref(),
+            )
+            .await
         }
         "mariadb" | "mysql" => {
-            dump_mysql_compat(
+            dump_mysql_compat_to_s3(
                 docker,
-                &job.service_name,
+                s3,
+                s3_key,
+                &container,
                 &job.database,
                 &job.database_type,
                 job.database_user.as_deref(),
@@ -355,16 +502,18 @@ async fn dump_database(docker: &DockerClient, job: &BackupJob) -> JobResult<Vec<
             .await
         }
         "mongo" => {
-            dump_mongo(
+            dump_mongo_to_s3(
                 docker,
-                &job.service_name,
+                s3,
+                s3_key,
+                &container,
                 &job.database,
                 job.database_user.as_deref(),
                 job.database_password.as_deref(),
             )
             .await
         }
-        "libsql" => dump_libsql(&job.service_name, &job.database).await,
+        "libsql" => dump_libsql_to_s3(docker, s3, s3_key, &container, &job.database).await,
         _ => Err(JobError::Other(format!(
             "unsupported database type for backup: {}",
             job.database_type
@@ -372,61 +521,56 @@ async fn dump_database(docker: &DockerClient, job: &BackupJob) -> JobResult<Vec<
     }
 }
 
-/// Dump a PostgreSQL database via `docker exec pg_dump`.
-///
-/// Uses the application's configured database user (wiring-fixes task 10);
-/// falls back to the container default (`postgres`) when none is provided.
-async fn dump_postgres(
+/// Stream a PostgreSQL dump (`pg_dump --format=custom`) through the Docker API
+/// directly to S3.
+async fn dump_postgres_to_s3(
+    docker: &DockerClient,
+    s3: &S3Service,
+    s3_key: &str,
     service_name: &str,
     database: &str,
     database_user: Option<&str>,
-) -> JobResult<Vec<u8>> {
+    database_password: Option<&str>,
+) -> JobResult<u64> {
     let user = database_user.unwrap_or("postgres");
-    let output = tokio::process::Command::new("docker")
-        .arg("exec")
-        .arg(service_name)
-        .arg("pg_dump")
-        .arg("-U")
-        .arg(user)
-        .arg("-d")
-        .arg(database)
-        .arg("--format=custom")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
+    let env = database_password
+        .filter(|password| !password.is_empty())
+        .map_or_else(Vec::new, |password| vec![("PGPASSWORD", password)]);
+
+    let exec = docker
+        .start_exec_output(
+            service_name,
+            &["pg_dump", "-U", user, "-d", database, "--format=custom"],
+            &env,
+        )
         .await
         .map_err(|e| JobError::Other(format!("failed to execute pg_dump: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::DeployFailed(format!(
-            "pg_dump failed for {service_name}/{database}: {stderr}"
-        )));
-    }
-
-    Ok(output.stdout)
+    let label = format!("pg_dump for {service_name}/{database}");
+    stream_exec_to_s3(exec, s3, s3_key, &label).await
 }
 
-/// Dump a MariaDB or MySQL database with `mysqldump` through the Docker API.
+/// Stream a MariaDB or MySQL dump (`mysqldump`) through the Docker API
+/// directly to S3.
 ///
-/// Uses the database user and password resolved from the engine row
-/// (JOB-027), falling back to the container defaults when none are provided.
-/// The password travels in the `MYSQL_PWD` environment of the exec request,
-/// so no `docker exec` runs on the host, the password never appears on a
-/// command line, and no shell quoting stands in its way.
+/// The password travels in the `MYSQL_PWD` environment of the exec request so
+/// no command line carries it and no shell quoting stands in its way.
+#[allow(clippy::too_many_arguments)]
 #[instrument(skip_all, fields(
     service_name = %service_name,
     database = %database,
     db_type = %db_type,
 ))]
-async fn dump_mysql_compat(
+async fn dump_mysql_compat_to_s3(
     docker: &DockerClient,
+    s3: &S3Service,
+    s3_key: &str,
     service_name: &str,
     database: &str,
     db_type: &str,
     database_user: Option<&str>,
     database_password: Option<&str>,
-) -> JobResult<Vec<u8>> {
+) -> JobResult<u64> {
     let default_user = match db_type {
         "mariadb" => "mariadb",
         _ => "root",
@@ -436,8 +580,8 @@ async fn dump_mysql_compat(
         .filter(|password| !password.is_empty())
         .map_or_else(Vec::new, |password| vec![("MYSQL_PWD", password)]);
 
-    let output = docker
-        .exec_output(
+    let exec = docker
+        .start_exec_output(
             service_name,
             &[
                 "mysqldump",
@@ -453,35 +597,29 @@ async fn dump_mysql_compat(
         .await
         .map_err(|e| JobError::Other(format!("failed to execute mysqldump: {e}")))?;
 
-    if output.exit_code != 0 {
-        let stderr = output.stderr.trim();
-        return Err(JobError::DeployFailed(format!(
-            "mysqldump failed for {service_name}/{database} (exit {}): {stderr}",
-            output.exit_code
-        )));
-    }
-
-    Ok(output.stdout)
+    let label = format!("mysqldump for {service_name}/{database}");
+    stream_exec_to_s3(exec, s3, s3_key, &label).await
 }
 
-/// Dump a MongoDB database with `mongodump` through the Docker API.
+/// Stream a MongoDB dump (`mongodump --archive`) through the Docker API
+/// directly to S3.
 ///
-/// Uses the database user and password resolved from the engine row
-/// (JOB-027, JOB-033). When a password is set, it is uploaded to a private
-/// (`0600`) temporary YAML file inside the container and passed via `--config`,
-/// then removed once `mongodump` exits, so no command line on the host holds
-/// the password and no shell quoting stands in its way.
+/// When a password is set, it is uploaded to a private (`0600`) temporary YAML
+/// file inside the container and passed via `--config`, then removed once
+/// `mongodump` finishes or fails.
 #[instrument(skip_all, fields(
     service_name = %service_name,
     database = %database,
 ))]
-async fn dump_mongo(
+async fn dump_mongo_to_s3(
     docker: &DockerClient,
+    s3: &S3Service,
+    s3_key: &str,
     service_name: &str,
     database: &str,
     database_user: Option<&str>,
     database_password: Option<&str>,
-) -> JobResult<Vec<u8>> {
+) -> JobResult<u64> {
     let config_path = crate::restore::write_mongo_password_config(
         docker,
         service_name,
@@ -499,50 +637,37 @@ async fn dump_mongo(
     }
     args.extend(["--db", database, "--archive"]);
 
-    let exec_result = docker
-        .exec_output(service_name, &args, &[])
-        .await
-        .map_err(|e| JobError::Other(format!("failed to execute mongodump: {e}")));
+    let result = match docker.start_exec_output(service_name, &args, &[]).await {
+        Ok(exec) => {
+            let label = format!("mongodump for {service_name}/{database}");
+            stream_exec_to_s3(exec, s3, s3_key, &label).await
+        }
+        Err(e) => Err(JobError::Other(format!("failed to execute mongodump: {e}"))),
+    };
 
     if let Some(path) = config_path.as_deref() {
         crate::restore::remove_mongo_password_config(docker, service_name, path).await;
     }
 
-    let output = exec_result?;
-
-    if output.exit_code != 0 {
-        let stderr = output.stderr.trim();
-        return Err(JobError::DeployFailed(format!(
-            "mongodump failed for {service_name}/{database} (exit {}): {stderr}",
-            output.exit_code
-        )));
-    }
-
-    Ok(output.stdout)
+    result
 }
 
-/// Dump a LibSQL database via `docker exec`.
-async fn dump_libsql(service_name: &str, database: &str) -> JobResult<Vec<u8>> {
-    let output = tokio::process::Command::new("docker")
-        .arg("exec")
-        .arg(service_name)
-        .arg("sqlite3")
-        .arg(format!("/var/lib/libsql/{database}"))
-        .arg(".dump")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
+/// Stream a LibSQL dump (`sqlite3 ... .dump`) through the Docker API directly to S3.
+async fn dump_libsql_to_s3(
+    docker: &DockerClient,
+    s3: &S3Service,
+    s3_key: &str,
+    service_name: &str,
+    database: &str,
+) -> JobResult<u64> {
+    let db_path = format!("/var/lib/libsql/{database}");
+    let exec = docker
+        .start_exec_output(service_name, &["sqlite3", &db_path, ".dump"], &[])
         .await
         .map_err(|e| JobError::Other(format!("failed to execute sqlite3 dump: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::DeployFailed(format!(
-            "sqlite3 dump failed for {service_name}/{database}: {stderr}"
-        )));
-    }
-
-    Ok(output.stdout)
+    let label = format!("sqlite3 dump for {service_name}/{database}");
+    stream_exec_to_s3(exec, s3, s3_key, &label).await
 }
 
 // ---------------------------------------------------------------------------
@@ -593,22 +718,24 @@ async fn rotate_backups(
 }
 
 // ---------------------------------------------------------------------------
-// Compose volume backup
+// Compose volume backup (streaming over Docker API)
 // ---------------------------------------------------------------------------
 
-/// Backup compose volumes by creating a tar archive of the named Docker volume.
-///
-/// Uses a temporary helper container to mount the volume and tar its contents.
-/// Equivalent to Dokploy's `backupVolume` which runs:
-/// `docker run --rm -v {vol}:/volume_data -v {host_path}:/backup ubuntu tar cvf`
-#[instrument(skip(app_name, service_name), fields(
+/// Backup compose volumes by streaming a tar archive from a short-lived
+/// helper container on the owning server directly to S3.
+#[instrument(skip(docker, s3, app_name, service_name), fields(
     app_name = %app_name,
     service_name = %service_name,
+    s3_key = %s3_key,
 ))]
-async fn dump_compose_volumes(app_name: &str, service_name: &str) -> JobResult<Vec<u8>> {
-    // Discover volumes associated with this compose service.
-    // Volumes follow Docker Compose naming: {project}_{service}_{volume_name}
-    let volume_names = list_compose_volumes(app_name, service_name).await?;
+async fn stream_compose_volumes_to_s3(
+    docker: &DockerClient,
+    s3: &S3Service,
+    s3_key: &str,
+    app_name: &str,
+    service_name: &str,
+) -> JobResult<u64> {
+    let volume_names = list_compose_volumes(docker, app_name, service_name).await?;
 
     if volume_names.is_empty() {
         return Err(JobError::Other(format!(
@@ -616,78 +743,46 @@ async fn dump_compose_volumes(app_name: &str, service_name: &str) -> JobResult<V
         )));
     }
 
-    // For single volume, return the tar directly.
-    // For multiple volumes, create a combined tar using a helper container.
     if volume_names.len() == 1 {
-        return tar_docker_volume(&volume_names[0]).await;
+        let volume_name = &volume_names[0];
+        let binds = vec![format!("{volume_name}:/volume_data")];
+        let container = docker
+            .run_container_stream_output(
+                "alpine",
+                &["tar", "cf", "-", "-C", "/volume_data", "."],
+                binds,
+            )
+            .await
+            .map_err(|e| JobError::Other(format!("failed to tar volume {volume_name}: {e}")))?;
+        let label = format!("volume tar for {volume_name}");
+        return stream_container_to_s3(container, s3, s3_key, &label).await;
     }
 
-    // Multi-volume: create combined tar using temp directory approach
-    // Use a single `docker run` with all volumes mounted
-    let mut vol_args: Vec<String> = Vec::new();
-    for vol_name in &volume_names {
-        vol_args.push("-v".to_string());
-        vol_args.push(format!("{vol_name}:/volumes/{vol_name}"));
-    }
+    let binds: Vec<String> =
+        volume_names.iter().map(|vol_name| format!("{vol_name}:/volumes/{vol_name}")).collect();
+    let mut cmd_refs: Vec<&str> = vec!["tar", "cf", "-", "-C", "/volumes"];
+    cmd_refs.extend(volume_names.iter().map(String::as_str));
 
-    let mut args = vec!["run".to_string(), "--rm".to_string()];
-    args.append(&mut vol_args);
-    args.extend([
-        "alpine".to_string(),
-        "tar".to_string(),
-        "cf".to_string(),
-        "-".to_string(), // stdout
-        "-C".to_string(),
-        "/volumes".to_string(),
-    ]);
-    args.extend(volume_names.iter().cloned());
-
-    let output = tokio::process::Command::new("docker")
-        .args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
+    let container = docker
+        .run_container_stream_output("alpine", &cmd_refs, binds)
         .await
         .map_err(|e| JobError::Other(format!("failed to archive compose volumes: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::DeployFailed(format!(
-            "compose volume tar failed for {app_name}: {stderr}"
-        )));
-    }
-
-    Ok(output.stdout)
+    let label = format!("compose volume tar for {app_name}");
+    stream_container_to_s3(container, s3, s3_key, &label).await
 }
 
-/// List Docker volumes for a compose service.
-///
-/// Filters by the Docker Compose naming convention:
-/// `{project}_{service}_{volume}` where project is the compose app name.
-#[instrument(skip(app_name, service_name))]
-async fn list_compose_volumes(app_name: &str, service_name: &str) -> JobResult<Vec<String>> {
-    // Filter volumes by compose project label
-    let filter = format!("label=com.docker.compose.project={app_name}");
-    let output = tokio::process::Command::new("docker")
-        .args(["volume", "ls", "-q", "--filter", &filter])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
+/// List Docker volumes for a compose service on the owning server's daemon.
+#[instrument(skip(docker, app_name, service_name))]
+async fn list_compose_volumes(
+    docker: &DockerClient,
+    app_name: &str,
+    service_name: &str,
+) -> JobResult<Vec<String>> {
+    let volumes = docker
+        .list_volumes_by_label("com.docker.compose.project", app_name)
         .await
         .map_err(|e| JobError::Other(format!("failed to list volumes: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::Other(format!("docker volume ls failed: {stderr}")));
-    }
-
-    let volumes: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.trim().to_string())
-        .collect();
-
-    // If service_name is specified, further filter to volumes for that service
     if !service_name.is_empty() && service_name != app_name {
         let prefix = format!("{app_name}_{service_name}_");
         let filtered: Vec<String> =
@@ -698,75 +793,119 @@ async fn list_compose_volumes(app_name: &str, service_name: &str) -> JobResult<V
     Ok(volumes)
 }
 
-/// Create a tar archive of a single Docker volume using a helper container.
-#[instrument(skip(volume_name))]
-async fn tar_docker_volume(volume_name: &str) -> JobResult<Vec<u8>> {
-    let output = tokio::process::Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "-v",
-            &format!("{volume_name}:/volume_data"),
-            "alpine",
-            "tar",
-            "cf",
-            "-",
-            "-C",
-            "/volume_data",
-            ".",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| JobError::Other(format!("failed to tar volume {volume_name}: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::DeployFailed(format!(
-            "volume tar failed for {volume_name}: {stderr}"
-        )));
-    }
-
-    Ok(output.stdout)
-}
-
 // ---------------------------------------------------------------------------
-// Web-server backup
+// Web-server backup (streaming)
 // ---------------------------------------------------------------------------
 
-/// Backup web-server data (Traefik configs, ACME certs, settings) as a tar archive.
-///
-/// Archives the contents of the data directory (typically `/var/lib/oxploy`)
-/// into a tar.gz and returns the compressed bytes.
-#[instrument(skip(data_dir), fields(data_dir = ?data_dir))]
-async fn dump_webserver(data_dir: Option<&str>) -> JobResult<Vec<u8>> {
+/// Backup web-server data (Traefik configs, ACME certs, settings) by streaming
+/// `tar cf -` directly into S3 without buffering the whole archive in memory.
+#[instrument(skip(server_ctx, s3, data_dir), fields(data_dir = ?data_dir, s3_key = %s3_key))]
+async fn stream_webserver_to_s3(
+    server_ctx: &ServerContext,
+    s3: &S3Service,
+    s3_key: &str,
+    data_dir: Option<&str>,
+) -> JobResult<u64> {
     let base = data_dir.unwrap_or("/var/lib/oxploy");
+    info!(path = %base, "streaming web-server data directory archive to S3");
+
+    if let Some(ssh) = server_ctx.ssh() {
+        let cmd = format!("tar cf - -C {} --exclude monitoring .", shell_quote(base));
+        let mut stream = ssh
+            .start_command_stream(&cmd)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to start remote tar backup: {e}")))?;
+        let mut uploader = s3.start_stream_upload(s3_key);
+        let mut stderr = String::new();
+        while let Some(chunk) = stream.next_chunk().await {
+            match chunk {
+                SshChunk::Stdout(bytes) => {
+                    if let Err(e) = uploader.write_chunk(&bytes).await {
+                        uploader.abort().await;
+                        return Err(JobError::S3(e));
+                    }
+                }
+                SshChunk::Stderr(text) => {
+                    if stderr.len() < MAX_STDERR_BYTES {
+                        stderr.push_str(&text);
+                    }
+                }
+            }
+        }
+        let exit_code = stream.exit_code();
+        if exit_code != 0 {
+            uploader.abort().await;
+            return Err(JobError::DeployFailed(format!(
+                "remote web-server backup failed for {base} (exit {exit_code}): {}",
+                stderr.trim()
+            )));
+        }
+        return uploader.finish().await.map_err(JobError::S3);
+    }
 
     let path = std::path::Path::new(base);
     if !path.is_dir() {
         return Err(JobError::Other(format!("data directory does not exist: {base}")));
     }
 
-    info!(path = %base, "archiving web-server data directory");
+    use tokio::io::AsyncReadExt;
 
-    let output = tokio::process::Command::new("tar")
+    let mut child = tokio::process::Command::new("tar")
         .args(["cf", "-", "-C", base, "--exclude", "monitoring", "."])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| JobError::Other(format!("failed to archive data directory: {e}")))?;
+        .spawn()
+        .map_err(|e| JobError::Other(format!("failed to spawn tar archive: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| JobError::Other("tar child had no piped stdout".to_owned()))?;
+    let mut stderr_pipe = child.stderr.take();
+
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut err) = stderr_pipe {
+            let _ = err.take(MAX_STDERR_BYTES as u64).read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let mut uploader = s3.start_stream_upload(s3_key);
+    let mut buf = vec![0u8; 65_536];
+    loop {
+        match stdout.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(e) = uploader.write_chunk(&buf[..n]).await {
+                    uploader.abort().await;
+                    let _ = child.kill().await;
+                    return Err(JobError::S3(e));
+                }
+            }
+            Err(e) => {
+                uploader.abort().await;
+                let _ = child.kill().await;
+                return Err(JobError::Other(format!("failed reading tar stdout: {e}")));
+            }
+        }
+    }
+
+    let status =
+        child.wait().await.map_err(|e| JobError::Other(format!("tar process wait failed: {e}")))?;
+    let stderr = stderr_task.await.unwrap_or_default();
+
+    if !status.success() {
+        uploader.abort().await;
         return Err(JobError::DeployFailed(format!(
-            "web-server backup failed for {base}: {stderr}"
+            "web-server backup failed for {base}: {}",
+            stderr.trim()
         )));
     }
 
-    info!(size_bytes = output.stdout.len(), "web-server data archived");
-    Ok(output.stdout)
+    let size_bytes = uploader.finish().await.map_err(JobError::S3)?;
+    info!(size_bytes, "web-server data streamed to S3");
+    Ok(size_bytes)
 }
 #[cfg(test)]
 #[allow(clippy::case_sensitive_file_extension_comparisons)]
@@ -789,6 +928,7 @@ mod tests {
             database_password: None,
             data_dir: None,
             include_encryption_key: false,
+            server_id: None,
             deployment_id: None,
         }
     }

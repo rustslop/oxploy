@@ -2,4 +2,6 @@
 
 pub mod client;
 
-pub use client::{CommandOutput, PtyEvent, PtySession, SshClient, SshConfig};
+pub use client::{
+    CommandOutput, PtyEvent, PtySession, SshChunk, SshClient, SshConfig, SshStreamExec,
+};

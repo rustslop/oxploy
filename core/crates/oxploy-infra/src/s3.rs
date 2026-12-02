@@ -63,9 +63,190 @@ pub enum S3Error {
     #[error("S3 response body read error: {0}")]
     BodyReadError(String),
 
+    /// A multipart upload step failed.
+    #[error("S3 multipart upload failed: {0}")]
+    MultipartFailed(String),
+
     /// S3 is not yet implemented (stub).
     #[error("S3 storage is not yet implemented")]
     NotImplemented,
+}
+
+/// Chunk size buffered per part during a streaming multipart upload (8 MiB,
+/// above S3's 5 MiB minimum part size while keeping Oxploy host memory bounded).
+const MULTIPART_PART_SIZE: usize = 8 * 1024 * 1024;
+
+/// Streaming S3 uploader backed by multipart upload.
+///
+/// Buffers at most one part (~8 MiB) in memory on the Oxploy host, flushing
+/// parts to S3 as chunks arrive. Streams smaller than one part complete as a
+/// single `PutObject` request without initiating a multipart upload.
+#[derive(Debug)]
+pub struct S3StreamUploader {
+    client: Client,
+    bucket: String,
+    key: String,
+    upload_id: Option<String>,
+    next_part_number: i32,
+    parts: Vec<aws_sdk_s3::types::CompletedPart>,
+    buffer: Vec<u8>,
+    total_bytes: u64,
+}
+
+impl S3StreamUploader {
+    fn new(client: Client, bucket: String, key: String) -> Self {
+        Self {
+            client,
+            bucket,
+            key,
+            upload_id: None,
+            next_part_number: 1,
+            parts: Vec::new(),
+            buffer: Vec::new(),
+            total_bytes: 0,
+        }
+    }
+
+    /// Feed a chunk of bytes into the upload stream.
+    ///
+    /// Flushes a multipart part to S3 once the buffer reaches
+    /// [`MULTIPART_PART_SIZE`].
+    pub async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), S3Error> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        self.buffer.extend_from_slice(chunk);
+        self.total_bytes = self.total_bytes.saturating_add(chunk.len() as u64);
+        if self.buffer.len() >= MULTIPART_PART_SIZE {
+            self.flush_part().await?;
+        }
+        Ok(())
+    }
+
+    async fn flush_part(&mut self) -> Result<(), S3Error> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        let upload_id = if let Some(id) = self.upload_id.as_deref() {
+            id.to_owned()
+        } else {
+            let created = self
+                .client
+                .create_multipart_upload()
+                .bucket(&self.bucket)
+                .key(&self.key)
+                .send()
+                .await
+                .map_err(|e| S3Error::MultipartFailed(format!("create_multipart_upload: {e}")))?;
+            let id = created.upload_id().ok_or_else(|| {
+                S3Error::MultipartFailed("create_multipart_upload returned no upload_id".into())
+            })?;
+            let id = id.to_owned();
+            self.upload_id = Some(id.clone());
+            id
+        };
+
+        let part_number = self.next_part_number;
+        let data = std::mem::take(&mut self.buffer);
+        let resp = self
+            .client
+            .upload_part()
+            .bucket(&self.bucket)
+            .key(&self.key)
+            .upload_id(&upload_id)
+            .part_number(part_number)
+            .body(ByteStream::from(data))
+            .send()
+            .await
+            .map_err(|e| S3Error::MultipartFailed(format!("upload_part {part_number}: {e}")))?;
+
+        let completed = aws_sdk_s3::types::CompletedPart::builder()
+            .part_number(part_number)
+            .set_e_tag(resp.e_tag().map(str::to_owned))
+            .build();
+        self.parts.push(completed);
+        self.next_part_number += 1;
+        Ok(())
+    }
+
+    /// Finish the upload and make the object visible in S3, returning total bytes uploaded.
+    pub async fn finish(mut self) -> Result<u64, S3Error> {
+        if self.upload_id.is_none() {
+            let data = std::mem::take(&mut self.buffer);
+            self.client
+                .put_object()
+                .bucket(&self.bucket)
+                .key(&self.key)
+                .body(ByteStream::from(data))
+                .send()
+                .await?;
+            return Ok(self.total_bytes);
+        }
+
+        if !self.buffer.is_empty() {
+            self.flush_part().await?;
+        }
+
+        let upload_id = self.upload_id.take().ok_or_else(|| {
+            S3Error::MultipartFailed("missing upload_id while completing multipart upload".into())
+        })?;
+        let multipart = aws_sdk_s3::types::CompletedMultipartUpload::builder()
+            .set_parts(Some(self.parts))
+            .build();
+
+        self.client
+            .complete_multipart_upload()
+            .bucket(&self.bucket)
+            .key(&self.key)
+            .upload_id(upload_id)
+            .multipart_upload(multipart)
+            .send()
+            .await
+            .map_err(|e| S3Error::MultipartFailed(format!("complete_multipart_upload: {e}")))?;
+
+        Ok(self.total_bytes)
+    }
+
+    /// Abort an in-progress multipart upload so no partial parts remain in S3.
+    pub async fn abort(mut self) {
+        if let Some(upload_id) = self.upload_id.take()
+            && let Err(e) = self
+                .client
+                .abort_multipart_upload()
+                .bucket(&self.bucket)
+                .key(&self.key)
+                .upload_id(&upload_id)
+                .send()
+                .await
+        {
+            tracing::warn!(
+                bucket = %self.bucket,
+                key = %self.key,
+                upload_id = %upload_id,
+                error = %e,
+                "failed to abort S3 multipart upload"
+            );
+        }
+    }
+}
+
+/// Streaming S3 object download body.
+pub struct S3ObjectStream {
+    body: ByteStream,
+}
+
+impl std::fmt::Debug for S3ObjectStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3ObjectStream").finish_non_exhaustive()
+    }
+}
+
+impl S3ObjectStream {
+    /// Convert this S3 response body into a streaming [`tokio::io::AsyncRead`].
+    #[must_use]
+    pub fn into_async_read(self) -> impl tokio::io::AsyncRead + Send + Unpin {
+        self.body.into_async_read()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -158,6 +339,30 @@ impl S3Service {
             .await?;
 
         Ok(())
+    }
+
+    /// Start a streaming upload to `key` without buffering the whole payload in memory.
+    #[must_use]
+    pub fn start_stream_upload(&self, key: &str) -> S3StreamUploader {
+        S3StreamUploader::new(self.client.clone(), self.bucket.clone(), key.to_owned())
+    }
+
+    /// Open a streaming download for `key` from the configured bucket.
+    #[instrument(skip(self), fields(key, bucket = %self.bucket))]
+    pub async fn get_object_stream(&self, key: &str) -> Result<S3ObjectStream, S3Error> {
+        let response = self.client.get_object().bucket(&self.bucket).key(key).send().await;
+
+        let response = match response {
+            Ok(resp) => resp,
+            Err(SdkError::ServiceError(err))
+                if matches!(err.err(), GetObjectError::NoSuchKey(_)) =>
+            {
+                return Err(S3Error::NotFound { bucket: self.bucket.clone(), key: key.to_owned() });
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        Ok(S3ObjectStream { body: response.body })
     }
 
     /// Download an object by key from the configured bucket.

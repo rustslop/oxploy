@@ -13,6 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
+use oxploy_infra::server::ServerContext;
 use sea_orm::{ActiveModelTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -81,6 +82,9 @@ pub struct CreateRedisRequest {
     pub docker_image: Option<String>,
     #[garde(length(min = 1, max = 255))]
     pub environment_id: String,
+    #[garde(skip)]
+    #[serde(default)]
+    pub server_id: Option<String>,
 }
 
 /// Create a new Redis service.
@@ -95,7 +99,7 @@ pub async fn create_redis(
     let docker_image = body.docker_image.unwrap_or_else(|| "redis:7-alpine".to_string());
     let enc_pw = crypto::encrypt_value(state.encryption_key.as_deref(), &body.database_password)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let item = oxploy_infra::db::services::infra::create_redis(
+    let mut item = oxploy_infra::db::services::infra::create_redis(
         &state.db,
         body.name,
         body.app_name,
@@ -104,6 +108,17 @@ pub async fn create_redis(
         body.environment_id,
     )
     .await?;
+    let server_id = body.server_id.filter(|s| !s.is_empty());
+    if body.description.is_some() || server_id.is_some() {
+        let mut active: oxploy_infra::db::entities::redis::ActiveModel = item.into();
+        if let Some(desc) = body.description {
+            active.description = Set(Some(desc));
+        }
+        if let Some(sid) = server_id {
+            active.server_id = Set(Some(sid));
+        }
+        item = active.update(&state.db).await?;
+    }
     Ok(Json(RedisResponse::from(item)))
 }
 
@@ -139,7 +154,8 @@ pub async fn delete_redis(
     let item = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
-    crate::routers::remove_engine_container(&state.docker, &item.app_name).await;
+    crate::routers::remove_engine_container(&state.db, item.server_id.as_deref(), &item.app_name)
+        .await;
     oxploy_infra::db::services::infra::delete_redis(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -199,7 +215,8 @@ pub async fn stop_redis(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
 
-    state.docker.stop_container(&item.app_name, Some(30)).await?;
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    ctx.docker().stop_container(&item.app_name, Some(30)).await?;
     oxploy_infra::db::services::infra::update_redis_status(&state.db, &id, ApplicationStatus::Idle)
         .await?;
 
@@ -218,7 +235,8 @@ pub async fn start_redis(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
 
-    state.docker.start_container_by_name(&item.app_name).await?;
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    ctx.docker().start_container_by_name(&item.app_name).await?;
     oxploy_infra::db::services::infra::update_redis_status(&state.db, &id, ApplicationStatus::Done)
         .await?;
 
@@ -336,7 +354,8 @@ pub async fn stats_redis(
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
 
     use futures::StreamExt;
-    let mut stream = state.docker.stats(&item.app_name);
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    let mut stream = ctx.docker().stats(&item.app_name);
     if let Some(result) = stream.next().await {
         let stats = result.map_err(|e| ApiError::Upstream(format!("Failed to get stats: {e}")))?;
         let json = serde_json::to_value(&stats)
@@ -392,7 +411,8 @@ pub async fn change_password(
         super::sh_quote(&current),
         super::sh_quote(&body.new_password)
     );
-    let result = state.docker.exec_in_container(container, "sh", &config_cmd).await;
+    let ctx = ServerContext::resolve(&state.db, existing.server_id.as_deref()).await?;
+    let result = ctx.docker().exec_in_container(container, "sh", &config_cmd).await;
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {
             tracing::info!(container, "redis password changed in running container");
@@ -427,8 +447,9 @@ pub async fn rebuild(
     let db_entry = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
-    let _ = state.docker.stop_container(&db_entry.app_name, Some(5)).await;
-    let _ = state.docker.remove_container(&db_entry.app_name, true).await;
+    let ctx = ServerContext::resolve(&state.db, db_entry.server_id.as_deref()).await?;
+    let _ = ctx.docker().stop_container(&db_entry.app_name, Some(5)).await;
+    let _ = ctx.docker().remove_container(&db_entry.app_name, true).await;
     deploy_redis(auth, State(state), Path(id)).await
 }
 
@@ -443,13 +464,12 @@ pub async fn reload(
     let db_entry = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
-    state
-        .docker
+    let ctx = ServerContext::resolve(&state.db, db_entry.server_id.as_deref()).await?;
+    ctx.docker()
         .stop_container(&db_entry.app_name, Some(10))
         .await
         .map_err(|e| ApiError::Internal(format!("Failed to stop redis: {e}")))?;
-    state
-        .docker
+    ctx.docker()
         .start_container_by_name(&db_entry.app_name)
         .await
         .map_err(|e| ApiError::Internal(format!("Failed to start redis: {e}")))?;
@@ -483,8 +503,9 @@ pub async fn read_logs(
     let db_entry = oxploy_infra::db::services::infra::find_redis_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
+    let ctx = ServerContext::resolve(&state.db, db_entry.server_id.as_deref()).await?;
     let log_stream =
-        state.docker.container_logs_once(&db_entry.app_name, params.tail, params.since);
+        ctx.docker().container_logs_once(&db_entry.app_name, params.tail, params.since);
     use futures::StreamExt;
     let logs: Vec<String> = log_stream
         .filter_map(|item| async move {
@@ -764,6 +785,7 @@ mod tests {
             description: Some("A cache".into()),
             docker_image: Some("redis:7-alpine".into()),
             environment_id: "env-01".into(),
+            server_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -777,6 +799,7 @@ mod tests {
             description: None,
             docker_image: None,
             environment_id: "env".into(),
+            server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -790,6 +813,7 @@ mod tests {
             description: None,
             docker_image: None,
             environment_id: "env".into(),
+            server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -803,6 +827,7 @@ mod tests {
             description: None,
             docker_image: None,
             environment_id: String::new(),
+            server_id: None,
         };
         assert!(req.validate().is_err());
     }

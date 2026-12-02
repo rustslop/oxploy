@@ -39,9 +39,9 @@ use oxploy_infra::db::services::core::generate_id;
 use sea_orm::sea_query::extension::postgres::PgExpr;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType, SimpleExpr};
 use sea_orm::{
-    ActiveEnum, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
-    NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Select, Set, Statement,
-    TransactionTrait,
+    ActiveEnum, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
+    DatabaseTransaction, EntityTrait, NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    Select, Set, Statement, TransactionTrait,
 };
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -319,20 +319,73 @@ async fn count_queued_builds<C: ConnectionTrait>(
 /// transaction and fail with [`QueueError::QueueFull`] once the server already
 /// has that many build jobs waiting in `queued`.
 ///
+/// A caller that writes rows which must exist only with the job, such as the
+/// `deployment` row made for it, puts the job on the queue with
+/// [`enqueue_in`] inside its own transaction instead.
+///
 /// # Errors
 ///
 /// Returns [`QueueError::QueueFull`] if the server's deployment queue is at
 /// capacity, or [`QueueError::Database`] if the row cannot be inserted.
 #[instrument(skip_all, fields(kind = %job.kind, server_id = ?job.server_id))]
 pub async fn enqueue(db: &DatabaseConnection, job: NewJob) -> Result<job::Model, QueueError> {
-    let kind = job.kind;
-    let server_id = job.server_id;
+    if !concurrency::is_build_kind(job.kind) {
+        return insert_job(db, job).await;
+    }
+    let tx = db.begin().await?;
+    let inserted = match enqueue_in(&tx, job).await {
+        Ok(inserted) => inserted,
+        Err(error) => {
+            tx.rollback().await?;
+            return Err(error);
+        }
+    };
+    tx.commit().await?;
+    Ok(inserted)
+}
+
+/// [`enqueue`] inside a transaction the caller owns.
+///
+/// What the caller wrote in that transaction stays only if the job is put on
+/// the queue: when the job is refused or its row cannot be inserted, the
+/// caller's transaction rolls back and the `deployment` row made for the job
+/// goes with it (JOB-022).
+///
+/// A build job takes its server's enqueue lock here, and holds it until the
+/// caller's transaction ends, so that transaction should do little more than
+/// this.
+///
+/// # Errors
+///
+/// Returns [`QueueError::QueueFull`] if the server's deployment queue is at
+/// capacity, or [`QueueError::Database`] if the row cannot be inserted.
+#[instrument(skip_all, fields(kind = %job.kind, server_id = ?job.server_id))]
+pub async fn enqueue_in(tx: &DatabaseTransaction, job: NewJob) -> Result<job::Model, QueueError> {
+    if concurrency::is_build_kind(job.kind) {
+        let server = job.server_id.as_deref();
+        lock_server_scope(tx, ENQUEUE_LOCK_NAMESPACE, server).await?;
+        let limit = concurrency::effective_queue_limit(tx, server).await?;
+        let queued = count_queued_builds(tx, server).await?;
+        if queued >= u64::try_from(limit).unwrap_or(1) {
+            return Err(QueueError::QueueFull {
+                server: job.server_id.clone().unwrap_or_else(|| "local".to_owned()),
+                queued,
+                limit,
+            });
+        }
+    }
+    insert_job(tx, job).await
+}
+
+/// Insert the row of `job` as it is, with no status of its own: the column's
+/// default puts it in `queued`.
+async fn insert_job<C: ConnectionTrait>(db: &C, job: NewJob) -> Result<job::Model, QueueError> {
     let (actor_type, actor_id) = job.actor.columns();
     let row = job::ActiveModel {
         id: Set(generate_id()),
-        kind: Set(kind),
+        kind: Set(job.kind),
         payload: Set(job.payload),
-        server_id: Set(server_id.clone()),
+        server_id: Set(job.server_id),
         run_after: job.run_after.map_or(NotSet, Set),
         status: NotSet,
         attempt: NotSet,
@@ -348,24 +401,6 @@ pub async fn enqueue(db: &DatabaseConnection, job: NewJob) -> Result<job::Model,
         duration_ms: NotSet,
         result: NotSet,
     };
-
-    if concurrency::is_build_kind(kind) {
-        let tx = db.begin().await?;
-        lock_server_scope(&tx, ENQUEUE_LOCK_NAMESPACE, server_id.as_deref()).await?;
-        let limit = concurrency::effective_queue_limit(&tx, server_id.as_deref()).await?;
-        let queued = count_queued_builds(&tx, server_id.as_deref()).await?;
-        if queued >= u64::try_from(limit).unwrap_or(1) {
-            tx.rollback().await?;
-            return Err(QueueError::QueueFull {
-                server: server_id.unwrap_or_else(|| "local".to_owned()),
-                queued,
-                limit,
-            });
-        }
-        let inserted = job::Entity::insert(row).exec_with_returning(&tx).await?;
-        tx.commit().await?;
-        return Ok(inserted);
-    }
 
     Ok(job::Entity::insert(row).exec_with_returning(db).await?)
 }

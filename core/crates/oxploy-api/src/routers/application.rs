@@ -594,15 +594,24 @@ pub(crate) async fn spawn_application_deploy(
 
 /// Create a deployment record and enqueue a durable `JobKind::Deploy` row,
 /// returning `(deployment_id, job_id)`.
+///
+/// The record, the application's `running` status, the deployments this one
+/// supersedes and the job are written in one transaction. A job the queue
+/// refuses, as the 429 of `deployment_queue_limit` does, rolls all of it back:
+/// no deployment row is left `running` with no job behind it, and the
+/// application keeps the status it had (JOB-022).
 #[instrument(skip(state, app), fields(application_id = %app.application_id, app_name = %app.app_name))]
 pub(crate) async fn enqueue_application_deploy(
     state: &AppState,
     app: &oxploy_infra::db::entities::application::Model,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<(String, String), ApiError> {
+    use sea_orm::TransactionTrait;
+
     let id = app.application_id.clone();
+    let tx = state.db.begin().await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
-        &state.db,
+        &tx,
         format!("deploy-{}", app.app_name),
         format!("{}/deployments/{id}/log", state.config.data_dir.trim_end_matches('/')),
         Some(id.clone()),
@@ -614,7 +623,7 @@ pub(crate) async fn enqueue_application_deploy(
     use oxploy_infra::db::entities::enums::ApplicationStatus;
     let mut app_active: oxploy_infra::db::entities::application::ActiveModel = app.clone().into();
     app_active.application_status = Set(ApplicationStatus::Running);
-    oxploy_infra::db::services::core::update_application(&state.db, app_active).await?;
+    oxploy_infra::db::services::core::update_application(&tx, app_active).await?;
 
     // Resolve the internal container port from the application's port
     // configuration (wiring-fixes task 3: hardcoded None always meant 80).
@@ -684,8 +693,7 @@ pub(crate) async fn enqueue_application_deploy(
     let deployment_id = deployment.deployment_id.clone();
     // What this deployment supersedes is cancelled before it is queued, so
     // that it is never among the jobs it cancels (JOB-008).
-    oxploy_jobs::cancel::supersede(&state.db, &app.application_id, None, app.cancel_superseded)
-        .await?;
+    oxploy_jobs::cancel::supersede(&tx, &app.application_id, None, app.cancel_superseded).await?;
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::Deploy,
         &job,
@@ -693,7 +701,8 @@ pub(crate) async fn enqueue_application_deploy(
         actor,
     )
     .map_err(ApiError::from)?;
-    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
 
     Ok((deployment_id, queued.id))
 }

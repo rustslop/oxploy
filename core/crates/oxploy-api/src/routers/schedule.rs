@@ -381,8 +381,12 @@ pub async fn run_schedule_manually(
                         .ok_or_else(|| {
                             ApiError::NotFound(format!("compose {compose_id} not found"))
                         })?;
+                // The deployment record and its job are one transaction: a
+                // job the queue refuses leaves no record behind (JOB-022).
+                use sea_orm::TransactionTrait;
+                let tx = state.db.begin().await?;
                 let deployment = oxploy_infra::db::services::core::create_deployment(
-                    &state.db,
+                    &tx,
                     format!("schedule-manual-{}", compose.app_name),
                     format!("{}/deployments/compose-{compose_id}/log", state.config.data_dir.trim_end_matches('/')),
                     None,
@@ -390,6 +394,7 @@ pub async fn run_schedule_manually(
                 )
                 .await?;
                 crate::routers::compose::enqueue_compose_deploy(
+                    &tx,
                     &state,
                     &compose,
                     &deployment,
@@ -397,6 +402,7 @@ pub async fn run_schedule_manually(
                     crate::routers::actor_of(&auth),
                 )
                 .await?;
+                tx.commit().await?;
                 return Ok(Json(serde_json::json!({
                     "deploymentId": deployment.deployment_id,
                     "logPath": deployment.log_path,

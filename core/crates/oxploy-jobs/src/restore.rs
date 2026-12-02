@@ -6,9 +6,10 @@
 //! 1. Download the backup file from S3 via [`S3Service::get_object`]
 //! 2. Find the running container for the database service
 //! 3. Execute the engine-specific restore command inside the container
-//!    (`docker exec -i` for most engines, the Docker API for MySQL and
-//!    MariaDB, whose password goes in the environment of the exec), piping
-//!    the backup data as stdin
+//!    (`docker exec -i` for PostgreSQL, LibSQL and Redis; the Docker API for
+//!    MySQL and MariaDB, whose password goes in the environment of the exec,
+//!    and for MongoDB, whose password goes in a temporary `--config` file),
+//!    piping the backup data as stdin
 //! 4. Verify the restore command succeeded
 
 use std::process::Stdio;
@@ -95,6 +96,7 @@ pub async fn run_restore(
         }
         DatabaseRestoreType::Mongo => {
             restore_mongo(
+                docker,
                 &container_id,
                 &job.database,
                 &job.database_user,
@@ -362,54 +364,129 @@ async fn restore_mariadb(
     Ok(())
 }
 
+/// Format the YAML contents of a MongoDB Database Tools (`mongorestore` /
+/// `mongodump`) `--config` file holding `password`.
+///
+/// The password is written as a YAML double-quoted scalar with control
+/// characters, backslashes, double quotes and YAML line separators escaped,
+/// so single quotes, colons, `#`, newlines, leading or trailing spaces and
+/// YAML keywords round-trip verbatim.
+pub(crate) fn mongo_password_config(password: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(password.len() + 14);
+    out.push_str("password: \"");
+    for ch in password.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\0' => out.push_str("\\0"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                let code = u32::from(c);
+                let _ = write!(out, "\\u{code:04x}");
+            }
+            c => out.push(c),
+        }
+    }
+    out.push_str("\"\n");
+    out
+}
+
+/// Upload a private (`0600`) temporary MongoDB `--config` file holding
+/// `password` into `/tmp` of `container_id`, returning its path inside the
+/// container, or `None` when `password` is empty.
+pub(crate) async fn write_mongo_password_config(
+    docker: &DockerClient,
+    container_id: &str,
+    password: &str,
+) -> Result<Option<String>, oxploy_infra::error::InfraError> {
+    if password.is_empty() {
+        return Ok(None);
+    }
+    let file_name = format!("oxploy-mongo-{}.yaml", uuid::Uuid::new_v4().simple());
+    let yaml = mongo_password_config(password);
+    docker
+        .upload_file_to_container(container_id, "/tmp", &file_name, yaml.as_bytes(), 0o600)
+        .await?;
+    Ok(Some(format!("/tmp/{file_name}")))
+}
+
+/// Remove a temporary MongoDB `--config` file inside `container_id`, logging
+/// a warning if removal fails.
+pub(crate) async fn remove_mongo_password_config(
+    docker: &DockerClient,
+    container_id: &str,
+    path: &str,
+) {
+    match docker.exec_output(container_id, &["rm", "-f", path], &[]).await {
+        Ok(rm) if rm.exit_code == 0 => {}
+        Ok(rm) => warn!(
+            container_id = %container_id,
+            path = %path,
+            exit_code = rm.exit_code,
+            stderr = %rm.stderr.trim(),
+            "failed to remove temporary mongo config file"
+        ),
+        Err(e) => warn!(
+            container_id = %container_id,
+            path = %path,
+            error = %e,
+            "failed to remove temporary mongo config file"
+        ),
+    }
+}
+
 /// Restore a MongoDB database from an archive dump.
 ///
-/// Pipes archive data into `mongorestore --archive --drop`.
-#[instrument(skip(container_id, database, password, data), fields(
+/// Pipes archive data into `mongorestore --archive --drop` through the Docker
+/// API with no shell around it. When a password is set, it is uploaded to a
+/// private (`0600`) temporary YAML file inside the container and passed via
+/// `--config`, then removed once `mongorestore` exits, so no command line on
+/// the host holds the password and no shell quoting stands in its way.
+#[instrument(skip(docker, container_id, database, username, password, data), fields(
     container_id = %container_id,
     database = %database,
 ))]
 async fn restore_mongo(
+    docker: &DockerClient,
     container_id: &str,
     database: &str,
     username: &str,
     password: &str,
     data: &[u8],
 ) -> JobResult<()> {
-    let mut child = tokio::process::Command::new("docker")
-        .args([
-            "exec",
-            "-i",
-            container_id,
-            "sh",
-            "-c",
-            &format!(
-                "mongorestore --username '{username}' --password '{password}' --authenticationDatabase admin --db {database} --archive --drop"
-            ),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::Other(format!("failed to spawn mongorestore: {e}")))?;
+    let config_path = write_mongo_password_config(docker, container_id, password)
+        .await
+        .map_err(|e| JobError::Other(format!("failed to write the mongo restore config: {e}")))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin.write_all(data).await.map_err(|e| {
-            JobError::RestoreFailed(format!("failed to write to mongorestore stdin: {e}"))
-        })?;
-        drop(stdin);
+    let mut args = vec!["mongorestore"];
+    if !username.is_empty() {
+        args.extend(["--username", username, "--authenticationDatabase", "admin"]);
+    }
+    if let Some(path) = config_path.as_deref() {
+        args.extend(["--config", path]);
+    }
+    args.extend(["--db", database, "--archive", "--drop"]);
+
+    let exec_result = docker
+        .exec_with_stdin(container_id, &args, &[], data)
+        .await
+        .map_err(|e| JobError::Other(format!("failed to run the mongo restore: {e}")));
+
+    if let Some(path) = config_path.as_deref() {
+        remove_mongo_password_config(docker, container_id, path).await;
     }
 
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| JobError::Other(format!("mongorestore wait failed: {e}")))?;
+    let result = exec_result?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if result.exit_code != 0 {
+        let stderr = result.stderr.trim();
         return Err(JobError::RestoreFailed(format!(
-            "mongorestore failed for {container_id}/{database}: {stderr}"
+            "mongorestore failed for {container_id}/{database} (exit {}): {stderr}",
+            result.exit_code
         )));
     }
 

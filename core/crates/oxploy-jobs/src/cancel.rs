@@ -16,6 +16,10 @@
 //!
 //! Only the processes this job started are killed, never every `docker build`
 //! on the host, and nothing is killed by a pid kept anywhere but the scope.
+//!
+//! The directories are removed at the end of every job, cancelled or not
+//! (P02.S10): a deploy that runs its course leaves its clone under the temp
+//! dir otherwise, one full checkout per deployment.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -100,7 +104,8 @@ impl Drop for Running<'_> {
 ///   the handler's future is dropped while the process runs;
 /// - races a step that is an API stream through [`CancelScope::until_stopped`];
 /// - registers each directory it creates under the temp dir with
-///   [`CancelScope::temp_dir`], which [`CancelScope::cleanup`] removes.
+///   [`CancelScope::temp_dir`], which [`CancelScope::cleanup`] removes when
+///   the job ends, however it ends.
 ///
 /// A pid is registered from its spawn until the wait that reaps it has
 /// returned, so a kill does not reach a pid the kernel has handed out again,
@@ -214,22 +219,27 @@ impl CancelScope {
     }
 
     /// A directory the job created under the temp dir. [`Self::cleanup`]
-    /// removes it when the job was asked to stop.
+    /// removes it when the job ends, however it ends.
     pub fn temp_dir(&self, path: PathBuf) {
         locked(&self.temp_dirs).push(path);
     }
 
-    /// Remove the registered directories when the job was asked to stop.
+    /// Remove the registered directories, whether the job was asked to stop
+    /// or not.
+    ///
+    /// The worker calls it once the handler's future has ended: the job is
+    /// `done`, `failed`, `cancelled`, or let go to run again. By then what
+    /// the job started through this scope has ended with the handler, so
+    /// nothing writes in those directories any more.
+    ///
+    /// Calling it twice removes nothing the second time.
     pub async fn cleanup(&self) {
-        if !self.is_stopped() {
-            return;
-        }
         let dirs = std::mem::take(&mut *locked(&self.temp_dirs));
         for dir in dirs {
             if let Err(e) = tokio::fs::remove_dir_all(&dir).await
                 && e.kind() != std::io::ErrorKind::NotFound
             {
-                warn!(dir = %dir.display(), error = %e, "could not remove a temp directory of a cancelled job");
+                warn!(dir = %dir.display(), error = %e, "could not remove a temp directory of an ended job");
             }
         }
     }

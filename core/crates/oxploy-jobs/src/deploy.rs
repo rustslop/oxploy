@@ -1831,7 +1831,7 @@ async fn clone_and_prepare(
         tokio::fs::remove_dir_all(&build_dir).await.map_err(JobError::Io)?;
     }
     tokio::fs::create_dir_all(&build_dir).await.map_err(JobError::Io)?;
-    // Removed by the worker when the deploy is asked to stop.
+    // Removed by the worker when the deploy ends, however it ends.
     cancel.temp_dir(build_dir.clone());
 
     let auth = GitAuth {

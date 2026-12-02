@@ -14,6 +14,7 @@ pub mod containers;
 pub mod db;
 pub mod fixtures;
 pub mod helpers;
+mod janitor;
 
 pub use containers::skip_without_database;
 

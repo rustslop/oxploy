@@ -9,9 +9,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use sea_orm::DatabaseConnection;
 
-use crate::containers;
+use crate::{containers, janitor};
 
 /// Per-process schema sequence, so every test gets a unique schema name even
 /// when several test binaries share one external Postgres.
@@ -45,22 +45,13 @@ async fn create_empty_schema_with_url() -> (DatabaseConnection, String) {
     let base = containers::shared_database_url().await;
     let schema = format!("t_{}_{}", std::process::id(), SCHEMA_SEQ.fetch_add(1, Ordering::Relaxed));
 
-    let admin =
-        sea_orm::Database::connect(&base).await.expect("failed to connect to test Postgres");
-    admin
-        .execute(Statement::from_string(
-            DatabaseBackend::Postgres,
-            format!(r#"CREATE SCHEMA "{schema}""#),
-        ))
-        .await
-        .expect("failed to create test schema");
-    admin.close().await.expect("failed to release admin connection");
+    janitor::create(&base, &schema).await.expect("failed to create test schema");
 
-    // The `options` startup parameter pins `search_path` to the test schema
-    // for every pooled connection, so migrations and queries cannot leak into
-    // another test's schema.
+    // `options` pins `search_path` to the schema for every pooled connection, so migrations and
+    // queries cannot leak into another test's schema; `application_name` tags each one with it.
     let separator = if base.contains('?') { '&' } else { '?' };
-    let url = format!("{base}{separator}options=-c%20search_path%3D{schema}");
+    let url =
+        format!("{base}{separator}options=-c%20search_path%3D{schema}&application_name={schema}");
 
     let db = sea_orm::Database::connect(&url).await.expect("failed to connect to test schema");
     (db, url)

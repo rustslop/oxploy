@@ -7,6 +7,7 @@
 #![allow(missing_docs)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::docker::ServerQuery;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -14,6 +15,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::server::ServerContext;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -55,13 +57,13 @@ impl From<bollard::models::ImageSummary> for DockerImageResponse {
 pub async fn list_images(
     auth: AuthUser,
     State(state): State<AppState>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<Vec<DockerImageResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let images = state
-        .docker
-        .list_images()
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list images: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let result = ctx.docker().list_images().await;
+    ctx.close().await;
+    let images = result.map_err(|e| ApiError::Internal(format!("failed to list images: {e}")))?;
     Ok(Json(images.into_iter().map(DockerImageResponse::from).collect()))
 }
 
@@ -70,6 +72,9 @@ pub async fn list_images(
 pub struct ImageConfigParams {
     #[garde(length(min = 1))]
     pub image_ref: String,
+    #[garde(skip)]
+    #[serde(default)]
+    pub server_id: Option<String>,
 }
 
 /// Inspect an image's config (env, entrypoint, layers).
@@ -81,10 +86,11 @@ pub async fn get_image_config(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
     params.validate()?;
-    let inspect =
-        state.docker.inspect_image(&params.image_ref).await.map_err(|e| {
-            ApiError::NotFound(format!("image {} not found: {e}", params.image_ref))
-        })?;
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = ctx.docker().inspect_image(&params.image_ref).await;
+    ctx.close().await;
+    let inspect = result
+        .map_err(|e| ApiError::NotFound(format!("image {} not found: {e}", params.image_ref)))?;
     Ok(Json(serde_json::to_value(&inspect).unwrap_or_default()))
 }
 
@@ -100,6 +106,9 @@ pub struct RemoveImageRequest {
     pub id: String,
     #[garde(skip)]
     pub force: Option<bool>,
+    #[garde(skip)]
+    #[serde(default)]
+    pub server_id: Option<String>,
 }
 
 /// Remove an image from the Docker daemon.
@@ -107,6 +116,7 @@ pub struct RemoveImageRequest {
 pub async fn remove_image(
     auth: AuthUser,
     State(state): State<AppState>,
+    Query(server): Query<ServerQuery>,
     Json(body): Json<RemoveImageRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
@@ -121,11 +131,11 @@ pub async fn remove_image(
         _ => body.id.clone(),
     };
 
-    state
-        .docker
-        .remove_image(&name)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to remove image {name}: {e}")))?;
+    let server_id = body.server_id.as_deref().or(server.server_id.as_deref());
+    let ctx = ServerContext::resolve(&state.db, server_id).await?;
+    let result = ctx.docker().remove_image(&name).await;
+    ctx.close().await;
+    result.map_err(|e| ApiError::Internal(format!("failed to remove image {name}: {e}")))?;
 
     Ok(Json(serde_json::json!({"ok": true, "removed": name})))
 }
@@ -135,13 +145,14 @@ pub async fn remove_image(
 pub async fn get_build_cache(
     auth: AuthUser,
     State(state): State<AppState>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let cache = state
-        .docker
-        .list_build_cache()
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list build cache: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let result = ctx.docker().list_build_cache().await;
+    ctx.close().await;
+    let cache =
+        result.map_err(|e| ApiError::Internal(format!("failed to list build cache: {e}")))?;
     Ok(Json(cache))
 }
 

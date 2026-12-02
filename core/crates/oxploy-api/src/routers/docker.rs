@@ -12,23 +12,57 @@ use axum::{
     http::HeaderMap,
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::process::ProcessExecutor;
+use oxploy_infra::server::ServerContext;
 use tracing::instrument;
+
+/// Optional target server selector for Docker tool routes.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ServerQuery {
+    /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
+    #[serde(default)]
+    pub server_id: Option<String>,
+}
+
+/// Paginated query parameters with an optional target `server_id`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ListDockerQuery {
+    /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
+    #[serde(default)]
+    pub server_id: Option<String>,
+    /// Page number (1-based).
+    #[serde(default)]
+    pub page: Option<usize>,
+    /// Items per page.
+    #[serde(default)]
+    pub per_page: Option<usize>,
+}
+
+impl ListDockerQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
 
 /// List all Docker containers (including stopped).
 #[instrument(skip_all)]
 pub async fn list_containers(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListDockerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let containers = state
-        .docker
-        .list_containers()
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
+    let result = ctx.docker().list_containers().await;
+    ctx.close().await;
+    let containers =
+        result.map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
 
+    let params = query.pagination();
     let items: Vec<serde_json::Value> =
         containers.into_iter().filter_map(|c| serde_json::to_value(c).ok()).collect();
     let total = items.len();
@@ -41,14 +75,15 @@ pub async fn inspect_container(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let container = state
-        .docker
-        .inspect_container(&id)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to inspect container {id}: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let result = ctx.docker().inspect_container(&id).await;
+    ctx.close().await;
+    let container =
+        result.map_err(|e| ApiError::Upstream(format!("Failed to inspect container {id}: {e}")))?;
 
     let json = serde_json::to_value(&container)
         .map_err(|e| ApiError::Internal(format!("Failed to serialize container: {e}")))?;
@@ -62,14 +97,14 @@ pub async fn start_container(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
 
-    state
-        .docker
-        .start_container_by_name(&id)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to start container {id}: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let result = ctx.docker().start_container_by_name(&id).await;
+    ctx.close().await;
+    result.map_err(|e| ApiError::Upstream(format!("Failed to start container {id}: {e}")))?;
 
     tracing::info!(container_id = %id, "container started");
     Ok(Json(serde_json::json!({"ok": true})))
@@ -81,14 +116,14 @@ pub async fn stop_container(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
 
-    state
-        .docker
-        .stop_container(&id, Some(30))
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to stop container {id}: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let result = ctx.docker().stop_container(&id, Some(30)).await;
+    ctx.close().await;
+    result.map_err(|e| ApiError::Upstream(format!("Failed to stop container {id}: {e}")))?;
 
     tracing::info!(container_id = %id, "container stopped");
     Ok(Json(serde_json::json!({"ok": true})))
@@ -100,19 +135,19 @@ pub async fn restart_container(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
 
-    state
-        .docker
-        .stop_container(&id, Some(10))
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to stop container {id}: {e}")))?;
-    state
-        .docker
-        .start_container_by_name(&id)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to start container {id}: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let stop_res = ctx.docker().stop_container(&id, Some(10)).await;
+    if let Err(e) = stop_res {
+        ctx.close().await;
+        return Err(ApiError::Upstream(format!("Failed to stop container {id}: {e}")));
+    }
+    let start_res = ctx.docker().start_container_by_name(&id).await;
+    ctx.close().await;
+    start_res.map_err(|e| ApiError::Upstream(format!("Failed to start container {id}: {e}")))?;
 
     tracing::info!(container_id = %id, "container restarted");
     Ok(Json(serde_json::json!({"ok": true})))
@@ -122,17 +157,17 @@ pub async fn restart_container(
 #[instrument(skip_all)]
 pub async fn list_images(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListDockerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let images = state
-        .docker
-        .list_images()
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to list images: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
+    let result = ctx.docker().list_images().await;
+    ctx.close().await;
+    let images = result.map_err(|e| ApiError::Internal(format!("Failed to list images: {e}")))?;
 
+    let params = query.pagination();
     let items: Vec<serde_json::Value> =
         images.into_iter().filter_map(|i| serde_json::to_value(i).ok()).collect();
     let total = items.len();
@@ -143,17 +178,18 @@ pub async fn list_images(
 #[instrument(skip_all)]
 pub async fn list_networks(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListDockerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let networks = state
-        .docker
-        .list_networks()
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to list networks: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
+    let result = ctx.docker().list_networks().await;
+    ctx.close().await;
+    let networks =
+        result.map_err(|e| ApiError::Internal(format!("Failed to list networks: {e}")))?;
 
+    let params = query.pagination();
     let items: Vec<serde_json::Value> =
         networks.into_iter().filter_map(|n| serde_json::to_value(n).ok()).collect();
     let total = items.len();
@@ -164,17 +200,18 @@ pub async fn list_networks(
 #[instrument(skip_all)]
 pub async fn list_volumes(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<ListDockerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let volume_list = state
-        .docker
-        .list_volumes()
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to list volumes: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
+    let result = ctx.docker().list_volumes().await;
+    ctx.close().await;
+    let volume_list =
+        result.map_err(|e| ApiError::Internal(format!("Failed to list volumes: {e}")))?;
 
+    let params = query.pagination();
     let volumes = volume_list.volumes.unwrap_or_default();
     let items: Vec<serde_json::Value> =
         volumes.into_iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
@@ -188,13 +225,13 @@ pub async fn kill_container(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    state
-        .docker
-        .stop_container(&id, Some(0))
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to kill container: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let result = ctx.docker().stop_container(&id, Some(0)).await;
+    ctx.close().await;
+    result.map_err(|e| ApiError::Internal(format!("Failed to kill container: {e}")))?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -207,11 +244,10 @@ pub async fn remove_container(
     Query(params): Query<RemoveContainerParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
-    state
-        .docker
-        .remove_container(&id, params.force)
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to remove container: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = ctx.docker().remove_container(&id, params.force).await;
+    ctx.close().await;
+    result.map_err(|e| ApiError::Internal(format!("Failed to remove container: {e}")))?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -220,6 +256,8 @@ pub async fn remove_container(
 pub struct RemoveContainerParams {
     #[serde(default)]
     pub force: bool,
+    #[serde(default)]
+    pub server_id: Option<String>,
 }
 
 /// Get full container configuration (inspect).
@@ -228,13 +266,14 @@ pub async fn get_config(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let inspect = state
-        .docker
-        .inspect_container(&id)
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to inspect container: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let result = ctx.docker().inspect_container(&id).await;
+    ctx.close().await;
+    let inspect =
+        result.map_err(|e| ApiError::Internal(format!("Failed to inspect container: {e}")))?;
     Ok(Json(serde_json::to_value(&inspect).unwrap_or_default()))
 }
 
@@ -258,11 +297,10 @@ pub async fn upload_file_to_container(
 
     let dest_path = params.path.unwrap_or_else(|| "/tmp".to_string());
 
-    state
-        .docker
-        .upload_to_container(&id, &dest_path, body.to_vec())
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to upload to container: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = ctx.docker().upload_to_container(&id, &dest_path, body.to_vec()).await;
+    ctx.close().await;
+    result.map_err(|e| ApiError::Internal(format!("Failed to upload to container: {e}")))?;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -272,11 +310,14 @@ pub async fn upload_file_to_container(
     })))
 }
 
-/// Query parameters for file upload.
+/// Query parameters for file upload and container file explorer.
 #[derive(Debug, serde::Deserialize)]
 pub struct UploadParams {
     /// Destination path inside the container.
     pub path: Option<String>,
+    /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
+    #[serde(default)]
+    pub server_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +331,9 @@ pub struct EventsParams {
     pub since: Option<u64>,
     /// Maximum number of events returned (default 100, capped at 500).
     pub limit: Option<usize>,
+    /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
+    #[serde(default)]
+    pub server_id: Option<String>,
 }
 
 /// Collect a bounded window of Docker daemon events.
@@ -306,11 +350,11 @@ pub async fn get_events(
 
     let since = params.since.unwrap_or(300).min(3600);
     let limit = params.limit.unwrap_or(100).clamp(1, 500);
-    let events = state
-        .docker
-        .recent_events(since, limit)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to collect docker events: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = ctx.docker().recent_events(since, limit).await;
+    ctx.close().await;
+    let events =
+        result.map_err(|e| ApiError::Upstream(format!("failed to collect docker events: {e}")))?;
 
     let items: Vec<serde_json::Value> =
         events.iter().filter_map(|e| serde_json::to_value(e).ok()).collect();
@@ -322,21 +366,23 @@ pub async fn get_events(
 pub async fn server_health(
     auth: AuthUser,
     State(state): State<AppState>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let ping_ok = state.docker.ping().await.is_ok();
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let ping_ok = ctx.docker().ping().await.is_ok();
     let version = if ping_ok {
-        state
-            .docker
+        ctx.docker()
             .version()
             .await
             .ok()
             .and_then(|v| v.version)
-            .map_or(serde_json::Value::Null, |ver| serde_json::Value::String(ver))
+            .map_or(serde_json::Value::Null, serde_json::Value::String)
     } else {
         serde_json::Value::Null
     };
+    ctx.close().await;
 
     Ok(Json(serde_json::json!({
         "healthy": ping_ok,
@@ -373,11 +419,11 @@ pub async fn explore_container_list(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
     let path = params.path.unwrap_or_else(|| "/".to_string());
-    let result = state
-        .docker
-        .exec_in_container(&id, "sh", &format!("ls -la {}", sh_quote(&path)))
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to list files: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result =
+        ctx.docker().exec_in_container(&id, "sh", &format!("ls -la {}", sh_quote(&path))).await;
+    ctx.close().await;
+    let result = result.map_err(|e| ApiError::Upstream(format!("failed to list files: {e}")))?;
     Ok(Json(serde_json::json!({
         "containerId": id,
         "path": path,
@@ -400,11 +446,11 @@ pub async fn explore_container_read(
     if path.is_empty() {
         return Err(ApiError::BadRequest("path query parameter is required".into()));
     }
-    let result = state
-        .docker
-        .exec_in_container(&id, "sh", &format!("cat {}", sh_quote(&path)))
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to read file: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result =
+        ctx.docker().exec_in_container(&id, "sh", &format!("cat {}", sh_quote(&path))).await;
+    ctx.close().await;
+    let result = result.map_err(|e| ApiError::Upstream(format!("failed to read file: {e}")))?;
     Ok(Json(serde_json::json!({
         "containerId": id,
         "path": path,
@@ -449,15 +495,17 @@ pub async fn explore_container_write(
         base64::engine::general_purpose::STANDARD.encode(body.content.as_bytes())
     };
 
-    let result = state
-        .docker
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = ctx
+        .docker()
         .exec_in_container(
             &id,
             "sh",
             &format!("printf '%s' {} | base64 -d > {}", sh_quote(&payload), sh_quote(&path)),
         )
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to write file: {e}")))?;
+        .await;
+    ctx.close().await;
+    let result = result.map_err(|e| ApiError::Upstream(format!("failed to write file: {e}")))?;
     Ok(Json(serde_json::json!({
         "containerId": id,
         "path": path,
@@ -479,11 +527,11 @@ pub async fn explore_container_delete(
     if path.is_empty() {
         return Err(ApiError::BadRequest("path query parameter is required".into()));
     }
-    let result = state
-        .docker
-        .exec_in_container(&id, "sh", &format!("rm -f -- {}", sh_quote(&path)))
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to delete file: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result =
+        ctx.docker().exec_in_container(&id, "sh", &format!("rm -f -- {}", sh_quote(&path))).await;
+    ctx.close().await;
+    let result = result.map_err(|e| ApiError::Upstream(format!("failed to delete file: {e}")))?;
     Ok(Json(serde_json::json!({
         "containerId": id,
         "path": path,
@@ -502,51 +550,70 @@ pub async fn get_volume_config(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(name): Path<String>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let volume = state
-        .docker
-        .inspect_volume(&name)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to inspect volume {name}: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let result = ctx.docker().inspect_volume(&name).await;
+    ctx.close().await;
+    let volume =
+        result.map_err(|e| ApiError::Upstream(format!("failed to inspect volume {name}: {e}")))?;
     Ok(Json(serde_json::to_value(&volume).unwrap_or_default()))
 }
 
 /// Compute a volume's on-disk size via a throwaway helper container.
 ///
-/// `docker run --rm -v <name>:/v busybox du -sb /v` — the volume name and
-/// path are passed as separate argv entries (no shell, no concatenation).
+/// `docker run --rm -v <name>:/v:ro busybox:stable du -sb /v` — on the local
+/// host the volume name and path are passed as separate argv entries (no shell);
+/// on a remote server the command runs through the server's SSH executor with
+/// POSIX single-quote escaping.
 #[instrument(skip_all)]
 pub async fn get_volume_size(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(name): Path<String>,
+    Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let output = state
-        .docker
-        .cli_command()
-        .args([
-            "run".to_string(),
-            "--rm".to_string(),
-            "-v".to_string(),
-            format!("{name}:/v:ro"),
-            "busybox:stable".to_string(),
-            "du".to_string(),
-            "-sb".to_string(),
-            "/v".to_string(),
-        ])
-        .output()
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to run du helper container: {e}")))?;
+    let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
+    let stdout = if ctx.is_local() {
+        let output = ctx
+            .docker()
+            .cli_command()
+            .args([
+                "run".to_string(),
+                "--rm".to_string(),
+                "-v".to_string(),
+                format!("{name}:/v:ro"),
+                "busybox:stable".to_string(),
+                "du".to_string(),
+                "-sb".to_string(),
+                "/v".to_string(),
+            ])
+            .output()
+            .await;
+        ctx.close().await;
+        let output = output
+            .map_err(|e| ApiError::Internal(format!("failed to run du helper container: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(ApiError::Upstream(format!("volume size probe failed: {stderr}")));
+        }
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    } else {
+        let mount = format!("{name}:/v:ro");
+        let cmd = format!("docker run --rm -v {} busybox:stable du -sb /v", sh_quote(&mount));
+        let result = ctx.executor().exec(&cmd).await;
+        ctx.close().await;
+        let output = result
+            .map_err(|e| ApiError::Internal(format!("failed to run du helper container: {e}")))?;
+        if output.exit_code != 0 {
+            return Err(ApiError::Upstream(format!("volume size probe failed: {}", output.stderr)));
+        }
+        output.stdout
+    };
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(ApiError::Upstream(format!("volume size probe failed: {stderr}")));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let size_bytes = stdout.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
 
     Ok(Json(serde_json::json!({
@@ -560,6 +627,8 @@ pub async fn get_volume_size(
 pub struct RemoveVolumeParams {
     #[serde(default)]
     pub force: bool,
+    #[serde(default)]
+    pub server_id: Option<String>,
 }
 
 /// Remove a Docker volume.
@@ -570,10 +639,13 @@ pub async fn delete_volume(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(_params): Query<RemoveVolumeParams>,
+    Query(params): Query<RemoveVolumeParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
-    if let Err(e) = state.docker.remove_volume(&name).await {
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = ctx.docker().remove_volume(&name).await;
+    ctx.close().await;
+    if let Err(e) = result {
         if matches!(
             &e,
             oxploy_infra::error::InfraError::Docker(

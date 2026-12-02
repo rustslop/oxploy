@@ -339,4 +339,16 @@ impl ServerContext {
     pub fn ssh(&self) -> Option<&Arc<SshClient>> {
         self.ssh.as_ref()
     }
+
+    /// Close the Docker tunnel and disconnect the underlying SSH session, if any.
+    #[instrument(skip(self))]
+    pub async fn close(self) {
+        let Self { docker, executor, files, ssh, .. } = self;
+        drop(docker);
+        drop(executor);
+        drop(files);
+        if let Some(ssh) = ssh {
+            ssh.disconnect().await;
+        }
+    }
 }

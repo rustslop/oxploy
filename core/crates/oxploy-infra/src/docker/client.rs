@@ -30,6 +30,75 @@ const EXEC_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 /// How often the daemon is asked whether an exec has ended.
 const EXEC_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// Releases a local SSH tunnel listener and signals active forwarding tasks
+/// to stop when the last clone of its [`DockerClient`] is dropped.
+struct TunnelGuard {
+    shutdown: tokio::sync::watch::Sender<bool>,
+    accept_task: tokio::task::JoinHandle<()>,
+}
+
+impl std::fmt::Debug for TunnelGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TunnelGuard").finish_non_exhaustive()
+    }
+}
+
+impl Drop for TunnelGuard {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+        self.accept_task.abort();
+    }
+}
+
+fn spawn_channel_forwarder(
+    mut local_stream: tokio::net::TcpStream,
+    mut channel: russh::Channel<russh::client::Msg>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    tokio::spawn(async move {
+        let mut buf_local = vec![0u8; 8192];
+
+        if !*shutdown.borrow() {
+            loop {
+                tokio::select! {
+                    // Cancellation safety: watch::Receiver::changed is cancel-safe.
+                    _ = shutdown.changed() => break,
+                    // Cancellation safety: local_stream.read is cancel-safe;
+                    // breaking tears down both ends immediately.
+                    result = local_stream.read(&mut buf_local) => {
+                        match result {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if channel.data(&buf_local[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    // Cancellation safety: russh Channel::wait is cancel-safe.
+                    msg = channel.wait() => {
+                        match msg {
+                            Some(russh::ChannelMsg::Data { data }) => {
+                                if local_stream.write_all(&data).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Some(russh::ChannelMsg::Eof) | None => break,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = channel.eof().await;
+        let _ = channel.close().await;
+        let _ = local_stream.shutdown().await;
+    });
+}
+
 /// Wrapper around the bollard Docker client.
 #[derive(Debug, Clone)]
 pub struct DockerClient {
@@ -39,6 +108,8 @@ pub struct DockerClient {
     /// tunneled clients so CLI-based builders (dockerfile/nixpacks) run on
     /// the build server's daemon (apps-builds round 8, judge finding 3).
     cli_docker_host: Option<String>,
+    /// Owned SSH tunnel lifecycle guard (`None` for direct/local daemons).
+    tunnel: Option<std::sync::Arc<TunnelGuard>>,
 }
 
 impl DockerClient {
@@ -48,14 +119,14 @@ impl DockerClient {
         let version = ClientVersion { major_version: 1, minor_version: 45 };
         let docker =
             Docker::connect_with_socket(socket_path, 120, &version).map_err(InfraError::Docker)?;
-        Ok(Self { docker, cli_docker_host: Some(format!("unix://{socket_path}")) })
+        Ok(Self { docker, cli_docker_host: Some(format!("unix://{socket_path}")), tunnel: None })
     }
 
     /// Connect using platform defaults (tries socket, then TCP).
     #[instrument]
     pub fn connect_defaults() -> Result<Self, InfraError> {
         let docker = Docker::connect_with_defaults().map_err(InfraError::Docker)?;
-        Ok(Self { docker, cli_docker_host: None })
+        Ok(Self { docker, cli_docker_host: None, tunnel: None })
     }
 
     /// A client for tests on machines without a Docker daemon (P01.S01).
@@ -76,7 +147,7 @@ impl DockerClient {
         let version = ClientVersion { major_version: 1, minor_version: 45 };
         let docker =
             Docker::connect_with_http("127.0.0.1:9", 120, &version).map_err(InfraError::Docker)?;
-        Ok(Self { docker, cli_docker_host: Some("tcp://127.0.0.1:9".to_owned()) })
+        Ok(Self { docker, cli_docker_host: Some("tcp://127.0.0.1:9".to_owned()), tunnel: None })
     }
 
     /// Connect to a daemon over plain HTTP at `addr` (`host:port`).
@@ -87,7 +158,7 @@ impl DockerClient {
     pub fn connect_http(addr: &str) -> Result<Self, InfraError> {
         let version = ClientVersion { major_version: 1, minor_version: 45 };
         let docker = Docker::connect_with_http(addr, 120, &version).map_err(InfraError::Docker)?;
-        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")) })
+        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")), tunnel: None })
     }
 
     /// Build a `docker` CLI command that targets this client's daemon.
@@ -113,6 +184,12 @@ impl DockerClient {
         self.cli_docker_host.as_deref()
     }
 
+    /// Returns `true` when this client forwards traffic through an owned SSH tunnel.
+    #[must_use]
+    pub fn has_ssh_tunnel(&self) -> bool {
+        self.tunnel.is_some()
+    }
+
     /// Connect to a remote Docker daemon through an SSH tunnel.
     ///
     /// Establishes an SSH connection, then creates a local TCP listener
@@ -128,10 +205,8 @@ impl DockerClient {
         remote_docker_host: &str,
         remote_docker_port: u16,
     ) -> Result<Self, InfraError> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
-        // 1. Create a local TCP listener on an ephemeral port
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| InfraError::ssh_msg(format!("failed to bind local tunnel port: {e}")))?;
@@ -142,59 +217,31 @@ impl DockerClient {
 
         let remote_host = remote_docker_host.to_owned();
         let remote_port = u32::from(remote_docker_port);
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
-        // 2. Spawn a background task that accepts local connections and
-        //    forwards each through an SSH direct-tcpip channel
-        tokio::spawn(async move {
+        let accept_task = tokio::spawn(async move {
             loop {
-                let Ok((mut local_stream, _addr)) = listener.accept().await else {
+                let accepted = tokio::select! {
+                    // Cancellation safety: watch::Receiver::changed is cancel-safe;
+                    // dropping listener.accept() stops waiting for new connections.
+                    _ = shutdown_rx.changed() => {
+                        tracing::debug!("SSH tunnel shutting down");
+                        break;
+                    }
+                    res = listener.accept() => res,
+                };
+                let Ok((local_stream, _addr)) = accepted else {
                     tracing::debug!("SSH tunnel listener closed");
                     break;
                 };
 
-                // Open a direct-tcpip channel through the SSH session
-                let channel = ssh_client
+                match ssh_client
                     .handle()
                     .channel_open_direct_tcpip(&remote_host, remote_port, "127.0.0.1", 0)
-                    .await;
-
-                match channel {
-                    Ok(mut channel) => {
-                        // Bidirectional copy between local TCP stream and SSH channel
-                        tokio::spawn(async move {
-                            let mut buf_local = vec![0u8; 8192];
-
-                            loop {
-                                tokio::select! {
-                                    // Local -> Remote (SSH channel)
-                                    result = local_stream.read(&mut buf_local) => {
-                                        match result {
-                                            Ok(0) | Err(_) => break,
-                                            Ok(n) => {
-                                                if channel.data(&buf_local[..n]).await.is_err() {
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // Remote (SSH channel) -> Local
-                                    msg = channel.wait() => {
-                                        match msg {
-                                            Some(russh::ChannelMsg::Data { data }) => {
-                                                if local_stream.write_all(&data).await.is_err() {
-                                                    break;
-                                                }
-                                            }
-                                            Some(russh::ChannelMsg::Eof) | None => break,
-                                            _ => {}
-                                        }
-                                    }
-                                }
-                            }
-
-                            let _ = channel.eof().await;
-                            let _ = local_stream.shutdown().await;
-                        });
+                    .await
+                {
+                    Ok(channel) => {
+                        spawn_channel_forwarder(local_stream, channel, shutdown_rx.clone());
                     }
                     Err(e) => {
                         tracing::warn!(
@@ -206,13 +253,14 @@ impl DockerClient {
             }
         });
 
-        // 3. Connect bollard to the local forwarded port
+        let tunnel = Some(std::sync::Arc::new(TunnelGuard { shutdown: shutdown_tx, accept_task }));
+
         let version = ClientVersion { major_version: 1, minor_version: 45 };
         let addr = format!("127.0.0.1:{local_port}");
         let docker =
             Docker::connect_with_http(addr.as_str(), 120, &version).map_err(InfraError::Docker)?;
 
-        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")) })
+        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")), tunnel })
     }
 
     /// Connect to a remote Docker daemon Unix socket through a shared SSH session.
@@ -224,7 +272,6 @@ impl DockerClient {
         ssh_client: std::sync::Arc<SshClient>,
         socket_path: &str,
     ) -> Result<Self, InfraError> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -236,51 +283,27 @@ impl DockerClient {
             .port();
 
         let remote_socket = socket_path.to_owned();
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
-        tokio::spawn(async move {
+        let accept_task = tokio::spawn(async move {
             loop {
-                let Ok((mut local_stream, _addr)) = listener.accept().await else {
+                let accepted = tokio::select! {
+                    // Cancellation safety: watch::Receiver::changed is cancel-safe;
+                    // dropping listener.accept() stops waiting for new connections.
+                    _ = shutdown_rx.changed() => {
+                        tracing::debug!("SSH socket tunnel shutting down");
+                        break;
+                    }
+                    res = listener.accept() => res,
+                };
+                let Ok((local_stream, _addr)) = accepted else {
                     tracing::debug!("SSH socket tunnel listener closed");
                     break;
                 };
 
-                let channel =
-                    ssh_client.handle().channel_open_direct_streamlocal(&remote_socket).await;
-
-                match channel {
-                    Ok(mut channel) => {
-                        tokio::spawn(async move {
-                            let mut buf_local = vec![0u8; 8192];
-
-                            loop {
-                                tokio::select! {
-                                    result = local_stream.read(&mut buf_local) => {
-                                        match result {
-                                            Ok(0) | Err(_) => break,
-                                            Ok(n) => {
-                                                if channel.data(&buf_local[..n]).await.is_err() {
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    msg = channel.wait() => {
-                                        match msg {
-                                            Some(russh::ChannelMsg::Data { data }) => {
-                                                if local_stream.write_all(&data).await.is_err() {
-                                                    break;
-                                                }
-                                            }
-                                            Some(russh::ChannelMsg::Eof) | None => break,
-                                            _ => {}
-                                        }
-                                    }
-                                }
-                            }
-
-                            let _ = channel.eof().await;
-                            let _ = local_stream.shutdown().await;
-                        });
+                match ssh_client.handle().channel_open_direct_streamlocal(&remote_socket).await {
+                    Ok(channel) => {
+                        spawn_channel_forwarder(local_stream, channel, shutdown_rx.clone());
                     }
                     Err(e) => {
                         tracing::warn!(
@@ -293,12 +316,14 @@ impl DockerClient {
             }
         });
 
+        let tunnel = Some(std::sync::Arc::new(TunnelGuard { shutdown: shutdown_tx, accept_task }));
+
         let version = ClientVersion { major_version: 1, minor_version: 45 };
         let addr = format!("127.0.0.1:{local_port}");
         let docker =
             Docker::connect_with_http(addr.as_str(), 120, &version).map_err(InfraError::Docker)?;
 
-        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")) })
+        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")), tunnel })
     }
 
     /// Ping the Docker daemon.

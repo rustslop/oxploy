@@ -540,6 +540,13 @@ impl SshClient {
 
         Ok(PtySession { channel })
     }
+
+    /// Gracefully disconnect the SSH session.
+    #[instrument(skip(self))]
+    pub async fn disconnect(&self) {
+        let _ =
+            self.handle.disconnect(russh::Disconnect::ByApplication, "session closed", "en").await;
+    }
 }
 
 /// An interactive PTY shell session over SSH.

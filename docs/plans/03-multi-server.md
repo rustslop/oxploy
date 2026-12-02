@@ -12,7 +12,7 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| EXE-001 | One `ServerContext` for Docker, shell and files | O | ❌ | Traits exist in `core/crates/oxploy-infra/src/process.rs:44`, but each caller wires its own | P03.S01 |
+| EXE-001 | One `ServerContext` for Docker, shell and files | O | 🟡 | Implemented on 2026-12-02 in the commit of P03.S01: `ServerContext` (`core/crates/oxploy-infra/src/server/context.rs`) holds `DockerClient`, `ServerExecutor` (`ProcessExecutor`), and `ServerFiles` (`FileApi` over local fs or SFTP), with `ServerContext::resolve(db, server_id)` returning local only for empty/`local` and opening SSH plus a `direct-streamlocal` Docker tunnel otherwise without falling back to local. Not yet verified: that is the final pass (D-21). | P03.S01 |
 | EXE-002 | Application deploy honors its server | DC | ❌ | `core/crates/oxploy-api/src/routers/application.rs:633` always passes the local client. Live: an app on an unroutable server reported `done` and ran locally | P03.S02 |
 | EXE-003 | Compose deploy honors its server | DC | ❌ | Same pattern: `core/crates/oxploy-api/src/routers/compose.rs:614` | P03.S02 |
 | EXE-004 | Database lifecycle honors its server | DC | ❌ | `core/crates/oxploy-api/src/routers/postgres.rs:198`; `deploy_database` has no server input | P03.S03 |
@@ -23,15 +23,15 @@
 | EXE-009 | Proxy config written to the owning server | DC | ❌ | `core/crates/oxploy-api/src/routers/proxy_sync.rs:32` writes local files only | P03.S05 |
 | EXE-010 | Remote schedules | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:715` uses `RemoteExecutor` | — |
 | EXE-011 | Remote build servers | DC | 🟡 | `core/crates/oxploy-jobs/src/deploy.rs:1703` handles Docker builds; the image must still reach the target node | P03.S06 |
-| EXE-012 | Server validate checks the actual server | DC | ❌ | For a remote server `validate` only opens a TCP connection to its SSH port and answers `valid: false` with `docker: null`: on the Docker test bed (software-emulated VM), a healthy node B got `{"ssh":true,"docker":null,"valid":false}` (`two_node_smoke`, P01.S04). For the local one it pings the daemon (`core/crates/oxploy-api/src/routers/server.rs:292`) | P03.S01 |
+| EXE-012 | Server validate checks the actual server | DC | 🟡 | Implemented on 2026-12-02 in the commit of P03.S01: `validate_server` (`core/crates/oxploy-api/src/routers/server.rs`) resolves `ServerContext` for the server and runs `docker info --format '{{.ServerVersion}}'` through its `ProcessExecutor`, returning `ssh`/`docker`/`valid` booleans from the real check. Not yet verified: that is the final pass (D-21). | P03.S01 |
 | EXE-013 | SSH connection reuse | C | ❌ | Each call reconnects; Coolify multiplexes | P03.S07 |
 | EXE-014 | Jump server support | C | ❌ | Coolify `is_jump_server` | P03.S07 |
 | EXE-015 | SSH host key verification | O | ✅ | Trust on first use: `core/crates/oxploy-jobs/src/deploy.rs:1723` | — |
 | EXE-016 | Lint that forbids bypassing `ServerContext` | O | ❌ | Nothing stops a new `state.docker` call | P03.S08 |
 | EXE-017 | Remote registry login | DC | 🟡 | Login only happens on the local path: `core/crates/oxploy-jobs/src/build.rs:108` | P03.S06 |
 | EXE-018 | Copy a volume or path between servers | C | ❌ | Coolify `VolumeCloneJob`, `HostPathCloneJob`, `CloneVolumeDataWithSourceStopped` | P03.S09 |
-| EXE-019 | A key stored by its public half can log in | D | ❌ | `POST /ssh-keys` takes `public_key` only and stores an empty private key (`core/crates/oxploy-api/src/routers/ssh_key.rs:135`), where upstream's `apiCreateSshKey` takes `privateKey` (`ref/dokploy/packages/server/src/db/schema/ssh-key.ts`). A server given such a key has no private half to log in with; only `POST /ssh-keys/generate` makes a key that can. On the docker test bed (software-emulated vm) (`two_node_smoke`, P01.S04): the key was stored with 200 and a server row was given it, and `GET /servers/{id}/prerequisites` answered 500. That is EXE-020's answer for every stored key today, so this cause is read in the code and not isolated in a run | P03.S01 |
-| EXE-020 | A stored key's private half is decrypted before it is used | O | ❌ | `generate_ssh_key` encrypts the private key at rest (`core/crates/oxploy-api/src/routers/ssh_key.rs:197`), and every reader hands the column over as it is stored: `core/crates/oxploy-api/src/routers/server.rs:630`, `core/crates/oxploy-api/src/routers/server.rs:782`, `core/crates/oxploy-api/src/routers/server.rs:826`, `core/crates/oxploy-jobs/src/deploy.rs:1727` and `core/crates/oxploy-jobs/src/scheduler.rs:1062`. Nothing calls `decrypt_value` for it, so with a data key set no remote or build server can be reached over SSH. On the docker test bed (software-emulated vm) (`two_node_smoke`, P01.S04): the server generated a key, its public half was put into node B's `authorized_keys`, and `GET /servers/{id}/prerequisites` answered 500; the stored private half began with `enc:`, the mark of an encrypted value, and no host key of node B was ever trusted, so no connection was made. That the encrypted value is what `decode_secret_key` refuses (`core/crates/oxploy-infra/src/ssh/client.rs:288`) is read in the code, not isolated in a run | P03.S01 |
+| EXE-019 | A key stored by its public half can log in | D | 🟡 | Implemented on 2026-12-02 in the commit of P03.S01: `POST /ssh-keys` (`core/crates/oxploy-api/src/routers/ssh_key.rs`) now requires `private_key`, validates it with `SshClient::validate_private_key` (rejecting unusable keys with 400 and deriving `public_key` when omitted), and encrypts it before storage. Not yet verified: that is the final pass (D-21). | P03.S01 |
+| EXE-020 | A stored key's private half is decrypted before it is used | O | 🟡 | Implemented on 2026-12-02 in the commit of P03.S01: `find_ssh_key_by_id` (`core/crates/oxploy-infra/src/db/services/infra.rs`) decrypts `enc:`-prefixed `private_key` values using `OXPLOY_DATA_KEY` once at load time for every caller. Not yet verified: that is the final pass (D-21). | P03.S01 |
 
 ## Steps
 
@@ -43,6 +43,7 @@
 - **Acceptance:** Validate reports failure for a stopped remote and success for a healthy one. A missing server id returns an error. Unit tests cover the fallback rule.
 - **Verify:** `just e2e two_node_validate`
 - **Size:** M
+- **Implemented:** 2026-12-02. Verification is deferred to the final pass (D-21). Check first, with `just e2e two_node_validate` and `just e2e two_node_smoke`, that `validate` reports success for a healthy remote node and failure for a stopped one, that `ServerContext::resolve` errors on a missing server id without falling back to local, that `POST /ssh-keys` stores a working encrypted private key and rejects invalid ones, and that `find_ssh_key_by_id` decrypts stored keys for every SSH caller.
 
 ### P03.S02 — Deploys run on the right server
 - **Features:** EXE-002, EXE-003

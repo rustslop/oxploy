@@ -118,7 +118,9 @@ pub struct CreateSshKeyRequest {
     #[garde(length(max = 500))]
     pub description: Option<String>,
     #[garde(length(min = 1))]
-    pub public_key: String,
+    pub private_key: String,
+    #[garde(skip)]
+    pub public_key: Option<String>,
     #[garde(skip)]
     pub organization_id: Option<String>,
 }
@@ -131,14 +133,21 @@ pub async fn create_ssh_key(
 ) -> Result<Json<SshKeyResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::SshKey)?;
     body.validate()?;
+    let derived_public_key = oxploy_infra::ssh::SshClient::validate_private_key(&body.private_key)
+        .map_err(|e| ApiError::BadRequest(format!("invalid SSH private key: {e}")))?;
+    let public_key = body
+        .public_key
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
+        .unwrap_or(derived_public_key);
     let org_id = body.organization_id.unwrap_or_else(|| "default".to_string());
-    let enc_private_key = crypto::encrypt_value(state.encryption_key.as_deref(), "")
+    let enc_private_key = crypto::encrypt_value(state.encryption_key.as_deref(), &body.private_key)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let key = oxploy_infra::db::services::infra::create_ssh_key(
         &state.db,
         body.name,
         enc_private_key,
-        body.public_key,
+        public_key,
         org_id,
     )
     .await?;
@@ -330,10 +339,10 @@ mod tests {
 
     #[test]
     fn test_create_ssh_key_request_deserialize_minimal() {
-        let raw = r#"{"name":"my-key","public_key":"ssh-ed25519 AAAAC3... user@host"}"#;
+        let raw = r#"{"name":"my-key","private_key":"-----BEGIN OPENSSH PRIVATE KEY-----\n...","public_key":"ssh-ed25519 AAAAC3... user@host"}"#;
         let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize minimal");
         assert_eq!(req.name, "my-key");
-        assert_eq!(req.public_key, "ssh-ed25519 AAAAC3... user@host");
+        assert_eq!(req.public_key.as_deref(), Some("ssh-ed25519 AAAAC3... user@host"));
         assert!(req.description.is_none());
         assert!(req.organization_id.is_none());
     }
@@ -343,19 +352,20 @@ mod tests {
         let raw = r#"{
             "name":"my-key",
             "description":"A deploy key for staging",
+            "private_key":"-----BEGIN OPENSSH PRIVATE KEY-----\n...",
             "public_key":"ssh-rsa AAAAB3NzaC1yc2E... user@host",
             "organization_id":"org-abc"
         }"#;
         let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize full");
         assert_eq!(req.name, "my-key");
         assert_eq!(req.description.as_deref(), Some("A deploy key for staging"));
-        assert_eq!(req.public_key, "ssh-rsa AAAAB3NzaC1yc2E... user@host");
+        assert_eq!(req.public_key.as_deref(), Some("ssh-rsa AAAAB3NzaC1yc2E... user@host"));
         assert_eq!(req.organization_id.as_deref(), Some("org-abc"));
     }
 
     #[test]
     fn test_create_ssh_key_request_deserialize_null_optionals() {
-        let raw = r#"{"name":"key","public_key":"ssh-ed25519 AAAA... u@h","description":null,"organization_id":null}"#;
+        let raw = r#"{"name":"key","private_key":"-----BEGIN OPENSSH PRIVATE KEY-----\n...","public_key":"ssh-ed25519 AAAA... u@h","description":null,"organization_id":null}"#;
         let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize");
         assert!(req.description.is_none());
         assert!(req.organization_id.is_none());
@@ -363,7 +373,7 @@ mod tests {
 
     #[test]
     fn test_create_ssh_key_request_deserialize_empty_string_name_fails_validation() {
-        let raw = r#"{"name":"","public_key":"ssh-ed25519 AAAA... u@h"}"#;
+        let raw = r#"{"name":"","private_key":"-----BEGIN OPENSSH PRIVATE KEY-----\n...","public_key":"ssh-ed25519 AAAA... u@h"}"#;
         let req: CreateSshKeyRequest = serde_json::from_str(raw).expect("deserialize");
         assert!(req.validate().is_err());
     }

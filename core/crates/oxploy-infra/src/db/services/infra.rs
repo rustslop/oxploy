@@ -135,12 +135,32 @@ pub async fn create_ssh_key(
     model.insert(db).await
 }
 
+fn decrypt_stored_ssh_key(value: &str) -> Result<String, DbErr> {
+    let Some(ciphertext) = value.strip_prefix("enc:") else {
+        return Ok(value.to_owned());
+    };
+    let hex = std::env::var("OXPLOY_DATA_KEY").unwrap_or_default();
+    if hex.is_empty() {
+        return Err(DbErr::Custom(
+            "OXPLOY_DATA_KEY is not set; cannot decrypt stored SSH private key".to_owned(),
+        ));
+    }
+    let key = oxploy_auth::parse_key(&hex)
+        .map_err(|e| DbErr::Custom(format!("invalid OXPLOY_DATA_KEY: {e}")))?;
+    oxploy_auth::decrypt(&key, ciphertext)
+        .map_err(|e| DbErr::Custom(format!("failed to decrypt SSH private key: {e}")))
+}
+
 #[instrument(skip(db), fields(ssh_key_id = %id))]
 pub async fn find_ssh_key_by_id(
     db: &DatabaseConnection,
     id: &str,
 ) -> Result<Option<ssh_key::Model>, DbErr> {
-    ssh_key::Entity::find_by_id(id).one(db).await
+    let Some(mut model) = ssh_key::Entity::find_by_id(id).one(db).await? else {
+        return Ok(None);
+    };
+    model.private_key = decrypt_stored_ssh_key(&model.private_key)?;
+    Ok(Some(model))
 }
 
 #[instrument(skip(db), fields(org_id = %org_id))]

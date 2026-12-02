@@ -4339,6 +4339,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "git2",
+ "oxploy-auth",
  "oxploy-domain",
  "oxploy-test-support",
  "russh",

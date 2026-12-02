@@ -278,6 +278,8 @@ async fn spawn_deploys_for_apps(
     matching: Vec<oxploy_infra::db::entities::application::Model>,
     changed_files: &[String],
 ) -> Result<Vec<String>, ApiError> {
+    use sea_orm::TransactionTrait;
+
     let mut triggered = Vec::new();
     for app in matching {
         // Watch-path gating: a push that touches no watched path is skipped.
@@ -290,8 +292,12 @@ async fn spawn_deploys_for_apps(
         }
 
         let app_name = app.app_name.clone();
+        // One transaction per application: its deployment record, the
+        // deployments this one supersedes and its job are written together, so
+        // a job the queue refuses leaves no record behind (JOB-022).
+        let tx = state.db.begin().await?;
         let deployment = oxploy_infra::db::services::core::create_deployment(
-            &state.db,
+            &tx,
             format!("{provider_label} push to {}", app.branch.as_deref().unwrap_or("default")),
             format!("{}/logs/{}/deploy.log", state.config.data_dir, app_name),
             Some(app.application_id.clone()),
@@ -338,7 +344,7 @@ async fn spawn_deploys_for_apps(
         job.build_secrets = None;
         // Before the new job is queued, so it is never among those it
         // cancels (JOB-008).
-        oxploy_jobs::cancel::supersede(&state.db, &app.application_id, None, app.cancel_superseded)
+        oxploy_jobs::cancel::supersede(&tx, &app.application_id, None, app.cancel_superseded)
             .await?;
         let new_job = oxploy_jobs::queue::NewJob::new(
             oxploy_infra::db::entities::enums::JobKind::Deploy,
@@ -347,7 +353,8 @@ async fn spawn_deploys_for_apps(
             oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),
         )
         .map_err(ApiError::from)?;
-        oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+        oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+        tx.commit().await?;
 
         triggered.push(app_name);
     }
@@ -374,6 +381,8 @@ pub(crate) async fn spawn_matching_previews(
     pr_title: &str,
     pr_url: &str,
 ) -> Result<Vec<String>, ApiError> {
+    use sea_orm::TransactionTrait;
+
     let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
     let matching: Vec<_> = apps
         .into_iter()
@@ -390,8 +399,13 @@ pub(crate) async fn spawn_matching_previews(
         let subdomain =
             oxploy_domain::preview::generate_preview_subdomain(&app.app_name, pr_number);
 
+        // One transaction per application: the preview record, its deployment
+        // record, the deployments this one supersedes and its job are written
+        // together, so a job the queue refuses leaves no record behind
+        // (JOB-022).
+        let tx = state.db.begin().await?;
         let preview = oxploy_infra::db::services::infra::create_preview_deployment(
-            &state.db,
+            &tx,
             pr_branch.to_owned(),
             pr_number.to_string(),
             pr_number.to_string(),
@@ -404,7 +418,7 @@ pub(crate) async fn spawn_matching_previews(
         .await?;
 
         let deployment = oxploy_infra::db::services::core::create_deployment(
-            &state.db,
+            &tx,
             format!("preview-deploy-{subdomain}"),
             format!(
                 "{}/deployments/{}/log",
@@ -455,7 +469,7 @@ pub(crate) async fn spawn_matching_previews(
         // A preview supersedes the earlier deployments of that same preview
         // only, and before the new job is queued (JOB-008).
         oxploy_jobs::cancel::supersede(
-            &state.db,
+            &tx,
             &app.application_id,
             Some(&preview.preview_deployment_id),
             app.cancel_superseded,
@@ -468,7 +482,8 @@ pub(crate) async fn spawn_matching_previews(
             oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),
         )
         .map_err(ApiError::from)?;
-        oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+        oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+        tx.commit().await?;
 
         triggered.push(subdomain);
     }

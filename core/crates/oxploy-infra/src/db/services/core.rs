@@ -484,9 +484,11 @@ pub async fn find_all_applications(
 /// mutation that flows through this service — the API PATCH, git-provider
 /// saves, resource-limit saves — must advance the timestamp, which
 /// previously stayed frozen at the creation value.
+///
+/// A caller that gives a transaction gets the update inside it.
 #[instrument(skip(db, active))]
-pub async fn update_application(
-    db: &DatabaseConnection,
+pub async fn update_application<C: ConnectionTrait>(
+    db: &C,
     mut active: application::ActiveModel,
 ) -> Result<application::Model, DbErr> {
     active.updated_at = Set(now_rfc3339());
@@ -601,9 +603,11 @@ pub async fn find_composes_by_environment(
 }
 
 /// Update a compose service by primary key.
+///
+/// A caller that gives a transaction gets the update inside it.
 #[instrument(skip(db, active))]
-pub async fn update_compose(
-    db: &DatabaseConnection,
+pub async fn update_compose<C: ConnectionTrait>(
+    db: &C,
     active: compose::ActiveModel,
 ) -> Result<compose::Model, DbErr> {
     active.update(db).await
@@ -626,9 +630,12 @@ pub async fn delete_compose(
 ///
 /// Status defaults to `Running`. All association IDs are left as `None` and can
 /// be set later via `update_deployment_*` helpers.
+///
+/// A caller that gives a transaction gets the row inside it, so it can put the
+/// row and the job that names it on record together or not at all.
 #[instrument(skip(db), fields(deployment_title = %title))]
-pub async fn create_deployment(
-    db: &DatabaseConnection,
+pub async fn create_deployment<C: ConnectionTrait>(
+    db: &C,
     title: String,
     log_path: String,
     app_id: Option<String>,

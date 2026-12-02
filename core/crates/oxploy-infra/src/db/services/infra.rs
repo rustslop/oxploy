@@ -861,8 +861,8 @@ pub async fn delete_volume_backup(
 // ===========================================================================
 
 #[instrument(skip(db), fields(branch = %branch))]
-pub async fn create_preview_deployment(
-    db: &DatabaseConnection,
+pub async fn create_preview_deployment<C: ConnectionTrait>(
+    db: &C,
     branch: String,
     pull_request_id: String,
     pull_request_number: String,

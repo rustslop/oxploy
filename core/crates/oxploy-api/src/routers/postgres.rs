@@ -162,6 +162,9 @@ pub async fn delete_postgres(
 #[instrument(skip_all)]
 /// Shared helper to enqueue a managed database container deployment onto the
 /// durable `job` queue (P02.S03).
+///
+/// The deployment record and the job are one transaction: a job the queue
+/// does not take leaves no record behind (JOB-022).
 pub(crate) async fn enqueue_database_deploy(
     state: &AppState,
     database_type: oxploy_jobs::job::DatabaseDeployType,
@@ -171,12 +174,15 @@ pub(crate) async fn enqueue_database_deploy(
     server_id: Option<String>,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    use sea_orm::TransactionTrait;
+
     let log_path = format!(
         "{}/deployments/{kind_slug}-{database_id}/log",
         state.config.data_dir.trim_end_matches('/')
     );
+    let tx = state.db.begin().await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
-        &state.db,
+        &tx,
         format!("{kind_slug}-deploy-{app_name}"),
         log_path.clone(),
         None,
@@ -199,7 +205,8 @@ pub(crate) async fn enqueue_database_deploy(
         actor,
     )
     .map_err(ApiError::from)?;
-    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
 
     Ok((
         axum::http::StatusCode::ACCEPTED,

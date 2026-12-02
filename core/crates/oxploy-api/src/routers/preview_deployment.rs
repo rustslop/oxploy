@@ -212,9 +212,13 @@ pub async fn preview_deploy(
     let subdomain =
         oxploy_domain::preview::generate_preview_subdomain(&app.app_name, body.pull_request_number);
 
-    // Create the preview deployment record via the infra layer.
+    // The preview record, its deployment record and the job are written in one
+    // transaction: a job the queue refuses leaves neither record behind
+    // (JOB-022).
+    use sea_orm::TransactionTrait;
+    let tx = state.db.begin().await?;
     let preview = oxploy_infra::db::services::infra::create_preview_deployment(
-        &state.db,
+        &tx,
         body.branch.clone(),
         body.pull_request_number.to_string(),
         body.pull_request_number.to_string(),
@@ -237,7 +241,7 @@ pub async fn preview_deploy(
     // image before that landed).
     let preview_id = preview.preview_deployment_id.clone();
     let deployment = oxploy_infra::db::services::core::create_deployment(
-        &state.db,
+        &tx,
         format!("preview-deploy-{subdomain}"),
         format!("{}/deployments/{preview_id}/log", state.config.data_dir.trim_end_matches('/')),
         Some(application_id.clone()),
@@ -285,7 +289,7 @@ pub async fn preview_deploy(
     // A preview supersedes the earlier deployments of that same preview
     // only, and before the new job is queued (JOB-008).
     oxploy_jobs::cancel::supersede(
-        &state.db,
+        &tx,
         &app.application_id,
         Some(&preview.preview_deployment_id),
         app.cancel_superseded,
@@ -298,7 +302,8 @@ pub async fn preview_deploy(
         crate::routers::actor_of(&auth),
     )
     .map_err(ApiError::from)?;
-    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
 
     Ok((
         axum::http::StatusCode::ACCEPTED,

@@ -1406,6 +1406,9 @@ async fn load_backup_for_manual_run(
 ///
 /// Resolves the S3 destination credentials, builds an [`S3Service`], and
 /// dispatches to [`oxploy_jobs::backup::run_backup`].
+///
+/// The deployment record and the job are one transaction: a job the queue
+/// does not take leaves no record behind (JOB-022).
 async fn enqueue_backup_job(
     state: AppState,
     backup: oxploy_infra::db::entities::backup::Model,
@@ -1425,16 +1428,15 @@ async fn enqueue_backup_job(
         data_dir.as_deref().unwrap_or("/var/lib/oxploy"),
         backup.backup_id
     );
+    let tx = state.db.begin().await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
-        &state.db,
+        &tx,
         format!("Backup: {}", backup.app_name),
         log_path,
         None,
         None,
     )
-    .await
-    .ok();
-    let deployment_id = deployment.as_ref().map(|d| d.deployment_id.clone());
+    .await?;
 
     let job = oxploy_jobs::job::BackupJob {
         backup_id: backup.backup_id.clone(),
@@ -1450,7 +1452,7 @@ async fn enqueue_backup_job(
         database_password: None,
         data_dir,
         include_encryption_key: backup.include_encryption_key,
-        deployment_id,
+        deployment_id: Some(deployment.deployment_id.clone()),
     };
 
     let new_job = oxploy_jobs::queue::NewJob::new(
@@ -1460,7 +1462,8 @@ async fn enqueue_backup_job(
         actor,
     )
     .map_err(ApiError::from)?;
-    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
     Ok(queued.id)
 }
 

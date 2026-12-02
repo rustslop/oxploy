@@ -32,6 +32,7 @@ mod m20261105_000001_normalize_stored_env;
 mod m20261107_000001_add_instance_timezone;
 mod m20261107_000002_rename_dokploy_schema_names;
 mod m20261124_000001_create_job_table;
+mod m20261202_000001_add_deployment_queue_limit;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -65,6 +66,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261107_000001_add_instance_timezone::Migration),
             Box::new(m20261107_000002_rename_dokploy_schema_names::Migration),
             Box::new(m20261124_000001_create_job_table::Migration),
+            Box::new(m20261202_000001_add_deployment_queue_limit::Migration),
         ]
     }
 }

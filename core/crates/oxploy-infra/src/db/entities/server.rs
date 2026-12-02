@@ -45,6 +45,8 @@ pub struct Model {
     /// Concurrent build slots allowed on this server (upstream 0172).
     #[sea_orm(column_name = "buildsConcurrency")]
     pub builds_concurrency: i32,
+    /// Maximum number of queued deployments allowed on this server (JOB-005).
+    pub deployment_queue_limit: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

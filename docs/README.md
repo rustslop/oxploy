@@ -23,9 +23,9 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 585 | 170 | 65 | 350 | 29% |
+| **All reference features** | 585 | 170 | 66 | 349 | 29% |
 | Dokploy | 301 | 168 | 60 | 73 | 56% |
-| Coolify | 330 | 118 | 49 | 163 | 36% |
+| Coolify | 330 | 118 | 50 | 162 | 36% |
 | Komodo | 79 | 27 | 4 | 48 | 34% |
 | Pier | 107 | 56 | 6 | 45 | 52% |
 | Temps | 128 | 34 | 5 | 89 | 27% |
@@ -40,7 +40,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 40 | 2 | 1 | 93% | 3 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 20 | 27 | 17 | 6 | 4 | 63% | 17 | P00 |
-| P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 19 | 4 | 7 | 8 | 21% | 22 | P00, P01 |
+| P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 19 | 4 | 8 | 7 | 21% | 22 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 3 | 15 | 10% | 35 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 9 | 37 | 7 | 3 | 27 | 19% | 50 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 16 | 69 | 29 | 8 | 32 | 42% | 66 | P00, P01, P02, P03, P04, P10 |

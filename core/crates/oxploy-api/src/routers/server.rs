@@ -661,8 +661,8 @@ pub async fn get_builds_concurrency(
 
 /// Update the per-server builds concurrency limit.
 ///
-/// Servers-monitoring task 6 (DB-backed; enforced in the job layer by
-/// `oxploy_jobs::concurrency::enforce_builds_concurrency`).
+/// Stored on `server.buildsConcurrency` and enforced at claim time by
+/// `oxploy_jobs::queue::claim`.
 #[instrument(skip_all)]
 pub async fn update_builds_concurrency(
     auth: AuthUser,
@@ -682,6 +682,57 @@ pub async fn update_builds_concurrency(
     Ok(Json(serde_json::json!({
         "serverId": updated.server_id,
         "buildsConcurrency": updated.builds_concurrency,
+    })))
+}
+
+/// Request body for updating a server's deployment queue length limit.
+#[derive(Debug, Deserialize, garde::Validate)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateDeploymentQueueLimitRequest {
+    #[garde(range(min = 1, max = 10_000))]
+    pub deployment_queue_limit: i32,
+}
+
+/// Get a server's deployment queue length limit (JOB-005).
+#[instrument(skip_all)]
+pub async fn get_deployment_queue_limit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    Ok(Json(serde_json::json!({
+        "server_id": server.server_id,
+        "deployment_queue_limit": server.deployment_queue_limit,
+    })))
+}
+
+/// Update a server's deployment queue length limit (JOB-005).
+///
+/// Stored on `server.deployment_queue_limit` and enforced by
+/// `oxploy_jobs::queue::enqueue`.
+#[instrument(skip_all)]
+pub async fn update_deployment_queue_limit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateDeploymentQueueLimitRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    body.validate()?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = server.into();
+    active.deployment_queue_limit = Set(body.deployment_queue_limit);
+    let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
+    Ok(Json(serde_json::json!({
+        "server_id": updated.server_id,
+        "deployment_queue_limit": updated.deployment_queue_limit,
     })))
 }
 
@@ -854,6 +905,7 @@ mod tests {
             ssh_key_id: None,
             metrics_config: serde_json::json!({}),
             builds_concurrency: 1,
+            deployment_queue_limit: oxploy_jobs::concurrency::DEFAULT_DEPLOYMENT_QUEUE_LIMIT,
         }
     }
 

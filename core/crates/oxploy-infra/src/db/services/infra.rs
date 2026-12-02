@@ -1087,6 +1087,7 @@ pub async fn create_web_server_settings(
         builds_concurrency: Set(1),
         traefik_dashboard: Set(false),
         instance_timezone: Set(None),
+        deployment_queue_limit: Set(25),
     };
     model.insert(db).await
 }

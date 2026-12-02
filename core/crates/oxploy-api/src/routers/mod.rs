@@ -254,6 +254,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/servers/{id}/builds-concurrency",
             get(server::get_builds_concurrency).patch(server::update_builds_concurrency),
         )
+        .route(
+            "/servers/{id}/deployment-queue-limit",
+            get(server::get_deployment_queue_limit).patch(server::update_deployment_queue_limit),
+        )
         .route("/servers/{id}/prerequisites", get(server::check_server_prerequisites))
         // Applications
         .route(
@@ -630,6 +634,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route(
             "/settings/builds-concurrency",
             get(settings::get_builds_concurrency).post(settings::update_builds_concurrency),
+        )
+        .route(
+            "/settings/deployment-queue-limit",
+            get(settings::get_deployment_queue_limit)
+                .post(settings::update_deployment_queue_limit)
+                .patch(settings::update_deployment_queue_limit),
         )
         .route("/settings/requests/active", get(settings::have_activate_requests))
         .route("/settings/requests/toggle", post(settings::toggle_requests))

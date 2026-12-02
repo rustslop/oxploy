@@ -41,6 +41,8 @@ pub struct Model {
     /// Instance timezone (IANA name) used by cron and display (PLT-019).
     /// NULL means UTC.
     pub instance_timezone: Option<String>,
+    /// Global default maximum number of queued deployments per server (JOB-005).
+    pub deployment_queue_limit: i32,
 }
 
 /// This table relates to no other entity.

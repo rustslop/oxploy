@@ -298,6 +298,10 @@ async fn run_docker_build_command(
 /// exposure). The login targets the daemon of `docker` (DOCKER_HOST), so
 /// remote build servers pull with these credentials too. The login process
 /// runs through `cancel`, so a deploy asked to stop does not log in.
+///
+/// The directory is registered with `cancel`, as the clone is, so the worker
+/// removes it when it lets the deploy go while the login or the build runs,
+/// and not only when `build_dockerfile` returns (JOB-025).
 async fn cli_registry_login(
     docker: &DockerClient,
     registry_auth: Option<&RegistryAuth>,
@@ -308,6 +312,7 @@ async fn cli_registry_login(
 
     let dir = tempfile::tempdir().map_err(JobError::Io)?;
     let config_dir = dir.keep();
+    cancel.temp_dir(config_dir.clone());
 
     let mut command = docker.cli_command();
     command

@@ -1816,6 +1816,17 @@ fn resolve_build_dir(clone_dir: &Path, build_path: Option<&str>) -> JobResult<Pa
 // Git clone
 // ---------------------------------------------------------------------------
 
+/// The start of the name of the directory a deploy clones into, under the
+/// temp dir. [`recovery::remove_unheld_clones`](crate::recovery::remove_unheld_clones)
+/// finds by it the clones of the deploys no worker runs.
+pub(crate) const BUILD_DIR_PREFIX: &str = "oxploy-build-";
+
+/// Where the deploy `deployment_id` clones its repository: a directory of its
+/// own under the temp dir.
+pub(crate) fn build_dir_for(deployment_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("{BUILD_DIR_PREFIX}{deployment_id}"))
+}
+
 /// Clone the application's git repository and return the build directory path.
 #[instrument(skip(job, ssh_key_path, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
 async fn clone_and_prepare(
@@ -1826,7 +1837,7 @@ async fn clone_and_prepare(
     let repo_url = build_git_url(job)?;
 
     // Create a build directory under /tmp
-    let build_dir = std::env::temp_dir().join(format!("oxploy-build-{}", job.deployment_id));
+    let build_dir = build_dir_for(&job.deployment_id);
     if build_dir.exists() {
         tokio::fs::remove_dir_all(&build_dir).await.map_err(JobError::Io)?;
     }

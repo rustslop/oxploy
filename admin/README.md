@@ -28,3 +28,4 @@ The suite does not use the dev server. `bunx playwright test` starts the E2E sta
 - `e2e/setup.ts`: signs the admin in once; every other spec starts signed in.
 - `e2e/service.ts`: opens a service's page the way a user does, from the projects page.
 - `tests/e2e-stack.test.ts`: keeps the config's regex to the line the runner prints.
+- `tests/e2e-sign-in.test.ts`: keeps a sign-in's wait whole. A spec that types the password holds, when it waits for the dashboard, the config's whole timeout besides the wait, and waits 30 s.

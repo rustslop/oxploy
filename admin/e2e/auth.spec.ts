@@ -4,6 +4,7 @@ import { open, stack } from "./stack";
 test.use({ storageState: { cookies: [], origins: [] } });
 
 test("the sign-in page signs the admin in", async ({ page }) => {
+	test.setTimeout(60_000);
 	await open(page, "");
 	await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 	await page.getByLabel("Email").fill(stack.email);

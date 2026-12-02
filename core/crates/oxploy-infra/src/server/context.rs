@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sea_orm::DatabaseConnection;
 use tracing::instrument;
@@ -195,6 +196,13 @@ impl ProcessExecutor for ServerExecutor {
     }
 }
 
+/// Monotonic counter for unique temp-file suffixes in atomic writes.
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 /// Returns `true` when `server_id` refers to the local Oxploy host.
 #[must_use]
 pub fn is_local_server_id(server_id: Option<&str>) -> bool {
@@ -338,6 +346,121 @@ impl ServerContext {
     #[must_use]
     pub fn ssh(&self) -> Option<&Arc<SshClient>> {
         self.ssh.as_ref()
+    }
+
+    /// Atomically write `data` to `path` on this server using a temp file in
+    /// the same directory followed by a rename, ensuring parent directories
+    /// exist so readers (such as Traefik) never observe a partial file.
+    #[instrument(skip(self, data), fields(path = %path.display(), local = self.is_local()))]
+    pub async fn write_file_atomic(&self, path: &Path, data: &[u8]) -> Result<(), InfraError> {
+        let parent = path.parent().ok_or_else(|| InfraError::InvalidPath(path.to_path_buf()))?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| InfraError::InvalidPath(path.to_path_buf()))?;
+
+        if self.is_local() {
+            tokio::fs::create_dir_all(parent).await.map_err(InfraError::Io)?;
+        } else {
+            let parent_str = path_str(parent)?;
+            let out =
+                self.executor().exec(&format!("mkdir -p {}", shell_quote(parent_str))).await?;
+            if out.exit_code != 0 {
+                return Err(InfraError::OperationFailed(format!(
+                    "mkdir -p {parent_str} failed (exit {}): {}",
+                    out.exit_code,
+                    out.stderr.trim()
+                )));
+            }
+        }
+
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+        self.files().write(&tmp_path, data).await?;
+
+        if let Err(rename_err) = self.files().rename(&tmp_path, path).await {
+            if self.is_local() {
+                let _ = self.files().remove(&tmp_path).await;
+                return Err(rename_err);
+            }
+            // SFTP v3 `SSH_FXP_RENAME` fails when the destination already
+            // exists; fall back to POSIX `mv -f` (single `rename(2)` syscall)
+            // on the remote host so replacement stays atomic.
+            let tmp_str = path_str(&tmp_path)?;
+            let dst_str = path_str(path)?;
+            let out = self
+                .executor()
+                .exec(&format!("mv -f {} {}", shell_quote(tmp_str), shell_quote(dst_str)))
+                .await?;
+            if out.exit_code != 0 {
+                let _ = self.files().remove(&tmp_path).await;
+                return Err(InfraError::OperationFailed(format!(
+                    "mv -f {tmp_str} {dst_str} failed (exit {}): {}",
+                    out.exit_code,
+                    out.stderr.trim()
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Set POSIX permissions on `path` on this server.
+    #[instrument(skip(self), fields(path = %path.display(), mode = format!("{mode:o}")))]
+    pub async fn set_file_mode(&self, path: &Path, mode: u32) -> Result<(), InfraError> {
+        if self.is_local() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                    .await
+                    .map_err(InfraError::Io)?;
+            }
+            return Ok(());
+        }
+        let target = path_str(path)?;
+        let out =
+            self.executor().exec(&format!("chmod {:o} {}", mode, shell_quote(target))).await?;
+        if out.exit_code != 0 {
+            return Err(InfraError::OperationFailed(format!(
+                "chmod {:o} {target} failed (exit {}): {}",
+                mode,
+                out.exit_code,
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Remove `path` if it exists on this server.
+    #[instrument(skip(self), fields(path = %path.display()))]
+    pub async fn remove_file_if_exists(&self, path: &Path) -> Result<(), InfraError> {
+        if self.files().exists(path).await? {
+            self.files().remove(path).await?;
+        }
+        Ok(())
+    }
+
+    /// Recursively remove directory `path` if it exists on this server.
+    #[instrument(skip(self), fields(path = %path.display()))]
+    pub async fn remove_dir_all_if_exists(&self, path: &Path) -> Result<(), InfraError> {
+        if self.is_local() {
+            if tokio::fs::try_exists(path).await.map_err(InfraError::Io)? {
+                tokio::fs::remove_dir_all(path).await.map_err(InfraError::Io)?;
+            }
+            return Ok(());
+        }
+        let target = path_str(path)?;
+        let out = self.executor().exec(&format!("rm -rf {}", shell_quote(target))).await?;
+        if out.exit_code != 0 {
+            return Err(InfraError::OperationFailed(format!(
+                "rm -rf {target} failed (exit {}): {}",
+                out.exit_code,
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
     }
 
     /// Close the Docker tunnel and disconnect the underlying SSH session, if any.

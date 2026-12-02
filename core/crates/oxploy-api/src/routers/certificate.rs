@@ -102,11 +102,20 @@ pub async fn delete_certificate(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Certificate)?;
+    let cert = oxploy_infra::db::services::infra::find_certificate_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
     let res = oxploy_infra::db::services::infra::delete_certificate(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("certificate {id} not found")));
     }
-    proxy_sync::remove_certificate_files(&id, &state.config.data_dir);
+    proxy_sync::remove_certificate_files(
+        &state.db,
+        cert.server_id.as_deref(),
+        &id,
+        &state.config.data_dir,
+    )
+    .await;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -148,11 +157,14 @@ pub async fn upload_certificate(
 
     let cert_id = ulid::Ulid::new().to_string();
     let dir = proxy_sync::write_certificate_files(
+        &state.db,
+        body.server_id.as_deref(),
         &cert_id,
         &body.certificate_chain,
         &body.private_key,
         &state.config.data_dir,
-    )?;
+    )
+    .await?;
 
     let encrypted_key =
         crate::crypto::encrypt_value(state.encryption_key.as_deref(), &body.private_key)

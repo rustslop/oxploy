@@ -20,7 +20,7 @@
 | EXE-006 | Docker tools take a server | DC | 🟡 | Implemented on 2026-12-02 in the commit of P03.S04: all Docker tool routes in `core/crates/oxploy-api/src/routers/docker.rs` and `core/crates/oxploy-api/src/routers/docker_image.rs` now accept `server_id`, resolve `ServerContext::resolve`, and close the tunnel afterwards (with `get_volume_size` using `ServerExecutor` on remote hosts). Not yet verified: that is the final pass (D-21). | P03.S04 |
 | EXE-007 | Logs and stats streams honor the server | DC | 🟡 | Implemented on 2026-12-02 in the commit of P03.S04: `/ws/docker-container-logs/{id}` and `/ws/listen-docker-stats-monitoring/{id}` (`core/crates/oxploy-api/src/ws.rs`) resolve the container's server (explicit `server_id`, managed resource lookup, or server probe), keep one SSH tunnel per WS connection, and close the tunnel via `TunnelGuard`/`ServerContext::close` when the socket closes. Not yet verified: that is the final pass (D-21). | P03.S04 |
 | EXE-008 | Container terminal honors the server | DC | 🟡 | Implemented on 2026-12-02 in the commit of P03.S04: `/ws/docker-container-terminal/{id}` and `/ws/terminal?container_id=...` (`core/crates/oxploy-api/src/ws.rs`) resolve the container's `ServerContext`, relay exec TTY over the server's single SSH tunnel, and close the tunnel and SSH session when the socket closes. Not yet verified: that is the final pass (D-21). | P03.S04 |
-| EXE-009 | Proxy config written to the owning server | DC | ❌ | `core/crates/oxploy-api/src/routers/proxy_sync.rs:32` writes local files only | P03.S05 |
+| EXE-009 | Proxy config written to the owning server | DC | 🟡 | Implemented on 2026-12-03 in the commit of P03.S05: `ServerContext::write_file_atomic` (`core/crates/oxploy-infra/src/server/context.rs`) writes via temp file and atomic rename through `ServerFiles`, and `proxy_sync.rs` plus `deploy.rs` (`generate_traefik_config`, `generate_preview_traefik_config`) now write and remove Traefik dynamic configs and custom certificates on the owning server's `ServerContext`. Not yet verified: that is the final pass (D-21). | P03.S05 |
 | EXE-010 | Remote schedules | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:715` uses `RemoteExecutor` | — |
 | EXE-011 | Remote build servers | DC | 🟡 | `core/crates/oxploy-jobs/src/deploy.rs:1703` handles Docker builds; the image must still reach the target node | P03.S06 |
 | EXE-012 | Server validate checks the actual server | DC | 🟡 | Implemented on 2026-12-02 in the commit of P03.S01: `validate_server` (`core/crates/oxploy-api/src/routers/server.rs`) resolves `ServerContext` for the server and runs `docker info --format '{{.ServerVersion}}'` through its `ProcessExecutor`, returning `ssh`/`docker`/`valid` booleans from the real check. Not yet verified: that is the final pass (D-21). | P03.S01 |
@@ -82,6 +82,7 @@
 - **Acceptance:** A domain on node B's app answers through B's proxy, and A's config has no entry for it.
 - **Verify:** `just e2e two_node_domain`
 - **Size:** M
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first, with `just e2e two_node_domain`, that a domain on node B's app is written atomically to node B's Traefik dynamic config and answered through B's proxy while node A's config has no entry for it.
 
 ### P03.S06 — Build server delivery and registry login
 - **Features:** EXE-011, EXE-017

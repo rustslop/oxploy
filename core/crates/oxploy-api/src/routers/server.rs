@@ -281,28 +281,48 @@ pub async fn validate(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    let is_local = server.server_id == "local";
+    let ctx = match oxploy_infra::server::ServerContext::resolve(&state.db, Some(&server.server_id))
+        .await
+    {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            return Ok(Json(serde_json::json!({
+                "ssh": false,
+                "docker": false,
+                "valid": false,
+                "message": err.to_string(),
+            })));
+        }
+    };
 
-    if is_local {
-        let docker_ok = state.docker.ping().await.is_ok();
-        return Ok(Json(serde_json::json!({
+    let docker_check = ctx.executor().exec("docker info --format '{{.ServerVersion}}'").await;
+    match docker_check {
+        Ok(out) if out.success() => Ok(Json(serde_json::json!({
             "ssh": true,
-            "docker": docker_ok,
-            "valid": docker_ok
-        })));
+            "docker": true,
+            "valid": true,
+        }))),
+        Ok(out) => {
+            let detail = out.stderr.trim();
+            let message = if detail.is_empty() {
+                format!("docker info exited with status {}", out.exit_code)
+            } else {
+                detail.to_owned()
+            };
+            Ok(Json(serde_json::json!({
+                "ssh": true,
+                "docker": false,
+                "valid": false,
+                "message": message,
+            })))
+        }
+        Err(err) => Ok(Json(serde_json::json!({
+            "ssh": true,
+            "docker": false,
+            "valid": false,
+            "message": err.to_string(),
+        }))),
     }
-
-    let addr = format!("{}:{}", server.ip_address, server.port);
-    let ssh_ok = tokio::net::TcpStream::connect(&addr).await.is_ok();
-
-    Ok(Json(serde_json::json!({
-        "ssh": ssh_ok,
-        "docker": serde_json::Value::Null,
-        "valid": false,
-        "message": format!(
-            "SSH to {addr} was checked; remote Docker cannot be verified from here until P03 lands"
-        )
-    })))
 }
 
 /// Read monitoring metrics for a server's containers.

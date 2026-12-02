@@ -215,6 +215,92 @@ impl DockerClient {
         Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")) })
     }
 
+    /// Connect to a remote Docker daemon Unix socket through a shared SSH session.
+    ///
+    /// Binds a local ephemeral TCP port and forwards connections over SSH
+    /// `direct-streamlocal` to `socket_path` (typically `/var/run/docker.sock`).
+    #[instrument(skip(ssh_client))]
+    pub async fn connect_via_shared_ssh_socket(
+        ssh_client: std::sync::Arc<SshClient>,
+        socket_path: &str,
+    ) -> Result<Self, InfraError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| InfraError::ssh_msg(format!("failed to bind local tunnel port: {e}")))?;
+        let local_port = listener
+            .local_addr()
+            .map_err(|e| InfraError::ssh_msg(format!("failed to get local port: {e}")))?
+            .port();
+
+        let remote_socket = socket_path.to_owned();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut local_stream, _addr)) = listener.accept().await else {
+                    tracing::debug!("SSH socket tunnel listener closed");
+                    break;
+                };
+
+                let channel =
+                    ssh_client.handle().channel_open_direct_streamlocal(&remote_socket).await;
+
+                match channel {
+                    Ok(mut channel) => {
+                        tokio::spawn(async move {
+                            let mut buf_local = vec![0u8; 8192];
+
+                            loop {
+                                tokio::select! {
+                                    result = local_stream.read(&mut buf_local) => {
+                                        match result {
+                                            Ok(0) | Err(_) => break,
+                                            Ok(n) => {
+                                                if channel.data(&buf_local[..n]).await.is_err() {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    msg = channel.wait() => {
+                                        match msg {
+                                            Some(russh::ChannelMsg::Data { data }) => {
+                                                if local_stream.write_all(&data).await.is_err() {
+                                                    break;
+                                                }
+                                            }
+                                            Some(russh::ChannelMsg::Eof) | None => break,
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+
+                            let _ = channel.eof().await;
+                            let _ = local_stream.shutdown().await;
+                        });
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            socket = %remote_socket,
+                            "failed to open SSH direct-streamlocal channel for Docker tunnel"
+                        );
+                    }
+                }
+            }
+        });
+
+        let version = ClientVersion { major_version: 1, minor_version: 45 };
+        let addr = format!("127.0.0.1:{local_port}");
+        let docker =
+            Docker::connect_with_http(addr.as_str(), 120, &version).map_err(InfraError::Docker)?;
+
+        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")) })
+    }
+
     /// Ping the Docker daemon.
     #[instrument(skip(self))]
     pub async fn ping(&self) -> Result<String, InfraError> {

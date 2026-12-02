@@ -224,38 +224,60 @@ impl SshClient {
         })
     }
 
+    async fn open_sftp(&self) -> Result<SftpSession, InfraError> {
+        let channel =
+            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
+        channel.request_subsystem(true, "sftp").await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
+        SftpSession::new(channel.into_stream()).await.map_err(|e| InfraError::Sftp(Box::new(e)))
+    }
+
     /// Upload a file via SFTP.
     #[instrument(skip(self, data))]
     pub async fn upload_file(&self, remote_path: &str, data: &[u8]) -> Result<(), InfraError> {
-        let channel =
-            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
-
-        channel.request_subsystem(true, "sftp").await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
-
-        let sftp = SftpSession::new(channel.into_stream())
-            .await
-            .map_err(|e| InfraError::Sftp(Box::new(e)))?;
-
+        let sftp = self.open_sftp().await?;
         sftp.write(remote_path, data).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
-
         Ok(())
     }
 
     /// Download a file via SFTP.
     #[instrument(skip(self))]
     pub async fn download_file(&self, remote_path: &str) -> Result<Vec<u8>, InfraError> {
-        let channel =
-            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
-
-        channel.request_subsystem(true, "sftp").await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
-
-        let sftp = SftpSession::new(channel.into_stream())
-            .await
-            .map_err(|e| InfraError::Sftp(Box::new(e)))?;
-
+        let sftp = self.open_sftp().await?;
         let data = sftp.read(remote_path).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
-
         Ok(data)
+    }
+
+    /// Rename a file via SFTP.
+    #[instrument(skip(self))]
+    pub async fn rename_file(&self, from: &str, to: &str) -> Result<(), InfraError> {
+        let sftp = self.open_sftp().await?;
+        sftp.rename(from, to).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
+        Ok(())
+    }
+
+    /// Remove a file via SFTP.
+    #[instrument(skip(self))]
+    pub async fn remove_file(&self, remote_path: &str) -> Result<(), InfraError> {
+        let sftp = self.open_sftp().await?;
+        sftp.remove_file(remote_path).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
+        Ok(())
+    }
+
+    /// Check whether a remote path exists via SFTP.
+    #[instrument(skip(self))]
+    pub async fn file_exists(&self, remote_path: &str) -> Result<bool, InfraError> {
+        let sftp = self.open_sftp().await?;
+        sftp.try_exists(remote_path).await.map_err(|e| InfraError::Sftp(Box::new(e)))
+    }
+
+    /// Decode an SSH private key and return its OpenSSH public key string.
+    pub fn validate_private_key(key_content: &str) -> Result<String, InfraError> {
+        let key_pair = decode_secret_key(key_content, None)
+            .map_err(|e| InfraError::ssh_msg(format!("Failed to decode private key: {e}")))?;
+        key_pair
+            .public_key()
+            .to_openssh()
+            .map_err(|e| InfraError::ssh_msg(format!("Failed to encode public key: {e}")))
     }
 
     /// Connect to an SSH server with SSH key authentication (from file path).

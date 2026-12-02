@@ -10,6 +10,7 @@ repository.workspace = true
 default = []
 
 [dependencies]
+oxploy-auth = { path = "../oxploy-auth" }
 oxploy-domain = { path = "../oxploy-domain" }
 sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }

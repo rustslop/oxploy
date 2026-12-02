@@ -143,7 +143,7 @@ impl QueueDispatcher {
                     payload.database_user.get_or_insert(user);
                     payload.database_password.get_or_insert(password);
                 }
-                Ok(output(backup::run_backup(db, &s3, payload).await?)?)
+                Ok(output(backup::run_backup(db, &self.docker, &s3, payload).await?)?)
             }
             JobKind::Restore => {
                 let mut payload: RestoreJob = serde_json::from_value(job.payload.clone())

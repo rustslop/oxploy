@@ -730,6 +730,69 @@ impl DockerClient {
         Ok(ExecResult { stdout, stderr, exit_code })
     }
 
+    /// Run a command inside a running container with the given environment
+    /// variables, with no shell around it, and return its stdout as raw bytes,
+    /// its stderr as text, and how it ended.
+    ///
+    /// The command and the environment go in the exec request of the Docker
+    /// API and never on the command line of a process on the host: the process
+    /// list shows no password that an environment variable carries, and no
+    /// quoting stands between a password and the command that reads it.
+    ///
+    /// The exit code is `-1` when the daemon has not given one 30 seconds
+    /// after the output ended.
+    #[instrument(skip_all)]
+    pub async fn exec_output(
+        &self,
+        container_id: &str,
+        cmd: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<ExecOutput, InfraError> {
+        use futures_util::StreamExt;
+
+        let config = CreateExecOptions {
+            attach_stdin: Some(false),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(false),
+            env: (!env.is_empty())
+                .then(|| env.iter().map(|(name, value)| format!("{name}={value}")).collect()),
+            cmd: Some(cmd.iter().map(|part| (*part).to_string()).collect()),
+            ..Default::default()
+        };
+        let exec =
+            self.docker.create_exec(container_id, config).await.map_err(InfraError::Docker)?;
+        let start_config = StartExecOptions { tty: false, detach: false, output_capacity: None };
+        let mut stream = match self
+            .docker
+            .start_exec(&exec.id, Some(start_config))
+            .await
+            .map_err(InfraError::Docker)?
+        {
+            StartExecResults::Attached { output, .. } => output,
+            StartExecResults::Detached => {
+                return Err(InfraError::OperationFailed(format!(
+                    "the exec in {container_id} did not attach"
+                )));
+            }
+        };
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        while let Some(item) = stream.next().await {
+            match item.map_err(InfraError::Docker)? {
+                LogOutput::StdErr { message } => stderr.extend_from_slice(&message),
+                LogOutput::StdOut { message } | LogOutput::Console { message } => {
+                    stdout.extend_from_slice(&message);
+                }
+                LogOutput::StdIn { .. } => {}
+            }
+        }
+
+        let exit_code = self.exec_exit_code(&exec.id).await?;
+        Ok(ExecOutput { stdout, stderr: String::from_utf8_lossy(&stderr).into_owned(), exit_code })
+    }
+
     /// The exit code of an ended exec.
     ///
     /// The output of an exec can end before the daemon has recorded how the
@@ -1466,6 +1529,17 @@ pub struct ExecResult {
     /// Captured stdout.
     pub stdout: String,
     /// Captured stderr.
+    pub stderr: String,
+    /// Process exit code (-1 if unknown).
+    pub exit_code: i64,
+}
+
+/// Raw output of executing a command inside a container.
+#[derive(Debug, Clone)]
+pub struct ExecOutput {
+    /// Captured stdout bytes.
+    pub stdout: Vec<u8>,
+    /// Captured stderr text.
     pub stderr: String,
     /// Process exit code (-1 if unknown).
     pub exit_code: i64,

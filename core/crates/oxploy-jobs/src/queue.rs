@@ -727,7 +727,7 @@ pub fn is_legal_transition(from: JobStatus, to: JobStatus) -> bool {
 }
 
 /// Does a worker hold the job, so that only that worker may end it?
-fn is_held(status: JobStatus) -> bool {
+pub(crate) fn is_held(status: JobStatus) -> bool {
     matches!(status, JobStatus::Running | JobStatus::CancelRequested)
 }
 

@@ -19,7 +19,10 @@
 //!
 //! The directories are removed at the end of every job, cancelled or not
 //! (P02.S10): a deploy that runs its course leaves its clone under the temp
-//! dir otherwise, one full checkout per deployment.
+//! dir otherwise, one full checkout per deployment. A worker that dies ends
+//! no job, so the clone of its deploy is removed by
+//! [`recovery::remove_unheld_clones`](crate::recovery::remove_unheld_clones)
+//! once no job that names the deployment is held.
 
 use std::future::Future;
 use std::path::PathBuf;

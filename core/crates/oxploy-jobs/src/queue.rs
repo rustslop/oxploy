@@ -1210,7 +1210,10 @@ impl Worker {
     /// handler started through it is killed, and the handler ends the job.
     /// The job then ends as `done`, as `failed` with the error's text, or as
     /// `cancelled` when the handler gave up with [`JobError::Cancelled`] after
-    /// the request. It returns the finished row, or `None` when no job was
+    /// the request. Either way, the directories the job registered with
+    /// [`CancelScope::temp_dir`] are removed once its handler has returned,
+    /// so a deploy that runs its course does not leave its clone under the
+    /// temp dir. It returns the finished row, or `None` when no job was
     /// due.
     ///
     /// If this future is dropped before the handler finishes, the job stays
@@ -1276,8 +1279,8 @@ impl Worker {
             result = handler.run_with_cancel(&self.db, &claimed, &cancel) => Ok(result),
             // Dropping the handler's future is what stops the job: the
             // processes it started through the scope die with the guards that
-            // future drops. `cancel.stop()` below makes the cleanup remove
-            // the job's temp directories.
+            // future drops, and the cleanup below removes its temp
+            // directories.
             () = release => Err(LetGo),
         };
         drop(watch);
@@ -1287,7 +1290,6 @@ impl Worker {
             let ended = finish(&self.db, &claimed.id, &self.id, result).await?;
             return Ok(Some(Ran::Finished(ended)));
         }
-        cancel.stop();
         cancel.cleanup().await;
         drop(heartbeat);
         let released = let_go(&self.db, &claimed, &self.id).await?;

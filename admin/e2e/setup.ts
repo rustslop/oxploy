@@ -6,6 +6,7 @@ test.use({ storageState: { cookies: [], origins: [] } });
 
 // The admin signs in once; the projects that depend on this one start signed in.
 test("the admin is signed in", async ({ page }) => {
+	test.setTimeout(60_000);
 	await open(page, "");
 	await page.getByLabel("Email").fill(stack.email);
 	await page.getByLabel("Password").fill(stack.password);

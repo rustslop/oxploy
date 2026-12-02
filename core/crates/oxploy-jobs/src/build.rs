@@ -116,9 +116,13 @@ async fn build_dockerfile(
     // temporary CLI config dir so base images can be pulled from private
     // registries. The login targets the same daemon (DOCKER_HOST) as the
     // client. `None` when no registry auth is configured.
-    let auth_config_dir =
-        cli_registry_login(docker, ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()), cancel)
-            .await?;
+    let auth_config_dir = cli_registry_login(
+        docker,
+        ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()),
+        &ctx.deployment_id,
+        cancel,
+    )
+    .await?;
 
     // Secrets are exposed to BuildKit as environment variables referenced
     // by `--secret id=...,env=...` (same mechanism as upstream docker-file.ts).
@@ -289,8 +293,9 @@ async fn run_docker_build_command(
     cancel.run(&mut command).await
 }
 
-/// Log into the registry via the `docker` CLI using a temporary config
-/// directory (judge apps-builds round 8, finding 2).
+/// Log into the registry via the `docker` CLI using a directory named after
+/// the deployment under the temp dir (judge apps-builds round 8, finding 2;
+/// JOB-029).
 ///
 /// Returns the config dir path to pass as `docker --config <dir>` for the
 /// subsequent build, or `None` when no registry auth is configured. The
@@ -301,18 +306,41 @@ async fn run_docker_build_command(
 ///
 /// The directory is registered with `cancel`, as the clone is, so the worker
 /// removes it when it lets the deploy go while the login or the build runs,
-/// and not only when `build_dockerfile` returns (JOB-025).
+/// and not only when `build_dockerfile` returns (JOB-025); and because its
+/// name carries the deployment, [`recovery::remove_unheld_clones`](crate::recovery::remove_unheld_clones)
+/// removes the one a worker that died left.
+///
+/// # Errors
+///
+/// [`JobError::Io`] when the directory cannot be made, [`JobError::Cancelled`]
+/// when the job was asked to stop, and [`JobError::BuildFailed`] when the
+/// login cannot run or fails.
 async fn cli_registry_login(
     docker: &DockerClient,
     registry_auth: Option<&RegistryAuth>,
+    deployment_id: &str,
     cancel: &CancelScope,
 ) -> Result<Option<std::path::PathBuf>, JobError> {
     use tokio::io::AsyncWriteExt;
     let Some(ra) = registry_auth else { return Ok(None) };
 
-    let dir = tempfile::tempdir().map_err(JobError::Io)?;
-    let config_dir = dir.keep();
+    let config_dir = crate::deploy::registry_dir_for(deployment_id);
+    // Removed by the worker when the deploy ends, however it ends.
     cancel.temp_dir(config_dir.clone());
+    // What a run of this deploy before left, whose worker died, goes first:
+    // nothing of its login is kept, and the directory is made anew, private
+    // to this user, as the credentials written into it stay so.
+    if let Err(e) = tokio::fs::remove_dir_all(&config_dir).await {
+        match e.kind() {
+            std::io::ErrorKind::NotFound => {}
+            // A file at the path: `remove_dir_all` takes a directory or a symlink.
+            std::io::ErrorKind::NotADirectory => {
+                tokio::fs::remove_file(&config_dir).await.map_err(JobError::Io)?;
+            }
+            _ => return Err(JobError::Io(e)),
+        }
+    }
+    tokio::fs::DirBuilder::new().mode(0o700).create(&config_dir).await.map_err(JobError::Io)?;
 
     let mut command = docker.cli_command();
     command
@@ -434,6 +462,7 @@ async fn build_nixpacks(
             let static_ctx = BuildContext {
                 build_type: BuildType::Static,
                 app_name: ctx.app_name.clone(),
+                deployment_id: ctx.deployment_id.clone(),
                 image_tag: ctx.image_tag.clone(),
                 build_dir: publish_dir,
                 dockerfile: None,
@@ -817,6 +846,7 @@ mod tests {
         BuildContext {
             build_type: BuildType::Dockerfile,
             app_name: "test-app".to_owned(),
+            deployment_id: "x".to_owned(),
             image_tag: "localhost:5000/test-app:abc".to_owned(),
             build_dir: std::path::PathBuf::from("/tmp/oxploy-build-x"),
             dockerfile: None,

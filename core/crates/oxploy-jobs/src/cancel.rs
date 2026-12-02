@@ -19,8 +19,9 @@
 //!
 //! The directories are removed at the end of every job, cancelled or not
 //! (P02.S10): a deploy that runs its course leaves its clone under the temp
-//! dir otherwise, one full checkout per deployment. A worker that dies ends
-//! no job, so the clone of its deploy is removed by
+//! dir otherwise, one full checkout per deployment. A file a job registered
+//! goes the same way, such as the private git key of a deploy. A worker that
+//! dies ends no job, so what its deploy left under the temp dir is removed by
 //! [`recovery::remove_unheld_clones`](crate::recovery::remove_unheld_clones)
 //! once no job that names the deployment is held.
 
@@ -107,8 +108,9 @@ impl Drop for Running<'_> {
 ///   the handler's future is dropped while the process runs;
 /// - races a step that is an API stream through [`CancelScope::until_stopped`];
 /// - registers each directory it creates under the temp dir with
-///   [`CancelScope::temp_dir`], which [`CancelScope::cleanup`] removes when
-///   the job ends, however it ends.
+///   [`CancelScope::temp_dir`], and each file with [`CancelScope::temp_file`],
+///   which [`CancelScope::cleanup`] removes when the job ends, however it
+///   ends.
 ///
 /// A pid is registered from its spawn until the wait that reaps it has
 /// returned, so a kill does not reach a pid the kernel has handed out again,
@@ -119,6 +121,7 @@ pub struct CancelScope {
     stop_signal: Notify,
     processes: Mutex<Vec<u32>>,
     temp_dirs: Mutex<Vec<PathBuf>>,
+    temp_files: Mutex<Vec<PathBuf>>,
 }
 
 impl Default for CancelScope {
@@ -136,6 +139,7 @@ impl CancelScope {
             stop_signal: Notify::new(),
             processes: Mutex::new(Vec::new()),
             temp_dirs: Mutex::new(Vec::new()),
+            temp_files: Mutex::new(Vec::new()),
         }
     }
 
@@ -227,8 +231,15 @@ impl CancelScope {
         locked(&self.temp_dirs).push(path);
     }
 
-    /// Remove the registered directories, whether the job was asked to stop
-    /// or not.
+    /// A file the job created under the temp dir, such as a private key it
+    /// writes for one step. [`Self::cleanup`] removes it when the job ends,
+    /// however it ends.
+    pub fn temp_file(&self, path: PathBuf) {
+        locked(&self.temp_files).push(path);
+    }
+
+    /// Remove the registered directories and files, whether the job was
+    /// asked to stop or not.
     ///
     /// The worker calls it once the handler's future has ended: the job is
     /// `done`, `failed`, `cancelled`, or let go to run again. By then what
@@ -243,6 +254,14 @@ impl CancelScope {
                 && e.kind() != std::io::ErrorKind::NotFound
             {
                 warn!(dir = %dir.display(), error = %e, "could not remove a temp directory of an ended job");
+            }
+        }
+        let files = std::mem::take(&mut *locked(&self.temp_files));
+        for file in files {
+            if let Err(e) = tokio::fs::remove_file(&file).await
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                warn!(file = %file.display(), error = %e, "could not remove a temp file of an ended job");
             }
         }
     }

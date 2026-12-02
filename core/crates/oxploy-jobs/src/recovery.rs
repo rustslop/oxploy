@@ -25,10 +25,13 @@
 //! a scheduled command.
 //!
 //! [`remove_unheld_clones`] runs in each sweep after [`recover_stale`]. A
-//! worker that died removes nothing, so the clone of its deploy stays under the
-//! temp dir until the job's end is read there: once no job that names the
-//! deployment is held, the clone goes (JOB-026).
+//! worker that died removes nothing, so what its deploy left under the temp
+//! dir stays there until the job's end is read there: once no job that names
+//! the deployment is held, its clone goes (JOB-026), and so go the file its
+//! private git key was written to and the directory of its registry login
+//! (JOB-029).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -44,7 +47,7 @@ use sea_orm::{
 use time::OffsetDateTime;
 use tracing::{error, info, instrument, warn};
 
-use crate::deploy::BUILD_DIR_PREFIX;
+use crate::deploy::{BUILD_DIR_PREFIX, GIT_KEY_FILE_PREFIX, REGISTRY_DIR_PREFIX};
 use crate::queue::{self, Holder, QueueError};
 
 /// How old the heartbeat of a held job must be for its worker to count as
@@ -207,48 +210,52 @@ pub async fn recover_stale(db: &DatabaseConnection) -> Result<Recovered, QueueEr
     Ok(recovered)
 }
 
-/// Look for the jobs of dead workers once, remove the clones no worker runs,
-/// and tell of the backups and the restores that failed.
+/// Look for the jobs of dead workers once, remove what the deploys no worker
+/// runs left under the temp dir, and tell of the backups and the restores
+/// that failed.
 ///
 /// # Errors
 ///
 /// Returns the error of [`recover_stale`]. The notifications are best-effort,
-/// and a look at the clones that fails is logged and made again at the next
-/// sweep.
+/// and a look at what the deploys left that fails is logged and made again at
+/// the next sweep.
 #[instrument(skip_all)]
 pub async fn sweep(db: &DatabaseConnection) -> Result<Recovered, QueueError> {
     let recovered = recover_stale(db).await?;
     // After recovery, so that the job of a worker that has just gone stale is
     // read in the state recovery left it.
     if let Err(e) = remove_unheld_clones(db).await {
-        error!(error = %e, "the clones of the deploys no worker runs could not be looked for; they are looked for again");
+        error!(error = %e, "what the deploys no worker runs left under the temp dir could not be looked for; it is looked for again");
     }
     notify_failed(db, &recovered.failed).await;
     Ok(recovered)
 }
 
-/// Remove the clones of the deploys that no worker runs (JOB-026).
+/// Remove what the deploys that no worker runs left under the temp dir
+/// (JOB-026, JOB-029).
 ///
-/// Each directory under the temp dir whose name is [`BUILD_DIR_PREFIX`] followed
-/// by a deployment id is the clone of one application deploy, which the worker
-/// that ran it removes when the job ends under it
-/// ([`CancelScope::cleanup`](crate::cancel::CancelScope::cleanup)).
-/// A worker that died removes nothing, and only a new run of its job cleared
-/// the directory. So, for each clone, the jobs whose payload names that
-/// deployment are read under their row locks, and the directory is removed
-/// when none is held: the job ended without another run, is waiting for one,
-/// or no longer exists. A job that runs again clears the directory before it
-/// clones, so it loses nothing it needed.
+/// Each entry under the temp dir whose name is [`BUILD_DIR_PREFIX`],
+/// [`GIT_KEY_FILE_PREFIX`] or [`REGISTRY_DIR_PREFIX`] followed by a deployment
+/// id was made by the deploy of that id: the clone of its repository, the
+/// file its private git key was written to, and the directory of its registry
+/// login. The worker that ran it removes each when the job ends under it
+/// ([`CancelScope::cleanup`](crate::cancel::CancelScope::cleanup)). A worker
+/// that died removes nothing, and only a new run of its job cleared what it
+/// found. So, for each deployment, the jobs whose payload names it are read
+/// under their row locks, and what it left is removed when none is held: the
+/// job ended without another run, is waiting for one, or no longer exists. A
+/// job that runs again clears what it finds before it makes its own, so it
+/// loses nothing it needed.
 ///
-/// The lock keeps this from taking a clone from under a worker. A claim takes
+/// The lock keeps this from taking anything from under a worker. A claim takes
 /// `FOR UPDATE SKIP LOCKED` on the row it moves to `running`
-/// ([`queue::claim`]), so it steps over a row held here and comes back once the
-/// directory is gone; and a claim that holds the row when this look comes is
+/// ([`queue::claim`]), so it steps over a row held here and comes back once
+/// the entry is gone; and a claim that holds the row when this look comes is
 /// waited for, and its job is then read as held. Without the lock, a worker
 /// could claim a requeued job, make its clone, and lose it to this look a
 /// moment later.
 ///
-/// A directory that cannot be removed is logged, and looked at again.
+/// Something that cannot be removed is logged, and looked at again.
 ///
 /// # Errors
 ///
@@ -256,7 +263,7 @@ pub async fn sweep(db: &DatabaseConnection) -> Result<Recovered, QueueError> {
 /// dir that cannot be read is logged, and nothing is removed.
 #[instrument(skip_all)]
 pub async fn remove_unheld_clones(db: &DatabaseConnection) -> Result<(), QueueError> {
-    for (deployment_id, dir) in clone_dirs().await {
+    for (deployment_id, left) in leftovers().await {
         let tx = db.begin().await?;
         // Every state, under the lock: a claim in flight is waited for here.
         let jobs = job::Entity::find()
@@ -273,24 +280,90 @@ pub async fn remove_unheld_clones(db: &DatabaseConnection) -> Result<(), QueueEr
             tx.commit().await?;
             continue;
         }
-        remove_clone(&dir).await;
+        for (kind, path) in &left {
+            kind.remove(path).await;
+        }
         tx.commit().await?;
     }
     Ok(())
 }
 
-/// The clone directories under the temp dir, each with the deployment id its
-/// name carries after [`BUILD_DIR_PREFIX`].
+/// What a deploy leaves under the temp dir while it runs. Each is named after
+/// the deployment, behind the start of its name.
+#[derive(Debug, Clone, Copy)]
+enum Leftover {
+    /// The clone of its repository: a directory.
+    Clone,
+    /// The file its private git key is written to.
+    GitKey,
+    /// The directory its registry login is kept in.
+    RegistryLogin,
+}
+
+impl Leftover {
+    /// Each kind, with the start of the name it has under the temp dir.
+    const NAMED: [(Self, &str); 3] = [
+        (Self::Clone, BUILD_DIR_PREFIX),
+        (Self::GitKey, GIT_KEY_FILE_PREFIX),
+        (Self::RegistryLogin, REGISTRY_DIR_PREFIX),
+    ];
+
+    /// The kind of what a deploy left under the name `name`, and the
+    /// deployment id the name carries after the start of it.
+    fn named(name: &str) -> Option<(Self, &str)> {
+        Self::NAMED
+            .iter()
+            .find_map(|&(kind, prefix)| Some((kind, name.strip_prefix(prefix)?)))
+            .filter(|(_, deployment_id)| !deployment_id.is_empty())
+    }
+
+    /// Whether a deploy makes a directory of this kind, and not a file.
+    const fn is_dir(self) -> bool {
+        !matches!(self, Self::GitKey)
+    }
+
+    /// What it is called in the log.
+    const fn what(self) -> &'static str {
+        match self {
+            Self::Clone => "clone",
+            Self::GitKey => "git key",
+            Self::RegistryLogin => "registry login",
+        }
+    }
+
+    /// Remove one entry of this kind at `path`, and say so. One that is gone
+    /// already is not an error.
+    async fn remove(self, path: &Path) {
+        let removed = if self.is_dir() {
+            tokio::fs::remove_dir_all(path).await
+        } else {
+            tokio::fs::remove_file(path).await
+        };
+        match removed {
+            Ok(()) => {
+                info!(what = self.what(), path = %path.display(), "what a deploy no worker runs left was removed");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                warn!(what = self.what(), path = %path.display(), error = %e, "what a deploy no worker runs left could not be removed; it is removed at the next look");
+            }
+        }
+    }
+}
+
+/// What the deploys left under the temp dir, by the deployment id its name
+/// carries.
 ///
-/// Only a directory counts: a symlink of that name was not made by a deploy,
-/// and is left alone.
-async fn clone_dirs() -> Vec<(String, PathBuf)> {
+/// Only what a deploy makes counts: a directory for a clone and a registry
+/// login, and a file for a git key. A symlink, or anything else of such a
+/// name, was not made by a deploy, and is left alone.
+async fn leftovers() -> BTreeMap<String, Vec<(Leftover, PathBuf)>> {
     let temp = std::env::temp_dir();
-    let mut found = Vec::new();
+    let mut found = BTreeMap::new();
     let mut entries = match tokio::fs::read_dir(&temp).await {
         Ok(entries) => entries,
         Err(e) => {
-            warn!(dir = %temp.display(), error = %e, "the temp dir could not be read for the clones of ended deploys");
+            warn!(dir = %temp.display(), error = %e, "the temp dir could not be read for what the deploys no worker runs left");
             return found;
         }
     };
@@ -299,34 +372,33 @@ async fn clone_dirs() -> Vec<(String, PathBuf)> {
             Ok(Some(entry)) => entry,
             Ok(None) => break,
             Err(e) => {
-                warn!(dir = %temp.display(), error = %e, "the temp dir could not be read to its end for the clones of ended deploys");
+                warn!(dir = %temp.display(), error = %e, "the temp dir could not be read to its end for what the deploys no worker runs left");
                 break;
             }
         };
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let Some(deployment_id) = name.strip_prefix(BUILD_DIR_PREFIX).filter(|id| !id.is_empty())
-        else {
+        let Some((kind, deployment_id)) = Leftover::named(&name) else {
             continue;
         };
-        if entry.file_type().await.is_ok_and(|kind| kind.is_dir()) {
-            found.push((deployment_id.to_owned(), entry.path()));
+        let made_by_a_deploy = match entry.file_type().await {
+            Ok(file_type) => {
+                if kind.is_dir() {
+                    file_type.is_dir()
+                } else {
+                    file_type.is_file()
+                }
+            }
+            Err(e) => {
+                warn!(path = %entry.path().display(), error = %e, "what a deploy no worker runs left could not be looked at");
+                false
+            }
+        };
+        if made_by_a_deploy {
+            found.entry(deployment_id.to_owned()).or_default().push((kind, entry.path()));
         }
     }
     found
-}
-
-/// Remove one clone, and say so. One that is gone already is not an error.
-async fn remove_clone(dir: &Path) {
-    match tokio::fs::remove_dir_all(dir).await {
-        Ok(()) => {
-            info!(dir = %dir.display(), "the clone of a deploy no worker runs was removed");
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            warn!(dir = %dir.display(), error = %e, "the clone of a deploy no worker runs could not be removed; it is removed at the next look");
-        }
-    }
 }
 
 /// Tell the channels subscribed to backups of each failed job's kind that it

@@ -138,6 +138,9 @@ pub struct BuildContext {
     pub build_type: BuildType,
     /// Application name (used for image tags and Swarm service names).
     pub app_name: String,
+    /// The deployment the build is part of. Its registry login is kept in a
+    /// directory named after it ([`registry_dir_for`]).
+    pub deployment_id: String,
     /// The fully-qualified image tag to build (or pull).
     pub image_tag: String,
     /// Directory containing the build context (repo clone or build path).
@@ -334,7 +337,15 @@ async fn run_application_deploy_inner(
     // did not carry them (wiring-fixes task 4: private repos always failed).
     let ssh_key_path = match &job.ssh_key_path {
         Some(path) => Some(path.clone()),
-        None => resolve_git_ssh_key(db, app.custom_git_ssh_key_id.as_deref()).await?,
+        None => {
+            resolve_git_ssh_key(
+                db,
+                app.custom_git_ssh_key_id.as_deref(),
+                &job.deployment_id,
+                cancel,
+            )
+            .await?
+        }
     };
 
     // 4. Determine source type and build strategy
@@ -411,6 +422,7 @@ async fn run_application_deploy_inner(
             let build_ctx = BuildContext {
                 build_type: job.build_type,
                 app_name: job.app_name.clone(),
+                deployment_id: job.deployment_id.clone(),
                 image_tag: image_tag.clone(),
                 build_dir: build_dir.clone(),
                 dockerfile: job.dockerfile.clone(),
@@ -664,7 +676,7 @@ async fn run_compose_deploy_inner(
     // cannot be interrupted, so it is waited for and the request honoured
     // after it.
     let (source_yaml, compose_file_rel) =
-        resolve_compose_source(db, &compose, &compose_dir).await?;
+        resolve_compose_source(db, &compose, &compose_dir, &job.deployment_id, cancel).await?;
     cancel.check()?;
 
     // 4. Parse compose YAML
@@ -863,11 +875,16 @@ fn build_compose_git_url(
 /// Resolve the compose source: clone the repo (patches applied) for git
 /// sources, or return the stored raw compose file. Returns the YAML content
 /// and the compose file path relative to the code directory.
+///
+/// The key the clone of the deploy `deployment_id` uses is registered with
+/// `cancel`, so the worker removes it when the deploy ends however it ends.
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
 async fn resolve_compose_source(
     db: &DatabaseConnection,
     compose: &oxploy_infra::db::entities::compose::Model,
     compose_dir: &std::path::Path,
+    deployment_id: &str,
+    cancel: &crate::cancel::CancelScope,
 ) -> JobResult<(String, String)> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
 
@@ -882,7 +899,9 @@ async fn resolve_compose_source(
     tokio::fs::create_dir_all(compose_dir).await.map_err(JobError::Io)?;
 
     let repo_url = build_compose_git_url(compose)?;
-    let ssh_key_path = resolve_git_ssh_key(db, compose.custom_git_ssh_key_id.as_deref()).await?;
+    let ssh_key_path =
+        resolve_git_ssh_key(db, compose.custom_git_ssh_key_id.as_deref(), deployment_id, cancel)
+            .await?;
     let auth = GitAuth {
         ssh_key_path: ssh_key_path.clone(),
         ssh_key_content: None,
@@ -1471,17 +1490,26 @@ async fn resolve_internal_port(
     Ok(ports.first().map(|p| p.target_port))
 }
 
-/// Resolve the git SSH key path for an application from its
-/// `custom_git_ssh_key_id` reference (wiring-fixes task 4).
+/// Resolve the git SSH key path for a deploy from the `custom_git_ssh_key_id`
+/// reference of its application or compose (wiring-fixes task 4).
 ///
-/// Loads the SSH key entity, materializes the private key into a
-/// deployment-scoped temp file with owner-only permissions, and returns its
-/// path. Returns `None` when no key is configured.
-#[instrument(skip(db), fields(ssh_key_id = ?ssh_key_id))]
+/// Loads the SSH key entity, materializes the private key into a file named
+/// after the deployment under the temp dir ([`git_key_path_for`]) with
+/// owner-only permissions, and returns its path. Returns `None` when no key
+/// is configured.
+///
+/// The file is registered with `cancel`, so the worker removes it when the
+/// deploy ends however it ends, and also when it lets the deploy go during
+/// the clone, which never reaches the removal after the clone (JOB-029).
+#[instrument(skip(db, cancel), fields(ssh_key_id = ?ssh_key_id))]
 async fn resolve_git_ssh_key(
     db: &DatabaseConnection,
     ssh_key_id: Option<&str>,
+    deployment_id: &str,
+    cancel: &crate::cancel::CancelScope,
 ) -> JobResult<Option<String>> {
+    use tokio::io::AsyncWriteExt;
+
     let Some(ssh_key_id) = ssh_key_id else {
         return Ok(None);
     };
@@ -1491,13 +1519,28 @@ async fn resolve_git_ssh_key(
             JobError::NotFound { resource_type: "ssh_key".to_owned(), id: ssh_key_id.to_owned() }
         })?;
 
-    let path = std::env::temp_dir().join(format!("oxploy-git-key-{}", uuid::Uuid::new_v4()));
-    tokio::fs::write(&path, key.private_key.as_bytes()).await.map_err(JobError::Io)?;
+    let path = git_key_path_for(deployment_id);
+    cancel.temp_file(path.clone());
+    // What a run of this deploy before left, whose worker died, is not
+    // written through: whatever is at the path goes first, and the file is
+    // made anew, private from its creation.
+    if let Err(e) = tokio::fs::remove_file(&path).await
+        && e.kind() != std::io::ErrorKind::NotFound
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(JobError::Io)?;
+        return Err(JobError::Io(e));
     }
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .await
+        .map_err(JobError::Io)?;
+    file.write_all(key.private_key.as_bytes()).await.map_err(JobError::Io)?;
+    // The clone that follows reads the file at once; a dropped file would
+    // only be written in the background.
+    file.flush().await.map_err(JobError::Io)?;
+    drop(file);
 
     Ok(Some(path.to_string_lossy().into_owned()))
 }
@@ -1825,6 +1868,28 @@ pub(crate) const BUILD_DIR_PREFIX: &str = "oxploy-build-";
 /// own under the temp dir.
 pub(crate) fn build_dir_for(deployment_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{BUILD_DIR_PREFIX}{deployment_id}"))
+}
+
+/// The start of the name of the file a deploy's private git key is written
+/// to, under the temp dir. [`recovery::remove_unheld_clones`](crate::recovery::remove_unheld_clones)
+/// finds by it the keys of the deploys no worker runs.
+pub(crate) const GIT_KEY_FILE_PREFIX: &str = "oxploy-git-key-";
+
+/// Where the private git key of the deploy `deployment_id` is written: a
+/// file of its own under the temp dir.
+pub(crate) fn git_key_path_for(deployment_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("{GIT_KEY_FILE_PREFIX}{deployment_id}"))
+}
+
+/// The start of the name of the directory a deploy keeps its registry login
+/// in, under the temp dir. [`recovery::remove_unheld_clones`](crate::recovery::remove_unheld_clones)
+/// finds by it the logins of the deploys no worker runs.
+pub(crate) const REGISTRY_DIR_PREFIX: &str = "oxploy-registry-";
+
+/// Where the registry login of the deploy `deployment_id` is kept: a
+/// directory of its own under the temp dir.
+pub(crate) fn registry_dir_for(deployment_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("{REGISTRY_DIR_PREFIX}{deployment_id}"))
 }
 
 /// Clone the application's git repository and return the build directory path.

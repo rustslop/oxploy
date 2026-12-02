@@ -5,8 +5,9 @@
 //! the database at execution time rather than stored in `job.payload`.
 //!
 //! The pool also holds the sweeper of [`crate::recovery`], which returns the
-//! jobs of dead workers to the queue and removes the clones of the deploys no
-//! worker runs. When the server shuts down, the pool
+//! jobs of dead workers to the queue and removes the clone, the git key and
+//! the registry login of the deploys no worker runs. When the server shuts
+//! down, the pool
 //! stops claiming, lets the jobs that run finish for [`SHUTDOWN_GRACE`], and
 //! then lets go of the rest, so they run again after the restart (P02.S06).
 
@@ -298,8 +299,10 @@ impl Stopper {
 }
 
 /// The worker pool of one server: the workers that claim and run jobs, and
-/// the sweeper that returns the jobs of dead workers to the queue and removes
-/// the clones no worker runs.
+/// the sweeper that returns the jobs of dead workers to the queue.
+///
+/// The sweeper also removes what the deploys no worker runs left under the
+/// temp dir.
 ///
 /// While the server runs, [`begin_shutdown`](WorkerPool::begin_shutdown) makes
 /// every worker stop claiming and starts the grace period of the job it is

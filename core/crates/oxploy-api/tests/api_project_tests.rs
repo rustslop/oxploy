@@ -6,11 +6,14 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::IntoResponse;
 use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::db::create_test_db_infra;
 use oxploy_test_support::skip_without_database;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 /// Helper: extract body text from a response.
 async fn body_text(body: Body) -> String {
@@ -811,6 +814,300 @@ async fn stop_start_expectations_cannot_diverge_when_the_daemon_is_dead() {
 
     let (status, body) = post(state, &format!("/applications/{app_id}/start"), "{}").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "start body: {body}");
+}
+
+// ── Stop and start against a daemon that fails on the service ──────────
+//
+// Audit 3: the smoke of P01.S14 saw `POST /applications/{id}/stop` answer
+// 500 from a daemon that was up, and nothing recorded what the daemon had
+// said. These tests stand a daemon on a local port that fails as told, and
+// remember every request it was asked.
+
+/// What the stand-in daemon answers to one request.
+#[derive(Clone, Copy)]
+enum Reply {
+    /// A service whose spec is at this version index.
+    Service(u64),
+    /// An update taken.
+    Updated,
+    /// A failure, with the status the daemon gives and its message.
+    Fails(u16, &'static str),
+}
+
+/// A Docker daemon that answers what it is told, and remembers what it was
+/// asked.
+#[derive(Default)]
+struct Daemon {
+    /// What `GET /services/{name}` answers next; the last answer repeats.
+    inspects: Mutex<VecDeque<Reply>>,
+    /// What `POST /services/{name}/update` answers next; the last answer
+    /// repeats.
+    updates: Mutex<VecDeque<Reply>>,
+    /// Every request so far, as `METHOD path?query`.
+    asked: Mutex<Vec<String>>,
+}
+
+impl Daemon {
+    /// A daemon that answers `inspects` and `updates` to the service, in
+    /// order.
+    fn new(inspects: &[Reply], updates: &[Reply]) -> Self {
+        Self {
+            inspects: Mutex::new(inspects.iter().copied().collect()),
+            updates: Mutex::new(updates.iter().copied().collect()),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// What it has been asked so far.
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// What `GET /services/{name}` answers next: the first of the line, or
+    /// the last one again.
+    fn inspect_next(&self) -> Reply {
+        let mut line = self.inspects.lock().unwrap();
+        if line.len() > 1 { line.pop_front().unwrap() } else { line.front().copied().unwrap() }
+    }
+}
+
+/// A failure of the daemon that says nothing about the service: not that it
+/// is absent, and not that the daemon is no Swarm manager.
+const DAEMON_FAILED: &str = "a failure of the daemon that says nothing about the service";
+
+/// What a Swarm manager answers an update built on a version it has moved
+/// past since the service was read.
+const OUT_OF_SEQUENCE: &str = "rpc error: code = InvalidArgument desc = update out of sequence";
+
+/// The next answer of the daemon, as a response.
+fn reply(next: Reply, service: &str) -> axum::response::Response {
+    match next {
+        Reply::Service(index) => axum::Json(serde_json::json!({
+            "ID": service,
+            "Version": {"Index": index},
+            "Spec": {"Name": service}
+        }))
+        .into_response(),
+        Reply::Updated => axum::Json(serde_json::json!({"Warnings": null})).into_response(),
+        Reply::Fails(code, message) => (
+            StatusCode::from_u16(code).unwrap(),
+            axum::Json(serde_json::json!({"message": message})),
+        )
+            .into_response(),
+    }
+}
+
+async fn daemon_inspect(
+    axum::extract::State(daemon): axum::extract::State<Arc<Daemon>>,
+    uri: axum::http::Uri,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let asked = uri.path_and_query().map_or("", |part| part.as_str()).to_owned();
+    daemon.asked.lock().unwrap().push(format!("GET {asked}"));
+    reply(daemon.inspect_next(), &name)
+}
+
+async fn daemon_update(
+    axum::extract::State(daemon): axum::extract::State<Arc<Daemon>>,
+    uri: axum::http::Uri,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let asked = uri.path_and_query().map_or("", |part| part.as_str()).to_owned();
+    daemon.asked.lock().unwrap().push(format!("POST {asked}"));
+    let mut line = daemon.updates.lock().unwrap();
+    let next =
+        if line.len() > 1 { line.pop_front().unwrap() } else { line.front().copied().unwrap() };
+    drop(line);
+    reply(next, &name)
+}
+
+async fn daemon_other(
+    axum::extract::State(daemon): axum::extract::State<Arc<Daemon>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    let part = uri.path_and_query().map_or("", |part| part.as_str()).to_owned();
+    daemon.asked.lock().unwrap().push(format!("{} {part}", method.as_str().to_uppercase()));
+    StatusCode::NOT_FOUND.into_response()
+}
+
+/// Stand the daemon on a local port, and return a client for it with the
+/// daemon. bollard 0.20 sends `GET /services/{name}` with no version in
+/// front: it joins the path onto the versioned address, which replaces it.
+/// Anything else the client asks is remembered and answered 404.
+async fn stand_in(daemon: Daemon) -> (oxploy_infra::docker::DockerClient, Arc<Daemon>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let daemon = Arc::new(daemon);
+    let router = axum::Router::new()
+        .route("/services/{name}", axum::routing::get(daemon_inspect))
+        .route("/services/{name}/update", axum::routing::post(daemon_update))
+        .fallback(daemon_other)
+        .with_state(daemon.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = oxploy_infra::docker::DockerClient::connect_http(&addr.to_string()).unwrap();
+    (client, daemon)
+}
+
+/// Create an application through the API: its id and its `app_name`, which
+/// names the service as `oxploy-{app_name}`.
+async fn application(state: AppState, name: &str) -> (String, String) {
+    let project_id = create_project_via_api(state.clone(), "Stop Project").await;
+    let (status, body) = post(
+        state,
+        "/applications",
+        &format!(r#"{{"name":"{name}","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create application: {body}");
+    let app = serde_json::from_str::<serde_json::Value>(&body).unwrap();
+    let field = |key: &str| app[key].as_str().unwrap().to_owned();
+    (field("id"), field("app_name"))
+}
+
+/// The application's recorded status.
+async fn status_of(state: AppState, app_id: &str) -> String {
+    let (status, body) = get(state, &format!("/applications/{app_id}")).await;
+    assert_eq!(status, StatusCode::OK, "read application: {body}");
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["application_status"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Audit 3: a stop answered 500 from a daemon that was up (P01.S14). A
+/// daemon that fails on the service once, in a way that says nothing about
+/// the service, is asked again: the stop and the start are taken, and each
+/// second try is a new read of the service.
+#[tokio::test]
+async fn stop_and_start_ask_again_when_the_daemon_fails_on_the_service_once() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = make_state().await;
+    let (docker, daemon) = stand_in(Daemon::new(
+        &[Reply::Fails(500, DAEMON_FAILED), Reply::Service(7)],
+        &[Reply::Updated],
+    ))
+    .await;
+    state.docker = docker;
+    let (app_id, app_name) = application(state.clone(), "flaky").await;
+    let service = format!("oxploy-{app_name}");
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "stop: {body}");
+
+    // The same failure before the start.
+    daemon.inspects.lock().unwrap().push_front(Reply::Fails(500, DAEMON_FAILED));
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/start"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "start: {body}");
+
+    let read = format!("GET /services/{service}");
+    let update = format!("POST /services/{service}/update?version=7&registryAuthFrom=spec");
+    assert_eq!(
+        daemon.asked(),
+        [&read, &read, &read, &update, &read, &read, &read, &update].map(String::as_str),
+        "the failed try reads once and is sent no update; the next reads the service, reads it \
+         again to scale it, and sends the update"
+    );
+}
+
+/// Audit 3: the read-modify-write of a scale. A Swarm manager answers an
+/// update built on a version it has moved past since the read with `update
+/// out of sequence`; the service is read again and the update carries the
+/// version that read gave.
+#[tokio::test]
+async fn a_stale_update_is_read_again_and_sent_with_the_new_version() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = make_state().await;
+    let (docker, daemon) = stand_in(Daemon::new(
+        &[Reply::Service(7), Reply::Service(7), Reply::Service(8)],
+        &[Reply::Fails(500, OUT_OF_SEQUENCE), Reply::Updated],
+    ))
+    .await;
+    state.docker = docker;
+    let (app_id, app_name) = application(state.clone(), "stale").await;
+    let service = format!("oxploy-{app_name}");
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "stop: {body}");
+    assert_eq!(
+        daemon.asked(),
+        [
+            format!("GET /services/{service}"),
+            format!("GET /services/{service}"),
+            format!("POST /services/{service}/update?version=7&registryAuthFrom=spec"),
+            format!("GET /services/{service}"),
+            format!("GET /services/{service}"),
+            format!("POST /services/{service}/update?version=8&registryAuthFrom=spec"),
+        ]
+    );
+}
+
+/// Audit 3: the tries are bounded and the failure stays honest (D-13). A
+/// daemon that goes on failing is asked three times and never sent an
+/// update, the third failure is the answer, and it is a 500 whose detail
+/// says nothing, as every 500 does. What the daemon said goes to the log
+/// instead, which the crate's unit test holds.
+#[tokio::test]
+async fn stop_gives_up_after_three_tries() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = make_state().await;
+    let (docker, daemon) =
+        stand_in(Daemon::new(&[Reply::Fails(500, DAEMON_FAILED)], &[Reply::Updated])).await;
+    state.docker = docker;
+    let (app_id, app_name) = application(state.clone(), "givesup").await;
+    let service = format!("oxploy-{app_name}");
+    let before = status_of(state.clone(), &app_id).await;
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "stop body: {body}");
+    assert_eq!(
+        body,
+        r#"{"type":"https://docs.oxploy.dev/errors/internal-error","title":"Internal Error","status":500,"detail":"An unexpected error occurred"}"#
+    );
+    assert_eq!(daemon.asked(), vec![format!("GET /services/{service}"); 3]);
+    assert_eq!(
+        status_of(state, &app_id).await,
+        before,
+        "a stop that did not happen changes no status"
+    );
+}
+
+/// A daemon that says there is no service is believed at once and not asked
+/// again: 404, the service was never deployed, and 503, the daemon is no
+/// Swarm manager. The stop records `idle` and the start `running`.
+#[tokio::test]
+async fn a_daemon_that_says_there_is_no_service_is_asked_once() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = make_state().await;
+    let (docker, daemon) =
+        stand_in(Daemon::new(&[Reply::Fails(404, "Error: No such service")], &[Reply::Updated]))
+            .await;
+    state.docker = docker;
+    let (app_id, app_name) = application(state.clone(), "absent").await;
+    let service = format!("oxploy-{app_name}");
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "stop body: {body}");
+    assert_eq!(status_of(state.clone(), &app_id).await, "idle");
+
+    daemon
+        .inspects
+        .lock()
+        .unwrap()
+        .push_front(Reply::Fails(503, "This node is not a swarm manager"));
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/start"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "start body: {body}");
+    assert_eq!(status_of(state.clone(), &app_id).await, "running");
+
+    assert_eq!(daemon.asked(), vec![format!("GET /services/{service}"); 2]);
 }
 
 // ── Server Tests ───────────────────────────────────────────────────────

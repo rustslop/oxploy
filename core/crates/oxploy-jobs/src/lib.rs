@@ -13,6 +13,7 @@ pub mod deploy;
 pub mod job;
 pub mod monitoring;
 pub mod queue;
+pub mod recovery;
 pub mod restore;
 pub mod scheduler;
 pub mod secrets;

@@ -3,11 +3,16 @@
 //! Claims rows from the durable `job` table via [`crate::queue::Worker`] and
 //! dispatches every [`JobKind`] to its executor. Credentials are resolved from
 //! the database at execution time rather than stored in `job.payload`.
+//!
+//! The pool also holds the sweeper of [`crate::recovery`], which returns the
+//! jobs of dead workers to the queue. When the server shuts down, the pool
+//! stops claiming, lets the jobs that run finish for [`SHUTDOWN_GRACE`], and
+//! then lets go of the rest, so they run again after the restart (P02.S06).
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxploy_infra::db::entities::enums::JobKind;
+use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
 use oxploy_infra::db::services::infra::{
     find_backup_by_id, find_destination_by_id, find_libsql_by_id, find_mariadb_by_id,
@@ -23,7 +28,7 @@ use crate::job::{
     BackupJob, CleanupJob, ComposeDeployJob, DatabaseDeployJob, DatabaseRestoreType, DeployJob,
     RestoreJob, VolumeRestoreJob, WebServerRestoreJob,
 };
-use crate::queue::{JobHandler, Worker};
+use crate::queue::{JobHandler, Ran, Worker};
 use crate::{JobError, JobResult, backup, cleanup, db_deploy, deploy, restore, secrets};
 
 /// Default polling interval when the queue has no claimable jobs.
@@ -31,6 +36,15 @@ const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Default number of concurrent queue workers started by `oxploy serve`.
 pub const DEFAULT_WORKER_COUNT: usize = 4;
+
+/// How long a job that is running when the server is asked to stop gets to
+/// finish under its worker. After that the worker lets it go, and it runs
+/// again.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+
+/// How much longer than the grace period the pool waits for a worker to let
+/// go of a job, which takes a few writes to the database.
+const RELEASE_SLACK: Duration = Duration::from_secs(10);
 
 /// Dispatches claimed [`job::Model`] rows to their concrete executors.
 #[derive(Clone)]
@@ -245,45 +259,189 @@ async fn resolve_restore_db_password(
     Ok(None)
 }
 
-/// Spawn `worker_count` background queue workers that poll for and execute
-/// queued jobs until the process exits.
-pub fn spawn_worker_pool(
-    db: &DatabaseConnection,
-    docker: DockerClient,
-    worker_count: usize,
-) -> Vec<tokio::task::JoinHandle<()>> {
-    let count = worker_count.max(1);
-    let dispatcher = Arc::new(QueueDispatcher::new(docker));
-    let pid = std::process::id();
-    let mut handles = Vec::with_capacity(count);
-    for idx in 0..count {
-        let worker_id = format!("worker-{pid}-{idx}");
-        let worker = Worker::new(db.clone(), worker_id.clone());
-        let job_runner = Arc::clone(&dispatcher);
-        handles.push(tokio::spawn(async move {
-            info!(worker_id = %worker_id, "queue worker started");
+/// What became of the worker pool when the server shut it down.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Stopped {
+    /// The jobs that finished under their worker while the server waited.
+    pub finished: usize,
+    /// The jobs a worker let go of at the deadline, so they run again.
+    pub released: usize,
+    /// The workers that had not stopped when the pool gave up waiting. A job
+    /// one of them held stays `running` until
+    /// [`recovery`](crate::recovery) finds its heartbeat stale.
+    pub stuck: usize,
+}
+
+/// Stops the workers of a [`WorkerPool`] from anywhere: the handle the
+/// server's shutdown signal holds, while the pool itself is waited for.
+#[derive(Debug, Clone)]
+pub struct Stopper(Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Stopper {
+    /// [`WorkerPool::begin_shutdown`].
+    pub fn stop(&self) {
+        self.0.send_replace(true);
+    }
+}
+
+/// The worker pool of one server: the workers that claim and run jobs, and
+/// the sweeper that returns the jobs of dead workers to the queue.
+///
+/// While the server runs, [`begin_shutdown`](WorkerPool::begin_shutdown) makes
+/// every worker stop claiming and starts the grace period of the job it is
+/// running, and [`finish`](WorkerPool::finish) waits for them and lets go of
+/// what is left.
+#[derive(Debug)]
+pub struct WorkerPool {
+    workers: Vec<tokio::task::JoinHandle<(usize, usize)>>,
+    sweeper: tokio::task::JoinHandle<()>,
+    stopping: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl WorkerPool {
+    /// Start `worker_count` queue workers and one sweeper. A `worker_count`
+    /// of zero starts one worker.
+    #[must_use]
+    pub fn spawn(db: &DatabaseConnection, docker: DockerClient, worker_count: usize) -> Self {
+        let count = worker_count.max(1);
+        let dispatcher = Arc::new(QueueDispatcher::new(docker));
+        let pid = std::process::id();
+        // `false` while the server runs, `true` once it is shutting down.
+        let (stopping, signal) = tokio::sync::watch::channel(false);
+        let mut workers = Vec::with_capacity(count);
+        for idx in 0..count {
+            let worker_id = format!("worker-{pid}-{idx}");
+            let queue_worker = Worker::new(db.clone(), worker_id.clone());
+            let job_runner = Arc::clone(&dispatcher);
+            let signal = signal.clone();
+            workers.push(tokio::spawn(async move {
+                run_loop(queue_worker, worker_id, job_runner, signal).await
+            }));
+        }
+        let sweeper_db = db.clone();
+        let sweeper = tokio::spawn(async move {
+            let mut signal = signal;
             loop {
-                match Box::pin(worker.run_next(job_runner.as_ref())).await {
-                    Ok(Some(finished)) => {
-                        info!(
-                            worker_id = %worker_id,
-                            job_id = %finished.id,
-                            kind = %finished.kind,
-                            status = %finished.status,
-                            "queue job finished"
-                        );
+                tokio::select! {
+                    // A sleep dropped midway only delays the next look.
+                    () = tokio::time::sleep(crate::recovery::SWEEP_INTERVAL) => {
+                        if let Err(e) = crate::recovery::sweep(&sweeper_db).await {
+                            error!(error = %e, "the jobs of dead workers could not be looked for; they are looked for again");
+                        }
                     }
-                    Ok(None) => {
-                        tokio::time::sleep(IDLE_POLL_INTERVAL).await;
-                    }
-                    Err(e) => {
-                        error!(worker_id = %worker_id, error = %e, "queue worker error");
-                        tokio::time::sleep(IDLE_POLL_INTERVAL).await;
-                    }
+                    // Reading the channel, which holds no state that a drop could lose.
+                    _ = signal.changed() => break,
                 }
             }
-        }));
+        });
+        warn!(worker_count = count, "queue worker pool spawned");
+        Self { workers, sweeper, stopping: Arc::new(stopping) }
     }
-    warn!(worker_count = count, "queue worker pool spawned");
-    handles
+
+    /// A handle that stops the pool from elsewhere.
+    #[must_use]
+    pub fn stopper(&self) -> Stopper {
+        Stopper(Arc::clone(&self.stopping))
+    }
+
+    /// Stop claiming from now on, and start the grace period of every job a
+    /// worker is running.
+    pub fn begin_shutdown(&self) {
+        self.stopping.send_replace(true);
+    }
+
+    /// Wait for the workers to stop, and say what became of their jobs.
+    ///
+    /// Call it after [`begin_shutdown`](Self::begin_shutdown). Every worker
+    /// that holds a job lets it go once the grace period it was given is over,
+    /// and the pool gives each worker [`RELEASE_SLACK`] more to do so. A worker
+    /// that has not stopped by then is aborted, and counted as `stuck`.
+    pub async fn finish(mut self, grace: Duration) -> Stopped {
+        self.begin_shutdown();
+        let deadline = tokio::time::Instant::now() + grace + RELEASE_SLACK;
+        let mut stopped = Stopped::default();
+        for worker in &mut self.workers {
+            match tokio::time::timeout_at(deadline, &mut *worker).await {
+                Ok(Ok((finished, released))) => {
+                    stopped.finished += finished;
+                    stopped.released += released;
+                }
+                Ok(Err(e)) => error!(error = %e, "a queue worker ended with a panic"),
+                Err(_) => {
+                    worker.abort();
+                    stopped.stuck += 1;
+                }
+            }
+        }
+        if tokio::time::timeout_at(deadline, &mut self.sweeper).await.is_err() {
+            self.sweeper.abort();
+        }
+        stopped
+    }
+}
+
+/// Run claimed jobs until the server begins shutting down.
+///
+/// Returns how many jobs finished, and how many the worker let go of.
+async fn run_loop(
+    worker: Worker,
+    worker_id: String,
+    job_runner: Arc<QueueDispatcher>,
+    mut signal: tokio::sync::watch::Receiver<bool>,
+) -> (usize, usize) {
+    info!(worker_id = %worker_id, "queue worker started");
+    let (mut finished, mut released) = (0, 0);
+    loop {
+        // The guard is dropped at the end of this statement, before any await.
+        let stopping = *signal.borrow();
+        if stopping {
+            break;
+        }
+        let deadline = async {
+            // Resolves at once when the stop came in since the last look.
+            let _ = signal.changed().await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        };
+        match Box::pin(worker.run_next_releasable(job_runner.as_ref(), deadline)).await {
+            Ok(Some(Ran::Finished(row))) => {
+                finished += 1;
+                if matches!(row.status, JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled)
+                {
+                    info!(
+                        worker_id = %worker_id,
+                        job_id = %row.id,
+                        kind = %row.kind,
+                        status = %row.status,
+                        "queue job finished"
+                    );
+                } else {
+                    info!(
+                        worker_id = %worker_id,
+                        job_id = %row.id,
+                        status = %row.status,
+                        "the job was taken from this worker while it ran; recovery has it"
+                    );
+                }
+            }
+            Ok(Some(Ran::Released(Some(row)))) => {
+                released += 1;
+                warn!(
+                    worker_id = %worker_id,
+                    job_id = %row.id,
+                    kind = %row.kind,
+                    status = %row.status,
+                    "the grace period of the job ended; the worker let it go"
+                );
+            }
+            Ok(Some(Ran::Released(None))) => {}
+            Ok(None) => {
+                tokio::time::sleep(IDLE_POLL_INTERVAL).await;
+            }
+            Err(e) => {
+                error!(worker_id = %worker_id, error = %e, "queue worker error");
+                tokio::time::sleep(IDLE_POLL_INTERVAL).await;
+            }
+        }
+    }
+    (finished, released)
 }

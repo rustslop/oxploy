@@ -17,6 +17,13 @@
 //! [`CancelScope`](crate::cancel::CancelScope), ends the job as `cancelled`
 //! when its handler gave up, and as `done` or `failed` when it finished first.
 //!
+//! A worker can also let go of a job before its handler finishes, when the
+//! server shuts down: [`Worker::run_next_releasable`] runs the job until
+//! `release` ends, and then puts it back on the queue, so it runs again. A
+//! job whose worker stopped heartbeating is found by
+//! [`recovery`](crate::recovery), which interrupts it and takes it to what its
+//! kind allows.
+//!
 //! A payload can hold secrets, such as a Git token or a database password.
 //! Give it references where you can, and never log one: `Debug` of a job
 //! does not print the payload.
@@ -955,14 +962,17 @@ pub trait JobHandler: Send + Sync {
     }
 }
 
-/// Reads the row of one claimed job until it is asked to stop, and stops the
-/// job's [`CancelScope`] when it is.
+/// Reads the row of one claimed job until the job is no longer the worker's
+/// to run, and stops the job's [`CancelScope`] when it must not go on.
 ///
 /// Every `interval` it reads `status`. `cancel_requested` stops the scope,
-/// which kills the processes the job started through it. A job in any state
-/// but `running` and `cancel_requested` is read no more: it has finished, or
-/// been released or interrupted, and its worker ends it from that state. A
-/// failed read is retried at the next tick.
+/// which kills the processes the job started through it, because the job was
+/// asked to stop. `interrupted` stops it too: the job's heartbeat was found
+/// stale while it still runs, so
+/// [`recovery`](crate::recovery) is about to run it again, and the two runs
+/// must not collide. A job in any other state is read no more: it has
+/// finished, and its worker ends it from that state. A failed read is retried
+/// at the next tick.
 #[derive(Debug)]
 pub struct CancelWatch {
     task: tokio::task::JoinHandle<()>,
@@ -1003,7 +1013,20 @@ impl CancelWatch {
                         cancel.stop();
                         break;
                     }
-                    _ => break,
+                    JobStatus::Interrupted => {
+                        info!(
+                            job_id,
+                            "the job was interrupted while it still ran; what it started is killed"
+                        );
+                        cancel.stop();
+                        break;
+                    }
+                    JobStatus::Queued
+                    | JobStatus::Done
+                    | JobStatus::Failed
+                    | JobStatus::Cancelled => {
+                        break;
+                    }
                 }
             }
         });
@@ -1084,7 +1107,8 @@ impl Worker {
     /// due.
     ///
     /// If this future is dropped before the handler finishes, the job stays
-    /// `running` and its heartbeat stops with it.
+    /// `running` and its heartbeat stops with it, until
+    /// [`recovery`](crate::recovery) finds the heartbeat stale.
     ///
     /// # Errors
     ///
@@ -1094,6 +1118,41 @@ impl Worker {
         &self,
         handler: &H,
     ) -> Result<Option<job::Model>, QueueError> {
+        let ran = self.run_claimed(handler, std::future::pending()).await?;
+        Ok(match ran {
+            Some(Ran::Finished(row)) => Some(row),
+            Some(Ran::Released(_)) | None => None,
+        })
+    }
+
+    /// Claim the next due job and run it, unless `release` ends first.
+    ///
+    /// [`run_next`](Self::run_next), with one more way for a job to leave the
+    /// worker. When `release` ends before the handler finishes, the handler's
+    /// future is dropped, which kills every process the job started through
+    /// its [`CancelScope`], and the job is let go: a job nobody asked to stop
+    /// goes back to `queued`, to run again, and one that was asked to stop
+    /// ends `cancelled`. Either way its [`CancelScope::cleanup`] has removed
+    /// its temp directories first. It returns the row it let go, or `None`
+    /// inside [`Ran::Released`] when the job had moved on by itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the claim or of the last status change.
+    #[instrument(skip_all, fields(worker_id = %self.id))]
+    pub async fn run_next_releasable<H: JobHandler, F: Future<Output = ()>>(
+        &self,
+        handler: &H,
+        release: F,
+    ) -> Result<Option<Ran>, QueueError> {
+        self.run_claimed(handler, release).await
+    }
+
+    async fn run_claimed<H: JobHandler>(
+        &self,
+        handler: &H,
+        release: impl Future<Output = ()>,
+    ) -> Result<Option<Ran>, QueueError> {
         let Some(claimed) = claim(&self.db, &self.id).await? else {
             return Ok(None);
         };
@@ -1106,11 +1165,76 @@ impl Worker {
             Arc::clone(&cancel),
             self.cancel_poll_interval,
         );
-        let result = handler.run_with_cancel(&self.db, &claimed, &cancel).await;
+        let outcome = tokio::select! {
+            result = handler.run_with_cancel(&self.db, &claimed, &cancel) => Ok(result),
+            // Dropping the handler's future is what stops the job: the
+            // processes it started through the scope die with the guards that
+            // future drops. `cancel.stop()` below makes the cleanup remove
+            // the job's temp directories.
+            () = release => Err(LetGo),
+        };
         drop(watch);
+        if let Ok(result) = outcome {
+            cancel.cleanup().await;
+            drop(heartbeat);
+            let ended = finish(&self.db, &claimed.id, &self.id, result).await?;
+            return Ok(Some(Ran::Finished(ended)));
+        }
+        cancel.stop();
         cancel.cleanup().await;
         drop(heartbeat);
-        finish(&self.db, &claimed.id, &self.id, result).await.map(Some)
+        let released = let_go(&self.db, &claimed, &self.id).await?;
+        Ok(Some(Ran::Released(released)))
+    }
+}
+
+/// What a worker did with the job it claimed.
+#[derive(Debug)]
+pub enum Ran {
+    /// The handler finished, and the job ended with it.
+    Finished(job::Model),
+    /// The worker let the job go before its handler finished. `None` when the
+    /// job had moved on by itself: ended, interrupted or taken, there was
+    /// nothing to let go of.
+    Released(Option<job::Model>),
+}
+
+/// The marker of the `release` arm of the select in `Worker::run_claimed`.
+struct LetGo;
+
+/// Let go of a job whose handler will not finish under this worker.
+///
+/// A job nobody asked to stop goes back to `queued`, with its hold cleared, so
+/// the next worker that claims it runs it again. One that was asked to stop
+/// ends `cancelled`: what it started was killed, and there is no one left to
+/// give up on its behalf. A job that is in any other state was ended, taken or
+/// interrupted by someone else, and is left alone; `None` says so.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if a read or the move fails.
+async fn let_go(
+    db: &DatabaseConnection,
+    job: &job::Model,
+    worker_id: &str,
+) -> Result<Option<job::Model>, QueueError> {
+    let Some(current) = find_job(db, &job.id).await? else {
+        return Ok(None);
+    };
+    let (from, to) = match current.status {
+        JobStatus::Running => (JobStatus::Running, JobStatus::Queued),
+        JobStatus::CancelRequested => (JobStatus::CancelRequested, JobStatus::Cancelled),
+        JobStatus::Queued
+        | JobStatus::Done
+        | JobStatus::Failed
+        | JobStatus::Cancelled
+        | JobStatus::Interrupted => return Ok(None),
+    };
+    match transition(db, &job.id, from, to, Holder::Worker(worker_id), None).await {
+        Ok(row) => Ok(Some(row)),
+        // It moved on between the read and the move.
+        Err(QueueError::Conflict { .. } | QueueError::NotHolder { .. }) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -1121,6 +1245,10 @@ impl Worker {
 /// [`JobError::Cancelled`], ends the job as `cancelled`; one that finished
 /// anyway ends it `done` or `failed`. If the state changes again between the
 /// read and the move, both are done again, up to five times.
+///
+/// A job that is `interrupted` or back in `queued` was taken from this worker
+/// while its handler ran: its heartbeat was found stale, and
+/// [`recovery`](crate::recovery) has it. It is returned as it is.
 async fn finish(
     db: &DatabaseConnection,
     job_id: &str,
@@ -1134,16 +1262,25 @@ async fn finish(
     };
     let mut retries_left = 5;
     loop {
-        let current = find_job(db, job_id)
-            .await?
-            .ok_or_else(|| QueueError::NotFound(job_id.to_owned()))?
-            .status;
-        let to = if gave_up && current == JobStatus::CancelRequested {
+        let current =
+            find_job(db, job_id).await?.ok_or_else(|| QueueError::NotFound(job_id.to_owned()))?;
+        if matches!(current.status, JobStatus::Interrupted | JobStatus::Queued) {
+            return Ok(current);
+        }
+        let to = if gave_up && current.status == JobStatus::CancelRequested {
             JobStatus::Cancelled
         } else {
             ended
         };
-        match transition(db, job_id, current, to, Holder::Worker(worker_id), error.as_deref()).await
+        match transition(
+            db,
+            job_id,
+            current.status,
+            to,
+            Holder::Worker(worker_id),
+            error.as_deref(),
+        )
+        .await
         {
             Err(QueueError::Conflict { .. }) if retries_left > 0 => retries_left -= 1,
             outcome => return outcome,

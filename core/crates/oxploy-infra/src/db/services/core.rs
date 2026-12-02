@@ -6,7 +6,6 @@
 
 #![allow(clippy::wildcard_imports)]
 
-use sea_orm::sea_query::Expr;
 use sea_orm::*;
 use tracing::instrument;
 
@@ -712,31 +711,6 @@ pub async fn update_deployment_status_with_error(
     }
 
     active.update(db).await
-}
-
-/// Cancel all deployments stuck in `Running` status.
-///
-/// Called once at server startup to recover from crashes. Without this,
-/// a deployment that was in progress when the server died would remain
-/// `Running` forever, potentially holding an advisory lock and blocking
-/// all future deploys to the same server.
-///
-/// Maps to: dokploy/packages/server/src/utils/startup/cancel-deployments.ts
-#[instrument(skip(db))]
-pub async fn cancel_stale_running_deployments(db: &DatabaseConnection) -> Result<u64, DbErr> {
-    use deployment::Column;
-
-    let now = now_rfc3339();
-
-    // Bulk UPDATE: set status = cancelled, finished_at = now WHERE status = running
-    let result = deployment::Entity::update_many()
-        .col_expr(Column::Status, Expr::cust("'cancelled'::deployment_status"))
-        .col_expr(Column::FinishedAt, Expr::value(now))
-        .filter(Column::Status.eq(DeploymentStatus::Running))
-        .exec(db)
-        .await?;
-
-    Ok(result.rows_affected)
 }
 
 /// Find a deployment by its primary key.

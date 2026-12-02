@@ -743,15 +743,6 @@ pub async fn find_deployments_by_application(
         .await
 }
 
-/// Delete a deployment by ID.
-#[instrument(skip(db), fields(deployment_id = %deployment_id))]
-pub async fn delete_deployment(
-    db: &DatabaseConnection,
-    deployment_id: &str,
-) -> Result<DeleteResult, DbErr> {
-    deployment::Entity::delete_by_id(deployment_id.to_owned()).exec(db).await
-}
-
 /// Update application status by ID.
 #[instrument(skip(db), fields(application_id = %application_id))]
 pub async fn update_application_status(

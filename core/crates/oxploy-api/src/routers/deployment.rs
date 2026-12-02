@@ -319,6 +319,62 @@ pub(crate) async fn clear_all_but_latest(
     Ok(Cleared { cancelled, deleted })
 }
 
+/// What [`remove_record`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Removed {
+    /// Queued jobs cancelled for the deployment that was then deleted.
+    pub cancelled: usize,
+}
+
+/// Remove one deployment record: what `DELETE /deployments/{id}` does
+/// (JOB-020).
+///
+/// A job that names the deployment and is still queued is cancelled first, so
+/// nothing deploys behind a deleted record. A deployment whose job a worker
+/// holds is left as it is, job untouched: its job still writes to that row,
+/// and the caller gets a 409. Any other deployment is deleted at once. All of
+/// it is one transaction. A queued job that a worker claims while this runs is
+/// not cancelled; the read after the cancels sees it held, and the request
+/// ends the same way.
+pub(crate) async fn remove_record(
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<Removed, ApiError> {
+    use oxploy_infra::db::entities::deployment;
+    use sea_orm::{EntityTrait, TransactionTrait};
+
+    let ids = [id.to_owned()];
+    let scope = deployment_queue(oxploy_jobs::queue::JobFilter {
+        deployment_ids: Some(&ids),
+        ..Default::default()
+    });
+
+    let tx = db.begin().await?;
+    if deployment::Entity::find_by_id(id.to_owned()).one(&tx).await?.is_none() {
+        tx.rollback().await?;
+        return Err(ApiError::NotFound(format!("deployment {id} not found")));
+    }
+
+    let cancelled = oxploy_jobs::queue::cancel_queued(&tx, scope).await?.len();
+    if let Some(held) = oxploy_jobs::queue::list_jobs(&tx, scope).await?.first() {
+        tx.rollback().await?;
+        return Err(ApiError::Conflict(format!(
+            "deployment {id} cannot be deleted while its job is {} ({}): a worker still writes \
+             to this record; wait for it to end or cancel it",
+            held.status, held.id
+        )));
+    }
+
+    let res = deployment::Entity::delete_by_id(id.to_owned()).exec(&tx).await?;
+    if res.rows_affected == 0 {
+        // Another request removed it first.
+        tx.rollback().await?;
+        return Err(ApiError::NotFound(format!("deployment {id} not found")));
+    }
+    tx.commit().await?;
+    Ok(Removed { cancelled })
+}
+
 /// List the deployment queue: the jobs waiting for a worker and the ones a
 /// worker is running, oldest first, filtered by server and application.
 #[instrument(skip_all)]
@@ -412,7 +468,12 @@ pub async fn kill_process(
     })))
 }
 
-/// Remove a deployment record.
+/// Remove a deployment record (JOB-020).
+///
+/// A deployment that is still queued never runs behind a deleted record: its
+/// job is cancelled first, and `cancelled` says how many were. A deployment
+/// whose job a worker holds is a 409, and nothing is deleted. Any other
+/// deployment is deleted at once.
 #[instrument(skip_all)]
 pub async fn remove_deployment(
     auth: AuthUser,
@@ -420,11 +481,11 @@ pub async fn remove_deployment(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Deployment)?;
-    let res = oxploy_infra::db::services::core::delete_deployment(&state.db, &id).await?;
-    if res.rows_affected == 0 {
-        return Err(ApiError::NotFound(format!("deployment {id} not found")));
-    }
-    Ok(Json(serde_json::json!({"ok": true})))
+    let removed = remove_record(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "cancelled": removed.cancelled
+    })))
 }
 
 /// Read deployment log file.

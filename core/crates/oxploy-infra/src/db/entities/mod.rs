@@ -11,6 +11,7 @@ pub mod backup;
 pub mod bitbucket;
 pub mod certificate;
 pub mod compose;
+pub mod cron_entry;
 pub mod custom_notification;
 pub mod custom_role;
 pub mod deployment;

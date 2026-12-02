@@ -21,6 +21,13 @@
 //! The sweep and the API's live remove/upsert paths serialize on the
 //! scheduler's mutation lock, so a schedule deleted while a sweep runs can
 //! never be re-registered from the sweep's snapshot.
+//!
+//! Every cron registered here is an entry of `crate::catchup`: what it fires
+//! for is kept with its registration, its fires are recorded in `cron_entry`,
+//! and before the scheduler starts, [`JobScheduler::catch_up_missed_runs`]
+//! runs once the backups, and tells of the other crons, that fell due while the
+//! server was off (JOB-015, P02.S07). The monitoring sampler is kept out of
+//! it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -38,6 +45,7 @@ use oxploy_infra::db::services::core::{
 };
 use oxploy_infra::docker::DockerClient;
 
+use crate::catchup::{self, CronEntry};
 use crate::timezone::{ZoneRegistration, resolve_instance_timezone};
 use crate::{JobError, JobResult};
 
@@ -51,13 +59,17 @@ use crate::{JobError, JobResult};
 /// for at most one interval after a transition.
 const DST_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_mins(15);
 
-/// One live tz-aware cron registration: the inner-scheduler job id plus the
+/// One live tz-aware cron registration: the inner-scheduler job id, the
 /// zone/offset pair the cron fields were evaluated against when it was
-/// registered (see [`ZoneRegistration`] for why the pair is recorded).
-#[derive(Debug, Clone, Copy)]
+/// registered (see [`ZoneRegistration`] for why the pair is recorded), and
+/// what the cron fires for.
+#[derive(Debug, Clone)]
 struct TrackedJob {
     job_id: Uuid,
     registered: ZoneRegistration,
+    /// What the cron fires for, which [`JobScheduler::catch_up_missed_runs`]
+    /// reads to tell whether the server was off at a time it was due.
+    entry: CronEntry,
 }
 
 /// Manages cron-scheduled background jobs.
@@ -254,38 +266,19 @@ impl JobScheduler {
         // J-49: same 5-field normalization as command schedules.
         let cron_expr = normalize_cron_expression(&record.schedule).into_owned();
         let backup_id = record.backup_id.clone();
+        let key = format!("backup:{backup_id}");
         let closure_backup_id = backup_id.clone();
+        let closure_key = key.clone();
         let db = self.db.clone();
         let tz = resolve_instance_timezone(&self.db).await;
 
         let job = Job::new_async_tz(&cron_expr, tz, move |_uuid, _l| {
             let db = db.clone();
+            let key = closure_key.clone();
             let backup_id = closure_backup_id.clone();
             Box::pin(async move {
-                // Re-read the row at fire time: edits to destination,
-                // retention or enabled land without re-registering.
-                let record = match oxploy_infra::db::services::infra::find_backup_by_id(&db, &backup_id)
-                    .await
-                {
-                    Ok(Some(r)) if r.enabled.unwrap_or(false) => r,
-                    Ok(_) => {
-                        info!(backup_id = %backup_id, "scheduled backup disabled or deleted, skipping");
-                        return;
-                    }
-                    Err(e) => {
-                        error!(backup_id = %backup_id, error = %e, "failed to load scheduled backup");
-                        return;
-                    }
-                };
-                match crate::backup::run_backup_by_record(&db, record).await {
-                    Ok(result) => info!(
-                        backup_id = %backup_id,
-                        s3_key = %result.s3_key,
-                        size_bytes = result.size_bytes,
-                        "scheduled backup completed"
-                    ),
-                    Err(e) => error!(backup_id = %backup_id, error = %e, "scheduled backup failed"),
-                }
+                record_fire(&db, &key).await;
+                fire_backup(&db, &backup_id).await;
             })
         })
         .map_err(|e| JobError::Other(format!("invalid backup cron '{cron_expr}': {e}")))?;
@@ -296,11 +289,53 @@ impl JobScheduler {
             .await
             .map_err(|e| JobError::Other(format!("failed to add backup cron {backup_id}: {e}")))?;
         self.job_ids.write().await.insert(
-            format!("backup:{backup_id}"),
-            TrackedJob { job_id, registered: ZoneRegistration::at(tz, Utc::now()) },
+            key.clone(),
+            TrackedJob {
+                job_id,
+                registered: ZoneRegistration::at(tz, Utc::now()),
+                entry: CronEntry::Backup { backup_id: backup_id.clone(), cron: cron_expr.clone() },
+            },
         );
+        self.remember(&key).await;
         info!(backup_id = %backup_id, job_id = %job_id, cron = %cron_expr, "registered backup cron");
         Ok(())
+    }
+
+    /// Write what [`catchup`] remembers of an entry that was just registered.
+    /// Best-effort: an entry that cannot be remembered is caught up no earlier
+    /// than after its first fire.
+    async fn remember(&self, key: &str) {
+        if let Err(e) = catchup::record_registered(&self.db, key).await {
+            warn!(
+                key,
+                error = %e,
+                "the cron was registered, but what is remembered of it for a missed run could not be \
+                 written"
+            );
+        }
+    }
+
+    /// Run once the backups, and tell of the other crons, whose run fell due
+    /// while the server was off (JOB-015, P02.S07).
+    ///
+    /// Call once at boot, after [`Self::load_from_db`] and
+    /// [`Self::register_cleanup_crons`] and before [`Self::start`]: a cron
+    /// that fires while this runs is read as never fired, and its run would be
+    /// caught up next to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`catchup::catch_up`].
+    #[instrument(skip_all)]
+    pub async fn catch_up_missed_runs(&self) -> Result<catchup::CaughtUp, JobError> {
+        let entries: Vec<(String, CronEntry)> = self
+            .job_ids
+            .read()
+            .await
+            .iter()
+            .map(|(key, tracked)| (key.clone(), tracked.entry.clone()))
+            .collect();
+        catchup::catch_up(&self.db, &entries).await
     }
 
     /// Start the scheduler (begins firing cron jobs).
@@ -316,7 +351,8 @@ impl JobScheduler {
     /// entities. For each enabled server (and the local Dokploy server),
     /// registers a `50 23 * * *` cron that runs `run_cleanup`.
     ///
-    /// Call once at startup after `start()`. Idempotent:
+    /// Call once at startup, before [`Self::start`]: the missed runs are
+    /// caught up after it, and no cron may fire before that. Idempotent:
     /// [`Self::register_cleanup_job`] upserts by `cleanup:{server_id}` key.
     /// Serialized against the DST sweep by the mutation lock.
     #[instrument(skip(self))]
@@ -373,7 +409,9 @@ impl JobScheduler {
     async fn register_cleanup_job(&self, server_id: &str, cron_expr: &str) -> Result<(), JobError> {
         let docker = self.docker.clone();
         let db = self.db.clone();
+        let key = format!("cleanup:{server_id}");
         let server_id_owned = server_id.to_string();
+        let closure_key = key.clone();
         // PLT-019: the nightly cleanup fires on the instance timezone's clock.
         let tz = resolve_instance_timezone(&self.db).await;
 
@@ -382,7 +420,7 @@ impl JobScheduler {
         // the fresh job was added, so nightly cleanup ran twice (final
         // audit). `remove_job_key` keeps the old entry tracked on failure,
         // so the next sweep retries the removal.
-        self.remove_job_key(&format!("cleanup:{server_id}")).await?;
+        self.remove_job_key(&key).await?;
 
         let job = Job::new_async_tz(
             normalize_cron_expression(cron_expr).as_ref(),
@@ -391,8 +429,10 @@ impl JobScheduler {
                 let docker = docker.clone();
                 let db = db.clone();
                 let server_id = server_id_owned.clone();
+                let key = closure_key.clone();
 
                 Box::pin(async move {
+                    record_fire(&db, &key).await;
                     info!(server_id = %server_id, "running scheduled Docker cleanup");
 
                     let cleanup_job = crate::job::CleanupJob {
@@ -431,9 +471,14 @@ impl JobScheduler {
             .map_err(|e| JobError::Other(format!("failed to add cleanup cron job: {e}")))?;
 
         self.job_ids.write().await.insert(
-            format!("cleanup:{server_id}"),
-            TrackedJob { job_id, registered: ZoneRegistration::at(tz, Utc::now()) },
+            key.clone(),
+            TrackedJob {
+                job_id,
+                registered: ZoneRegistration::at(tz, Utc::now()),
+                entry: CronEntry::Cleanup { server_id: server_id.to_owned() },
+            },
         );
+        self.remember(&key).await;
 
         Ok(())
     }
@@ -466,6 +511,7 @@ impl JobScheduler {
         let job_ids = self.job_ids.clone();
         let sid_for_log = schedule.schedule_id.clone();
         let sid_for_closure = schedule.schedule_id.clone();
+        let name = schedule.name.clone();
 
         let job = Job::new_async_tz(&cron_expr, tz, move |_uuid, _l| {
             let db = db.clone();
@@ -484,6 +530,7 @@ impl JobScheduler {
             };
 
             Box::pin(async move {
+                record_fire(&db, &ctx.schedule_id).await;
                 if let Err(e) = dispatch_scheduled_job(&db, &docker, &ctx).await {
                     error!(
                         schedule_id = %ctx.schedule_id,
@@ -501,9 +548,14 @@ impl JobScheduler {
         })?;
 
         job_ids.write().await.insert(
-            schedule_id_val,
-            TrackedJob { job_id, registered: ZoneRegistration::at(tz, Utc::now()) },
+            schedule_id_val.clone(),
+            TrackedJob {
+                job_id,
+                registered: ZoneRegistration::at(tz, Utc::now()),
+                entry: CronEntry::Schedule { name, cron: cron_expr.clone() },
+            },
         );
+        self.remember(&schedule_id_val).await;
         info!(
             schedule_id = %sid_for_log,
             job_id = %job_id,
@@ -550,12 +602,22 @@ impl JobScheduler {
     /// uuid). Removing the map entry first turned any inner failure into
     /// exactly that leak (final audit).
     async fn remove_job_key(&self, key: &str) -> Result<(), JobError> {
-        let tracked = self.job_ids.read().await.get(key).copied();
+        let tracked = self.job_ids.read().await.get(key).cloned();
         if let Some(tracked) = tracked {
             self.inner.remove(&tracked.job_id).await.map_err(|e| {
                 JobError::Other(format!("failed to remove cron job {}: {e}", tracked.job_id))
             })?;
             self.job_ids.write().await.remove(key);
+            // The entry is no longer registered: what is remembered of it for
+            // a missed run goes with it, and a later registration starts
+            // afresh.
+            if let Err(e) = catchup::forget(&self.db, key).await {
+                warn!(
+                    key,
+                    error = %e,
+                    "the cron was removed, but what is remembered of it for a missed run was not"
+                );
+            }
             info!(key, job_id = %tracked.job_id, "removed cron job");
         }
         Ok(())
@@ -682,6 +744,9 @@ impl JobScheduler {
         // This pass runs even when nothing was re-registered, so a phantom
         // under a current pair still converges.
         let mut retired: Vec<(String, Uuid)> = Vec::new();
+        // The keys retired without a replacement: their entries are no longer
+        // registered, so what is remembered of them for a missed run goes too.
+        let mut unregistered: Vec<String> = Vec::new();
         {
             let mut job_ids = self.job_ids.write().await;
             for (key, old) in &pre_sweep {
@@ -691,6 +756,7 @@ impl JobScheduler {
                 } else if !fresh_keys.contains(key) {
                     job_ids.remove(key);
                     retired.push((key.clone(), old.job_id));
+                    unregistered.push(key.clone());
                 }
             }
             drop(job_ids);
@@ -698,6 +764,14 @@ impl JobScheduler {
         for (key, job_id) in &retired {
             if let Err(e) = self.inner.remove(job_id).await {
                 warn!(key = %key, job_id = %job_id, error = %e, "failed to retire stale cron job");
+            } else if unregistered.contains(key)
+                && let Err(e) = catchup::forget(&self.db, key).await
+            {
+                warn!(
+                    key = %key,
+                    error = %e,
+                    "the cron was retired, but what is remembered of it for a missed run was not"
+                );
             }
         }
 
@@ -753,6 +827,48 @@ impl JobScheduler {
 // ---------------------------------------------------------------------------
 // Job dispatch
 // ---------------------------------------------------------------------------
+
+/// Record that the cron of `key` fired now. Best-effort: a cron whose fire
+/// cannot be recorded still runs, and the next boot may count its run as
+/// missed.
+async fn record_fire(db: &DatabaseConnection, key: &str) {
+    if let Err(e) = catchup::record_fired(db, key, Utc::now()).await {
+        warn!(
+            key,
+            error = %e,
+            "the fire of a cron could not be recorded; the next boot may count its run as missed"
+        );
+    }
+}
+
+/// Run one scheduled backup, as its cron fires for it and as
+/// [`catchup::catch_up`] replays a run the server was off for.
+///
+/// The row is read again, so an edit to the destination or the retention lands
+/// without re-registering, and a backup that was disabled or deleted since
+/// does not run.
+pub(crate) async fn fire_backup(db: &DatabaseConnection, backup_id: &str) {
+    let record = match oxploy_infra::db::services::infra::find_backup_by_id(db, backup_id).await {
+        Ok(Some(r)) if r.enabled.unwrap_or(false) => r,
+        Ok(_) => {
+            info!(backup_id = %backup_id, "scheduled backup disabled or deleted, skipping");
+            return;
+        }
+        Err(e) => {
+            error!(backup_id = %backup_id, error = %e, "failed to load scheduled backup");
+            return;
+        }
+    };
+    match crate::backup::run_backup_by_record(db, record).await {
+        Ok(result) => info!(
+            backup_id = %backup_id,
+            s3_key = %result.s3_key,
+            size_bytes = result.size_bytes,
+            "scheduled backup completed"
+        ),
+        Err(e) => error!(backup_id = %backup_id, error = %e, "scheduled backup failed"),
+    }
+}
 
 /// Captured schedule data for dispatch inside the cron closure.
 struct ScheduleContext {
@@ -1241,7 +1357,7 @@ mod tz_refresh_tests {
 
     /// The tracked registration for `key`, if any.
     async fn tracked(scheduler: &JobScheduler, key: &str) -> Option<TrackedJob> {
-        scheduler.job_ids.read().await.get(key).copied()
+        scheduler.job_ids.read().await.get(key).cloned()
     }
 
     /// Red test (final audit): `register_cleanup_job` never recorded its job

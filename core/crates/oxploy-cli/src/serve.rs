@@ -214,14 +214,30 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let schedule_count = scheduler.load_from_db().await.unwrap_or(0);
     tracing::info!(schedule_count, "scheduler loaded");
 
-    scheduler.start().await.map_err(|e| anyhow::anyhow!("failed to start scheduler: {e}"))?;
-
     // Register nightly Docker cleanup crons from server settings
     match scheduler.register_cleanup_crons().await {
         Ok(0) => tracing::info!("no Docker cleanup crons registered"),
         Ok(n) => tracing::info!(n, "Docker cleanup crons registered"),
         Err(e) => tracing::warn!(error = %e, "failed to register cleanup crons — continuing"),
     }
+
+    // Missed runs (P02.S07): a backup that fell due while the server was off
+    // runs once now, and the channels are told of any other cron that missed
+    // its run. Before the scheduler starts, so that no cron fires while the
+    // missed runs are told apart from the fired ones.
+    match scheduler.catch_up_missed_runs().await {
+        Ok(caught_up) => tracing::info!(
+            replayed = caught_up.replayed.len(),
+            notified = caught_up.notified.len(),
+            "caught up the cron runs that fell due while the server was off"
+        ),
+        Err(e) => tracing::warn!(
+            error = %e,
+            "could not tell which cron runs fell due while the server was off — continuing"
+        ),
+    }
+
+    scheduler.start().await.map_err(|e| anyhow::anyhow!("failed to start scheduler: {e}"))?;
 
     // Share the scheduler with the API layer for live schedule management
     let scheduler_arc = std::sync::Arc::new(scheduler);

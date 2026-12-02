@@ -23,14 +23,14 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 586 | 170 | 69 | 347 | 29% |
+| **All reference features** | 586 | 170 | 70 | 346 | 29% |
 | Dokploy | 302 | 168 | 62 | 72 | 56% |
-| Coolify | 330 | 118 | 52 | 160 | 36% |
+| Coolify | 330 | 118 | 53 | 159 | 36% |
 | Komodo | 79 | 27 | 4 | 48 | 34% |
 | Pier | 107 | 56 | 6 | 45 | 52% |
 | Temps | 128 | 34 | 5 | 89 | 27% |
 | Ployer | 38 | 20 | 5 | 13 | 53% |
-| Oxploy engineering (O) | 113 | 71 | 20 | 22 | 63% |
+| Oxploy engineering (O) | 114 | 71 | 20 | 23 | 62% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -40,7 +40,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 40 | 2 | 1 | 93% | 3 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 20 | 27 | 17 | 6 | 4 | 63% | 17 | P00 |
-| P02 | [Durable job engine](plans/02-job-engine.md) | 11 | 22 | 4 | 12 | 6 | 18% | 25 | P00, P01 |
+| P02 | [Durable job engine](plans/02-job-engine.md) | 12 | 23 | 4 | 13 | 6 | 17% | 26 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 3 | 15 | 10% | 35 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 9 | 37 | 7 | 3 | 27 | 19% | 50 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 16 | 69 | 29 | 8 | 32 | 42% | 66 | P00, P01, P02, P03, P04, P10 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 634 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 635 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

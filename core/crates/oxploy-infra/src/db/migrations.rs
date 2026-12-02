@@ -35,6 +35,7 @@ mod m20261124_000001_create_job_table;
 mod m20261202_000001_add_deployment_queue_limit;
 mod m20261202_000002_add_database_deploy_job_kind;
 mod m20261202_000003_add_application_cancel_superseded;
+mod m20261202_000004_create_cron_entry;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -71,6 +72,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261202_000001_add_deployment_queue_limit::Migration),
             Box::new(m20261202_000002_add_database_deploy_job_kind::Migration),
             Box::new(m20261202_000003_add_application_cancel_superseded::Migration),
+            Box::new(m20261202_000004_create_cron_entry::Migration),
         ]
     }
 }

@@ -24,6 +24,12 @@ use tracing::instrument;
 use crate::error::InfraError;
 use crate::ssh::SshClient;
 
+/// How long the daemon gets to say how an exec ended once its output ended.
+const EXEC_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often the daemon is asked whether an exec has ended.
+const EXEC_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Wrapper around the bollard Docker client.
 #[derive(Debug, Clone)]
 pub struct DockerClient {
@@ -626,6 +632,121 @@ impl DockerClient {
             bollard::exec::StartExecResults::Detached => {
                 Ok(ExecResult { stdout: String::new(), stderr: String::new(), exit_code: 0 })
             }
+        }
+    }
+
+    /// Run a command inside a running container with the given environment
+    /// variables and the given bytes on its stdin, with no shell around it,
+    /// and return what it wrote and how it ended.
+    ///
+    /// The command and the environment go in the exec request of the Docker
+    /// API and never on the command line of a process on the host: the process
+    /// list shows no password that an environment variable carries, and no
+    /// quoting stands between a password and the command that reads it. The
+    /// input is closed once written, which is the end of stdin for the command.
+    ///
+    /// The exit code is `-1` when the daemon has not given one 30 seconds
+    /// after the output ended.
+    #[instrument(skip_all)]
+    pub async fn exec_with_stdin(
+        &self,
+        container_id: &str,
+        cmd: &[&str],
+        env: &[(&str, &str)],
+        input: &[u8],
+    ) -> Result<ExecResult, InfraError> {
+        use futures_util::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let config = CreateExecOptions {
+            attach_stdin: Some(true),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(false),
+            env: Some(env.iter().map(|(name, value)| format!("{name}={value}")).collect()),
+            cmd: Some(cmd.iter().map(|part| (*part).to_string()).collect()),
+            ..Default::default()
+        };
+        let exec =
+            self.docker.create_exec(container_id, config).await.map_err(InfraError::Docker)?;
+        let start_config =
+            bollard::exec::StartExecOptions { tty: false, detach: false, output_capacity: None };
+        let (output, mut stdin) = match self
+            .docker
+            .start_exec(&exec.id, Some(start_config))
+            .await
+            .map_err(InfraError::Docker)?
+        {
+            bollard::exec::StartExecResults::Attached { output, input } => (output, input),
+            bollard::exec::StartExecResults::Detached => {
+                return Err(InfraError::OperationFailed(format!(
+                    "the exec in {container_id} did not attach"
+                )));
+            }
+        };
+
+        // Both at once, as the `docker exec` client writes and reads: a command
+        // that stops reading its stdin to write an error fills what the daemon
+        // sends, and the daemon then stops reading what is written to it.
+        let feed = async {
+            let written = stdin.write_all(input).await;
+            let _ = stdin.flush().await;
+            // The write side of the connection, which is the end of stdin for
+            // the command. Both halves hold one socket, so dropping the handle
+            // would leave it open.
+            let _ = stdin.shutdown().await;
+            written
+        };
+        let drain = async {
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            let mut stream = output;
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(LogOutput::StdErr { message }) => {
+                        stderr.push_str(&String::from_utf8_lossy(&message));
+                    }
+                    Ok(LogOutput::StdOut { message } | LogOutput::Console { message }) => {
+                        stdout.push_str(&String::from_utf8_lossy(&message));
+                    }
+                    _ => {}
+                }
+            }
+            (stdout, stderr)
+        };
+        let (written, (stdout, stderr)) = tokio::join!(feed, drain);
+
+        let exit_code = self.exec_exit_code(&exec.id).await?;
+        // A command that failed says why on stderr after it stopped reading
+        // its input, so a write that broke is its failure and not one of ours
+        // while the exit code says so.
+        if let Err(e) = written
+            && exit_code == 0
+        {
+            return Err(InfraError::OperationFailed(format!(
+                "the exec in {container_id} ended before it read all of its input: {e}"
+            )));
+        }
+        Ok(ExecResult { stdout, stderr, exit_code })
+    }
+
+    /// The exit code of an ended exec.
+    ///
+    /// The output of an exec can end before the daemon has recorded how the
+    /// exec ended, so the daemon is asked until it says the exec is no longer
+    /// running, or 30 seconds have passed, and the code is then `-1`.
+    #[instrument(skip(self))]
+    async fn exec_exit_code(&self, exec_id: &str) -> Result<i64, InfraError> {
+        let deadline = tokio::time::Instant::now() + EXEC_EXIT_GRACE;
+        loop {
+            let inspect = self.docker.inspect_exec(exec_id).await.map_err(InfraError::Docker)?;
+            if !inspect.running.unwrap_or(false) {
+                return Ok(inspect.exit_code.unwrap_or(-1));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(-1);
+            }
+            tokio::time::sleep(EXEC_EXIT_POLL).await;
         }
     }
 

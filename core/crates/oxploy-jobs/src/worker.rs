@@ -155,7 +155,7 @@ impl QueueDispatcher {
                             .await?
                             .unwrap_or_default();
                 }
-                Ok(output(restore::run_restore(db, &s3, payload).await?)?)
+                Ok(output(restore::run_restore(db, &self.docker, &s3, payload).await?)?)
             }
             JobKind::VolumeRestore => {
                 let payload: VolumeRestoreJob = serde_json::from_value(job.payload.clone())

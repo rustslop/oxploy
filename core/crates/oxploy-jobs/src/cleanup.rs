@@ -7,18 +7,43 @@
 //! 1. Removal of old application images (based on label filtering)
 //! 2. Removal of stopped containers for a specific app
 //! 3. Pruning dangling (untagged) images
+//!
+//! The nightly cleanup of a server is a `cleanup` job on the queue
+//! ([`queue`](crate::queue)): [`enqueue_scheduled`] puts it there and
+//! [`run_cleanup`] is what the worker runs.
 
 use tracing::{debug, info, instrument, warn};
 
 use bollard::models::ContainerSummaryStateEnum;
+use oxploy_infra::db::entities::enums::JobKind;
 use oxploy_infra::docker::DockerClient;
 
 use crate::JobResult;
 use crate::job::{CleanupJob, CleanupResult};
+use crate::queue::{self, Actor, NewJob, QueueError};
 
 // ---------------------------------------------------------------------------
 // Main cleanup entry point
 // ---------------------------------------------------------------------------
+
+/// Put the nightly cleanup of `server_id` on the queue, started by its cron as a `schedule` actor,
+/// and return the id of the job, or the error of [`queue::enqueue`] when it cannot be written.
+#[instrument(skip_all, fields(server_id))]
+pub async fn enqueue_scheduled(
+    db: &sea_orm::DatabaseConnection,
+    server_id: &str,
+) -> Result<String, QueueError> {
+    let job =
+        CleanupJob { server_id: server_id.to_owned(), prune_dangling: true, min_age_hours: 24 };
+    let new_job = NewJob::new(
+        JobKind::Cleanup,
+        &job,
+        Some(server_id),
+        Actor::Schedule(server_id.to_owned()),
+    )?;
+    let queued = queue::enqueue(db, new_job).await?;
+    Ok(queued.id)
+}
 
 /// Execute Docker resource cleanup for a server.
 ///

@@ -200,7 +200,9 @@ gives up with `Unable to start server.`. When it lives, that server answers
 after about 21 seconds and port 3306 opens about 69 seconds after the
 container. The smoke fails then, as it should: the product starts the
 container with no restart policy and leaves its row `done` (DBS-026,
-P07.S01). What makes the start slow on a given run is not known.
+P07.S01). What makes the start slow on a given run is not known. On
+2026-12-02 MongoDB's first start died in one of five runs, with exit code
+48 while it listened, and MariaDB's in another of the five.
 
 ## Two nodes
 

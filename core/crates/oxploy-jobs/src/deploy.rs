@@ -21,7 +21,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use futures::StreamExt;
 use sea_orm::{DatabaseConnection, EntityTrait};
 use tracing::{debug, info, instrument, warn};
 
@@ -61,9 +60,9 @@ use oxploy_infra::git::{
     GitAuth, apply_patches, apply_patches_for_compose, clone_repo_with_options,
 };
 use oxploy_infra::process::ProcessExecutor;
-use oxploy_infra::server::{FileApi, ServerContext};
+use oxploy_infra::server::{FileApi, ServerContext, build_and_target_servers_differ};
 
-use crate::build::{self, generate_image_tag};
+use crate::build::{self, generate_image_tag_with_prefix};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
 use crate::{JobError, JobResult};
 
@@ -72,6 +71,8 @@ use crate::{JobError, JobResult};
 pub struct RegistryAuth {
     /// The registry URL (server address).
     pub registry_url: String,
+    /// Optional image namespace/prefix configured on the registry.
+    pub image_prefix: Option<String>,
     /// The username for authentication.
     pub username: String,
     /// The password for authentication.
@@ -82,14 +83,24 @@ impl RegistryAuth {
     /// Create a new registry auth config.
     #[must_use]
     pub fn new(registry_url: String, username: String, password: String) -> Self {
-        Self { registry_url, username, password }
+        Self { registry_url, image_prefix: None, username, password }
+    }
+
+    /// Attach an optional image prefix (namespace) to this registry config.
+    #[must_use]
+    pub fn with_image_prefix(mut self, image_prefix: Option<String>) -> Self {
+        self.image_prefix = image_prefix;
+        self
     }
 
     /// Convert to a bollard [`DockerCredentials`].
     #[must_use]
     pub fn to_auth_config(&self) -> bollard::auth::DockerCredentials {
+        let host =
+            oxploy_infra::docker::registry_auth::normalize_registry_address(&self.registry_url);
+        let addr = if host.is_empty() { self.registry_url.as_str() } else { host.as_str() };
         oxploy_infra::docker::registry_auth::auth_config_from_registry(
-            &self.registry_url,
+            addr,
             Some(&self.username),
             Some(&self.password),
         )
@@ -297,9 +308,9 @@ async fn run_application_deploy_inner(
         })?;
 
     // 2a. Resolve the target server context (never falls back to local on error).
-    let target_server_id = job.server_id.as_deref().or(app.server_id.as_deref());
-    let server_ctx = ServerContext::resolve(db, target_server_id).await.map_err(JobError::Infra)?;
-    let docker = server_ctx.docker();
+    let target_server_id = job.server_id.clone().or_else(|| app.server_id.clone());
+    let server_ctx =
+        ServerContext::resolve(db, target_server_id.as_deref()).await.map_err(JobError::Infra)?;
 
     // 2b. A `git` source keeps its settings in the custom_git_* columns. They
     // win over the shared repository columns, which `repo_url` still sets.
@@ -353,20 +364,111 @@ async fn run_application_deploy_inner(
         }
     };
 
-    // 4. Determine source type and build strategy
+    // 4. Determine source type, registry, build server, and build strategy.
     let source_type = job.source_type.as_str();
-    let image_tag = generate_image_tag(
+    let servers_differ = source_type != "docker"
+        && build_and_target_servers_differ(
+            app.build_server_id.as_deref(),
+            target_server_id.as_deref(),
+        );
+
+    let effective_registry_id = app
+        .build_registry_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or_else(|| job.registry_id.as_deref().filter(|id| !id.is_empty()))
+        .or_else(|| app.registry_id.as_deref().filter(|id| !id.is_empty()));
+
+    let mut registry_auth =
+        resolve_registry_auth(db, effective_registry_id, servers_differ).await?;
+    if source_type == "docker" && registry_auth.is_none() {
+        registry_auth = resolve_inline_docker_registry_auth(&app)?;
+    }
+
+    let (effective_registry_url, effective_image_prefix) = match registry_auth.as_ref() {
+        Some(ra) => (ra.registry_url.as_str(), ra.image_prefix.as_deref()),
+        None => (
+            job.registry_url
+                .as_deref()
+                .filter(|u| !u.trim().is_empty())
+                .or_else(|| app.registry_url.as_deref().filter(|u| !u.trim().is_empty()))
+                .unwrap_or(""),
+            None,
+        ),
+    };
+
+    if servers_differ && registry_auth.is_none() && effective_registry_url.trim().is_empty() {
+        server_ctx.close().await;
+        return Err(JobError::DeployFailed(
+            "build server and target server differ, but no registry is configured to deliver the image"
+                .to_owned(),
+        ));
+    }
+
+    let image_tag = generate_image_tag_with_prefix(
         &job.app_name,
-        job.registry_url.as_deref().unwrap_or(""),
+        effective_registry_url,
+        effective_image_prefix,
         &job.deployment_id,
     );
 
-    // 4b. Resolve a build-server context when `buildServerId` is set
-    // (apps-builds task 11): build-type jobs execute against the configured
-    // build server's daemon over SSH; the service still lands on the target
-    // server's daemon.
-    let build_server_ctx = resolve_build_server_context(db, &app).await?;
-    let effective_build_client = build_server_ctx.as_ref().map_or(docker, ServerContext::docker);
+    // 4b. Resolve a build-server context when `buildServerId` selects a server
+    // distinct from the target server: builds execute on the build server, push
+    // to the configured registry from there, and pull onto the target server.
+    let build_server_ctx = if servers_differ {
+        match resolve_build_server_context(db, &app, target_server_id.as_deref()).await {
+            Ok(ctx) => ctx,
+            Err(e) => {
+                server_ctx.close().await;
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
+
+    let deploy_result = Box::pin(run_application_deploy_with_contexts(
+        db,
+        &app,
+        job,
+        cancel,
+        &server_ctx,
+        build_server_ctx.as_ref(),
+        servers_differ,
+        registry_auth.as_ref(),
+        &image_tag,
+        &env_vars,
+        internal_port,
+        ssh_key_path.as_deref(),
+    ))
+    .await;
+
+    if let Some(bctx) = build_server_ctx {
+        bctx.close().await;
+    }
+    server_ctx.close().await;
+
+    deploy_result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_application_deploy_with_contexts(
+    db: &DatabaseConnection,
+    app: &oxploy_infra::db::entities::application::Model,
+    job: DeployJob,
+    cancel: &crate::cancel::CancelScope,
+    server_ctx: &ServerContext,
+    build_server_ctx: Option<&ServerContext>,
+    servers_differ: bool,
+    registry_auth: Option<&RegistryAuth>,
+    image_tag: &str,
+    env_vars: &HashMap<String, String>,
+    internal_port: Option<i32>,
+    ssh_key_path: Option<&str>,
+) -> JobResult<DeployResult> {
+    let docker = server_ctx.docker();
+    let effective_build_ctx = build_server_ctx.unwrap_or(server_ctx);
+    let source_type = job.source_type.as_str();
 
     let build_output = match source_type {
         "docker" => {
@@ -385,15 +487,13 @@ async fn run_application_deploy_inner(
             let image = normalize_docker_image_tag(&image);
             append_log(&Some(job.log_path.clone()), &format!("Deploying pre-built image {image}"))
                 .await;
-            // The stream is the daemon's API response. Dropped, it closes
-            // the request and the daemon ends the pull.
             cancel.check()?;
-            cancel.until_stopped(deploy_docker_image(db, docker, &job, &image)).await?
+            deploy_docker_image(server_ctx, registry_auth, &job.log_path, &image, cancel).await?
         }
         _ => {
             // For git/github/gitlab/bitbucket/gitea sources: clone + build
             cancel.check()?;
-            let build_dir = clone_and_prepare(&job, ssh_key_path.as_deref(), cancel).await?;
+            let build_dir = clone_and_prepare(&job, ssh_key_path, cancel).await?;
             // A clone in a blocking thread cannot be interrupted; it is
             // waited for, so the directory it writes is complete when it is
             // removed.
@@ -421,14 +521,11 @@ async fn run_application_deploy_inner(
                 }
             }
 
-            // Resolve registry auth if a registry_id is configured
-            let registry_auth = resolve_registry_auth(db, job.registry_id.as_deref()).await?;
-
             let build_ctx = BuildContext {
                 build_type: job.build_type,
                 app_name: job.app_name.clone(),
                 deployment_id: job.deployment_id.clone(),
-                image_tag: image_tag.clone(),
+                image_tag: image_tag.to_owned(),
                 build_dir: build_dir.clone(),
                 dockerfile: job.dockerfile.clone(),
                 docker_build_stage: job.docker_build_stage.clone(),
@@ -437,41 +534,40 @@ async fn run_application_deploy_inner(
                 env_vars: env_vars.clone(),
                 publish_directory: app.publish_directory.clone(),
                 log_path: Some(job.log_path.clone()),
-                registry_auth: registry_auth.clone(),
+                registry_auth: registry_auth.cloned(),
                 docker_context_path: app.docker_context_path.clone(),
                 is_static_spa: app.is_static_spa.unwrap_or(false),
                 clean_cache: app.clean_cache.unwrap_or(false) || job.clean_cache.unwrap_or(false),
                 create_env_file: app.create_env_file,
             };
-            let output = build::dispatch_build(effective_build_client, &build_ctx, cancel).await?;
+            let output =
+                build::dispatch_build(effective_build_ctx.docker(), &build_ctx, cancel).await?;
             cancel.check()?;
 
-            // Push the built image to the configured registry
-            // (wiring-fixes task 5: image was tagged but never pushed).
-            if let Some(ra) = registry_auth.as_ref().filter(|ra| ra.is_valid()) {
-                append_log(
-                    &Some(job.log_path.clone()),
-                    &format!("Pushing image {} to registry", output.image_tag),
+            // Push the built image from the build server whenever build and
+            // target servers differ OR a valid registry is configured.
+            if servers_differ || registry_auth.is_some_and(RegistryAuth::is_valid) {
+                push_image_on_server(
+                    effective_build_ctx,
+                    &output.image_tag,
+                    registry_auth,
+                    &job.log_path,
+                    cancel,
                 )
-                .await;
-                // The stream is the daemon's API request body. Dropped, it
-                // closes the request and the daemon ends the push.
-                let push = async {
-                    effective_build_client
-                        .push_image_blocking(&output.image_tag, Some(ra.to_auth_config()))
-                        .await
-                        .map_err(JobError::Infra)
-                };
-                match cancel.until_stopped(push).await {
-                    Ok(()) => {
-                        append_log(&Some(job.log_path.clone()), "Image push completed").await;
-                    }
-                    Err(e) => {
-                        let msg = format!("failed to push image to registry: {e}");
-                        append_log(&Some(job.log_path.clone()), &msg).await;
-                        return Err(e);
-                    }
-                }
+                .await?;
+            }
+
+            // When build and target servers differ, authenticate and pull the
+            // pushed image onto the target server before updating the service.
+            if servers_differ {
+                pull_image_on_server(
+                    server_ctx,
+                    &output.image_tag,
+                    registry_auth,
+                    &job.log_path,
+                    cancel,
+                )
+                .await?;
             }
 
             output
@@ -485,19 +581,22 @@ async fn run_application_deploy_inner(
     // 5. Create or update Swarm service — with mounts and published ports
     // from the mount/port tables (apps-builds task 1).
     let service_name = swarm_service_name(&job.app_name);
-    let mounts = resolve_app_mounts(db, &app, &job.data_dir, &server_ctx).await?;
+    let mounts = resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?;
     let published_ports = resolve_endpoint_ports(db, &job.application_id).await?;
+    let swarm_registry_auth =
+        registry_auth.filter(|ra| ra.is_valid()).map(RegistryAuth::to_auth_config);
     create_or_update_swarm_service(
         docker,
         &service_name,
         &build_output.image_tag,
-        &env_vars,
+        env_vars,
         &job.app_name,
         job.replicas,
         &job,
         resolve_network_attachments(&app.network_ids, &job.app_name),
         mounts,
         published_ports,
+        swarm_registry_auth,
     )
     .await?;
 
@@ -512,7 +611,7 @@ async fn run_application_deploy_inner(
             .filter(|w| !w.is_empty())
             .unwrap_or_else(|| "traefik.me".to_owned());
         generate_preview_traefik_config(
-            &server_ctx,
+            server_ctx,
             &job.app_name,
             &service_name,
             internal_port,
@@ -523,7 +622,7 @@ async fn run_application_deploy_inner(
     } else {
         generate_traefik_config(
             db,
-            &server_ctx,
+            server_ctx,
             &job.application_id,
             &job.app_name,
             &service_name,
@@ -1461,15 +1560,16 @@ async fn resolve_app_env_vars(
 
 /// Resolve registry authentication from a registry ID.
 ///
-/// Looks up the registry entity in the database by ID and returns a
-/// [`RegistryAuth`] if found. Returns `None` if no registry_id is provided
-/// or the registry is not found (logs a warning but does not fail the deploy).
+/// Looks up the registry entity in the database by ID, decrypts its stored
+/// password, and returns a [`RegistryAuth`]. When `required` is `true`, a
+/// missing registry row returns [`JobError::NotFound`] instead of `Ok(None)`.
 #[instrument(skip(db))]
 async fn resolve_registry_auth(
     db: &DatabaseConnection,
     registry_id: Option<&str>,
+    required: bool,
 ) -> JobResult<Option<RegistryAuth>> {
-    let Some(id) = registry_id else {
+    let Some(id) = registry_id.filter(|id| !id.is_empty()) else {
         return Ok(None);
     };
 
@@ -1478,18 +1578,52 @@ async fn resolve_registry_auth(
 
     match registry {
         Some(reg) => {
+            let password = crate::secrets::decrypt_stored(&reg.password).map_err(|e| {
+                JobError::DeployFailed(format!("failed to decrypt password for registry {id}: {e}"))
+            })?;
             info!(
                 registry_id = %id,
                 registry_url = %reg.registry_url,
-                "resolved registry auth for build"
+                "resolved registry auth for deploy"
             );
-            Ok(Some(RegistryAuth::new(reg.registry_url, reg.username, reg.password)))
+            Ok(Some(
+                RegistryAuth::new(reg.registry_url, reg.username, password)
+                    .with_image_prefix(reg.image_prefix),
+            ))
+        }
+        None if required => {
+            Err(JobError::NotFound { resource_type: "registry".to_owned(), id: id.to_owned() })
         }
         None => {
             warn!(registry_id = id, "registry not found, proceeding without auth");
             Ok(None)
         }
     }
+}
+
+/// Resolve inline Docker registry credentials stored directly on an application
+/// (`save-docker-provider`), when no `registry_id` is configured.
+fn resolve_inline_docker_registry_auth(
+    app: &oxploy_infra::db::entities::application::Model,
+) -> JobResult<Option<RegistryAuth>> {
+    let Some(username) = app.username.as_deref().filter(|u| !u.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(raw_password) = app.password.as_deref().filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    let password = crate::secrets::decrypt_stored(raw_password).map_err(|e| {
+        JobError::DeployFailed(format!(
+            "failed to decrypt inline docker registry password for {}: {e}",
+            app.app_name
+        ))
+    })?;
+    let registry_url = app
+        .registry_url
+        .as_deref()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or("https://index.docker.io/v1/");
+    Ok(Some(RegistryAuth::new(registry_url.to_owned(), username.to_owned(), password)))
 }
 
 /// Resolve the internal container port for an application from its port
@@ -1782,22 +1916,27 @@ async fn resolve_endpoint_ports(
 // Build server targeting (apps-builds task 11)
 // ---------------------------------------------------------------------------
 
-/// Resolve a [`ServerContext`] for the application's configured build server.
+/// Resolve a [`ServerContext`] for the application's configured build server
+/// when it differs from `target_server_id`.
 ///
-/// Returns `None` when no `buildServerId` is set (build on the target
-/// server's daemon). Connection failures fail the deploy instead of silently
-/// falling back to local.
+/// Returns `None` when no `buildServerId` is set or when it names the same
+/// server as `target_server_id`. Connection failures fail the deploy instead of
+/// silently falling back to local.
 #[instrument(skip(db, app), fields(application_id = %app.application_id))]
 async fn resolve_build_server_context(
     db: &DatabaseConnection,
     app: &oxploy_infra::db::entities::application::Model,
+    target_server_id: Option<&str>,
 ) -> JobResult<Option<ServerContext>> {
-    let Some(build_server_id) = app.build_server_id.as_deref().filter(|id| !id.is_empty()) else {
+    if !build_and_target_servers_differ(app.build_server_id.as_deref(), target_server_id) {
         return Ok(None);
-    };
-
-    let ctx = ServerContext::resolve(db, Some(build_server_id)).await.map_err(JobError::Infra)?;
-    info!(build_server_id = %build_server_id, "build jobs will execute on remote build server");
+    }
+    let build_server_id = app.build_server_id.as_deref();
+    let ctx = ServerContext::resolve(db, build_server_id).await.map_err(JobError::Infra)?;
+    info!(
+        build_server_id = build_server_id.unwrap_or("local"),
+        "build jobs will execute on dedicated build server"
+    );
     Ok(Some(ctx))
 }
 
@@ -2037,38 +2176,145 @@ fn normalize_docker_image_tag(image: &str) -> String {
     if has_digest || has_tag { image.to_owned() } else { format!("{image}:latest") }
 }
 
-/// Pull a pre-built Docker image from a registry.
-///
-/// If a `registry_id` is set on the job, the registry credentials are
-/// resolved from the database and used to authenticate the pull.
-#[instrument(skip(docker, job, db), fields(image = %image))]
-async fn deploy_docker_image(
-    db: &DatabaseConnection,
-    docker: &DockerClient,
-    job: &DeployJob,
+/// Authenticate on `server_ctx` (when credentials are provided), push `image`,
+/// and always log out and remove the temporary Docker config directory.
+#[instrument(skip(server_ctx, registry_auth, cancel), fields(image = %image, local = server_ctx.is_local()))]
+async fn push_image_on_server(
+    server_ctx: &ServerContext,
     image: &str,
-) -> JobResult<crate::build::BuildOutput> {
-    info!(image = %image, "pulling Docker image");
-
-    // Resolve registry auth for pulling from private registries
-    let registry_auth = resolve_registry_auth(db, job.registry_id.as_deref()).await?;
-    let auth = registry_auth.as_ref().map(|ra| ra.to_auth_config());
-
-    let mut stream = docker.pull_image_with_auth(image, auth);
-    while let Some(result) = stream.next().await {
-        match result {
-            Ok(info) => {
-                if let Some(error_detail) = &info.error_detail {
-                    let message = error_detail.message.as_deref().unwrap_or("unknown error");
-                    return Err(JobError::BuildFailed(message.to_owned()));
-                }
-            }
-            Err(e) => return Err(JobError::Docker(e)),
+    registry_auth: Option<&RegistryAuth>,
+    log_path: &str,
+    cancel: &crate::cancel::CancelScope,
+) -> JobResult<()> {
+    let auth_session = match registry_auth.filter(|ra| ra.is_valid()) {
+        Some(ra) => {
+            append_log(
+                &Some(log_path.to_owned()),
+                &format!("Logging into registry {} on build server", ra.registry_url),
+            )
+            .await;
+            Some(
+                cancel
+                    .until_stopped(async {
+                        server_ctx
+                            .docker_login(&ra.registry_url, &ra.username, &ra.password)
+                            .await
+                            .map_err(JobError::Infra)
+                    })
+                    .await?,
+            )
         }
+        None => None,
+    };
+
+    append_log(&Some(log_path.to_owned()), &format!("Pushing image {image} to registry")).await;
+    let push_res = cancel
+        .until_stopped(async {
+            server_ctx.docker_push(image, auth_session.as_ref()).await.map_err(JobError::Infra)
+        })
+        .await;
+
+    if let Some(session) = auth_session {
+        server_ctx.docker_logout(session).await;
     }
 
-    info!(image = %image, "Docker image pulled");
+    let output = push_res?;
+    if !output.stdout.is_empty() {
+        append_log(&Some(log_path.to_owned()), output.stdout.trim_end()).await;
+    }
+    if !output.stderr.is_empty() {
+        append_log(&Some(log_path.to_owned()), output.stderr.trim_end()).await;
+    }
+    if !output.success() {
+        let msg = format!(
+            "failed to push image {image} to registry (exit {}): {}",
+            output.exit_code,
+            output.stderr.trim()
+        );
+        append_log(&Some(log_path.to_owned()), &msg).await;
+        return Err(JobError::DeployFailed(msg));
+    }
 
+    append_log(&Some(log_path.to_owned()), "Image push completed").await;
+    Ok(())
+}
+
+/// Authenticate on `server_ctx` (when credentials are provided), pull `image`,
+/// and always log out and remove the temporary Docker config directory.
+#[instrument(skip(server_ctx, registry_auth, cancel), fields(image = %image, local = server_ctx.is_local()))]
+async fn pull_image_on_server(
+    server_ctx: &ServerContext,
+    image: &str,
+    registry_auth: Option<&RegistryAuth>,
+    log_path: &str,
+    cancel: &crate::cancel::CancelScope,
+) -> JobResult<()> {
+    let auth_session = match registry_auth.filter(|ra| ra.is_valid()) {
+        Some(ra) => {
+            append_log(
+                &Some(log_path.to_owned()),
+                &format!("Logging into registry {} on target server", ra.registry_url),
+            )
+            .await;
+            Some(
+                cancel
+                    .until_stopped(async {
+                        server_ctx
+                            .docker_login(&ra.registry_url, &ra.username, &ra.password)
+                            .await
+                            .map_err(JobError::Infra)
+                    })
+                    .await?,
+            )
+        }
+        None => None,
+    };
+
+    append_log(&Some(log_path.to_owned()), &format!("Pulling image {image} on target server"))
+        .await;
+    let pull_res = cancel
+        .until_stopped(async {
+            server_ctx.docker_pull(image, auth_session.as_ref()).await.map_err(JobError::Infra)
+        })
+        .await;
+
+    if let Some(session) = auth_session {
+        server_ctx.docker_logout(session).await;
+    }
+
+    let output = pull_res?;
+    if !output.stdout.is_empty() {
+        append_log(&Some(log_path.to_owned()), output.stdout.trim_end()).await;
+    }
+    if !output.stderr.is_empty() {
+        append_log(&Some(log_path.to_owned()), output.stderr.trim_end()).await;
+    }
+    if !output.success() {
+        let msg = format!(
+            "failed to pull image {image} on target server (exit {}): {}",
+            output.exit_code,
+            output.stderr.trim()
+        );
+        append_log(&Some(log_path.to_owned()), &msg).await;
+        return Err(JobError::BuildFailed(msg));
+    }
+
+    append_log(&Some(log_path.to_owned()), "Image pull completed").await;
+    Ok(())
+}
+
+/// Pull a pre-built Docker image onto `server_ctx` from its registry.
+#[instrument(skip(server_ctx, registry_auth, cancel), fields(image = %image))]
+async fn deploy_docker_image(
+    server_ctx: &ServerContext,
+    registry_auth: Option<&RegistryAuth>,
+    log_path: &str,
+    image: &str,
+    cancel: &crate::cancel::CancelScope,
+) -> JobResult<crate::build::BuildOutput> {
+    info!(image = %image, "pulling Docker image");
+    pull_image_on_server(server_ctx, image, registry_auth, log_path, cancel).await?;
+    info!(image = %image, "Docker image pulled");
     Ok(crate::build::BuildOutput { image_tag: image.to_owned(), size_bytes: None })
 }
 
@@ -2077,7 +2323,7 @@ async fn deploy_docker_image(
 // ---------------------------------------------------------------------------
 
 /// Create or update a Docker Swarm service with zero-downtime rolling update.
-#[instrument(skip(docker, env_vars, job, networks, mounts, ports), fields(service_name = %service_name))]
+#[instrument(skip(docker, env_vars, job, networks, mounts, ports, registry_auth), fields(service_name = %service_name))]
 #[allow(clippy::too_many_arguments)]
 async fn create_or_update_swarm_service(
     docker: &DockerClient,
@@ -2090,6 +2336,7 @@ async fn create_or_update_swarm_service(
     networks: Vec<NetworkAttachmentConfig>,
     mounts: Vec<Mount>,
     ports: Vec<EndpointPortConfig>,
+    registry_auth: Option<bollard::auth::DockerCredentials>,
 ) -> JobResult<()> {
     // Build env vec
     let env_list: Vec<String> = env_vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -2165,7 +2412,7 @@ async fn create_or_update_swarm_service(
                 version,
                 "updating existing Swarm service"
             );
-            docker.update_service(service_name, spec, version).await?;
+            docker.update_service_with_auth(service_name, spec, version, registry_auth).await?;
         }
         Err(InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
             status_code: 404,
@@ -2173,7 +2420,7 @@ async fn create_or_update_swarm_service(
         })) => {
             // Service does not exist: create it
             info!(service = %service_name, "creating new Swarm service");
-            docker.create_service(spec).await?;
+            docker.create_service_with_auth(spec, registry_auth).await?;
         }
         Err(e) => return Err(JobError::Infra(e)),
     }

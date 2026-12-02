@@ -13,7 +13,9 @@
 //! the row's last fire, or its registration when nothing fired yet, is older
 //! than the run. Then:
 //!
-//! - a backup runs once, in the place of the missed run;
+//! - a backup is put on the queue once, in the place of the missed run: it is
+//!   the `backup` job its cron would have started, so the server being killed
+//!   during it is found by [`crate::recovery`] (JOB-023);
 //! - anything else is not run again: a command scheduled for 03:00 may not
 //!   mean the same at 09:00. The channels are told of the missed run instead.
 //!
@@ -91,8 +93,8 @@ impl CronEntry {
 /// What one [`catch_up`] did.
 #[derive(Debug, Default)]
 pub struct CaughtUp {
-    /// The keys of the entries whose missed run was a backup's. Each backup
-    /// runs once.
+    /// The keys of the entries whose missed run was a backup's. The backup of
+    /// each was put on the queue once.
     pub replayed: Vec<String>,
     /// The keys of the entries whose missed run was told of, and not run
     /// again.
@@ -218,16 +220,17 @@ fn stored(instant: DateTime<Utc>) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp_nanos(nanos).unwrap_or(OffsetDateTime::UNIX_EPOCH)
 }
 
-/// Run once the backups, and tell of the other crons, whose run fell due while
-/// the server was off.
+/// Put once on the queue the backups, and tell of the other crons, whose run
+/// fell due while the server was off.
 ///
 /// Call it at boot, after every cron is registered and before the scheduler
 /// starts: a cron that fires while this runs is read as never fired, and its
 /// run would be caught up next to it.
 ///
-/// A backup that is caught up, and every notice, runs in a task of its own and
-/// outlives this call. The notices are best-effort: a channel that is down is
-/// logged and skipped.
+/// A backup that is caught up is put on the queue before this call returns,
+/// through [`crate::scheduler::fire_backup`] with `data_dir`, as its cron puts
+/// it there. Every notice runs in a task of its own and outlives this call, and
+/// is best-effort: a channel that is down is logged and skipped.
 ///
 /// # Errors
 ///
@@ -237,6 +240,7 @@ fn stored(instant: DateTime<Utc>) -> OffsetDateTime {
 #[instrument(skip_all)]
 pub async fn catch_up(
     db: &DatabaseConnection,
+    data_dir: &str,
     entries: &[(String, CronEntry)],
 ) -> Result<CaughtUp, JobError> {
     let tz = crate::timezone::resolve_instance_timezone(db).await;
@@ -268,13 +272,9 @@ pub async fn catch_up(
                     key = %key,
                     backup_id = %backup_id,
                     due = %due.to_rfc3339(),
-                    "a backup was due while the server was off; it runs once now"
+                    "a backup was due while the server was off; it is put on the queue once now"
                 );
-                let task_db = db.clone();
-                let backup_id = backup_id.clone();
-                tokio::spawn(async move {
-                    crate::scheduler::fire_backup(&task_db, &backup_id).await;
-                });
+                crate::scheduler::fire_backup(db, data_dir, backup_id).await;
                 caught_up.replayed.push(key.clone());
             }
             CronEntry::Schedule { name, .. } => {

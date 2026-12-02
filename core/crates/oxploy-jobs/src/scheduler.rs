@@ -25,9 +25,11 @@
 //! Every cron registered here is an entry of `crate::catchup`: what it fires
 //! for is kept with its registration, its fires are recorded in `cron_entry`,
 //! and before the scheduler starts, [`JobScheduler::catch_up_missed_runs`]
-//! runs once the backups, and tells of the other crons, that fell due while the
-//! server was off (JOB-015, P02.S07). The monitoring sampler is kept out of
-//! it.
+//! puts once on the queue the backups, and tells of the other crons, that fell
+//! due while the server was off (JOB-015, P02.S07). A scheduled backup is the
+//! `backup` job a manual route starts, put on the queue by
+//! [`crate::backup::enqueue_scheduled`] (JOB-023). The monitoring sampler is
+//! kept out of it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -270,15 +272,17 @@ impl JobScheduler {
         let closure_backup_id = backup_id.clone();
         let closure_key = key.clone();
         let db = self.db.clone();
+        let data_dir = self.data_dir.clone();
         let tz = resolve_instance_timezone(&self.db).await;
 
         let job = Job::new_async_tz(&cron_expr, tz, move |_uuid, _l| {
             let db = db.clone();
+            let data_dir = data_dir.clone();
             let key = closure_key.clone();
             let backup_id = closure_backup_id.clone();
             Box::pin(async move {
                 record_fire(&db, &key).await;
-                fire_backup(&db, &backup_id).await;
+                fire_backup(&db, &data_dir, &backup_id).await;
             })
         })
         .map_err(|e| JobError::Other(format!("invalid backup cron '{cron_expr}': {e}")))?;
@@ -315,8 +319,8 @@ impl JobScheduler {
         }
     }
 
-    /// Run once the backups, and tell of the other crons, whose run fell due
-    /// while the server was off (JOB-015, P02.S07).
+    /// Put once on the queue the backups, and tell of the other crons, whose
+    /// run fell due while the server was off (JOB-015, P02.S07).
     ///
     /// Call once at boot, after [`Self::load_from_db`] and
     /// [`Self::register_cleanup_crons`] and before [`Self::start`]: a cron
@@ -335,7 +339,7 @@ impl JobScheduler {
             .iter()
             .map(|(key, tracked)| (key.clone(), tracked.entry.clone()))
             .collect();
-        catchup::catch_up(&self.db, &entries).await
+        catchup::catch_up(&self.db, &self.data_dir, &entries).await
     }
 
     /// Start the scheduler (begins firing cron jobs).
@@ -841,13 +845,16 @@ async fn record_fire(db: &DatabaseConnection, key: &str) {
     }
 }
 
-/// Run one scheduled backup, as its cron fires for it and as
-/// [`catchup::catch_up`] replays a run the server was off for.
+/// Put one scheduled backup on the queue, as its cron fires for it and as
+/// [`catchup::catch_up`] replays a run the server was off for (JOB-023).
 ///
 /// The row is read again, so an edit to the destination or the retention lands
 /// without re-registering, and a backup that was disabled or deleted since
-/// does not run.
-pub(crate) async fn fire_backup(db: &DatabaseConnection, backup_id: &str) {
+/// does not run. The job is the one the manual route of the backup starts
+/// ([`crate::backup::enqueue_scheduled`]), so a scheduled backup the server is
+/// killed during is failed with a reason and told of by [`crate::recovery`],
+/// like one started from the API (JOB-010).
+pub(crate) async fn fire_backup(db: &DatabaseConnection, data_dir: &str, backup_id: &str) {
     let record = match oxploy_infra::db::services::infra::find_backup_by_id(db, backup_id).await {
         Ok(Some(r)) if r.enabled.unwrap_or(false) => r,
         Ok(_) => {
@@ -859,14 +866,17 @@ pub(crate) async fn fire_backup(db: &DatabaseConnection, backup_id: &str) {
             return;
         }
     };
-    match crate::backup::run_backup_by_record(db, record).await {
-        Ok(result) => info!(
+    match crate::backup::enqueue_scheduled(db, data_dir, &record).await {
+        Ok(job_id) => info!(
             backup_id = %backup_id,
-            s3_key = %result.s3_key,
-            size_bytes = result.size_bytes,
-            "scheduled backup completed"
+            job_id = %job_id,
+            "scheduled backup put on the queue"
         ),
-        Err(e) => error!(backup_id = %backup_id, error = %e, "scheduled backup failed"),
+        Err(e) => error!(
+            backup_id = %backup_id,
+            error = %e,
+            "scheduled backup could not be put on the queue"
+        ),
     }
 }
 

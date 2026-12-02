@@ -531,6 +531,44 @@ impl DockerClient {
             .map_err(InfraError::Docker)
     }
 
+    /// Write one file into a directory inside a container with the given POSIX
+    /// mode (e.g. `0o600`), wrapped in an in-memory tar archive and sent over
+    /// the Docker API.
+    ///
+    /// Sends the bytes directly to the daemon without running a command on the
+    /// host or a shell inside the container, so secrets carried in `contents`
+    /// never appear on a command line.
+    #[instrument(skip(self, contents))]
+    pub async fn upload_file_to_container(
+        &self,
+        container_id: &str,
+        dest_dir: &str,
+        file_name: &str,
+        contents: &[u8],
+        mode: u32,
+    ) -> Result<(), InfraError> {
+        let size = u64::try_from(contents.len()).map_err(|_| {
+            InfraError::OperationFailed("file is too large for a tar archive".to_owned())
+        })?;
+        let mut archive = Vec::new();
+        {
+            let mut tar = tar::Builder::new(&mut archive);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(size);
+            header.set_mode(mode);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_entry_type(tar::EntryType::Regular);
+            tar.append_data(&mut header, file_name, contents).map_err(|e| {
+                InfraError::OperationFailed(format!("failed to build tar archive: {e}"))
+            })?;
+            tar.finish().map_err(|e| {
+                InfraError::OperationFailed(format!("failed to finish tar archive: {e}"))
+            })?;
+        }
+        self.upload_to_container(container_id, dest_dir, archive).await
+    }
+
     /// Find a running container matching a Docker label filter.
     ///
     /// Returns the first matching container's ID, or `None` if no match.

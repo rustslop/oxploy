@@ -162,10 +162,11 @@ pub async fn run_backup(
 /// by hand are the same job, and what recovery and the task history do for one
 /// they do for the other.
 ///
-/// The payload carries no secret: the worker reads the database password from
-/// the engine row when the job runs. The `deployment` row the job names and the
-/// job are written in one transaction, so a job the queue does not take leaves
-/// no record behind (JOB-022).
+/// The payload carries no secret and names no database user: the worker reads
+/// the user a dump runs as, and that user's password, from the engine row when
+/// the job runs (JOB-027). The `deployment` row the job names and the job are
+/// written in one transaction, so a job the queue does not take leaves no
+/// record behind (JOB-022).
 ///
 /// # Errors
 ///

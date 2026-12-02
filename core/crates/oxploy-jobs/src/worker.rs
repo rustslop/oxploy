@@ -135,9 +135,12 @@ impl QueueDispatcher {
                 let mut payload: BackupJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid backup payload: {e}")))?;
                 let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
-                if payload.database_password.is_none() {
-                    payload.database_password =
-                        resolve_backup_db_password(db, &payload.backup_id).await?;
+                if (payload.database_user.is_none() || payload.database_password.is_none())
+                    && let Some((user, password)) =
+                        resolve_backup_db_credentials(db, &payload.backup_id).await?
+                {
+                    payload.database_user.get_or_insert(user);
+                    payload.database_password.get_or_insert(password);
                 }
                 Ok(output(backup::run_backup(db, &s3, payload).await?)?)
             }
@@ -199,47 +202,52 @@ async fn build_s3_for_destination(
         .map_err(JobError::S3)
 }
 
-async fn resolve_backup_db_password(
+/// The database user a `backup` job dumps as, and the password of that user,
+/// read in one go from the engine row the backup names.
+///
+/// A dump runs as a user with that user's own password (JOB-027): as the
+/// application user of the row for every engine but MySQL, whose dump runs as
+/// `root` with `database_root_password`, the user its restore runs as
+/// (`restore_mysql`).
+///
+/// `None` when the backup is gone or names no engine row that exists, and the
+/// dump then runs as the default user of its image without a password.
+async fn resolve_backup_db_credentials(
     db: &DatabaseConnection,
     backup_id: &str,
-) -> JobResult<Option<String>> {
+) -> JobResult<Option<(String, String)>> {
+    fn decrypted(stored: &str) -> JobResult<String> {
+        secrets::decrypt_stored(stored).map_err(|e| JobError::Other(e.to_string()))
+    }
+
     let Some(record) = find_backup_by_id(db, backup_id).await? else {
         return Ok(None);
     };
     if let Some(id) = record.postgres_id.as_deref()
         && let Some(pg) = find_postgres_by_id(db, id).await?
     {
-        return secrets::decrypt_stored(&pg.database_password)
-            .map(Some)
-            .map_err(|e| JobError::Other(e.to_string()));
+        return decrypted(&pg.database_password).map(|password| Some((pg.database_user, password)));
     }
     if let Some(id) = record.mysql_id.as_deref()
         && let Some(m) = find_mysql_by_id(db, id).await?
     {
-        return secrets::decrypt_stored(&m.database_password)
-            .map(Some)
-            .map_err(|e| JobError::Other(e.to_string()));
+        return decrypted(&m.database_root_password)
+            .map(|password| Some(("root".to_owned(), password)));
     }
     if let Some(id) = record.mariadb_id.as_deref()
         && let Some(m) = find_mariadb_by_id(db, id).await?
     {
-        return secrets::decrypt_stored(&m.database_password)
-            .map(Some)
-            .map_err(|e| JobError::Other(e.to_string()));
+        return decrypted(&m.database_password).map(|password| Some((m.database_user, password)));
     }
     if let Some(id) = record.mongo_id.as_deref()
         && let Some(m) = find_mongo_by_id(db, id).await?
     {
-        return secrets::decrypt_stored(&m.database_password)
-            .map(Some)
-            .map_err(|e| JobError::Other(e.to_string()));
+        return decrypted(&m.database_password).map(|password| Some((m.database_user, password)));
     }
     if let Some(id) = record.libsql_id.as_deref()
         && let Some(l) = find_libsql_by_id(db, id).await?
     {
-        return secrets::decrypt_stored(&l.database_password)
-            .map(Some)
-            .map_err(|e| JobError::Other(e.to_string()));
+        return decrypted(&l.database_password).map(|password| Some((l.database_user, password)));
     }
     Ok(None)
 }
@@ -249,8 +257,8 @@ async fn resolve_restore_db_password(
     backup_id: &str,
     db_type: &DatabaseRestoreType,
 ) -> JobResult<Option<String>> {
-    if let Some(pw) = resolve_backup_db_password(db, backup_id).await? {
-        return Ok(Some(pw));
+    if let Some((_, password)) = resolve_backup_db_credentials(db, backup_id).await? {
+        return Ok(Some(password));
     }
     if matches!(db_type, DatabaseRestoreType::Redis)
         && let Some(record) = find_backup_by_id(db, backup_id).await?

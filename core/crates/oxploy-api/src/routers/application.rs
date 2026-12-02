@@ -1493,7 +1493,8 @@ pub async fn cancel_deployment(
     })))
 }
 
-/// Clean deployment queues for an application.
+/// Cancel every deployment of an application that is still queued. One a
+/// worker is running is left alone.
 #[instrument(skip_all)]
 pub async fn clean_queues(
     auth: AuthUser,
@@ -1501,28 +1502,17 @@ pub async fn clean_queues(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
-    let deployments =
-        oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
-
-    let mut cleaned = 0u64;
-    for d in deployments {
-        if d.status.as_ref().is_some_and(|s| {
-            matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
-        }) {
-            oxploy_infra::db::services::core::update_deployment_status(
-                &state.db,
-                &d.deployment_id,
-                oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
-            )
-            .await?;
-            cleaned += 1;
-        }
-    }
-
+    let queue = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter {
+        application_id: Some(&id),
+        ..Default::default()
+    });
+    let cleaned = oxploy_jobs::queue::cancel_queued(&state.db, queue).await?.len();
     Ok(Json(serde_json::json!({"ok": true, "cleaned": cleaned})))
 }
 
 /// Clear old deployments for an application, keeping only the most recent.
+/// A queued deployment among them has its job cancelled first; one a worker
+/// is running is kept.
 #[instrument(skip_all)]
 pub async fn clear_deployments(
     auth: AuthUser,
@@ -1530,8 +1520,14 @@ pub async fn clear_deployments(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
-    let deleted = oxploy_infra::db::services::core::clear_old_deployments(&state.db, &id).await?;
-    Ok(Json(serde_json::json!({"ok": true, "deleted": deleted})))
+    let deployments =
+        oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
+    let cleared = super::deployment::clear_all_but_latest(&state.db, deployments).await?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "cancelled": cleared.cancelled,
+        "deleted": cleared.deleted
+    })))
 }
 
 /// Kill the active build container for an application.

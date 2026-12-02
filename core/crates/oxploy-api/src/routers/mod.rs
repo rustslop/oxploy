@@ -354,6 +354,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/ai/deploy", post(compose::ai_deploy))
         // Deployments
         .route("/deployments", get(deployment::list_deployments))
+        .route("/deployments/queue", get(deployment::queue_list))
+        .route("/deployments/type/{type}", get(deployment::list_by_type))
         .route("/deployments/centralized", get(deployment::list_centralized))
         .route("/deployments/application/{id}", get(deployment::list_by_application))
         .route("/deployments/compose/{id}", get(deployment::list_by_compose))

@@ -189,6 +189,191 @@ pub async fn list_centralized(
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
+/// A query on the deployment queue listing.
+#[derive(Debug, Default, Deserialize)]
+pub struct QueueQuery {
+    /// Only jobs that run on this server.
+    pub server_id: Option<String>,
+    /// Only jobs whose payload names this application.
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub page: Option<usize>,
+    #[serde(default)]
+    pub per_page: Option<usize>,
+}
+
+/// One job of the deployment queue, as [`queue_list`] lists it: what it is
+/// about and how far it got. Its payload is left out, because a payload can
+/// hold secrets.
+#[derive(Debug, Serialize)]
+pub struct QueueJobResponse {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub server_id: Option<String>,
+    pub application_id: Option<String>,
+    pub compose_id: Option<String>,
+    pub deployment_id: Option<String>,
+    pub attempt: i32,
+    pub created_at: String,
+    pub run_after: String,
+    pub started_at: Option<String>,
+    pub error: Option<String>,
+}
+
+fn stamp(at: time::OffsetDateTime) -> String {
+    at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+}
+
+impl From<oxploy_infra::db::entities::job::Model> for QueueJobResponse {
+    fn from(m: oxploy_infra::db::entities::job::Model) -> Self {
+        let named = |key: &str| {
+            m.payload
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            id: m.id,
+            kind: m.kind.to_string(),
+            status: m.status.to_string(),
+            server_id: m.server_id,
+            application_id: named("application_id"),
+            compose_id: named("compose_id"),
+            deployment_id: named("deployment_id"),
+            attempt: m.attempt,
+            created_at: stamp(m.created_at),
+            run_after: stamp(m.run_after),
+            started_at: m.started_at.map(stamp),
+            error: m.error,
+        }
+    }
+}
+
+/// The deployment queue of one scope: the kinds that deploy, in the states a
+/// job is in while it waits or runs. The fields of `scope` narrow it.
+pub(crate) fn deployment_queue(
+    scope: oxploy_jobs::queue::JobFilter<'_>,
+) -> oxploy_jobs::queue::JobFilter<'_> {
+    oxploy_jobs::queue::JobFilter {
+        statuses: &oxploy_jobs::queue::IN_QUEUE,
+        kinds: &oxploy_jobs::queue::DEPLOYMENT_KINDS,
+        ..scope
+    }
+}
+
+/// What [`clear_all_but_latest`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cleared {
+    /// Queued jobs cancelled, each for a deployment that was then deleted.
+    pub cancelled: usize,
+    /// Deployment rows deleted.
+    pub deleted: u64,
+}
+
+/// Delete every deployment in `all` but the first, which the caller lists
+/// newest first: what `clear-deployments` does.
+///
+/// A deployment about to be deleted whose job is still queued has that job
+/// cancelled first, so nothing deploys behind a deleted record. A deployment
+/// whose job a worker holds is kept, job untouched: its job still writes to
+/// that row. All of it is one transaction.
+pub(crate) async fn clear_all_but_latest(
+    db: &sea_orm::DatabaseConnection,
+    all: Vec<oxploy_infra::db::entities::deployment::Model>,
+) -> Result<Cleared, ApiError> {
+    use sea_orm::{EntityTrait, TransactionTrait};
+
+    let Some((_, old)) = all.split_first() else {
+        return Ok(Cleared { cancelled: 0, deleted: 0 });
+    };
+    let ids: Vec<String> = old.iter().map(|d| d.deployment_id.clone()).collect();
+    let scope = deployment_queue(oxploy_jobs::queue::JobFilter {
+        deployment_ids: Some(&ids),
+        ..Default::default()
+    });
+
+    let tx = db.begin().await?;
+    let cancelled = oxploy_jobs::queue::cancel_queued(&tx, scope).await?.len();
+    let live = oxploy_jobs::queue::list_jobs(&tx, scope).await?;
+    let kept: Vec<&str> = live
+        .iter()
+        .filter_map(|job| job.payload.get("deployment_id"))
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+
+    let mut deleted = 0u64;
+    for deployment in old {
+        if kept.contains(&deployment.deployment_id.as_str()) {
+            continue;
+        }
+        oxploy_infra::db::entities::deployment::Entity::delete_by_id(
+            deployment.deployment_id.clone(),
+        )
+        .exec(&tx)
+        .await?;
+        deleted += 1;
+    }
+    tx.commit().await?;
+    Ok(Cleared { cancelled, deleted })
+}
+
+/// List the deployment queue: the jobs waiting for a worker and the ones a
+/// worker is running, oldest first, filtered by server and application.
+#[instrument(skip_all)]
+pub async fn queue_list(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<QueueQuery>,
+) -> Result<Json<PaginatedResponse<QueueJobResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    let queue = deployment_queue(oxploy_jobs::queue::JobFilter {
+        server_id: query.server_id.as_deref(),
+        application_id: query.application_id.as_deref(),
+        ..Default::default()
+    });
+    let jobs = oxploy_jobs::queue::list_jobs(&state.db, queue).await?;
+    let items: Vec<QueueJobResponse> = jobs.into_iter().map(QueueJobResponse::from).collect();
+    let total = items.len();
+    let params = crate::pagination::PaginationParams {
+        page: query.page.unwrap_or(1).max(1),
+        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
+    };
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+}
+
+/// List deployments filtered by deployment type.
+///
+/// The `type` path parameter accepts: `application`, `compose`, or `preview`.
+/// Anything else is a 400, not an empty list.
+#[instrument(skip_all)]
+pub async fn list_by_type(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(deployment_type): Path<String>,
+) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    if !matches!(deployment_type.as_str(), "application" | "compose" | "preview") {
+        return Err(ApiError::BadRequest(format!(
+            "unknown deployment type {deployment_type}; use application, compose or preview"
+        )));
+    }
+    let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
+
+    let filtered: Vec<DeploymentResponse> = deps
+        .into_iter()
+        .filter(|d| match deployment_type.as_str() {
+            "application" => d.application_id.is_some() && d.compose_id.is_none(),
+            "compose" => d.compose_id.is_some(),
+            _ => d.is_preview_deployment.is_some_and(|v| v),
+        })
+        .map(DeploymentResponse::from)
+        .collect();
+
+    Ok(Json(filtered))
+}
+
 /// Kill a running deployment process.
 #[instrument(skip_all)]
 pub async fn kill_process(

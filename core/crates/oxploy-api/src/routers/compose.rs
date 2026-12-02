@@ -909,7 +909,8 @@ pub async fn cancel_deployment(
     })))
 }
 
-/// Clean deployment queues for a compose service.
+/// Cancel every deployment of a compose service that is still queued. One a
+/// worker is running is left alone.
 #[instrument(skip_all)]
 pub async fn clean_queues(
     auth: AuthUser,
@@ -917,31 +918,17 @@ pub async fn clean_queues(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
-    use sea_orm::EntityTrait;
-    let deployments = oxploy_infra::db::entities::deployment::Entity::find()
-        .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id.clone()))
-        .all(&state.db)
-        .await?;
-
-    let mut cleaned = 0u64;
-    for d in deployments {
-        if d.status.as_ref().is_some_and(|s| {
-            matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
-        }) {
-            oxploy_infra::db::services::core::update_deployment_status(
-                &state.db,
-                &d.deployment_id,
-                oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
-            )
-            .await?;
-            cleaned += 1;
-        }
-    }
-
+    let queue = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter {
+        compose_id: Some(&id),
+        ..Default::default()
+    });
+    let cleaned = oxploy_jobs::queue::cancel_queued(&state.db, queue).await?.len();
     Ok(Json(serde_json::json!({"ok": true, "cleaned": cleaned})))
 }
 
 /// Clear old deployments for a compose service, keeping only the most recent.
+/// A queued deployment among them has its job cancelled first; one a worker
+/// is running is kept.
 #[instrument(skip_all)]
 pub async fn clear_deployments(
     auth: AuthUser,
@@ -949,29 +936,17 @@ pub async fn clear_deployments(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
-    use sea_orm::EntityTrait;
     let all = oxploy_infra::db::entities::deployment::Entity::find()
         .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id.clone()))
         .order_by_desc(oxploy_infra::db::entities::deployment::Column::CreatedAt)
         .all(&state.db)
         .await?;
-
-    if all.len() <= 1 {
-        return Ok(Json(serde_json::json!({"ok": true, "deleted": 0})));
-    }
-
-    let keep_id = &all[0].deployment_id;
-    let mut deleted = 0u64;
-    for d in &all[1..] {
-        if d.deployment_id != *keep_id {
-            oxploy_infra::db::entities::deployment::Entity::delete_by_id(d.deployment_id.clone())
-                .exec(&state.db)
-                .await?;
-            deleted += 1;
-        }
-    }
-
-    Ok(Json(serde_json::json!({"ok": true, "deleted": deleted})))
+    let cleared = super::deployment::clear_all_but_latest(&state.db, all).await?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "cancelled": cleared.cancelled,
+        "deleted": cleared.deleted
+    })))
 }
 
 /// Kill the active build container for a compose service.

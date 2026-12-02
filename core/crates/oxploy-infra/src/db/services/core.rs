@@ -776,33 +776,6 @@ pub async fn delete_deployment(
     deployment::Entity::delete_by_id(deployment_id.to_owned()).exec(db).await
 }
 
-/// Delete all deployments for a given application except the most recent one.
-#[instrument(skip(db), fields(application_id = %application_id))]
-pub async fn clear_old_deployments(
-    db: &DatabaseConnection,
-    application_id: &str,
-) -> Result<u64, DbErr> {
-    let all = deployment::Entity::find()
-        .filter(deployment::Column::ApplicationId.eq(application_id.to_owned()))
-        .order_by_desc(deployment::Column::CreatedAt)
-        .all(db)
-        .await?;
-
-    if all.len() <= 1 {
-        return Ok(0);
-    }
-
-    let keep_id = &all[0].deployment_id;
-    let mut deleted = 0u64;
-    for d in &all[1..] {
-        if d.deployment_id != *keep_id {
-            deployment::Entity::delete_by_id(d.deployment_id.clone()).exec(db).await?;
-            deleted += 1;
-        }
-    }
-    Ok(deleted)
-}
-
 /// Update application status by ID.
 #[instrument(skip(db), fields(application_id = %application_id))]
 pub async fn update_application_status(

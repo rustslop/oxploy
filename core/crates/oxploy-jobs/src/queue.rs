@@ -18,7 +18,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
+use oxploy_infra::db::entities::deployment;
+use oxploy_infra::db::entities::enums::{DeploymentStatus, JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
 use oxploy_infra::db::services::core::generate_id;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType};
@@ -409,6 +410,7 @@ async fn move_to<C: ConnectionTrait>(
 
     let mut rows = update.exec_with_returning(db).await?;
     if let Some(row) = rows.pop() {
+        sync_deployment_status(db, &row, to, error).await?;
         return Ok(row);
     }
 
@@ -424,6 +426,61 @@ async fn move_to<C: ConnectionTrait>(
         }
         Some(_) => QueueError::Conflict { job_id: job_id.to_owned(), expected: from },
     })
+}
+
+/// Keep a linked `deployment` row in lock-step with its `job` row (JOB-013).
+///
+/// Any job whose JSON payload carries a non-empty `"deployment_id"` string
+/// updates that `deployment` row's `status` (and timestamps / `error_message`)
+/// whenever [`move_to`] moves the job into a state with a corresponding
+/// [`DeploymentStatus`].
+async fn sync_deployment_status<C: ConnectionTrait>(
+    db: &C,
+    row: &job::Model,
+    to: JobStatus,
+    error: Option<&str>,
+) -> Result<(), QueueError> {
+    let deployment_status = match to {
+        JobStatus::Running => Some(DeploymentStatus::Running),
+        JobStatus::Done => Some(DeploymentStatus::Done),
+        JobStatus::Failed => Some(DeploymentStatus::Error),
+        JobStatus::Cancelled => Some(DeploymentStatus::Cancelled),
+        JobStatus::Queued | JobStatus::CancelRequested | JobStatus::Interrupted => None,
+    };
+    let Some(deployment_status) = deployment_status else {
+        return Ok(());
+    };
+    let Some(deployment_id) = row
+        .payload
+        .get("deployment_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+
+    let now = OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    let mut update = deployment::Entity::update_many()
+        .col_expr(deployment::Column::Status, deployment_status.as_enum())
+        .filter(deployment::Column::DeploymentId.eq(deployment_id));
+
+    match deployment_status {
+        DeploymentStatus::Running => {
+            update = update.col_expr(deployment::Column::StartedAt, Expr::value(Some(now)));
+        }
+        DeploymentStatus::Done | DeploymentStatus::Error | DeploymentStatus::Cancelled => {
+            update = update.col_expr(deployment::Column::FinishedAt, Expr::value(Some(now)));
+            if let Some(msg) = error {
+                update = update
+                    .col_expr(deployment::Column::ErrorMessage, Expr::value(Some(msg.to_owned())));
+            }
+        }
+    }
+
+    update.exec(db).await?;
+    Ok(())
 }
 
 /// Claim the next due job for `worker_id`, or return `None` if there is none.

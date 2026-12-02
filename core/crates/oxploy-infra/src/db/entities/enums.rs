@@ -366,6 +366,9 @@ pub enum JobKind {
     /// A compose deployment: `oxploy_jobs::job::ComposeDeployJob`.
     #[sea_orm(string_value = "compose_deploy")]
     ComposeDeploy,
+    /// A database container deployment: `oxploy_jobs::job::DatabaseDeployJob`.
+    #[sea_orm(string_value = "database_deploy")]
+    DatabaseDeploy,
     /// A database or compose backup: `oxploy_jobs::job::BackupJob`.
     #[sea_orm(string_value = "backup")]
     Backup,
@@ -390,6 +393,7 @@ impl JobKind {
         match self {
             Self::Deploy => "deploy",
             Self::ComposeDeploy => "compose_deploy",
+            Self::DatabaseDeploy => "database_deploy",
             Self::Backup => "backup",
             Self::Restore => "restore",
             Self::VolumeRestore => "volume_restore",

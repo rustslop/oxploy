@@ -130,6 +130,44 @@ pub struct ComposeDeployJob {
     pub data_dir: String,
 }
 
+/// Database engine kind for [`DatabaseDeployJob`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatabaseDeployType {
+    /// PostgreSQL database container.
+    Postgres,
+    /// MySQL database container.
+    Mysql,
+    /// MariaDB database container.
+    Mariadb,
+    /// MongoDB database container.
+    Mongo,
+    /// Redis database container.
+    Redis,
+    /// LibSQL database container.
+    Libsql,
+}
+
+/// Job payload for deploying a managed database container.
+///
+/// Carries only identifiers and paths; credentials are loaded from the
+/// database record by the worker at execution time.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseDeployJob {
+    /// Deployment record ID (links to the `deployment` table).
+    pub deployment_id: String,
+    /// Database engine type.
+    pub database_type: DatabaseDeployType,
+    /// Primary key of the database record (`postgres_id`, `mysql_id`, etc.).
+    pub database_id: String,
+    /// Target server ID (or `None` for the local server).
+    pub server_id: Option<String>,
+    /// Canonical data directory.
+    pub data_dir: String,
+    /// Log file path for streaming deploy logs.
+    pub log_path: String,
+}
+
 // ---------------------------------------------------------------------------
 // Backup job
 // ---------------------------------------------------------------------------
@@ -167,6 +205,9 @@ pub struct BackupJob {
     /// Whether a web-server backup also exports the AES data-encryption key
     /// (upstream `includeEncryptionKey`; databases-backups task 12).
     pub include_encryption_key: bool,
+    /// Optional deployment record ID linked to this backup run.
+    #[serde(default)]
+    pub deployment_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +261,9 @@ pub struct RestoreJob {
     pub database_user: String,
     /// Database password for restore auth (may be empty for Postgres local).
     pub database_password: String,
+    /// Optional deployment record ID linked to this restore run.
+    #[serde(default)]
+    pub deployment_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +293,9 @@ pub struct VolumeRestoreJob {
     pub server_id: Option<String>,
     /// Log file path for streaming restore logs.
     pub log_path: Option<String>,
+    /// Optional deployment record ID linked to this volume restore run.
+    #[serde(default)]
+    pub deployment_id: Option<String>,
 }
 
 /// Result of a volume restore operation.
@@ -285,6 +332,9 @@ pub struct WebServerRestoreJob {
     pub data_dir: String,
     /// Server ID (reserved for remote execution).
     pub server_id: Option<String>,
+    /// Optional deployment record ID linked to this web-server restore run.
+    #[serde(default)]
+    pub deployment_id: Option<String>,
 }
 
 /// Result of a web-server restore operation.
@@ -471,6 +521,7 @@ mod tests {
             database_password: None,
             data_dir: None,
             include_encryption_key: false,
+            deployment_id: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: BackupJob = serde_json::from_str(&json).unwrap();
@@ -504,6 +555,7 @@ mod tests {
             log_path: None,
             database_user: "postgres".to_string(),
             database_password: String::new(),
+            deployment_id: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: RestoreJob = serde_json::from_str(&json).unwrap();

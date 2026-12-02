@@ -527,28 +527,43 @@ pub async fn deploy(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let deployment_id = spawn_application_deploy(&state, &app).await?;
+    let (deployment_id, job_id) = enqueue_application_deploy(&state, &app).await?;
 
-    Ok(Json(serde_json::json!({
-        "deploymentId": deployment_id,
-        "status": "running"
-    })))
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": job_id,
+            "deploymentId": deployment_id,
+            "status": "queued"
+        })),
+    ))
 }
 
-/// Create a deployment record and spawn the background deploy job for an
+/// Create a deployment record and enqueue a durable deploy job for an
 /// application (shared by the authed deploy endpoint, the nginx quickstart,
-/// and the public deploy-by-token route — apps-builds tasks 7 and 12).
+/// and the public deploy-by-token route).
 #[instrument(skip(state, app), fields(application_id = %app.application_id, app_name = %app.app_name))]
 pub(crate) async fn spawn_application_deploy(
     state: &AppState,
     app: &oxploy_infra::db::entities::application::Model,
 ) -> Result<String, ApiError> {
+    let (deployment_id, _job_id) = enqueue_application_deploy(state, app).await?;
+    Ok(deployment_id)
+}
+
+/// Create a deployment record and enqueue a durable `JobKind::Deploy` row,
+/// returning `(deployment_id, job_id)`.
+#[instrument(skip(state, app), fields(application_id = %app.application_id, app_name = %app.app_name))]
+pub(crate) async fn enqueue_application_deploy(
+    state: &AppState,
+    app: &oxploy_infra::db::entities::application::Model,
+) -> Result<(String, String), ApiError> {
     let id = app.application_id.clone();
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &state.db,
@@ -625,50 +640,21 @@ pub(crate) async fn spawn_application_deploy(
         }
     }
 
-    // Spawn the deploy in the background
-    let db = state.db.clone();
-    let docker = state.docker.clone();
-    let event_bus = state.event_bus.clone();
+    // Never persist plaintext secrets in `job.payload`; the worker rehydrates
+    // them from the database record at execution time (P02.S03).
+    job.build_secrets = None;
+    job.git_token = None;
+
     let deployment_id = deployment.deployment_id.clone();
-    let app_name = app.app_name.clone();
-    let deployment_id_spawn = deployment_id.clone();
-    tokio::spawn(async move {
-        event_bus.broadcast(format!(
-            "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id_spawn}\",\"app\":\"{app_name}\"}}"
-        )).await;
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::Deploy,
+        &job,
+        job.server_id.as_deref(),
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
 
-        let deploy_future =
-            Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
-        match deploy_future.await {
-            Ok(_result) => {
-                tracing::info!(deployment_id = %deployment_id_spawn, "deploy completed");
-                event_bus.broadcast(format!(
-                    "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id_spawn}\",\"app\":\"{app_name}\"}}"
-                )).await;
-            }
-            Err(e) => {
-                tracing::error!(deployment_id = %deployment_id_spawn, error = %e, "deploy failed");
-                if let Err(status_err) = oxploy_infra::db::services::core::update_deployment_status(
-                    &db,
-                    &deployment_id_spawn,
-                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                )
-                .await
-                {
-                    tracing::error!(
-                        deployment_id = %deployment_id_spawn,
-                        error = %status_err,
-                        "failed to mark deployment as Error — deployment may be stuck as Running"
-                    );
-                }
-                event_bus.broadcast(format!(
-                    "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id_spawn}\",\"app\":\"{app_name}\",\"error\":\"{e}\"}}"
-                )).await;
-            }
-        }
-    });
-
-    Ok(deployment_id)
+    Ok((deployment_id, queued.id))
 }
 
 /// `POST /deploy/{refreshToken}` — public CI-triggered deploy
@@ -927,7 +913,7 @@ pub async fn redeploy(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     // Redeploy is the same as deploy — creates a new deployment and runs the pipeline.
     deploy(auth, State(state), Path(id)).await
 }

@@ -334,68 +334,15 @@ async fn spawn_deploys_for_apps(
             data_dir: state.config.data_dir.clone(),
         };
 
-        let db = state.db.clone();
-        let docker = state.docker.clone();
-        let event_bus = state.event_bus.clone();
-        let dep_id = deployment.deployment_id;
-        let evt_app_name = app_name.clone();
-        tokio::spawn(async move {
-            event_bus
-                .broadcast(
-                    serde_json::json!({
-                        "type": "deploy_start",
-                        "deploymentId": dep_id,
-                        "app": evt_app_name,
-                    })
-                    .to_string(),
-                )
-                .await;
-            let deploy_future =
-                Box::pin(oxploy_jobs::deploy::run_application_deploy(&db, &docker, job));
-            match deploy_future.await {
-                Ok(_) => {
-                    tracing::info!(deployment_id = %dep_id, "webhook deploy completed");
-                    event_bus
-                        .broadcast(
-                            serde_json::json!({
-                                "type": "deploy_done",
-                                "deploymentId": dep_id,
-                                "app": evt_app_name,
-                            })
-                            .to_string(),
-                        )
-                        .await;
-                }
-                Err(e) => {
-                    tracing::error!(deployment_id = %dep_id, error = %e, "webhook deploy failed");
-                    if let Err(status_err) =
-                        oxploy_infra::db::services::core::update_deployment_status(
-                            &db,
-                            &dep_id,
-                            oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                        )
-                        .await
-                    {
-                        tracing::error!(
-                            deployment_id = %dep_id,
-                            error = %status_err,
-                            "failed to mark deployment as Error"
-                        );
-                    }
-                    event_bus
-                        .broadcast(
-                            serde_json::json!({
-                                "type": "deploy_error",
-                                "deploymentId": dep_id,
-                                "app": evt_app_name,
-                                "error": e.to_string(),
-                            })
-                            .to_string(),
-                        )
-                        .await;
-                }
-            }
-        });
+        let mut job = job;
+        job.build_secrets = None;
+        let new_job = oxploy_jobs::queue::NewJob::new(
+            oxploy_infra::db::entities::enums::JobKind::Deploy,
+            &job,
+            job.server_id.as_deref(),
+        )
+        .map_err(ApiError::from)?;
+        oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
 
         triggered.push(app_name);
     }
@@ -497,26 +444,17 @@ pub(crate) async fn spawn_matching_previews(
             data_dir: state.config.data_dir.clone(),
         };
 
-        let db = state.db.clone();
-        let docker = state.docker.clone();
-        let preview_id = preview.preview_deployment_id.clone();
-        let preview_subdomain = subdomain.clone();
-        tokio::spawn(async move {
-            match Box::pin(oxploy_jobs::deploy::run_preview_deploy(&db, &docker, job)).await {
-                Ok(result) => {
-                    tracing::info!(
-                        preview_id = %preview_id,
-                        image = %result.image,
-                        "PR webhook preview deploy completed"
-                    );
-                }
-                Err(e) => {
-                    tracing::error!(preview_id = %preview_id, error = %e, "PR webhook preview deploy failed");
-                }
-            }
-        });
+        let mut job = job;
+        job.build_secrets = None;
+        let new_job = oxploy_jobs::queue::NewJob::new(
+            oxploy_infra::db::entities::enums::JobKind::Deploy,
+            &job,
+            job.server_id.as_deref(),
+        )
+        .map_err(ApiError::from)?;
+        oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
 
-        triggered.push(preview_subdomain);
+        triggered.push(subdomain);
     }
 
     Ok(triggered)

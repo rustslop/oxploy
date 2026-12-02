@@ -336,6 +336,7 @@ pub async fn run_backup_by_record(
         database_password,
         data_dir: None,
         include_encryption_key: record.include_encryption_key,
+        deployment_id: None,
     };
 
     run_backup(db, &s3, job).await
@@ -757,6 +758,7 @@ mod tests {
             database_password: None,
             data_dir: None,
             include_encryption_key: false,
+            deployment_id: None,
         }
     }
 

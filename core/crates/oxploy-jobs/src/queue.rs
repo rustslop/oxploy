@@ -23,17 +23,27 @@ use oxploy_infra::db::entities::job;
 use oxploy_infra::db::services::core::generate_id;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType};
 use sea_orm::{
-    ActiveEnum, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, NotSet, QueryFilter,
-    QueryOrder, QuerySelect, Set, TransactionTrait,
+    ActiveEnum, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
+    NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
 };
 use serde::Serialize;
 use time::OffsetDateTime;
 use tracing::{debug, instrument, warn};
 
-use crate::JobResult;
+use crate::{JobResult, concurrency};
 
 /// How often a worker refreshes `heartbeat_at` while it runs a job.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Transaction-scoped lock namespace for serializing concurrent build claims on
+/// the same server so two workers cannot exceed `builds_concurrency` before
+/// either commits `running`.
+const CLAIM_LOCK_NAMESPACE: i32 = 0x4f58_5143;
+
+/// Transaction-scoped lock namespace for serializing concurrent build enqueues
+/// on the same server so two requests cannot exceed `deployment_queue_limit`
+/// before either commits `queued`.
+const ENQUEUE_LOCK_NAMESPACE: i32 = 0x4f58_5145;
 
 /// Error of a queue operation.
 #[derive(Debug, thiserror::Error)]
@@ -67,6 +77,18 @@ pub enum QueueError {
     /// No job has that id.
     #[error("job {0} not found")]
     NotFound(String),
+    /// The server has reached its configured `deployment_queue_limit`.
+    #[error(
+        "deployment queue is full for server {server} ({queued}/{limit} queued); wait for existing deployments to finish"
+    )]
+    QueueFull {
+        /// The target server id, or `"local"` when the job has no server id.
+        server: String,
+        /// How many build jobs are currently waiting in `queued` for that server.
+        queued: u64,
+        /// The server's effective `deployment_queue_limit`.
+        limit: i32,
+    },
     /// The database refused the operation.
     #[error(transparent)]
     Database(#[from] sea_orm::DbErr),
@@ -134,20 +156,75 @@ impl std::fmt::Debug for NewJob {
     }
 }
 
+/// Serialize concurrent queue-capacity checks for the same server within the
+/// enclosing database transaction. Released automatically when the transaction
+/// commits or rolls back.
+async fn lock_server_scope<C: ConnectionTrait>(
+    tx: &C,
+    namespace: i32,
+    server_id: Option<&str>,
+) -> Result<(), QueueError> {
+    let key = server_id.filter(|sid| !sid.is_empty()).unwrap_or("");
+    let _ = tx
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT pg_advisory_xact_lock($1::integer, hashtext(current_schema() || ':' || $2))",
+            [namespace.into(), key.into()],
+        ))
+        .await?;
+    Ok(())
+}
+
+async fn count_active_builds<C: ConnectionTrait>(
+    db: &C,
+    server_id: Option<&str>,
+) -> Result<u64, QueueError> {
+    let mut query = job::Entity::find()
+        .filter(job::Column::Status.is_in([JobStatus::Running, JobStatus::CancelRequested]))
+        .filter(job::Column::Kind.is_in([JobKind::Deploy, JobKind::ComposeDeploy]));
+    query = match server_id.filter(|sid| !sid.is_empty()) {
+        Some(sid) => query.filter(job::Column::ServerId.eq(sid)),
+        None => query.filter(job::Column::ServerId.is_null()),
+    };
+    Ok(query.count(db).await?)
+}
+
+async fn count_queued_builds<C: ConnectionTrait>(
+    db: &C,
+    server_id: Option<&str>,
+) -> Result<u64, QueueError> {
+    let mut query = job::Entity::find()
+        .filter(job::Column::Status.eq(JobStatus::Queued))
+        .filter(job::Column::Kind.is_in([JobKind::Deploy, JobKind::ComposeDeploy]));
+    query = match server_id.filter(|sid| !sid.is_empty()) {
+        Some(sid) => query.filter(job::Column::ServerId.eq(sid)),
+        None => query.filter(job::Column::ServerId.is_null()),
+    };
+    Ok(query.count(db).await?)
+}
+
 /// Put a job on the queue.
 ///
 /// The row starts as `queued` with attempt 0, through the column defaults.
 ///
+/// Build jobs (`deploy`, `compose_deploy`) check the target server's
+/// `deployment_queue_limit` (falling back to `web_server_settings`) inside a
+/// transaction and fail with [`QueueError::QueueFull`] once the server already
+/// has that many build jobs waiting in `queued`.
+///
 /// # Errors
 ///
-/// Returns [`QueueError::Database`] if the row cannot be inserted.
+/// Returns [`QueueError::QueueFull`] if the server's deployment queue is at
+/// capacity, or [`QueueError::Database`] if the row cannot be inserted.
 #[instrument(skip_all, fields(kind = %job.kind, server_id = ?job.server_id))]
 pub async fn enqueue(db: &DatabaseConnection, job: NewJob) -> Result<job::Model, QueueError> {
+    let kind = job.kind;
+    let server_id = job.server_id;
     let row = job::ActiveModel {
         id: Set(generate_id()),
-        kind: Set(job.kind),
+        kind: Set(kind),
         payload: Set(job.payload),
-        server_id: Set(job.server_id),
+        server_id: Set(server_id.clone()),
         run_after: job.run_after.map_or(NotSet, Set),
         status: NotSet,
         attempt: NotSet,
@@ -158,6 +235,25 @@ pub async fn enqueue(db: &DatabaseConnection, job: NewJob) -> Result<job::Model,
         finished_at: NotSet,
         error: NotSet,
     };
+
+    if concurrency::is_build_kind(kind) {
+        let tx = db.begin().await?;
+        lock_server_scope(&tx, ENQUEUE_LOCK_NAMESPACE, server_id.as_deref()).await?;
+        let limit = concurrency::effective_queue_limit(&tx, server_id.as_deref()).await?;
+        let queued = count_queued_builds(&tx, server_id.as_deref()).await?;
+        if queued >= u64::try_from(limit).unwrap_or(1) {
+            tx.rollback().await?;
+            return Err(QueueError::QueueFull {
+                server: server_id.unwrap_or_else(|| "local".to_owned()),
+                queued,
+                limit,
+            });
+        }
+        let inserted = job::Entity::insert(row).exec_with_returning(&tx).await?;
+        tx.commit().await?;
+        return Ok(inserted);
+    }
+
     Ok(job::Entity::insert(row).exec_with_returning(db).await?)
 }
 
@@ -334,10 +430,18 @@ async fn move_to<C: ConnectionTrait>(
 ///
 /// The claim runs `SELECT ... FOR UPDATE SKIP LOCKED` on the queued rows that
 /// are due, oldest first, inside a transaction that then moves that row to
-/// `running`. The lock lasts until the transaction commits, a statement
-/// later. A row another worker is claiming is locked, so it is skipped
-/// rather than waited for, and it is `running` by the time the lock is gone.
-/// So no two workers ever claim the same job, and none waits for another.
+/// `running`. A build job (`deploy`, `compose_deploy`) is claimable only when
+/// active builds (`running` or `cancel_requested`) on its server are below the
+/// server's effective `builds_concurrency` (falling back to the global default
+/// in `web_server_settings`); jobs for servers already at capacity stay queued
+/// while jobs for other servers can still be claimed in parallel.
+///
+/// The lock lasts until the transaction commits, a statement later. A row
+/// another worker is claiming is locked, so it is skipped rather than waited
+/// for, and it is `running` by the time the lock is gone. So no two workers
+/// ever claim the same job, and concurrent build claims for the same server
+/// serialize inside the short claim transaction so `builds_concurrency` is
+/// never exceeded.
 ///
 /// # Errors
 ///
@@ -347,31 +451,46 @@ pub async fn claim(
     db: &DatabaseConnection,
     worker_id: &str,
 ) -> Result<Option<job::Model>, QueueError> {
-    let tx = db.begin().await?;
-    let next = job::Entity::find()
-        .filter(job::Column::Status.eq(JobStatus::Queued))
-        .filter(Expr::col(job::Column::RunAfter).lte(Expr::current_timestamp()))
-        .order_by_asc(job::Column::RunAfter)
-        .order_by_asc(job::Column::CreatedAt)
-        .order_by_asc(job::Column::Id)
-        .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
-        .one(&tx)
+    loop {
+        let tx = db.begin().await?;
+        let next = job::Entity::find()
+            .filter(job::Column::Status.eq(JobStatus::Queued))
+            .filter(Expr::col(job::Column::RunAfter).lte(Expr::current_timestamp()))
+            .filter(Expr::cust(concurrency::BUILD_CONCURRENCY_CLAIM_FILTER_SQL))
+            .order_by_asc(job::Column::RunAfter)
+            .order_by_asc(job::Column::CreatedAt)
+            .order_by_asc(job::Column::Id)
+            .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
+            .one(&tx)
+            .await?;
+        let Some(next) = next else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+
+        if concurrency::is_build_kind(next.kind) {
+            lock_server_scope(&tx, CLAIM_LOCK_NAMESPACE, next.server_id.as_deref()).await?;
+            let limit =
+                concurrency::effective_builds_concurrency(&tx, next.server_id.as_deref()).await?;
+            let active = count_active_builds(&tx, next.server_id.as_deref()).await?;
+            if active >= u64::try_from(limit).unwrap_or(1) {
+                tx.rollback().await?;
+                continue;
+            }
+        }
+
+        let claimed = move_to(
+            &tx,
+            &next.id,
+            JobStatus::Queued,
+            JobStatus::Running,
+            Holder::Worker(worker_id),
+            None,
+        )
         .await?;
-    let Some(next) = next else {
         tx.commit().await?;
-        return Ok(None);
-    };
-    let claimed = move_to(
-        &tx,
-        &next.id,
-        JobStatus::Queued,
-        JobStatus::Running,
-        Holder::Worker(worker_id),
-        None,
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(Some(claimed))
+        return Ok(Some(claimed));
+    }
 }
 
 /// Refresh `heartbeat_at` on the job `worker_id` holds.

@@ -1148,8 +1148,8 @@ pub async fn get_builds_concurrency(
 
 /// Update the global builds-concurrency limit (servers-monitoring task 6).
 ///
-/// Stored on `webServerSettings.buildsConcurrency` and enforced by
-/// `oxploy_jobs::concurrency::enforce_builds_concurrency`.
+/// Stored on `web_server_settings.buildsConcurrency` and used as the global
+/// default at claim time by `oxploy_jobs::queue::claim`.
 #[instrument(skip_all)]
 pub async fn update_builds_concurrency(
     auth: AuthUser,
@@ -1185,6 +1185,69 @@ pub async fn update_builds_concurrency(
 
     Ok(Json(serde_json::json!({
         "buildsConcurrency": updated.builds_concurrency,
+    })))
+}
+
+/// Request body for the global deployment queue length limit.
+#[derive(Debug, Deserialize, garde::Validate)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateGlobalDeploymentQueueLimitRequest {
+    #[garde(range(min = 1, max = 10_000))]
+    pub deployment_queue_limit: i32,
+}
+
+/// Get the global deployment queue length limit (JOB-005).
+#[instrument(skip_all)]
+pub async fn get_deployment_queue_limit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+
+    let limit = oxploy_jobs::concurrency::effective_queue_limit(&state.db, None)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "deployment_queue_limit": limit,
+    })))
+}
+
+/// Update the global deployment queue length limit (JOB-005).
+///
+/// Stored on `web_server_settings.deployment_queue_limit` and used as the
+/// global default by `oxploy_jobs::queue::enqueue`.
+#[instrument(skip_all)]
+pub async fn update_deployment_queue_limit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateGlobalDeploymentQueueLimitRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use oxploy_infra::db::services::core::find_web_server_settings;
+    use sea_orm::ActiveModelTrait;
+    let existing = find_web_server_settings(&state.db, "default")
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?;
+
+    let updated = if let Some(row) = existing {
+        let mut active: web_server_settings::ActiveModel = row.into();
+        active.deployment_queue_limit = sea_orm::Set(body.deployment_queue_limit);
+        active.update(&state.db).await
+    } else {
+        let active = web_server_settings::ActiveModel {
+            id: sea_orm::Set("default".to_owned()),
+            deployment_queue_limit: sea_orm::Set(body.deployment_queue_limit),
+            ..Default::default()
+        };
+        active.insert(&state.db).await
+    }
+    .map_err(|e| ApiError::Internal(format!("failed to persist deployment queue limit: {e}")))?;
+
+    Ok(Json(serde_json::json!({
+        "deployment_queue_limit": updated.deployment_queue_limit,
     })))
 }
 

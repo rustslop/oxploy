@@ -8,7 +8,6 @@ pub mod cleanup;
 pub mod compose_builder;
 pub mod concurrency;
 pub mod deploy;
-pub mod deploy_lock;
 pub mod job;
 pub mod monitoring;
 pub mod queue;
@@ -80,17 +79,6 @@ pub enum JobError {
         id: String,
     },
 
-    /// Advisory lock not available (another deployment in progress).
-    #[error(
-        "advisory lock not available for server {server_id}: deployment for {app_name} already in progress"
-    )]
-    LockNotAvailable {
-        /// The server ID.
-        server_id: String,
-        /// The application name.
-        app_name: String,
-    },
-
     /// Build type is not yet supported.
     #[error("unsupported build type: {0}")]
     UnsupportedBuildType(String),
@@ -145,17 +133,6 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("application"));
         assert!(msg.contains("app_123"));
-    }
-
-    #[test]
-    fn job_error_display_lock_not_available() {
-        let err = JobError::LockNotAvailable {
-            server_id: "srv_1".to_string(),
-            app_name: "my-app".to_string(),
-        };
-        let msg = err.to_string();
-        assert!(msg.contains("srv_1"));
-        assert!(msg.contains("my-app"));
     }
 
     #[test]

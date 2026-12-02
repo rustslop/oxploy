@@ -906,6 +906,7 @@ pub async fn create_server(
         ssh_key_id: Set(None),
         metrics_config: Set(serde_json::json!({})),
         builds_concurrency: Set(1),
+        deployment_queue_limit: Set(25),
     };
 
     model.insert(db).await

@@ -33,6 +33,8 @@ pub enum ApiError {
     },
     /// 429 Rate Limited.
     RateLimited,
+    /// 429 Too Many Requests with a specific reason (such as a full deployment queue).
+    TooManyRequests(String),
     /// 500 Internal Server Error.
     Internal(String),
     /// 502 Bad Gateway (upstream error).
@@ -82,6 +84,12 @@ impl IntoResponse for ApiError {
             ApiError::RateLimited => {
                 (StatusCode::TOO_MANY_REQUESTS, "Rate Limited", "Too many requests", "RATE_LIMITED")
             }
+            ApiError::TooManyRequests(d) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too Many Requests",
+                d.as_str(),
+                "TOO_MANY_REQUESTS",
+            ),
             ApiError::Internal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Internal Error",
@@ -268,6 +276,26 @@ impl From<oxploy_infra::error::InfraError> for ApiError {
             e => {
                 tracing::error!(error = %e, "infrastructure error");
                 ApiError::Internal(format!("Infrastructure error: {e}"))
+            }
+        }
+    }
+}
+
+impl From<oxploy_jobs::queue::QueueError> for ApiError {
+    fn from(err: oxploy_jobs::queue::QueueError) -> Self {
+        use oxploy_jobs::queue::QueueError;
+        match &err {
+            QueueError::QueueFull { .. } => {
+                tracing::warn!(error = %err, "deployment queue limit reached");
+                ApiError::TooManyRequests(err.to_string())
+            }
+            QueueError::NotFound(_) => ApiError::NotFound(err.to_string()),
+            QueueError::Conflict { .. }
+            | QueueError::IllegalTransition { .. }
+            | QueueError::NotHolder { .. } => ApiError::Conflict(err.to_string()),
+            QueueError::Database(_) | QueueError::Json(_) => {
+                tracing::error!(error = %err, "job queue error");
+                ApiError::Internal(err.to_string())
             }
         }
     }

@@ -62,7 +62,6 @@ use oxploy_infra::git::{
 };
 
 use crate::build::{self, generate_image_tag};
-use crate::deploy_lock;
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
 use crate::{JobError, JobResult};
 
@@ -251,29 +250,10 @@ async fn run_application_deploy_inner(
     docker: &DockerClient,
     job: DeployJob,
 ) -> JobResult<DeployResult> {
-    // 1. Acquire advisory lock (one deploy per server).
-    // The lock is held by an open transaction for the whole deploy and
-    // released when the guard is dropped/committed (wiring-fixes task 6).
-    let lock_guard = deploy_lock::acquire_deploy_job_lock(db, &job).await?;
-    let Some(lock_guard) = lock_guard else {
-        return Err(JobError::LockNotAvailable {
-            server_id: job.server_id.clone().unwrap_or_default(),
-            app_name: job.app_name.clone(),
-        });
-    };
-
-    // 1b. Builds-concurrency gate (servers-monitoring task 6): stamp the
-    // deployment's server scope (create_deployment leaves serverId NULL),
-    // then reject when the server/global buildsConcurrency budget is
-    // exhausted. The gate excludes this job's own Running row (fix 17-1).
+    // 1. Stamp the deployment's server scope (create_deployment leaves
+    // serverId NULL). Build concurrency is enforced by `queue::claim`.
     crate::concurrency::stamp_deployment_server(db, &job.deployment_id, job.server_id.as_deref())
         .await;
-    crate::concurrency::enforce_builds_concurrency(
-        db,
-        job.server_id.as_deref(),
-        &job.deployment_id,
-    )
-    .await?;
 
     append_log(
         &Some(job.log_path.clone()),
@@ -503,11 +483,6 @@ async fn run_application_deploy_inner(
         warn!(error = %e, "failed to update deployment status to done");
     }
 
-    // Release the advisory lock (commits the holding transaction).
-    if let Err(e) = lock_guard.release().await {
-        warn!(error = %e, "failed to release deploy advisory lock");
-    }
-
     Ok(DeployResult {
         deployment_id: job.deployment_id,
         image: build_output.image_tag,
@@ -525,7 +500,7 @@ async fn run_application_deploy_inner(
 /// Full pipeline (compose-templates tasks 1–8), mirroring upstream
 /// `deployCompose` + `getBuildComposeCommand`:
 ///
-/// 1. Advisory lock (held for the duration of the deploy).
+/// 1. Stamp the deployment's server scope (concurrency is enforced by `queue::claim`).
 /// 2. Resolve the compose source: clone the git repository for repo sources
 ///    (with patches applied to the compose file), or use the stored raw YAML.
 /// 3. Apply the randomization suffix (isolated deployments randomize with the
@@ -595,25 +570,9 @@ async fn run_compose_deploy_inner(
 ) -> JobResult<ComposeDeployResult> {
     info!("starting compose deployment");
 
-    // 1. Acquire advisory lock (held for the duration of the deploy)
-    let lock_guard = deploy_lock::acquire_compose_deploy_job_lock(db, &job).await?;
-    let Some(lock_guard) = lock_guard else {
-        return Err(JobError::LockNotAvailable {
-            server_id: job.server_id.clone().unwrap_or_default(),
-            app_name: job.app_name.clone(),
-        });
-    };
-
-    // Builds-concurrency gate (servers-monitoring task 6) — compose deploys
-    // count against the same per-server budget (own row excluded, fix 17-1).
+    // 1. Stamp the deployment's server scope; build concurrency is enforced by `queue::claim`.
     crate::concurrency::stamp_deployment_server(db, &job.deployment_id, job.server_id.as_deref())
         .await;
-    crate::concurrency::enforce_builds_concurrency(
-        db,
-        job.server_id.as_deref(),
-        &job.deployment_id,
-    )
-    .await?;
 
     append_log(
         &Some(job.log_path.clone()),
@@ -773,10 +732,6 @@ async fn run_compose_deploy_inner(
         oxploy_infra::db::entities::enums::ApplicationStatus::Done,
     )
     .await;
-
-    if let Err(e) = lock_guard.release().await {
-        warn!(error = %e, "failed to release compose deploy advisory lock");
-    }
 
     Ok(ComposeDeployResult {
         deployment_id: job.deployment_id,

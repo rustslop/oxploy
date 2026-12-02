@@ -21,6 +21,7 @@ use oxploy_domain::traefik::{
 use oxploy_infra::db::entities::domain::Model as DomainModel;
 use oxploy_infra::db::entities::redirect::Model as RedirectModel;
 use oxploy_infra::db::entities::security::Model as SecurityModel;
+use oxploy_infra::server::ServerContext;
 use sea_orm::DatabaseConnection;
 use tracing::{instrument, warn};
 
@@ -554,12 +555,12 @@ pub async fn sync_application_proxy_result(
         .map_err(|e| ApiError::Internal(format!("failed to serialize proxy config: {e}")))?;
 
     let path = traefik_dynamic_dir(data_dir).join(format!("{}.yml", app.app_name));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| ApiError::Internal(format!("mkdir {}: {e}", parent.display())))?;
-    }
-    oxploy_traefik::writer::write_raw_config(&path, yaml.as_bytes())
-        .map_err(|e| ApiError::Internal(format!("failed to write proxy config: {e}")))?;
+    let ctx = ServerContext::resolve(db, app.server_id.as_deref())
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to resolve server for proxy sync: {e}")))?;
+    let write_res = ctx.write_file_atomic(&path, yaml.as_bytes()).await;
+    ctx.close().await;
+    write_res.map_err(|e| ApiError::Internal(format!("failed to write proxy config: {e}")))?;
     Ok(())
 }
 
@@ -570,12 +571,23 @@ async fn resolve_base_port(db: &DatabaseConnection, application_id: &str) -> i32
     }
 }
 
-/// Remove the live dynamic config for an application (domain delete when no
-/// domains remain).
-#[instrument(skip_all, fields(app_name = %app_name))]
-pub fn remove_proxy_config(app_name: &str, data_dir: &str) -> Result<(), ApiError> {
+/// Remove the live dynamic config for an application on its owning server.
+#[instrument(skip(db), fields(app_name = %app_name, server_id = ?server_id))]
+pub async fn remove_proxy_config(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    app_name: &str,
+    data_dir: &str,
+) -> Result<(), ApiError> {
     let path = traefik_dynamic_dir(data_dir).join(format!("{app_name}.yml"));
-    let _ = oxploy_traefik::writer::delete_config(&path);
+    let ctx = ServerContext::resolve(db, server_id).await.map_err(|e| {
+        ApiError::Internal(format!("failed to resolve server for proxy removal: {e}"))
+    })?;
+    let remove_res = ctx.remove_file_if_exists(&path).await;
+    ctx.close().await;
+    if let Err(e) = remove_res {
+        warn!(path = %path.display(), error = %e, "failed to remove proxy config");
+    }
     Ok(())
 }
 
@@ -584,11 +596,13 @@ pub fn remove_proxy_config(app_name: &str, data_dir: &str) -> Result<(), ApiErro
 // ---------------------------------------------------------------------------
 
 /// Write uploaded certificate chain + private key under
-/// `{data_dir}/traefik/certificates/{cert_id}/` and register them in a
-/// per-certificate dynamic config file (`tls.certificates`).
+/// `{data_dir}/traefik/certificates/{cert_id}/` on the owning server and
+/// register them in a per-certificate dynamic config file (`tls.certificates`).
 ///
 /// The private key is written with 0600 permissions and never logged.
-pub fn write_certificate_files(
+pub async fn write_certificate_files(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
     cert_id: &str,
     certificate_chain: &str,
     private_key: &str,
@@ -617,37 +631,36 @@ pub fn write_certificate_files(
     }
 
     let dir = traefik_certificates_dir(data_dir).join(cert_id);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| ApiError::Internal(format!("mkdir {}: {e}", dir.display())))?;
-
     let chain_path = dir.join("chain.crt");
     let key_path = dir.join("privkey.key");
-    oxploy_traefik::writer::write_raw_config(&chain_path, certificate_chain.as_bytes())
-        .map_err(|e| ApiError::Internal(format!("failed to write certificate chain: {e}")))?;
-    oxploy_traefik::writer::write_raw_config(&key_path, private_key.as_bytes())
-        .map_err(|e| ApiError::Internal(format!("failed to write private key: {e}")))?;
-    // Restrict the private key to the owning user.
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| ApiError::Internal(format!("chmod {}: {e}", key_path.display())))?;
-
-    // Dynamic config registering the certificate as a `tls.certificates`
-    // entry — Traefik SNI-matches the domain to certFile's CN/SANs and
-    // serves it for routers with TLS enabled and no certResolver. No
-    // `stores.default.defaultCertificate` is emitted: multiple custom certs
-    // would otherwise conflict on the same store key.
     let dynamic = format!(
         "tls:\n  certificates:\n    - certFile: {}\n      keyFile: {}\n",
         chain_path.display(),
         key_path.display()
     );
     let dyn_path = traefik_dynamic_dir(data_dir).join(format!("certificate-{cert_id}.yml"));
-    if let Some(parent) = dyn_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| ApiError::Internal(format!("mkdir {}: {e}", parent.display())))?;
+
+    let ctx = ServerContext::resolve(db, server_id).await.map_err(|e| {
+        ApiError::Internal(format!("failed to resolve server for certificate write: {e}"))
+    })?;
+    let write_res: Result<(), ApiError> = async {
+        ctx.write_file_atomic(&chain_path, certificate_chain.as_bytes())
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to write certificate chain: {e}")))?;
+        ctx.write_file_atomic(&key_path, private_key.as_bytes())
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to write private key: {e}")))?;
+        ctx.set_file_mode(&key_path, 0o600)
+            .await
+            .map_err(|e| ApiError::Internal(format!("chmod {}: {e}", key_path.display())))?;
+        ctx.write_file_atomic(&dyn_path, dynamic.as_bytes())
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to write certificate config: {e}")))?;
+        Ok(())
     }
-    oxploy_traefik::writer::write_raw_config(&dyn_path, dynamic.as_bytes())
-        .map_err(|e| ApiError::Internal(format!("failed to write certificate config: {e}")))?;
+    .await;
+    ctx.close().await;
+    write_res?;
 
     Ok(dir)
 }
@@ -680,15 +693,30 @@ fn validate_pem_blocks(pem: &str, labels: &[&str]) -> bool {
     found_any
 }
 
-/// Remove certificate files + dynamic config entry.
-#[instrument(skip_all, fields(cert_id = %cert_id))]
-pub fn remove_certificate_files(cert_id: &str, data_dir: &str) {
+/// Remove certificate files + dynamic config entry on the owning server.
+#[instrument(skip(db), fields(cert_id = %cert_id, server_id = ?server_id))]
+pub async fn remove_certificate_files(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    cert_id: &str,
+    data_dir: &str,
+) {
     let dir = traefik_certificates_dir(data_dir).join(cert_id);
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        warn!(path = %dir.display(), error = %e, "failed to remove certificate files");
-    }
     let dyn_path = traefik_dynamic_dir(data_dir).join(format!("certificate-{cert_id}.yml"));
-    let _ = oxploy_traefik::writer::delete_config(&dyn_path);
+    match ServerContext::resolve(db, server_id).await {
+        Ok(ctx) => {
+            if let Err(e) = ctx.remove_dir_all_if_exists(&dir).await {
+                warn!(path = %dir.display(), error = %e, "failed to remove certificate files");
+            }
+            if let Err(e) = ctx.remove_file_if_exists(&dyn_path).await {
+                warn!(path = %dyn_path.display(), error = %e, "failed to remove certificate config");
+            }
+            ctx.close().await;
+        }
+        Err(e) => {
+            warn!(cert_id, error = %e, "failed to resolve server for certificate removal");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1305,26 +1333,33 @@ mod tests {
         assert!(out.contains("address"));
     }
 
-    #[test]
-    fn write_certificate_files_rejects_non_pem() {
+    #[tokio::test]
+    async fn write_certificate_files_rejects_non_pem() {
+        let db = DatabaseConnection::Disconnected;
         assert!(
-            write_certificate_files("x", "not a cert", "not a key", "/tmp/oxploy-test").is_err()
+            write_certificate_files(&db, None, "x", "not a cert", "not a key", "/tmp/oxploy-test")
+                .await
+                .is_err()
         );
     }
 
-    #[test]
-    fn write_certificate_files_rejects_truncated_pem_with_400() {
+    #[tokio::test]
+    async fn write_certificate_files_rejects_truncated_pem_with_400() {
         // J-33: the live repro — a 200-byte chain cut mid-base64 with no END
         // line used to be accepted (substring check) and wrote a corrupt
         // chain. It must be a 400 (BadRequest), and nothing may be written.
+        let db = DatabaseConnection::Disconnected;
         let truncated = "-----BEGIN CERTIFICATE-----\nMIIBkTCB+wIJAKX";
         let dir = tempfile::tempdir().unwrap();
         let err = write_certificate_files(
+            &db,
+            None,
             "j33",
             truncated,
             "-----BEGIN PRIVATE KEY-----\nAAAB\n-----END PRIVATE KEY-----\n",
             dir.path().to_str().unwrap(),
         )
+        .await
         .unwrap_err();
         assert!(
             matches!(err, ApiError::BadRequest(_)),
@@ -1332,11 +1367,14 @@ mod tests {
         );
         // Garbage (no PEM at all) is likewise a 400, not a 500.
         let err = write_certificate_files(
+            &db,
+            None,
             "j33",
             "total garbage",
             "total garbage",
             dir.path().to_str().unwrap(),
         )
+        .await
         .unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(_)));
         assert!(!traefik_certificates_dir(dir.path().to_str().unwrap()).join("j33").exists());

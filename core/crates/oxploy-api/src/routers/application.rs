@@ -544,8 +544,13 @@ pub async fn delete_application(
 
     // Remove the live Traefik dynamic config so stale routing dies with the
     // application.
-    if let Err(e) =
-        crate::routers::proxy_sync::remove_proxy_config(&app.app_name, &state.config.data_dir)
+    if let Err(e) = crate::routers::proxy_sync::remove_proxy_config(
+        &state.db,
+        app.server_id.as_deref(),
+        &app.app_name,
+        &state.config.data_dir,
+    )
+    .await
     {
         tracing::warn!(app_name = %app.app_name, error = ?e, "failed to remove proxy config");
     }

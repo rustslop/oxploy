@@ -512,6 +512,7 @@ async fn run_application_deploy_inner(
             .filter(|w| !w.is_empty())
             .unwrap_or_else(|| "traefik.me".to_owned());
         generate_preview_traefik_config(
+            &server_ctx,
             &job.app_name,
             &service_name,
             internal_port,
@@ -522,6 +523,7 @@ async fn run_application_deploy_inner(
     } else {
         generate_traefik_config(
             db,
+            &server_ctx,
             &job.application_id,
             &job.app_name,
             &service_name,
@@ -1347,6 +1349,7 @@ async fn update_preview_status(
 /// the preview Swarm service, written to the standard dynamic-config dir.
 #[instrument(skip_all, fields(preview_app_name = %preview_app_name))]
 async fn generate_preview_traefik_config(
+    server_ctx: &ServerContext,
     preview_app_name: &str,
     service_name: &str,
     internal_port: Option<i32>,
@@ -1375,15 +1378,9 @@ async fn generate_preview_traefik_config(
 
     let config_path =
         std::path::PathBuf::from(traefik_dynamic_dir).join(format!("{preview_app_name}.yml"));
-    if let Some(parent) = config_path.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        warn!(path = %parent.display(), error = %e, "could not create Traefik config directory");
-        return;
-    }
     match to_file_provider_yaml(&config) {
         Ok(yaml) => {
-            if let Err(e) = write_traefik_yaml_atomically(&config_path, &yaml) {
+            if let Err(e) = server_ctx.write_file_atomic(&config_path, yaml.as_bytes()).await {
                 warn!(path = %config_path.display(), error = %e, "failed to write preview Traefik config");
             } else {
                 info!(path = %config_path.display(), host = %host, "wrote preview Traefik dynamic config");
@@ -2197,9 +2194,10 @@ async fn create_or_update_swarm_service(
 /// also resolves as `{app_name}` via the network alias). When the
 /// application has no domains configured, a fallback router on the app name
 /// is written so the service stays reachable inside the network.
-#[instrument(skip(db), fields(application_id = %application_id, app_name = %app_name))]
+#[instrument(skip(db, server_ctx), fields(application_id = %application_id, app_name = %app_name))]
 async fn generate_traefik_config(
     db: &DatabaseConnection,
+    server_ctx: &ServerContext,
     application_id: &str,
     app_name: &str,
     service_name: &str,
@@ -2342,24 +2340,10 @@ async fn generate_traefik_config(
 
     let config_path = std::path::PathBuf::from(traefik_dynamic_dir).join(format!("{app_name}.yml"));
 
-    // Ensure parent directory exists
-    if let Some(parent) = config_path.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        warn!(
-            path = %parent.display(),
-            error = %e,
-            "could not create Traefik config directory"
-        );
-        return;
-    }
-
     // Serialize to the Traefik file-provider shape (middleware entries keyed
-    // by type at the top level) and write atomically via tempfile — same
-    // fsync+rename pattern as oxploy_traefik::writer::write_config, which
-    // cannot be reused here because it is typed over TraefikDynamicConfig
-    // whose middleware enum serializes with an internal `type` tag
-    // (judge wiring-fixes round 2).
+    // by type at the top level) and write atomically through the owning
+    // server's file API (temp file + rename) so Traefik never reads a partial
+    // file.
     let yaml = match to_file_provider_yaml(&config) {
         Ok(yaml) => yaml,
         Err(e) => {
@@ -2371,7 +2355,7 @@ async fn generate_traefik_config(
             return;
         }
     };
-    match write_traefik_yaml_atomically(&config_path, &yaml) {
+    match server_ctx.write_file_atomic(&config_path, yaml.as_bytes()).await {
         Ok(()) => info!(path = %config_path.display(), "wrote Traefik dynamic config"),
         Err(e) => warn!(
             path = %config_path.display(),
@@ -2500,25 +2484,6 @@ fn camel_case_keys(mapping: serde_yaml::Mapping) -> serde_yaml::Mapping {
         out.insert(serde_yaml::Value::String(renamed), v);
     }
     out
-}
-
-/// Write Traefik dynamic-config YAML to `path` atomically.
-///
-/// Mirrors `oxploy_traefik::writer::write_config`: temp file in the same
-/// directory, write + flush, then rename over the target.
-fn write_traefik_yaml_atomically(path: &std::path::Path, yaml: &str) -> Result<(), std::io::Error> {
-    use std::io::Write as _;
-
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "file has no parent directory")
-    })?;
-
-    let mut tmp =
-        tempfile::Builder::new().prefix(".oxploy-traefik-").suffix(".tmp").tempfile_in(parent)?;
-    tmp.write_all(yaml.as_bytes())?;
-    tmp.flush()?;
-
-    tmp.into_temp_path().persist(path).map_err(|e| e.error)
 }
 
 // ---------------------------------------------------------------------------

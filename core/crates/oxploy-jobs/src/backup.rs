@@ -5,7 +5,9 @@
 //!
 //! Pipeline:
 //! 1. Acquire the backup config from DB (destination, database type, etc.)
-//! 2. Dump the database via `docker exec pg_dump` (or equivalent for other DBs)
+//! 2. Dump the database inside its container (`docker exec` for most engines,
+//!    the Docker API for MySQL and MariaDB, whose password goes in the
+//!    environment of the exec)
 //! 3. Upload the dump to S3 via [`S3Service`]
 //! 4. Rotate old backups (keep latest N based on `keep_latest_count`)
 //!
@@ -23,6 +25,7 @@ use oxploy_infra::db::services::infra::{
     find_destination_by_id, find_libsql_by_id, find_mariadb_by_id, find_mongo_by_id,
     find_mysql_by_id, find_postgres_by_id,
 };
+use oxploy_infra::docker::DockerClient;
 use oxploy_infra::s3::S3Service;
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use tracing::{info, instrument, warn};
@@ -41,13 +44,14 @@ use crate::{JobError, JobResult};
 ///
 /// `job` is skipped from the tracing span: `BackupJob` derives `Debug` and
 /// carries the decrypted database password — it must never reach the logs.
-#[instrument(skip(db, s3, job), fields(
+#[instrument(skip(db, docker, s3, job), fields(
     backup_id = %job.backup_id,
     app_name = %job.app_name,
     database_type = %job.database_type,
 ))]
 pub async fn run_backup(
     db: &DatabaseConnection,
+    docker: &DockerClient,
     s3: &S3Service,
     job: BackupJob,
 ) -> JobResult<BackupResult> {
@@ -76,7 +80,7 @@ pub async fn run_backup(
     } else if job.backup_type == "web-server" {
         dump_webserver(job.data_dir.as_deref()).await?
     } else {
-        dump_database(&job).await?
+        dump_database(docker, &job).await?
     };
     let size_bytes = backup_data.len() as u64;
 
@@ -324,22 +328,23 @@ async fn manual_route(
 // Database dump
 // ---------------------------------------------------------------------------
 
-/// Dump a database container via `docker exec`.
+/// Dump a database container.
 ///
 /// Supports postgres, mariadb, mysql, mongo, and libsql database types.
-/// The dump is returned as raw bytes (typically gzip-compressed SQL).
-#[instrument(skip(job), fields(
+/// The dump is returned as raw bytes.
+#[instrument(skip(docker, job), fields(
     app_name = %job.app_name,
     service_name = %job.service_name,
     database_type = %job.database_type,
 ))]
-async fn dump_database(job: &BackupJob) -> JobResult<Vec<u8>> {
+async fn dump_database(docker: &DockerClient, job: &BackupJob) -> JobResult<Vec<u8>> {
     match job.database_type.as_str() {
         "postgres" => {
             dump_postgres(&job.service_name, &job.database, job.database_user.as_deref()).await
         }
         "mariadb" | "mysql" => {
             dump_mysql_compat(
+                docker,
                 &job.service_name,
                 &job.database,
                 &job.database_type,
@@ -392,13 +397,20 @@ async fn dump_postgres(
     Ok(output.stdout)
 }
 
-/// Dump a MariaDB/MySQL database via `docker exec mysqldump`.
+/// Dump a MariaDB or MySQL database with `mysqldump` through the Docker API.
 ///
-/// Uses the application's configured database user and password
-/// (wiring-fixes task 10); falls back to the container defaults when none
-/// are provided. The password is passed via the `MYSQL_PWD` environment
-/// variable so it never appears in the process list or command line.
+/// Uses the database user and password resolved from the engine row
+/// (JOB-027), falling back to the container defaults when none are provided.
+/// The password travels in the `MYSQL_PWD` environment of the exec request,
+/// so no `docker exec` runs on the host, the password never appears on a
+/// command line, and no shell quoting stands in its way.
+#[instrument(skip_all, fields(
+    service_name = %service_name,
+    database = %database,
+    db_type = %db_type,
+))]
 async fn dump_mysql_compat(
+    docker: &DockerClient,
     service_name: &str,
     database: &str,
     db_type: &str,
@@ -410,33 +422,32 @@ async fn dump_mysql_compat(
         _ => "root",
     };
     let user = database_user.unwrap_or(default_user);
+    let env = database_password
+        .filter(|password| !password.is_empty())
+        .map_or_else(Vec::new, |password| vec![("MYSQL_PWD", password)]);
 
-    let mut command = tokio::process::Command::new("docker");
-    command
-        .arg("exec")
-        .arg(service_name)
-        .arg("mysqldump")
-        .arg("-u")
-        .arg(user)
-        .arg("--single-transaction")
-        .arg("--routines")
-        .arg("--triggers")
-        .arg(database)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    if let Some(password) = database_password.filter(|p| !p.is_empty()) {
-        command.env("MYSQL_PWD", password);
-    }
-
-    let output = command
-        .output()
+    let output = docker
+        .exec_output(
+            service_name,
+            &[
+                "mysqldump",
+                "-u",
+                user,
+                "--single-transaction",
+                "--routines",
+                "--triggers",
+                database,
+            ],
+            &env,
+        )
         .await
         .map_err(|e| JobError::Other(format!("failed to execute mysqldump: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.exit_code != 0 {
+        let stderr = output.stderr.trim();
         return Err(JobError::DeployFailed(format!(
-            "mysqldump failed for {service_name}/{database}: {stderr}"
+            "mysqldump failed for {service_name}/{database} (exit {}): {stderr}",
+            output.exit_code
         )));
     }
 

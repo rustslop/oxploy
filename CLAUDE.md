@@ -14,9 +14,9 @@ python3 scripts/check_plan.py --next
 
 ## Rules that matter most
 
-1. **Do not trust a claim you have not run.** Green unit tests hid a clean install that could not deploy. Run `just e2e smoke` for anything touching deploys.
+1. **Do not trust a claim you have not run.** Green unit tests hid a clean install that could not deploy. In the verification pass, run `just e2e smoke` for anything touching deploys.
 2. **Status is only ✅ with evidence.** A route, column or passing unit test does not make a feature done. See the [definition of done](docs/engineering.md#definition-of-done).
-3. **Work from a plan step.** Write the failing test from its Acceptance line first. Then update the feature rows and run `python3 scripts/check_plan.py --write` in the same commit.
+3. **Work from a plan step.** Until the verification pass, implement first and make the whole workspace compile ([order of work](docs/engineering.md#order-of-work-implement-first-verify-at-the-end), [D-21](docs/decisions.md#locked-decisions)). In that pass, write the failing test from the Acceptance line first. Then update the feature rows and run `python3 scripts/check_plan.py --write` in the same commit.
 4. **Found something new? Add a row.** Do not leave it in a TODO comment or a chat message.
 5. **Reach servers only through `ServerContext`** once P03 lands. Never call the local Docker client for a resource that has a server.
 6. **The API does not lie.** Unimplemented work returns `501`, and failures return failure codes.

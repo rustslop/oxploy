@@ -13,13 +13,30 @@ A feature is ✅ only when all of these are true:
 5. It can be used from the UI, or the UI step is recorded in [P17](plans/17-frontend.md).
 6. Its row in the plan is updated, in the same PR.
 
+## Order of work: implement first, verify at the end
+
+Until the first full verification pass, the steps are implemented first and verified afterwards ([D-21](decisions.md#locked-decisions)). This changes the order of work, not what ✅ means.
+
+1. Implement the step's **Do** text. Where it asks for a failing test first, a live run or a proof, leave that part for the verification pass.
+2. Before committing, the whole workspace must compile, with every test target, and pass clippy: `cargo check --workspace --all-targets` and `cargo clippy --workspace --all-targets -- -D warnings`.
+3. Mark each feature the step delivers 🟡 with the gap "implemented in `<commit>`, not yet verified", and add one line to the step's section:
+
+```markdown
+- **Implemented:** 2026-12-02. Verification is deferred to the final pass (D-21).
+```
+
+4. Steps that depend on an implemented step can start. `python3 scripts/next_steps.py --implemented` lists what the verification pass still owes.
+
+In the verification pass, each implemented step gets its failing test, its **Verify** command on the real thing, and its fix. Only then does its row become ✅ and the line go away.
+
 ## Working through a plan
 
 1. Pick the next step whose dependencies are all done, following the order in the [master index](README.md).
-2. Write the failing test from its **Acceptance** line first.
-3. Build it, and run its **Verify** command.
-4. Change the feature rows to ✅, with evidence and `—` as the step.
-5. Run `python3 scripts/check_plan.py --write`, and commit the result with the code.
+2. Until the verification pass, follow [the order above](#order-of-work-implement-first-verify-at-the-end) instead of the next two points.
+3. Write the failing test from its **Acceptance** line first.
+4. Build it, and run its **Verify** command.
+5. Change the feature rows to ✅, with evidence and `—` as the step.
+6. Run `python3 scripts/check_plan.py --write`, and commit the result with the code.
 
 If you find a bug or a missing upstream feature along the way, add a row. Do not leave it in a chat or a TODO comment.
 

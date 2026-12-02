@@ -336,6 +336,10 @@ async fn spawn_deploys_for_apps(
 
         let mut job = job;
         job.build_secrets = None;
+        // Before the new job is queued, so it is never among those it
+        // cancels (JOB-008).
+        oxploy_jobs::cancel::supersede(&state.db, &app.application_id, None, app.cancel_superseded)
+            .await?;
         let new_job = oxploy_jobs::queue::NewJob::new(
             oxploy_infra::db::entities::enums::JobKind::Deploy,
             &job,
@@ -446,6 +450,15 @@ pub(crate) async fn spawn_matching_previews(
 
         let mut job = job;
         job.build_secrets = None;
+        // A preview supersedes the earlier deployments of that same preview
+        // only, and before the new job is queued (JOB-008).
+        oxploy_jobs::cancel::supersede(
+            &state.db,
+            &app.application_id,
+            Some(&preview.preview_deployment_id),
+            app.cancel_superseded,
+        )
+        .await?;
         let new_job = oxploy_jobs::queue::NewJob::new(
             oxploy_infra::db::entities::enums::JobKind::Deploy,
             &job,

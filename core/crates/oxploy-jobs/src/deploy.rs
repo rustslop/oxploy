@@ -186,7 +186,13 @@ pub struct BuildContext {
 /// 6. Swarm service create/update
 /// 7. Traefik config generation
 /// 8. Deployment status updates
-#[instrument(skip(db, docker), fields(
+///
+/// Steps 1 to 6's build and push may be given up: when `cancel` is stopped
+/// (the job was asked to stop) they end with [`JobError::Cancelled`] and what
+/// they started is killed. Step 6's service update, and everything after it,
+/// runs once begun whatever a cancel request says: it is what replaces the
+/// running version, and stopping it half way is worse than finishing.
+#[instrument(skip(db, docker, cancel), fields(
     deployment_id = %job.deployment_id,
     application_id = %job.application_id,
     app_name = %job.app_name,
@@ -196,6 +202,7 @@ pub async fn run_application_deploy(
     db: &DatabaseConnection,
     docker: &DockerClient,
     job: DeployJob,
+    cancel: &crate::cancel::CancelScope,
 ) -> JobResult<DeployResult> {
     info!("starting application deployment");
 
@@ -204,7 +211,21 @@ pub async fn run_application_deploy(
     let log_path = job.log_path.clone();
     let app_name = job.app_name.clone();
 
-    let result = run_application_deploy_inner(db, docker, job).await;
+    let result = run_application_deploy_inner(db, docker, job, cancel).await;
+
+    // Asked to stop before it replaced anything: nothing failed and nothing
+    // was deployed. The job ends as `cancelled` and the deployment row
+    // follows it, so this is not the failure path.
+    if matches!(result, Err(JobError::Cancelled)) {
+        update_application_status(
+            db,
+            &application_id,
+            oxploy_infra::db::entities::enums::ApplicationStatus::Idle,
+        )
+        .await;
+        append_log(&Some(log_path), "Deployment cancelled").await;
+        return result;
+    }
 
     // Notification fan-out (notifications-git task 1): success → app deploy,
     // failure → build error. Never blocks or fails the deploy.
@@ -249,11 +270,13 @@ async fn run_application_deploy_inner(
     db: &DatabaseConnection,
     docker: &DockerClient,
     job: DeployJob,
+    cancel: &crate::cancel::CancelScope,
 ) -> JobResult<DeployResult> {
     // 1. Stamp the deployment's server scope (create_deployment leaves
     // serverId NULL). Build concurrency is enforced by `queue::claim`.
     crate::concurrency::stamp_deployment_server(db, &job.deployment_id, job.server_id.as_deref())
         .await;
+    cancel.check()?;
 
     append_log(
         &Some(job.log_path.clone()),
@@ -346,11 +369,19 @@ async fn run_application_deploy_inner(
             let image = normalize_docker_image_tag(&image);
             append_log(&Some(job.log_path.clone()), &format!("Deploying pre-built image {image}"))
                 .await;
-            deploy_docker_image(db, docker, &job, &image).await?
+            // The stream is the daemon's API response. Dropped, it closes
+            // the request and the daemon ends the pull.
+            cancel.check()?;
+            cancel.until_stopped(deploy_docker_image(db, docker, &job, &image)).await?
         }
         _ => {
             // For git/github/gitlab/bitbucket/gitea sources: clone + build
-            let build_dir = clone_and_prepare(&job, ssh_key_path.as_deref()).await?;
+            cancel.check()?;
+            let build_dir = clone_and_prepare(&job, ssh_key_path.as_deref(), cancel).await?;
+            // A clone in a blocking thread cannot be interrupted; it is
+            // waited for, so the directory it writes is complete when it is
+            // removed.
+            cancel.check()?;
             append_log(
                 &Some(job.log_path.clone()),
                 &format!("Cloned repository to {}", build_dir.display()),
@@ -395,7 +426,8 @@ async fn run_application_deploy_inner(
                 clean_cache: app.clean_cache.unwrap_or(false) || job.clean_cache.unwrap_or(false),
                 create_env_file: app.create_env_file,
             };
-            let output = build::dispatch_build(effective_build_client, &build_ctx).await?;
+            let output = build::dispatch_build(effective_build_client, &build_ctx, cancel).await?;
+            cancel.check()?;
 
             // Push the built image to the configured registry
             // (wiring-fixes task 5: image was tagged but never pushed).
@@ -405,15 +437,22 @@ async fn run_application_deploy_inner(
                     &format!("Pushing image {} to registry", output.image_tag),
                 )
                 .await;
-                match docker.push_image_blocking(&output.image_tag, Some(ra.to_auth_config())).await
-                {
+                // The stream is the daemon's API request body. Dropped, it
+                // closes the request and the daemon ends the push.
+                let push = async {
+                    docker
+                        .push_image_blocking(&output.image_tag, Some(ra.to_auth_config()))
+                        .await
+                        .map_err(JobError::Infra)
+                };
+                match cancel.until_stopped(push).await {
                     Ok(()) => {
                         append_log(&Some(job.log_path.clone()), "Image push completed").await;
                     }
                     Err(e) => {
                         let msg = format!("failed to push image to registry: {e}");
                         append_log(&Some(job.log_path.clone()), &msg).await;
-                        return Err(JobError::Infra(e));
+                        return Err(e);
                     }
                 }
             }
@@ -421,6 +460,10 @@ async fn run_application_deploy_inner(
             output
         }
     };
+
+    // The last point a cancel request is honoured. What follows replaces the
+    // running version, and runs to the end once begun.
+    cancel.check()?;
 
     // 5. Create or update Swarm service — with mounts and published ports
     // from the mount/port tables (apps-builds task 1).
@@ -513,7 +556,13 @@ async fn run_application_deploy_inner(
 /// 7. Optionally tear down volumes (`freshVolumes`).
 /// 8. Deploy via the sanitized custom command or the default `docker
 ///    compose/stack` invocation, streaming output into the deploy log.
-#[instrument(skip(db, docker), fields(
+///
+/// A cancel request is honoured until step 8 begins: the deploy then ends
+/// with [`JobError::Cancelled`], before anything of the running version is
+/// replaced. Step 8 itself, which builds images and recreates containers, is
+/// never interrupted: a `compose up` stopped half way leaves the service half
+/// deployed.
+#[instrument(skip(db, docker, cancel), fields(
     deployment_id = %job.deployment_id,
     compose_id = %job.compose_id,
     app_name = %job.app_name,
@@ -522,12 +571,27 @@ pub async fn run_compose_deploy(
     db: &DatabaseConnection,
     docker: &DockerClient,
     job: ComposeDeployJob,
+    cancel: &crate::cancel::CancelScope,
 ) -> JobResult<ComposeDeployResult> {
     let app_name = job.app_name.clone();
     let deployment_id = job.deployment_id.clone();
     let compose_id = job.compose_id.clone();
     let log_path = job.log_path.clone();
-    let result = run_compose_deploy_inner(db, docker, job).await;
+    let result = run_compose_deploy_inner(db, docker, job, cancel).await;
+
+    // Asked to stop before it replaced anything: nothing failed and nothing
+    // was deployed. The job ends as `cancelled` and the deployment row
+    // follows it, so this is not the failure path.
+    if matches!(result, Err(JobError::Cancelled)) {
+        update_compose_status(
+            db,
+            &compose_id,
+            oxploy_infra::db::entities::enums::ApplicationStatus::Idle,
+        )
+        .await;
+        append_log(&Some(log_path), "Deployment cancelled").await;
+        return result;
+    }
 
     // Notification fan-out (notifications-git task 1).
     match &result {
@@ -567,12 +631,14 @@ async fn run_compose_deploy_inner(
     db: &DatabaseConnection,
     docker: &DockerClient,
     job: ComposeDeployJob,
+    cancel: &crate::cancel::CancelScope,
 ) -> JobResult<ComposeDeployResult> {
     info!("starting compose deployment");
 
     // 1. Stamp the deployment's server scope; build concurrency is enforced by `queue::claim`.
     crate::concurrency::stamp_deployment_server(db, &job.deployment_id, job.server_id.as_deref())
         .await;
+    cancel.check()?;
 
     append_log(
         &Some(job.log_path.clone()),
@@ -594,9 +660,12 @@ async fn run_compose_deploy_inner(
     let compose_type_str = if is_stack { "stack" } else { "docker-compose" };
     let compose_dir = compose_code_dir(&job.data_dir, &job.app_name);
 
-    // 3. Resolve the compose source (task 1).
+    // 3. Resolve the compose source (task 1). A clone in a blocking thread
+    // cannot be interrupted, so it is waited for and the request honoured
+    // after it.
     let (source_yaml, compose_file_rel) =
         resolve_compose_source(db, &compose, &compose_dir).await?;
+    cancel.check()?;
 
     // 4. Parse compose YAML
     let mut spec: ComposeSpecification = parse_compose(&source_yaml)?;
@@ -683,6 +752,10 @@ async fn run_compose_deploy_inner(
         )
         .await;
     }
+
+    // The last point a cancel request is honoured. Step 10 replaces the
+    // running version and is never interrupted.
+    cancel.check()?;
 
     // 10. Deploy: custom command (task 5) or default invocation.
     let invocations: Vec<Vec<String>> = if compose.command.is_empty() {
@@ -1178,7 +1251,7 @@ async fn update_compose_status(
 /// - Traefik gets a dedicated `{subdomain}.{wildcard}` router instead of
 ///   domain-table routing;
 /// - the preview deployment record's status is updated on completion.
-#[instrument(skip(db, docker), fields(
+#[instrument(skip(db, docker, cancel), fields(
     deployment_id = %job.deployment_id,
     application_id = %job.application_id,
     preview_app_name = %job.app_name,
@@ -1187,16 +1260,19 @@ pub async fn run_preview_deploy(
     db: &DatabaseConnection,
     docker: &DockerClient,
     job: DeployJob,
+    cancel: &crate::cancel::CancelScope,
 ) -> JobResult<DeployResult> {
     let preview_id = job.preview_deployment_id.clone();
     let deployment_id = job.deployment_id.clone();
 
-    let result = Box::pin(run_application_deploy(db, docker, job)).await;
+    let result = Box::pin(run_application_deploy(db, docker, job, cancel)).await;
 
     // Best-effort preview status update (Done on success, Error on
-    // failure) — mirrors upstream deployPreviewApplication.
+    // failure) — mirrors upstream deployPreviewApplication. A preview deploy
+    // asked to stop leaves the preview as it was.
     match &result {
         Ok(_) => update_preview_status(db, preview_id.as_deref(), DeploymentStatus::Done).await,
+        Err(JobError::Cancelled) => {}
         Err(_) => update_preview_status(db, preview_id.as_deref(), DeploymentStatus::Error).await,
     }
     let _ = deployment_id;
@@ -1741,8 +1817,12 @@ fn resolve_build_dir(clone_dir: &Path, build_path: Option<&str>) -> JobResult<Pa
 // ---------------------------------------------------------------------------
 
 /// Clone the application's git repository and return the build directory path.
-#[instrument(skip(job, ssh_key_path), fields(app_name = %job.app_name, repo = ?job.repository))]
-async fn clone_and_prepare(job: &DeployJob, ssh_key_path: Option<&str>) -> JobResult<PathBuf> {
+#[instrument(skip(job, ssh_key_path, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
+async fn clone_and_prepare(
+    job: &DeployJob,
+    ssh_key_path: Option<&str>,
+    cancel: &crate::cancel::CancelScope,
+) -> JobResult<PathBuf> {
     let repo_url = build_git_url(job)?;
 
     // Create a build directory under /tmp
@@ -1751,6 +1831,8 @@ async fn clone_and_prepare(job: &DeployJob, ssh_key_path: Option<&str>) -> JobRe
         tokio::fs::remove_dir_all(&build_dir).await.map_err(JobError::Io)?;
     }
     tokio::fs::create_dir_all(&build_dir).await.map_err(JobError::Io)?;
+    // Removed by the worker when the deploy is asked to stop.
+    cancel.temp_dir(build_dir.clone());
 
     let auth = GitAuth {
         ssh_key_path: ssh_key_path.map(str::to_owned),

@@ -282,6 +282,15 @@ pub async fn preview_deploy(
         data_dir: state.config.data_dir.clone(),
     };
 
+    // A preview supersedes the earlier deployments of that same preview
+    // only, and before the new job is queued (JOB-008).
+    oxploy_jobs::cancel::supersede(
+        &state.db,
+        &app.application_id,
+        Some(&preview.preview_deployment_id),
+        app.cancel_superseded,
+    )
+    .await?;
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::Deploy,
         &job,

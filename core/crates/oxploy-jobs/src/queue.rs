@@ -11,11 +11,18 @@
 //! a worker holds unless that worker makes it. [`enqueue`] leaves the status
 //! to the column's default, so no other code has to write it.
 //!
+//! A cancel is a move too. [`cancel_jobs`] cancels a queued job and asks a
+//! running one to stop; [`Worker::run_next`] polls the row of the job it runs
+//! and, when it reads `cancel_requested`, stops the job's
+//! [`CancelScope`](crate::cancel::CancelScope), ends the job as `cancelled`
+//! when its handler gave up, and as `done` or `failed` when it finished first.
+//!
 //! A payload can hold secrets, such as a Git token or a database password.
 //! Give it references where you can, and never log one: `Debug` of a job
 //! does not print the payload.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use oxploy_infra::db::entities::deployment;
@@ -31,12 +38,17 @@ use sea_orm::{
 };
 use serde::Serialize;
 use time::OffsetDateTime;
-use tracing::{debug, instrument, warn};
+use tracing::{debug, info, instrument, warn};
 
-use crate::{JobResult, concurrency};
+use crate::cancel::CancelScope;
+use crate::{JobError, JobResult, concurrency};
 
 /// How often a worker refreshes `heartbeat_at` while it runs a job.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How often a worker reads the row of the job it runs, to see whether it
+/// was asked to stop.
+pub const CANCEL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Transaction-scoped lock namespace for serializing concurrent build claims on
 /// the same server so two workers cannot exceed `builds_concurrency` before
@@ -284,10 +296,24 @@ pub const IN_QUEUE: [JobStatus; 3] =
 pub const DEPLOYMENT_KINDS: [JobKind; 3] =
     [JobKind::Deploy, JobKind::ComposeDeploy, JobKind::DatabaseDeploy];
 
+/// Which deployments of an application a [`JobFilter`] is about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PreviewScope<'a> {
+    /// Every job, previews included.
+    #[default]
+    Any,
+    /// Only the jobs that name no preview: production deployments.
+    Production,
+    /// Only the jobs of the preview deployment with that id.
+    Preview(&'a str),
+}
+
 /// Which jobs a listing or a bulk cancel is about. A field that is set must
 /// match; a field left empty matches every job.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JobFilter<'a> {
+    /// Production deployments, one preview deployment's, or either.
+    pub preview: PreviewScope<'a>,
     /// The server the work runs on (`server_id`).
     pub server_id: Option<&'a str>,
     /// The application the payload names (`application_id`).
@@ -323,6 +349,17 @@ fn filtered(filter: &JobFilter<'_>) -> Select<job::Entity> {
     if let Some(compose_id) = filter.compose_id {
         query = query.filter(payload_field("compose_id").eq(compose_id));
     }
+    // `->>` gives SQL NULL for a key that is absent and for a JSON null, so
+    // both spellings of "no preview" match.
+    match filter.preview {
+        PreviewScope::Any => {}
+        PreviewScope::Production => {
+            query = query.filter(payload_field("preview_deployment_id").is_null());
+        }
+        PreviewScope::Preview(id) => {
+            query = query.filter(payload_field("preview_deployment_id").eq(id));
+        }
+    }
     if let Some(ids) = filter.deployment_ids {
         query = query.filter(payload_field("deployment_id").is_in(ids.iter().map(String::as_str)));
     }
@@ -351,6 +388,131 @@ pub async fn list_jobs<C: ConnectionTrait>(
     filter: JobFilter<'_>,
 ) -> Result<Vec<job::Model>, QueueError> {
     Ok(filtered(&filter).all(db).await?)
+}
+
+/// What [`cancel_jobs`] did.
+#[derive(Debug, Default)]
+pub struct Cancelled {
+    /// Jobs that were waiting and are now `cancelled`.
+    pub cancelled: Vec<job::Model>,
+    /// Jobs a worker is running, asked to stop (`cancel_requested`) by this
+    /// call or by an earlier one. The worker ends them.
+    pub stopping: Vec<job::Model>,
+}
+
+/// Ask the worker holding job `id` to stop. Returns the job as it is now
+/// when it is asked, and `None` when no worker holds it, or it was asked
+/// already and has finished since.
+async fn ask_to_stop<C: ConnectionTrait>(
+    db: &C,
+    job_id: &str,
+) -> Result<Option<job::Model>, QueueError> {
+    let Some(current) = job::Entity::find_by_id(job_id.to_owned()).one(db).await? else {
+        return Ok(None);
+    };
+    if current.status == JobStatus::CancelRequested {
+        return Ok(Some(current));
+    }
+    if current.status != JobStatus::Running {
+        return Ok(None);
+    }
+    match transition(
+        db,
+        job_id,
+        JobStatus::Running,
+        JobStatus::CancelRequested,
+        Holder::Anyone,
+        None,
+    )
+    .await
+    {
+        Ok(row) => Ok(Some(row)),
+        // It finished, or its worker let go of it, first.
+        Err(QueueError::Conflict { .. } | QueueError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Cancel each of `jobs` that is still in the queue, and say what became of
+/// them.
+///
+/// A `queued` job is moved to `cancelled`. A `running` one is moved to
+/// `cancel_requested`, which asks the worker holding it to stop; one already
+/// asked is only counted. A job the caller read as queued that a worker
+/// claimed since is asked to stop instead, and a job that finished since is
+/// left alone. Each move is [`transition`]'s, so a linked `deployment` row
+/// follows its job.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if a move or a read fails, and any other
+/// error of a move that the job changing state first does not explain.
+#[instrument(skip_all, fields(jobs = jobs.len()))]
+pub async fn cancel_jobs<C: ConnectionTrait>(
+    db: &C,
+    jobs: Vec<job::Model>,
+) -> Result<Cancelled, QueueError> {
+    let mut outcome = Cancelled::default();
+    for job in jobs {
+        match job.status {
+            JobStatus::CancelRequested => outcome.stopping.push(job),
+            JobStatus::Running => {
+                if let Some(row) = ask_to_stop(db, &job.id).await? {
+                    outcome.stopping.push(row);
+                }
+            }
+            JobStatus::Queued => {
+                match transition(
+                    db,
+                    &job.id,
+                    JobStatus::Queued,
+                    JobStatus::Cancelled,
+                    Holder::Anyone,
+                    None,
+                )
+                .await
+                {
+                    Ok(row) => {
+                        debug!(job_id = %row.id, kind = %row.kind, "queued job cancelled");
+                        outcome.cancelled.push(row);
+                    }
+                    // A worker claimed it first: it is running now, so ask
+                    // that worker to stop instead.
+                    Err(QueueError::Conflict { .. }) => {
+                        if let Some(row) = ask_to_stop(db, &job.id).await? {
+                            outcome.stopping.push(row);
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            // Finished, or interrupted and waiting to be put back.
+            JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled | JobStatus::Interrupted => {
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// Cancel the jobs that match `filter` and are still in the queue.
+///
+/// [`cancel_jobs`] says what became of them. The `statuses` of `filter`
+/// narrow them to the ones waiting only, or to the ones a worker is running;
+/// left empty, it is both.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if the read or a move fails.
+#[instrument(
+    skip_all,
+    fields(server_id = ?filter.server_id, application_id = ?filter.application_id, compose_id = ?filter.compose_id)
+)]
+pub async fn request_cancel<C: ConnectionTrait>(
+    db: &C,
+    filter: JobFilter<'_>,
+) -> Result<Cancelled, QueueError> {
+    let jobs = filtered(&filter).all(db).await?;
+    cancel_jobs(db, jobs).await
 }
 
 /// Cancel every `queued` job that matches `filter`, and return the jobs
@@ -772,6 +934,91 @@ pub trait JobHandler: Send + Sync {
         db: &DatabaseConnection,
         job: &job::Model,
     ) -> impl Future<Output = JobResult<()>> + Send;
+
+    /// [`run`](Self::run), with the [`CancelScope`] of the job, which is
+    /// stopped when the job is asked to stop while it runs.
+    ///
+    /// A handler that can be stopped overrides this: it runs what it starts
+    /// through the scope, and gives up with [`JobError::Cancelled`], which
+    /// ends the job as `cancelled`. The default is a handler that cannot be
+    /// stopped; it runs to the end and the job is `done` or `failed`.
+    fn run_with_cancel<'a>(
+        &'a self,
+        db: &'a DatabaseConnection,
+        job: &'a job::Model,
+        cancel: &'a CancelScope,
+    ) -> impl Future<Output = JobResult<()>> + Send {
+        async move {
+            let _ = cancel;
+            self.run(db, job).await
+        }
+    }
+}
+
+/// Reads the row of one claimed job until it is asked to stop, and stops the
+/// job's [`CancelScope`] when it is.
+///
+/// Every `interval` it reads `status`. `cancel_requested` stops the scope,
+/// which kills the processes the job started through it. A job in any state
+/// but `running` and `cancel_requested` is read no more: it has finished, or
+/// been released or interrupted, and its worker ends it from that state. A
+/// failed read is retried at the next tick.
+#[derive(Debug)]
+pub struct CancelWatch {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl CancelWatch {
+    /// Start reading the job's row every `interval`. A zero `interval` means
+    /// [`CANCEL_POLL_INTERVAL`].
+    #[must_use]
+    pub fn start(
+        db: DatabaseConnection,
+        job_id: &str,
+        cancel: Arc<CancelScope>,
+        interval: Duration,
+    ) -> Self {
+        let interval = if interval.is_zero() { CANCEL_POLL_INTERVAL } else { interval };
+        let job_id = job_id.to_owned();
+        let task = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(interval);
+            loop {
+                tick.tick().await;
+                let status = match find_job(&db, &job_id).await {
+                    Ok(Some(row)) => row.status,
+                    Ok(None) => break,
+                    Err(e) => {
+                        warn!(
+                            job_id,
+                            error = %e,
+                            "the job's status could not be read; it is read again at the next tick"
+                        );
+                        continue;
+                    }
+                };
+                match status {
+                    JobStatus::Running => {}
+                    JobStatus::CancelRequested => {
+                        info!(job_id, "the job was asked to stop; what it started is killed");
+                        cancel.stop();
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        });
+        Self { task }
+    }
+}
+
+impl Drop for CancelWatch {
+    fn drop(&mut self) {
+        // Cancelling between ticks or in the middle of a read is safe. The
+        // read changes nothing, and a request that lands after the last one
+        // leaves the job `cancel_requested` for `finish`, which ends it from
+        // the state it is in then.
+        self.task.abort();
+    }
 }
 
 /// One worker. Its id must be unique among the workers that are running.
@@ -780,14 +1027,21 @@ pub struct Worker {
     db: DatabaseConnection,
     id: String,
     heartbeat_interval: Duration,
+    cancel_poll_interval: Duration,
 }
 
 impl Worker {
     /// A worker named `id` that refreshes heartbeats every
-    /// [`HEARTBEAT_INTERVAL`].
+    /// [`HEARTBEAT_INTERVAL`] and reads the job's row every
+    /// [`CANCEL_POLL_INTERVAL`].
     #[must_use]
     pub fn new(db: DatabaseConnection, id: impl Into<String>) -> Self {
-        Self { db, id: id.into(), heartbeat_interval: HEARTBEAT_INTERVAL }
+        Self {
+            db,
+            id: id.into(),
+            heartbeat_interval: HEARTBEAT_INTERVAL,
+            cancel_poll_interval: CANCEL_POLL_INTERVAL,
+        }
     }
 
     /// Refresh heartbeats every `interval` instead of
@@ -798,17 +1052,36 @@ impl Worker {
         self
     }
 
+    /// Read the row of a job it runs every `interval` instead of
+    /// [`CANCEL_POLL_INTERVAL`].
+    #[must_use]
+    pub fn with_cancel_poll_interval(mut self, interval: Duration) -> Self {
+        self.cancel_poll_interval = interval;
+        self
+    }
+
     /// How often this worker refreshes the heartbeat of a job it runs.
     #[must_use]
     pub fn heartbeat_interval(&self) -> Duration {
         self.heartbeat_interval
     }
 
+    /// How often this worker reads the row of a job it runs.
+    #[must_use]
+    pub fn cancel_poll_interval(&self) -> Duration {
+        self.cancel_poll_interval
+    }
+
     /// Claim the next due job and run it.
     ///
-    /// A [`Heartbeat`] runs for as long as the handler does. The job then
-    /// ends as `done`, or as `failed` with the error's text. It returns the
-    /// finished row, or `None` when no job was due.
+    /// A [`Heartbeat`] runs for as long as the handler does, and a
+    /// [`CancelWatch`] reads the job's row. When the row reads
+    /// `cancel_requested`, the job's [`CancelScope`] is stopped: what the
+    /// handler started through it is killed, and the handler ends the job.
+    /// The job then ends as `done`, as `failed` with the error's text, or as
+    /// `cancelled` when the handler gave up with [`JobError::Cancelled`] after
+    /// the request. It returns the finished row, or `None` when no job was
+    /// due.
     ///
     /// If this future is dropped before the handler finishes, the job stays
     /// `running` and its heartbeat stops with it.
@@ -824,9 +1097,18 @@ impl Worker {
         let Some(claimed) = claim(&self.db, &self.id).await? else {
             return Ok(None);
         };
+        let cancel = Arc::new(CancelScope::new());
         let heartbeat =
             Heartbeat::start(self.db.clone(), &claimed.id, &self.id, self.heartbeat_interval);
-        let result = handler.run(&self.db, &claimed).await;
+        let watch = CancelWatch::start(
+            self.db.clone(),
+            &claimed.id,
+            Arc::clone(&cancel),
+            self.cancel_poll_interval,
+        );
+        let result = handler.run_with_cancel(&self.db, &claimed, &cancel).await;
+        drop(watch);
+        cancel.cleanup().await;
         drop(heartbeat);
         finish(&self.db, &claimed.id, &self.id, result).await.map(Some)
     }
@@ -835,15 +1117,18 @@ impl Worker {
 /// End a job its worker just ran.
 ///
 /// The job may have been asked to stop while it ran, so it is ended from
-/// the state it is in now. If that state changes again between the read and
-/// the move, both are done again, up to five times.
+/// the state it is in now. A handler that gave up on that request, with
+/// [`JobError::Cancelled`], ends the job as `cancelled`; one that finished
+/// anyway ends it `done` or `failed`. If the state changes again between the
+/// read and the move, both are done again, up to five times.
 async fn finish(
     db: &DatabaseConnection,
     job_id: &str,
     worker_id: &str,
     result: JobResult<()>,
 ) -> Result<job::Model, QueueError> {
-    let (to, error) = match result {
+    let gave_up = matches!(result, Err(JobError::Cancelled));
+    let (ended, error) = match result {
         Ok(()) => (JobStatus::Done, None),
         Err(e) => (JobStatus::Failed, Some(e.to_string())),
     };
@@ -853,6 +1138,11 @@ async fn finish(
             .await?
             .ok_or_else(|| QueueError::NotFound(job_id.to_owned()))?
             .status;
+        let to = if gave_up && current == JobStatus::CancelRequested {
+            JobStatus::Cancelled
+        } else {
+            ended
+        };
         match transition(db, job_id, current, to, Holder::Worker(worker_id), error.as_deref()).await
         {
             Err(QueueError::Conflict { .. }) if retries_left > 0 => retries_left -= 1,

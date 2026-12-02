@@ -15,6 +15,7 @@ use oxploy_domain::types::BuildType;
 use oxploy_infra::docker::DockerClient;
 
 use crate::JobError;
+use crate::cancel::CancelScope;
 use crate::deploy::{BuildContext, RegistryAuth};
 use std::fmt::Write as _;
 
@@ -40,19 +41,26 @@ pub struct BuildOutput {
 /// This is the central routing function. Each variant is handled by a dedicated
 /// function -- no dynamic dispatch.
 ///
+/// A build is a step a deploy may give up: every process a builder starts
+/// goes through `cancel`, and an API stream is raced against it, so a deploy
+/// asked to stop ends here with [`JobError::Cancelled`] and leaves nothing
+/// building.
+///
 /// # Errors
 ///
 /// Returns [`JobError::UnsupportedBuildType`] for buildpack/stub variants.
+/// Returns [`JobError::Cancelled`] when the job was asked to stop.
 /// Propagates Docker and IO errors from the concrete builder.
 #[instrument(skip(docker, ctx), fields(build_type = ?ctx.build_type, app_name = %ctx.app_name))]
 pub async fn dispatch_build(
     docker: &DockerClient,
     ctx: &BuildContext,
+    cancel: &CancelScope,
 ) -> Result<BuildOutput, JobError> {
     match ctx.build_type {
-        BuildType::Dockerfile => build_dockerfile(docker, ctx).await,
-        BuildType::Nixpacks => build_nixpacks(docker, ctx).await,
-        BuildType::Static => build_static(docker, ctx).await,
+        BuildType::Dockerfile => build_dockerfile(docker, ctx, cancel).await,
+        BuildType::Nixpacks => build_nixpacks(docker, ctx, cancel).await,
+        BuildType::Static => build_static(docker, ctx, cancel).await,
         BuildType::Railpack => build_railpack(ctx).await,
         BuildType::HerokuBuildpacks => build_heroku_buildpacks(ctx).await,
         BuildType::PaketoBuildpacks => build_paketo_buildpacks(ctx).await,
@@ -76,10 +84,11 @@ pub async fn dispatch_build(
 /// (so SSH-tunneled build servers execute the build — judge round 8,
 /// finding 3), and registry credentials are threaded through via a
 /// temporary `--config` login (finding 2).
-#[instrument(skip(docker, ctx), fields(app_name = %ctx.app_name))]
+#[instrument(skip(docker, ctx, cancel), fields(app_name = %ctx.app_name))]
 async fn build_dockerfile(
     docker: &DockerClient,
     ctx: &BuildContext,
+    cancel: &CancelScope,
 ) -> Result<BuildOutput, JobError> {
     let tag = &ctx.image_tag;
     let build_dir = &ctx.build_dir;
@@ -108,15 +117,16 @@ async fn build_dockerfile(
     // registries. The login targets the same daemon (DOCKER_HOST) as the
     // client. `None` when no registry auth is configured.
     let auth_config_dir =
-        cli_registry_login(docker, ctx.registry_auth.as_ref().filter(|ra| ra.is_valid())).await?;
+        cli_registry_login(docker, ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()), cancel)
+            .await?;
 
     // Secrets are exposed to BuildKit as environment variables referenced
     // by `--secret id=...,env=...` (same mechanism as upstream docker-file.ts).
     // The command runs via a helper so the registry logout + credential-dir
     // cleanup below executes on EVERY exit path — including spawn failure
-    // (judge apps-builds round 9, finding 1).
+    // and a cancel (judge apps-builds round 9, finding 1).
     let spawn_result =
-        run_docker_build_command(docker, auth_config_dir.as_deref(), &args, &secrets).await;
+        run_docker_build_command(docker, auth_config_dir.as_deref(), &args, &secrets, cancel).await;
 
     if let Some(dir) = &auth_config_dir {
         cli_registry_logout(docker, dir).await;
@@ -257,11 +267,15 @@ async fn log_command_output(ctx: &BuildContext, output: &std::process::Output) {
 
 /// Run the `docker build` CLI invocation (spawn + wait), isolated so the
 /// caller can clean up the credential `--config` dir on every exit path.
+///
+/// The process runs through `cancel`: it is killed with its process group
+/// when the deploy is asked to stop.
 async fn run_docker_build_command(
     docker: &DockerClient,
     auth_config_dir: Option<&std::path::Path>,
     args: &[String],
     secrets: &[(String, String)],
+    cancel: &CancelScope,
 ) -> Result<std::process::Output, JobError> {
     let mut command = docker.cli_command();
     if let Some(dir) = auth_config_dir {
@@ -271,12 +285,8 @@ async fn run_docker_build_command(
     for (name, value) in secrets {
         command.env(name, value);
     }
-    command
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| JobError::BuildFailed(format!("failed to execute docker build: {e}")))
+    command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cancel.run(&mut command).await
 }
 
 /// Log into the registry via the `docker` CLI using a temporary config
@@ -286,10 +296,12 @@ async fn run_docker_build_command(
 /// subsequent build, or `None` when no registry auth is configured. The
 /// password is fed via stdin, never as a CLI argument (process-list
 /// exposure). The login targets the daemon of `docker` (DOCKER_HOST), so
-/// remote build servers pull with these credentials too.
+/// remote build servers pull with these credentials too. The login process
+/// runs through `cancel`, so a deploy asked to stop does not log in.
 async fn cli_registry_login(
     docker: &DockerClient,
     registry_auth: Option<&RegistryAuth>,
+    cancel: &CancelScope,
 ) -> Result<Option<std::path::PathBuf>, JobError> {
     use tokio::io::AsyncWriteExt;
     let Some(ra) = registry_auth else { return Ok(None) };
@@ -297,8 +309,8 @@ async fn cli_registry_login(
     let dir = tempfile::tempdir().map_err(JobError::Io)?;
     let config_dir = dir.keep();
 
-    let mut child = docker
-        .cli_command()
+    let mut command = docker.cli_command();
+    command
         .arg("--config")
         .arg(&config_dir)
         .arg("login")
@@ -308,16 +320,21 @@ async fn cli_registry_login(
         .arg("--password-stdin")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::BuildFailed(format!("failed to spawn docker login: {e}")))?;
+        .stderr(std::process::Stdio::piped());
+    let mut process = match cancel.spawn(&mut command) {
+        Ok(process) => process,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&config_dir);
+            return Err(e);
+        }
+    };
 
-    if let Some(mut stdin) = child.stdin.take() {
+    if let Some(mut stdin) = process.child_mut().stdin.take() {
         // Write the password and drop stdin to close it so login proceeds.
         let _ = stdin.write_all(ra.password.as_bytes()).await;
     }
 
-    let output = child
+    let output = process
         .wait_with_output()
         .await
         .map_err(|e| JobError::BuildFailed(format!("failed to run docker login: {e}")))?;
@@ -365,10 +382,11 @@ async fn cli_registry_logout(docker: &DockerClient, config_dir: &std::path::Path
 /// `--no-cache` for cleanCache, and the two-phase
 /// build-then-extract-publish-directory static deployment when a
 /// `publishDirectory` is configured.
-#[instrument(skip(docker, ctx), fields(app_name = %ctx.app_name))]
+#[instrument(skip(docker, ctx, cancel), fields(app_name = %ctx.app_name))]
 async fn build_nixpacks(
     docker: &DockerClient,
     ctx: &BuildContext,
+    cancel: &CancelScope,
 ) -> Result<BuildOutput, JobError> {
     info!(
         app_name = %ctx.app_name,
@@ -389,13 +407,10 @@ async fn build_nixpacks(
     if let Some(host) = docker.cli_docker_host() {
         command.env("DOCKER_HOST", host);
     }
-    command.args(&args);
-    let output = command
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| JobError::BuildFailed(format!("failed to execute nixpacks: {e}")))?;
+    command.args(&args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    // Nixpacks runs `docker build` itself. Its process group is killed as a
+    // whole, so that build dies with it.
+    let output = cancel.run(&mut command).await?;
 
     log_command_output(ctx, &output).await;
 
@@ -433,7 +448,7 @@ async fn build_nixpacks(
             // same daemon / build server) as the nixpacks phase — errors
             // propagate instead of silently serving the wrong image
             // (judge apps-builds round 8, finding 3).
-            build_static(docker, &static_ctx).await?;
+            build_static(docker, &static_ctx, cancel).await?;
             return Ok(BuildOutput { image_tag: ctx.image_tag.clone(), size_bytes: None });
         }
         warn!(publish_dir = %publish_dir.display(), "publish directory does not exist, skipping static phase");
@@ -479,8 +494,12 @@ fn nixpacks_build_args(ctx: &BuildContext, env_vars: &HashMap<String, String>) -
 /// from the publish directory. For SPAs (`isStaticSpa`) the nginx config
 /// falls back to `index.html` so client-side routes work on hard refresh
 /// (apps-builds task 6, upstream utils/builders/static.ts).
-#[instrument(skip(docker, ctx), fields(app_name = %ctx.app_name))]
-async fn build_static(docker: &DockerClient, ctx: &BuildContext) -> Result<BuildOutput, JobError> {
+#[instrument(skip(docker, ctx, cancel), fields(app_name = %ctx.app_name))]
+async fn build_static(
+    docker: &DockerClient,
+    ctx: &BuildContext,
+    cancel: &CancelScope,
+) -> Result<BuildOutput, JobError> {
     info!(
         app_name = %ctx.app_name,
         build_dir = %ctx.build_dir.display(),
@@ -503,17 +522,24 @@ async fn build_static(docker: &DockerClient, ctx: &BuildContext) -> Result<Build
         ctx.registry_auth.as_ref().map(|ra| ra.to_auth_config()),
     );
 
-    while let Some(result) = stream.next().await {
-        match result {
-            Ok(info) => {
-                if let Some(error_detail) = &info.error_detail {
-                    let message = error_detail.message.as_deref().unwrap_or("build error");
-                    return Err(JobError::BuildFailed(message.to_owned()));
+    // The stream is the daemon's API response. Dropped, it closes the
+    // request, and the daemon ends the build it was answering for.
+    cancel
+        .until_stopped(async {
+            while let Some(result) = stream.next().await {
+                match result {
+                    Ok(info) => {
+                        if let Some(error_detail) = &info.error_detail {
+                            let message = error_detail.message.as_deref().unwrap_or("build error");
+                            return Err(JobError::BuildFailed(message.to_owned()));
+                        }
+                    }
+                    Err(e) => return Err(JobError::Docker(e)),
                 }
             }
-            Err(e) => return Err(JobError::Docker(e)),
-        }
-    }
+            Ok(())
+        })
+        .await?;
 
     // Clean up the temporary Dockerfile
     let _ = tokio::fs::remove_file(&dockerfile_path).await;

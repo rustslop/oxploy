@@ -29,6 +29,7 @@ tempfile = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
 uuid = { workspace = true }
+nix = { version = "0.31", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }

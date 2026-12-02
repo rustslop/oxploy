@@ -403,6 +403,51 @@ impl JobKind {
     }
 }
 
+/// Which older deployments of an application a new one cancels (JOB-008).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "cancel_superseded")]
+#[serde(rename_all = "snake_case")]
+pub enum CancelSuperseded {
+    /// A new deployment cancels nothing; older ones run in order.
+    #[sea_orm(string_value = "never")]
+    Never,
+    /// It cancels the ones still waiting for a worker.
+    #[sea_orm(string_value = "queued_only")]
+    QueuedOnly,
+    /// It cancels the ones waiting and asks a running one to stop.
+    #[sea_orm(string_value = "queued_and_running")]
+    QueuedAndRunning,
+}
+
+impl fmt::Display for CancelSuperseded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl CancelSuperseded {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::QueuedOnly => "queued_only",
+            Self::QueuedAndRunning => "queued_and_running",
+        }
+    }
+}
+
 impl fmt::Display for JobKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

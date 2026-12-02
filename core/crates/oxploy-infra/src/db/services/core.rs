@@ -445,6 +445,8 @@ pub async fn create_application(
         build_registry_id: Set(None),
         network_ids: Set(None),
         detach_default_network: Set(false),
+        // The column's default (`never`).
+        cancel_superseded: NotSet,
     };
 
     model.insert(db).await

@@ -854,7 +854,13 @@ pub async fn redeploy(
     deploy(auth, State(state), Path(id), body).await
 }
 
-/// Cancel the active deployment for a compose service.
+/// Cancel the deployments of a compose service that are still in the queue
+/// (JOB-006).
+///
+/// A queued deployment is cancelled. A running one is asked to stop, which
+/// its worker honours until the moment `docker compose up` or
+/// `docker stack deploy` begins: from there it finishes, so the service is
+/// never left half deployed. The running service is not taken down.
 #[instrument(skip_all)]
 pub async fn cancel_deployment(
     auth: AuthUser,
@@ -862,50 +868,19 @@ pub async fn cancel_deployment(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
-    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+    oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    // Set status back to idle
-    let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
-    active.compose_status = Set(ApplicationStatus::Idle);
-    oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-
-    // Cancel running deployments for this compose
-    let deployments = oxploy_infra::db::entities::deployment::Entity::find()
-        .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id.clone()))
-        .all(&state.db)
-        .await?;
-
-    for d in deployments {
-        if d.status.as_ref().is_some_and(|s| {
-            matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
-        }) {
-            oxploy_infra::db::services::core::update_deployment_status(
-                &state.db,
-                &d.deployment_id,
-                oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
-            )
-            .await?;
-        }
-    }
-
-    // Stop via docker
-    let app_name = &compose.app_name;
-    let compose_type = format!("{:?}", compose.compose_type).to_lowercase();
-    if compose_type == "stack" {
-        let _ =
-            tokio::process::Command::new("docker").args(["stack", "rm", app_name]).output().await;
-    } else {
-        let _ = tokio::process::Command::new("docker")
-            .args(["compose", "-p", app_name, "down"])
-            .output()
-            .await;
-    }
-
+    let scope = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter {
+        compose_id: Some(&id),
+        ..Default::default()
+    });
+    let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
     Ok(Json(serde_json::json!({
-        "success": true,
-        "message": "Deployment cancellation requested"
+        "ok": true,
+        "cancelled": outcome.cancelled.len(),
+        "stopping": outcome.stopping.len()
     })))
 }
 
@@ -949,7 +924,9 @@ pub async fn clear_deployments(
     })))
 }
 
-/// Kill the active build container for a compose service.
+/// Ask a running deployment of a compose service to stop (JOB-007). Its
+/// worker honours it until the compose invocation begins, and then lets the
+/// deployment finish. A queued deployment is left alone.
 #[instrument(skip_all)]
 pub async fn kill_build(
     auth: AuthUser,
@@ -957,28 +934,20 @@ pub async fn kill_build(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
-    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+    oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let containers = state
-        .docker
-        .list_containers()
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
-    let build_prefix = format!("oxploy-build-{}", compose.app_name);
-    let mut killed = 0u64;
-    for c in &containers {
-        let names = c.names.clone().unwrap_or_default();
-        if names.iter().any(|n| n.contains(&build_prefix))
-            && let Some(cid) = c.id.as_deref()
-            && state.docker.stop_container(cid, Some(0)).await.is_ok()
-        {
-            killed += 1;
-        }
-    }
-
-    Ok(Json(serde_json::json!({"ok": true, "killed": killed})))
+    let scope = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter {
+        compose_id: Some(&id),
+        statuses: &super::application::RUNNING,
+        ..Default::default()
+    });
+    let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "stopping": outcome.stopping.len()
+    })))
 }
 
 // ---------------------------------------------------------------------------

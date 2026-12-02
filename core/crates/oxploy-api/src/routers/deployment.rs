@@ -374,7 +374,13 @@ pub async fn list_by_type(
     Ok(Json(filtered))
 }
 
-/// Kill a running deployment process.
+/// Cancel one deployment through the queue (JOB-006).
+///
+/// A queued deployment's job is cancelled, so it never runs. A running one's
+/// job is asked to stop, and its worker kills what it started while it is
+/// still preparing. The deployment row follows its job. The application's
+/// running service is not touched. A deployment whose job has left the
+/// queue is a 409, not a success: there is nothing left to cancel.
 #[instrument(skip_all)]
 pub async fn kill_process(
     auth: AuthUser,
@@ -386,47 +392,24 @@ pub async fn kill_process(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
 
-    // Attempt to stop the associated Docker container
-    if let Some(ref app_id) = dep.application_id {
-        if let Ok(Some(app)) =
-            oxploy_infra::db::services::core::find_application_by_id(&state.db, app_id).await
-        {
-            let _ = state.docker.stop_container(&app.app_name, Some(10)).await;
-        }
-    } else if let Some(ref compose_id) = dep.compose_id
-        && let Ok(Some(compose)) =
-            oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id).await
-    {
-        let _ = state.docker.stop_container(&compose.app_name, Some(10)).await;
+    let scope = deployment_queue(oxploy_jobs::queue::JobFilter {
+        deployment_ids: Some(std::slice::from_ref(&id)),
+        ..Default::default()
+    });
+    let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
+    if outcome.cancelled.is_empty() && outcome.stopping.is_empty() {
+        let status =
+            dep.status.map_or_else(|| "unknown".to_owned(), |s| format!("{s:?}").to_lowercase());
+        return Err(ApiError::Conflict(format!(
+            "deployment {id} is not queued or running (status: {status}); there is nothing to cancel"
+        )));
     }
 
-    // Cancel the deployment
-    oxploy_infra::db::services::core::update_deployment_status(
-        &state.db,
-        &id,
-        oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
-    )
-    .await?;
-
-    // Reset application/compose status if applicable
-    if let Some(ref app_id) = dep.application_id {
-        let _ = oxploy_infra::db::services::core::update_application_status(
-            &state.db,
-            app_id,
-            oxploy_infra::db::entities::enums::ApplicationStatus::Idle,
-        )
-        .await;
-    } else if let Some(ref compose_id) = dep.compose_id
-        && let Ok(Some(compose)) =
-            oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id).await
-    {
-        use sea_orm::{ActiveModelTrait, Set};
-        let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.into();
-        active.compose_status = Set(oxploy_infra::db::entities::enums::ApplicationStatus::Idle);
-        let _ = active.update(&state.db).await;
-    }
-
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "cancelled": outcome.cancelled.len(),
+        "stopping": outcome.stopping.len()
+    })))
 }
 
 /// Remove a deployment record.

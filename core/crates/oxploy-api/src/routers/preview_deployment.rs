@@ -171,6 +171,8 @@ fn default_auto_destroy() -> bool {
 /// Response returned after triggering a preview deployment.
 #[derive(Debug, Serialize)]
 pub struct PreviewDeployResponse {
+    /// The queued job ID.
+    pub job_id: String,
     /// The preview deployment ID.
     pub preview_id: String,
     /// The generated subdomain for the preview.
@@ -189,7 +191,7 @@ pub async fn preview_deploy(
     State(state): State<AppState>,
     Path(application_id): Path<String>,
     Json(body): Json<PreviewDeployRequest>,
-) -> Result<Json<PreviewDeployResponse>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<PreviewDeployResponse>), ApiError> {
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
 
     body.validate()?;
@@ -259,9 +261,9 @@ pub async fn preview_deploy(
         build_path: app.build_path.clone(),
         dockerfile: app.dockerfile.clone(),
         docker_build_stage: app.docker_build_stage.clone(),
-        // Preview-specific build inputs.
+        // Preview-specific build inputs (build_secrets rehydrated by worker from DB).
         build_args: app.preview_build_args.clone().or_else(|| app.build_args.clone()),
-        build_secrets: app.preview_build_secrets.clone().or_else(|| app.build_secrets.clone()),
+        build_secrets: None,
         command: app.command.clone(),
         args: app.args.as_ref().map(|v| v.to_string()),
         replicas: 1,
@@ -280,25 +282,23 @@ pub async fn preview_deploy(
         data_dir: state.config.data_dir.clone(),
     };
 
-    let db = state.db.clone();
-    let docker = state.docker.clone();
-    let preview_id = preview.preview_deployment_id.clone();
-    tokio::spawn(async move {
-        match Box::pin(oxploy_jobs::deploy::run_preview_deploy(&db, &docker, job)).await {
-            Ok(result) => {
-                tracing::info!(preview_id = %preview_id, image = %result.image, "preview deploy completed");
-            }
-            Err(e) => {
-                tracing::error!(preview_id = %preview_id, error = %e, "preview deploy failed");
-            }
-        }
-    });
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::Deploy,
+        &job,
+        job.server_id.as_deref(),
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
 
-    Ok(Json(PreviewDeployResponse {
-        preview_id: preview.preview_deployment_id,
-        subdomain,
-        status: oxploy_domain::preview::PreviewLifecycle::Deploying.to_string(),
-    }))
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(PreviewDeployResponse {
+            job_id: queued.id,
+            preview_id: preview.preview_deployment_id,
+            subdomain,
+            status: oxploy_domain::preview::PreviewLifecycle::Deploying.to_string(),
+        }),
+    ))
 }
 
 /// `DELETE /applications/{id}/preview-deploy/{preview_id}`
@@ -379,6 +379,7 @@ mod tests {
     #[test]
     fn test_preview_deploy_response_serialization() {
         let resp = PreviewDeployResponse {
+            job_id: "job-1".into(),
             preview_id: "preview-123".to_string(),
             subdomain: "pr-42-myapp".to_string(),
             status: "created".to_string(),

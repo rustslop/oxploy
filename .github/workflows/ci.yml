@@ -60,6 +60,9 @@ jobs:
       - name: Unused dependencies, the ones cargo's own lint cannot see
         run: python3 scripts/unused_dependencies.py
 
+      - name: No unqueued tokio::spawn in API routers (P02.S03)
+        run: python3 scripts/check_router_spawns.py
+
   test:
     name: test
     runs-on: ubuntu-latest

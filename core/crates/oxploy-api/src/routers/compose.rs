@@ -574,15 +574,14 @@ pub struct DeployComposeRequest {
     pub fresh_volumes: bool,
 }
 
-/// Spawn the background compose deploy job for a created deployment record,
-/// broadcasting lifecycle events (wiring-fixes task 7). Shared by the
-/// deploy / redeploy / template / import paths.
-pub(crate) fn spawn_compose_deploy(
+/// Enqueue a durable compose deploy job for a created deployment record.
+/// Shared by the deploy / redeploy / template / import paths.
+pub(crate) async fn enqueue_compose_deploy(
     state: &AppState,
     compose: &oxploy_infra::db::entities::compose::Model,
     deployment: &oxploy_infra::db::entities::deployment::Model,
     fresh_volumes: bool,
-) {
+) -> Result<String, ApiError> {
     let job = oxploy_jobs::job::ComposeDeployJob {
         deployment_id: deployment.deployment_id.clone(),
         compose_id: compose.compose_id.clone(),
@@ -599,68 +598,24 @@ pub(crate) fn spawn_compose_deploy(
         data_dir: state.config.data_dir.clone(),
     };
 
-    let db = state.db.clone();
-    let docker = state.docker.clone();
-    let event_bus = state.event_bus.clone();
-    let deployment_id = deployment.deployment_id.clone();
-    let compose_id = compose.compose_id.clone();
-    let app_name_for_events = compose.app_name.clone();
-    tokio::spawn(async move {
-        // Broadcast lifecycle events so WS clients stream compose deploys
-        // (wiring-fixes task 7).
-        event_bus
-            .broadcast(format!(
-                "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name_for_events}\"}}"
-            ))
-            .await;
-        let deploy_future = Box::pin(oxploy_jobs::deploy::run_compose_deploy(&db, &docker, job));
-        match deploy_future.await {
-            Ok(_result) => {
-                tracing::info!(deployment_id = %deployment_id, "compose deploy completed");
-                event_bus
-                    .broadcast(format!(
-                        "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name_for_events}\"}}"
-                    ))
-                    .await;
-            }
-            Err(e) => {
-                tracing::error!(deployment_id = %deployment_id, error = %e, "compose deploy failed");
-                if let Err(status_err) = oxploy_infra::db::services::core::update_deployment_status(
-                    &db,
-                    &deployment_id,
-                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                )
-                .await
-                {
-                    tracing::error!(
-                        deployment_id = %deployment_id,
-                        error = %status_err,
-                        "failed to mark deployment as Error — deployment may be stuck as Running"
-                    );
-                }
-                // Mirror the deployment error onto the compose status
-                // (upstream deployCompose catch block).
-                if let Ok(Some(existing)) =
-                    oxploy_infra::db::services::core::find_compose_by_id(&db, &compose_id).await
-                {
-                    let mut active: oxploy_infra::db::entities::compose::ActiveModel =
-                        existing.into();
-                    active.compose_status = Set(ApplicationStatus::Error);
-                    let _ = oxploy_infra::db::services::core::update_compose(&db, active).await;
-                }
-            }
-        }
-    });
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::ComposeDeploy,
+        &job,
+        job.server_id.as_deref(),
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+    Ok(queued.id)
 }
 
-/// Deploy a compose service (create a deployment record).
+/// Deploy a compose service (create a deployment record and enqueue the job).
 #[instrument(skip_all)]
 pub async fn deploy(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Option<Json<DeployComposeRequest>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -684,12 +639,16 @@ pub async fn deploy(
     compose_active.compose_status = Set(ApplicationStatus::Running);
     oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
 
-    spawn_compose_deploy(&state, &compose, &deployment, fresh_volumes);
+    let job_id = enqueue_compose_deploy(&state, &compose, &deployment, fresh_volumes).await?;
 
-    Ok(Json(serde_json::json!({
-        "deploymentId": deployment.deployment_id,
-        "status": "running"
-    })))
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": job_id,
+            "deploymentId": deployment.deployment_id,
+            "status": "queued"
+        })),
+    ))
 }
 
 /// `POST /compose-deploy/{refreshToken}` — public CI-triggered compose
@@ -762,7 +721,7 @@ pub async fn deploy_by_token(
     .await?;
 
     let deployment_id = deployment.deployment_id.clone();
-    spawn_compose_deploy(&state, &compose, &deployment, false);
+    let _ = enqueue_compose_deploy(&state, &compose, &deployment, false).await?;
 
     Ok(Json(serde_json::json!({
         "deployed": true,
@@ -854,7 +813,7 @@ pub async fn start(
         // Never deployed (or raw without files): a full deploy materializes
         // the compose directory first.
         tracing::info!(compose_id = %id, "compose files missing, falling back to full deploy");
-        return deploy(auth, State(state), Path(id), None).await;
+        return deploy(auth, State(state), Path(id), None).await.map(|(_status, body)| body);
     }
 
     let start_result = tokio::process::Command::new("docker")
@@ -891,7 +850,7 @@ pub async fn redeploy(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Option<Json<DeployComposeRequest>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     deploy(auth, State(state), Path(id), body).await
 }
 
@@ -1862,7 +1821,7 @@ pub async fn deploy_template(
         compose_active.compose_status = Set(ApplicationStatus::Running);
         let compose =
             oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
-        spawn_compose_deploy(&state, &compose, &deployment, false);
+        let _ = enqueue_compose_deploy(&state, &compose, &deployment, false).await?;
     }
 
     Ok(Json(serde_json::json!({
@@ -1993,7 +1952,7 @@ pub async fn import_compose(
     let compose =
         oxploy_infra::db::services::core::update_compose(&state.db, compose_active).await?;
 
-    spawn_compose_deploy(&state, &compose, &deployment, false);
+    let _ = enqueue_compose_deploy(&state, &compose, &deployment, false).await?;
 
     Ok(Json(serde_json::json!({
         "composeId": compose.compose_id,

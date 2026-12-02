@@ -124,6 +124,7 @@ pub async fn list_backups(
 /// when the backup task starts so `deployment.log_path` always points at a
 /// real file (previously the path was recorded but the file never written).
 /// Best-effort: I/O failures are WARN-logged, never abort the backup flow.
+#[cfg(test)]
 async fn append_backup_log(log_path: &str, line: &str) {
     if ensure_backup_log_parent_dir(log_path).await {
         write_backup_log_line(log_path, line).await;
@@ -132,6 +133,7 @@ async fn append_backup_log(log_path: &str, line: &str) {
 
 /// Create the parent directories of the backup log file; `false` on failure
 /// (already WARN-logged).
+#[cfg(test)]
 async fn ensure_backup_log_parent_dir(log_path: &str) -> bool {
     let Some(parent) = std::path::Path::new(log_path).parent() else {
         return true;
@@ -147,6 +149,7 @@ async fn ensure_backup_log_parent_dir(log_path: &str) -> bool {
 
 /// Open (creating if needed) the backup log in append mode; `None` on
 /// failure (already WARN-logged).
+#[cfg(test)]
 async fn open_backup_log(log_path: &str) -> Option<tokio::fs::File> {
     match tokio::fs::OpenOptions::new().create(true).append(true).open(log_path).await {
         Ok(f) => Some(f),
@@ -159,6 +162,7 @@ async fn open_backup_log(log_path: &str) -> Option<tokio::fs::File> {
 
 /// Open (creating if needed) the backup log in append mode and write one
 /// line; failures are WARN-logged and dropped.
+#[cfg(test)]
 async fn write_backup_log_line(log_path: &str, line: &str) {
     use tokio::io::AsyncWriteExt;
     let Some(mut file) = open_backup_log(log_path).await else { return };
@@ -172,32 +176,6 @@ async fn write_backup_log_line(log_path: &str, line: &str) {
     // waits for the in-flight write, making appends deterministic.
     if let Err(e) = file.flush().await {
         tracing::warn!(log_path = %log_path, error = %e, "could not flush backup log line");
-    }
-}
-
-/// J-34 (run 6): reconcile a failed manual backup — append the reason to the
-/// deployment log AND persist it into `deployment.error_message` with status
-/// `error`. Previously the row kept `error_message = NULL` (reason existed
-/// only in the server log) and the early-return failure paths even skipped
-/// the status update, leaving the deployment `running` forever.
-async fn fail_backup_deployment(
-    db: &sea_orm::DatabaseConnection,
-    deployment_id: Option<&str>,
-    log_path: &str,
-    reason: &str,
-) {
-    tracing::error!(log_path = %log_path, reason = %reason, "manual backup failed");
-    append_backup_log(log_path, &format!("Backup failed: {reason}")).await;
-    if let Some(id) = deployment_id
-        && let Err(e) = oxploy_infra::db::services::core::update_deployment_status_with_error(
-            db,
-            id,
-            oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-            Some(reason.to_owned()),
-        )
-        .await
-    {
-        tracing::warn!(deployment_id = %id, error = %e, "could not persist backup failure to deployment");
     }
 }
 
@@ -617,6 +595,8 @@ pub struct RestoreBackupRequest {
 /// Response for a restore operation.
 #[derive(Debug, Serialize)]
 pub struct RestoreResponse {
+    /// Queued job ID.
+    pub job_id: String,
     pub ok: bool,
     pub backup_id: String,
     pub s3_key: String,
@@ -636,7 +616,7 @@ pub async fn restore_backup(
     State(state): State<AppState>,
     Path(backup_id): Path<String>,
     Json(body): Json<RestoreBackupRequest>,
-) -> Result<Json<RestoreResponse>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<RestoreResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
     // 1. Load backup record
     let backup = find_backup_by_id(&state.db, &backup_id)
@@ -663,7 +643,7 @@ pub async fn restore_backup(
     let service_name = backup.service_name.unwrap_or_else(|| backup.app_name.clone());
 
     // 6. Build and spawn the restore job
-    let db = state.db.clone();
+    let _db = state.db.clone();
     let enc_key = state.encryption_key.clone();
     let job = oxploy_jobs::job::RestoreJob {
         backup_id: backup.backup_id.clone(),
@@ -677,64 +657,29 @@ pub async fn restore_backup(
         server_id: None,
         log_path: None,
         database_user,
-        database_password,
+        database_password: String::new(),
+        deployment_id: None,
     };
 
-    let backup_id_clone = backup.backup_id.clone();
-    let _s3_key_clone = s3_key.clone();
+    let _ = (&destination, &enc_key, &database_password);
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::Restore,
+        &job,
+        job.server_id.as_deref(),
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
 
-    tokio::spawn(async move {
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
-
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
-                return;
-            }
-        };
-        let secret_key = match crypto::decrypt_value(
-            enc_key.as_deref(),
-            &destination.secret_access_key,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
-                return;
-            }
-        };
-
-        let s3 = oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await;
-
-        match s3 {
-            Ok(s3) => {
-                if let Err(e) = oxploy_jobs::restore::run_restore(&db, &s3, job).await {
-                    tracing::error!(backup_id = %backup_id_clone, error = %e, "restore job failed");
-                }
-            }
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for restore");
-            }
-        }
-    });
-
-    Ok(Json(RestoreResponse {
-        ok: true,
-        backup_id: backup.backup_id,
-        s3_key,
-        message: "restore job started".to_owned(),
-    }))
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreResponse {
+            job_id: queued.id,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key,
+            message: "restore job queued".to_owned(),
+        }),
+    ))
 }
 
 /// Request body for a compose volume restore.
@@ -760,7 +705,7 @@ pub async fn restore_compose_volume(
     State(state): State<AppState>,
     Path(backup_id): Path<String>,
     Json(body): Json<ComposeRestoreRequest>,
-) -> Result<Json<RestoreResponse>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<RestoreResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
 
     // Anti-traversal guard (same discipline as backup paths): the volume
@@ -804,65 +749,28 @@ pub async fn restore_compose_volume(
         volume_name: body.volume_name.clone(),
         server_id: None,
         log_path: None,
+        deployment_id: None,
     };
 
-    let backup_id_clone = backup.backup_id.clone();
-    let enc_key = state.encryption_key.clone();
+    let _ = &destination;
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::VolumeRestore,
+        &job,
+        job.server_id.as_deref(),
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
 
-    tokio::spawn(async move {
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
-
-        // Decrypt the S3 credentials before constructing the client — these
-        // restore paths previously passed AES-GCM ciphertext straight to S3
-        // (wiring-fixes task 11).
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
-                return;
-            }
-        };
-        let secret_key = match crypto::decrypt_value(
-            enc_key.as_deref(),
-            &destination.secret_access_key,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
-                return;
-            }
-        };
-
-        match oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await
-        {
-            Ok(s3) => {
-                if let Err(e) = oxploy_jobs::restore::run_volume_restore(&s3, job).await {
-                    tracing::error!(backup_id = %backup_id_clone, error = %e, "volume restore job failed");
-                }
-            }
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for volume restore");
-            }
-        }
-    });
-
-    Ok(Json(RestoreResponse {
-        ok: true,
-        backup_id: backup.backup_id,
-        s3_key,
-        message: format!("volume restore job started for {}", body.volume_name),
-    }))
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreResponse {
+            job_id: queued.id,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key,
+            message: format!("volume restore job queued for {}", body.volume_name),
+        }),
+    ))
 }
 
 /// Resolve the latest S3 backup key by listing objects under the backup prefix
@@ -1013,7 +921,7 @@ pub async fn manual_backup_postgres(
     let service_name = pg.app_name.clone();
     let database = pg.database_name;
 
-    spawn_backup_job(state, backup, "postgres", &service_name, &database);
+    let _job_id = enqueue_backup_job(state, backup, "postgres", &service_name, &database).await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "postgres backup job started".to_owned() }))
 }
 
@@ -1039,7 +947,7 @@ pub async fn manual_backup_mysql(
     let service_name = mysql.app_name.clone();
     let database = mysql.database_name;
 
-    spawn_backup_job(state, backup, "mysql", &service_name, &database);
+    let _job_id = enqueue_backup_job(state, backup, "mysql", &service_name, &database).await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "mysql backup job started".to_owned() }))
 }
 
@@ -1065,7 +973,7 @@ pub async fn manual_backup_mariadb(
     let service_name = mariadb.app_name.clone();
     let database = mariadb.database_name;
 
-    spawn_backup_job(state, backup, "mariadb", &service_name, &database);
+    let _job_id = enqueue_backup_job(state, backup, "mariadb", &service_name, &database).await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "mariadb backup job started".to_owned() }))
 }
 
@@ -1092,7 +1000,7 @@ pub async fn manual_backup_mongo(
     // Mongo uses `name` as the database name.
     let database = mongo.name;
 
-    spawn_backup_job(state, backup, "mongo", &service_name, &database);
+    let _job_id = enqueue_backup_job(state, backup, "mongo", &service_name, &database).await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "mongo backup job started".to_owned() }))
 }
 
@@ -1119,7 +1027,7 @@ pub async fn manual_backup_libsql(
     // LibSQL uses `name` as the database name.
     let database = libsql.name;
 
-    spawn_backup_job(state, backup, "libsql", &service_name, &database);
+    let _job_id = enqueue_backup_job(state, backup, "libsql", &service_name, &database).await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "libsql backup job started".to_owned() }))
 }
 
@@ -1143,7 +1051,7 @@ pub async fn manual_backup_compose(
     let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
     let database = backup.database.clone();
 
-    spawn_backup_job(state, backup, "compose", &service_name, &database);
+    let _job_id = enqueue_backup_job(state, backup, "compose", &service_name, &database).await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "compose backup job started".to_owned() }))
 }
 
@@ -1163,7 +1071,7 @@ pub async fn manual_backup_webserver(
     let service_name = backup.service_name.clone().unwrap_or_default();
     let database = backup.database.clone();
 
-    spawn_backup_job(state, backup, "web-server", &service_name, &database);
+    let _job_id = enqueue_backup_job(state, backup, "web-server", &service_name, &database).await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "web-server backup job started".to_owned() }))
 }
 
@@ -1187,7 +1095,7 @@ pub async fn restore_webserver(
     State(state): State<AppState>,
     Path(backup_id): Path<String>,
     Json(body): Json<WebServerRestoreRequest>,
-) -> Result<Json<RestoreResponse>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<RestoreResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
 
     // 1. Load backup record
@@ -1217,65 +1125,28 @@ pub async fn restore_webserver(
         s3_key: s3_key.clone(),
         data_dir,
         server_id: None,
+        deployment_id: None,
     };
 
-    let backup_id_clone = backup.backup_id.clone();
-    let enc_key = state.encryption_key.clone();
+    let _ = &destination;
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::WebServerRestore,
+        &job,
+        job.server_id.as_deref(),
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
 
-    tokio::spawn(async move {
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
-
-        // Decrypt the S3 credentials before constructing the client — these
-        // restore paths previously passed AES-GCM ciphertext straight to S3
-        // (wiring-fixes task 11).
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
-                return;
-            }
-        };
-        let secret_key = match crypto::decrypt_value(
-            enc_key.as_deref(),
-            &destination.secret_access_key,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
-                return;
-            }
-        };
-
-        match oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await
-        {
-            Ok(s3) => {
-                if let Err(e) = oxploy_jobs::restore::run_webserver_restore(&s3, job).await {
-                    tracing::error!(backup_id = %backup_id_clone, error = %e, "web-server restore job failed");
-                }
-            }
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for web-server restore");
-            }
-        }
-    });
-
-    Ok(Json(RestoreResponse {
-        ok: true,
-        backup_id: backup.backup_id,
-        s3_key,
-        message: "web-server restore job started".to_owned(),
-    }))
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreResponse {
+            job_id: queued.id,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key,
+            message: "web-server restore job queued".to_owned(),
+        }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1476,210 +1347,60 @@ async fn load_backup_for_manual_run(
 ///
 /// Resolves the S3 destination credentials, builds an [`S3Service`], and
 /// dispatches to [`oxploy_jobs::backup::run_backup`].
-fn spawn_backup_job(
+async fn enqueue_backup_job(
     state: AppState,
     backup: oxploy_infra::db::entities::backup::Model,
     database_type: &str,
     service_name: &str,
     database: &str,
-) {
-    let db = state.db.clone();
-    let enc_key = state.encryption_key.clone();
-    let destination_id = backup.destination_id.clone();
-    let backup_id = backup.backup_id.clone();
-    let app_name = backup.app_name.clone();
-    let prefix = backup.prefix.clone();
-    let keep_latest_count = backup.keep_latest_count;
-    // Match on the enum, never serde_json::to_string (wiring-fixes task 9).
-    // The web-server manual backup passes "web-server" as the database type
-    // (there is no BackupType::WebServer variant) — propagate it so
-    // run_backup dispatches to dump_webserver instead of dump_database
-    // (judge wiring-fixes round 1, finding 1).
+) -> Result<String, ApiError> {
     let backup_type_str = if database_type == "web-server" {
         "web-server".to_owned()
     } else {
         backup_type_to_str(backup.backup_type).to_owned()
     };
-    let database_type = database_type.to_owned();
-    let service_name = service_name.to_owned();
-    let database = database.to_owned();
     let data_dir = Some(state.config.data_dir.clone());
-    // J-34 (run 6): computed once and used for BOTH the deployment row and
-    // the actual log file the task writes, so they can never diverge.
     let log_path = format!(
-        "{}/logs/backups/{backup_id}.log",
-        data_dir.as_deref().unwrap_or("/var/lib/oxploy")
+        "{}/logs/backups/{}.log",
+        data_dir.as_deref().unwrap_or("/var/lib/oxploy"),
+        backup.backup_id
     );
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("Backup: {}", backup.app_name),
+        log_path,
+        None,
+        None,
+    )
+    .await
+    .ok();
+    let deployment_id = deployment.as_ref().map(|d| d.deployment_id.clone());
 
-    tokio::spawn(async move {
-        // J-34 (run 6): create the log file eagerly so the recorded
-        // `deployment.log_path` points at a real file from the start.
-        append_backup_log(&log_path, &format!("Backup started: {app_name} ({database_type})"))
-            .await;
+    let job = oxploy_jobs::job::BackupJob {
+        backup_id: backup.backup_id.clone(),
+        destination_id: backup.destination_id.clone(),
+        app_name: backup.app_name.clone(),
+        database_type: database_type.to_owned(),
+        service_name: service_name.to_owned(),
+        database: database.to_owned(),
+        prefix: backup.prefix.clone(),
+        keep_latest_count: backup.keep_latest_count,
+        backup_type: backup_type_str,
+        database_user: None,
+        database_password: None,
+        data_dir,
+        include_encryption_key: backup.include_encryption_key,
+        deployment_id,
+    };
 
-        // Deployment audit record so manual backups surface in the
-        // deployments UI (databases-backups task 10).
-        let deployment = oxploy_infra::db::services::core::create_deployment(
-            &db,
-            format!("Backup: {app_name}"),
-            log_path.clone(),
-            None,
-            None,
-        )
-        .await
-        .ok();
-        let deployment_id = deployment.as_ref().map(|d| d.deployment_id.clone());
-
-        // Resolve the engine credentials for the dump command
-        // (wiring-fixes task 10: pg_dump -U postgres / mysqldump without a
-        // password were hardcoded).
-        let (database_user, database_password) = match resolve_database_credentials(
-            &db,
-            &backup,
-            enc_key.as_deref(),
-        )
-        .await
-        {
-            Ok((_, user, password)) => (Some(user), Some(password)),
-            Err(e) => {
-                tracing::warn!(
-                    backup_id = %backup_id,
-                    error = ?e,
-                    "could not resolve database credentials for backup, using container defaults"
-                );
-                (None, None)
-            }
-        };
-        // Load destination for S3 credentials.
-        let destination = match find_destination_by_id(&db, &destination_id).await {
-            Ok(Some(d)) => d,
-            Ok(None) => {
-                fail_backup_deployment(
-                    &db,
-                    deployment_id.as_deref(),
-                    &log_path,
-                    "destination not found",
-                )
-                .await;
-                return;
-            }
-            Err(e) => {
-                fail_backup_deployment(
-                    &db,
-                    deployment_id.as_deref(),
-                    &log_path,
-                    &format!("failed to load destination: {e}"),
-                )
-                .await;
-                return;
-            }
-        };
-
-        // Decrypt credentials.
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                fail_backup_deployment(
-                    &db,
-                    deployment_id.as_deref(),
-                    &log_path,
-                    &format!("failed to decrypt destination access key: {e}"),
-                )
-                .await;
-                return;
-            }
-        };
-        let secret_key =
-            match crypto::decrypt_value(enc_key.as_deref(), &destination.secret_access_key) {
-                Ok(k) => k,
-                Err(e) => {
-                    fail_backup_deployment(
-                        &db,
-                        deployment_id.as_deref(),
-                        &log_path,
-                        &format!("failed to decrypt destination secret key: {e}"),
-                    )
-                    .await;
-                    return;
-                }
-            };
-
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
-
-        let s3 = match oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await
-        {
-            Ok(s3) => s3,
-            Err(e) => {
-                fail_backup_deployment(
-                    &db,
-                    deployment_id.as_deref(),
-                    &log_path,
-                    &format!("failed to create S3 client: {e}"),
-                )
-                .await;
-                return;
-            }
-        };
-
-        let job = oxploy_jobs::job::BackupJob {
-            backup_id: backup_id.clone(),
-            destination_id: destination_id.clone(),
-            app_name: app_name.clone(),
-            database_type: database_type.clone(),
-            service_name: service_name.clone(),
-            database: database.clone(),
-            prefix: prefix.clone(),
-            keep_latest_count,
-            backup_type: backup_type_str,
-            database_user,
-            database_password,
-            data_dir,
-            include_encryption_key: backup.include_encryption_key,
-        };
-
-        let outcome = oxploy_jobs::backup::run_backup(&db, &s3, job).await;
-        match outcome {
-            Ok(result) => {
-                append_backup_log(
-                    &log_path,
-                    &format!(
-                        "Backup completed: key={}, {} bytes",
-                        result.s3_key, result.size_bytes
-                    ),
-                )
-                .await;
-                if let Some(ref id) = deployment_id {
-                    let _ = oxploy_infra::db::services::core::update_deployment_status(
-                        &db,
-                        id,
-                        oxploy_infra::db::entities::enums::DeploymentStatus::Done,
-                    )
-                    .await;
-                }
-                tracing::info!(
-                    backup_id = %backup_id,
-                    s3_key = %result.s3_key,
-                    size_bytes = result.size_bytes,
-                    "manual backup completed successfully"
-                );
-            }
-            Err(e) => {
-                fail_backup_deployment(&db, deployment_id.as_deref(), &log_path, &format!("{e}"))
-                    .await;
-            }
-        }
-    });
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::Backup,
+        &job,
+        None,
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+    Ok(queued.id)
 }
 
 #[cfg(test)]
@@ -2197,6 +1918,7 @@ mod tests {
     #[test]
     fn restore_response_serialize_full() {
         let resp = RestoreResponse {
+            job_id: "job-1".into(),
             ok: true,
             backup_id: "bk_001".to_string(),
             s3_key: "backups/myapp/20250101_120000.dump".to_string(),
@@ -2212,6 +1934,7 @@ mod tests {
     #[test]
     fn restore_response_serialize_failed() {
         let resp = RestoreResponse {
+            job_id: "job-1".into(),
             ok: false,
             backup_id: "bk_002".to_string(),
             s3_key: String::new(),
@@ -2225,6 +1948,7 @@ mod tests {
     #[test]
     fn restore_response_serialize_roundtrip() {
         let resp = RestoreResponse {
+            job_id: "job-1".into(),
             ok: true,
             backup_id: "bk_rt".to_string(),
             s3_key: "backups/prod/db.dump".to_string(),
@@ -2507,6 +2231,7 @@ mod tests {
         assert!(backup.is_object());
 
         let restore = serde_json::to_value(RestoreResponse {
+            job_id: "job-1".into(),
             ok: true,
             backup_id: "1".into(),
             s3_key: "k".into(),

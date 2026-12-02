@@ -384,12 +384,13 @@ pub async fn run_schedule_manually(
                     Some(compose_id.clone()),
                 )
                 .await?;
-                crate::routers::compose::spawn_compose_deploy(
+                crate::routers::compose::enqueue_compose_deploy(
                     &state,
                     &compose,
                     &deployment,
                     false,
-                );
+                )
+                .await?;
                 return Ok(Json(serde_json::json!({
                     "deploymentId": deployment.deployment_id,
                     "logPath": deployment.log_path,

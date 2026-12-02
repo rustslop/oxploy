@@ -175,6 +175,13 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 
     let mut state = AppState::new(db.clone(), config.clone(), docker.clone());
 
+    // Start the durable job queue worker pool (P02.S03).
+    let _worker_handles = oxploy_jobs::worker::spawn_worker_pool(
+        &db,
+        docker.clone(),
+        oxploy_jobs::worker::DEFAULT_WORKER_COUNT,
+    );
+
     // Start the cron scheduler (loads enabled schedules from DB)
     let scheduler = oxploy_jobs::scheduler::JobScheduler::new(
         sea_orm::Database::connect(&args.database_url).await?,

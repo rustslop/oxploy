@@ -877,6 +877,7 @@ mod tests {
             volume_name: "my-compose_data".to_string(),
             server_id: None,
             log_path: None,
+            deployment_id: None,
         };
         let json = serde_json::to_string(&job).expect("serialize");
         let deserialized: VolumeRestoreJob = serde_json::from_str(&json).expect("deserialize");
@@ -947,6 +948,7 @@ mod tests {
             s3_key: "backups/oxploy/web-server/20250101.tar".to_string(),
             data_dir: "/var/lib/oxploy".to_string(),
             server_id: None,
+            deployment_id: None,
         };
         let json = serde_json::to_string(&job).expect("serialize");
         let deserialized: WebServerRestoreJob = serde_json::from_str(&json).expect("deserialize");

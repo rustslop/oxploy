@@ -7,6 +7,7 @@ pub mod build;
 pub mod cleanup;
 pub mod compose_builder;
 pub mod concurrency;
+pub mod db_deploy;
 pub mod deploy;
 pub mod job;
 pub mod monitoring;
@@ -15,6 +16,7 @@ pub mod restore;
 pub mod scheduler;
 pub mod secrets;
 pub mod timezone;
+pub mod worker;
 
 /// Fire-and-forget notification fan-out for job completion events
 /// (notifications-git task 1).

@@ -15,17 +15,10 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use tracing::instrument;
 
 /// Container path of the engine's data directory (databases-backups task 1:
-/// the `{app}-data` named volume is bound here so data survives redeploys).
-const DATA_VOLUME_PATH: &str = "/var/lib/postgresql/data";
-
 /// Container-internal listen port (databases-backups task 6: publish target
-/// when an external port is configured).
-const INTERNAL_PORT: u16 = 5432;
-
 /// Response for Postgres resources.
 #[derive(Debug, Serialize)]
 pub struct PostgresResponse {
@@ -167,137 +160,91 @@ pub async fn delete_postgres(
 /// Pulls the Docker image, creates (or updates) the container with the
 /// appropriate database environment variables, and sets status to "done".
 #[instrument(skip_all)]
+/// Shared helper to enqueue a managed database container deployment onto the
+/// durable `job` queue (P02.S03).
+pub(crate) async fn enqueue_database_deploy(
+    state: &AppState,
+    database_type: oxploy_jobs::job::DatabaseDeployType,
+    kind_slug: &str,
+    database_id: &str,
+    app_name: &str,
+    server_id: Option<String>,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    let log_path = format!(
+        "{}/deployments/{kind_slug}-{database_id}/log",
+        state.config.data_dir.trim_end_matches('/')
+    );
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &state.db,
+        format!("{kind_slug}-deploy-{app_name}"),
+        log_path.clone(),
+        None,
+        None,
+    )
+    .await?;
+
+    let payload = oxploy_jobs::job::DatabaseDeployJob {
+        deployment_id: deployment.deployment_id.clone(),
+        database_type,
+        database_id: database_id.to_owned(),
+        server_id: server_id.clone(),
+        data_dir: state.config.data_dir.clone(),
+        log_path,
+    };
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::DatabaseDeploy,
+        &payload,
+        server_id.as_deref(),
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": queued.id,
+            "deploymentId": deployment.deployment_id,
+            "status": "queued"
+        })),
+    ))
+}
+
 pub async fn deploy_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Database)?;
-    deploy_postgres_impl(&state, &id).await
+    let item = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
+    enqueue_database_deploy(
+        &state,
+        oxploy_jobs::job::DatabaseDeployType::Postgres,
+        "postgres",
+        &id,
+        &item.app_name,
+        item.server_id,
+    )
+    .await
 }
 
-/// Shared deploy implementation used by both the synchronous deploy endpoint
-/// and the deploy-with-logs background job (wiring-fixes task 8).
 async fn deploy_postgres_impl(
     state: &AppState,
     id: &str,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     let item = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
-
-    // Mark as running.
-    oxploy_infra::db::services::infra::update_postgres_status(
-        &state.db,
+    enqueue_database_deploy(
+        state,
+        oxploy_jobs::job::DatabaseDeployType::Postgres,
+        "postgres",
         id,
-        ApplicationStatus::Running,
+        &item.app_name,
+        item.server_id,
     )
-    .await?;
-
-    // Pull the image.
-    state.docker.pull_image_blocking(&item.docker_image).await?;
-
-    // Build environment map for the container.
-    let mut env: HashMap<String, String> = HashMap::new();
-    env.insert("POSTGRES_DB".into(), item.database_name.clone());
-    env.insert("POSTGRES_USER".into(), item.database_user.clone());
-    let db_password =
-        crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-    env.insert("POSTGRES_PASSWORD".into(), db_password);
-    if let Some(ref extra_env) = item.env {
-        for line in extra_env.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                env.insert(k.trim().to_string(), v.trim().to_string());
-            }
-        }
-    }
-
-    let mut labels: HashMap<String, String> = HashMap::new();
-    labels.insert("com.oxploy.type".into(), "postgres".into());
-    labels.insert("com.oxploy.serviceId".into(), id.to_owned());
-
-    // Try to create; only on an explicit name conflict (409) remove and
-    // re-create. Any other error surfaces instead of blindly deleting a
-    // possibly-healthy container (wiring-fixes task 8).
-    // databases-backups task 1/6: bind the persistent data volume, attach
-    // the shared oxploy-network (so app -> DB DNS resolves), and publish
-    // the external port on the host when one is configured.
-    let port_bindings: Vec<(u16, u16, &str)> = item
-        .external_port
-        .and_then(|p| u16::try_from(p).ok())
-        .map_or_default(|p| vec![(p, INTERNAL_PORT, "tcp")]);
-    let binds = vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)];
-    match state
-        .docker
-        .create_and_start_full(
-            &item.app_name,
-            &item.docker_image,
-            env.clone(),
-            labels.clone(),
-            binds,
-            port_bindings.clone(),
-            Some(oxploy_domain::compose::OXPLOY_NETWORK),
-            None,
-            vec![],
-        )
-        .await
-    {
-        Ok(container_id) => {
-            oxploy_infra::db::services::infra::update_postgres_status(
-                &state.db,
-                id,
-                ApplicationStatus::Done,
-            )
-            .await?;
-            Ok(Json(serde_json::json!({
-                "status": "ok",
-                "message": "Postgres deployed",
-                "container_id": container_id,
-            })))
-        }
-        Err(e) => {
-            let is_conflict = matches!(
-                &e,
-                oxploy_infra::error::InfraError::Docker(
-                    bollard::errors::Error::DockerResponseServerError { status_code: 409, .. }
-                )
-            );
-            if !is_conflict {
-                oxploy_infra::db::services::infra::update_postgres_status(
-                    &state.db,
-                    id,
-                    ApplicationStatus::Error,
-                )
-                .await?;
-                return Err(ApiError::Upstream(format!(
-                    "failed to deploy Postgres container: {e}"
-                )));
-            }
-            state.docker.remove_container(&item.app_name, true).await?;
-            state
-                .docker
-                .create_and_start_full(
-                    &item.app_name,
-                    &item.docker_image,
-                    env,
-                    labels,
-                    vec![format!("{}-data:{DATA_VOLUME_PATH}", item.app_name)],
-                    port_bindings,
-                    Some(oxploy_domain::compose::OXPLOY_NETWORK),
-                    None,
-                    vec![],
-                )
-                .await?;
-            oxploy_infra::db::services::infra::update_postgres_status(
-                &state.db,
-                id,
-                ApplicationStatus::Done,
-            )
-            .await?;
-            Ok(Json(serde_json::json!({"status": "ok", "message": "Postgres redeployed"})))
-        }
-    }
+    .await
 }
 
 /// Stop a Postgres service.
@@ -481,67 +428,8 @@ pub async fn deploy_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Execute, ResourceType::Database)?;
-    let db_entry = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("postgres {id} not found")))?;
-    let deployment = oxploy_infra::db::services::core::create_deployment(
-        &state.db,
-        format!("postgres-deploy-{}", db_entry.app_name),
-        format!("{}/deployments/postgres-{id}/log", state.config.data_dir.trim_end_matches('/')),
-        None,
-        None,
-    )
-    .await?;
-
-    let bg_state = state.clone();
-    let event_bus = state.event_bus.clone();
-    let deployment_id = deployment.deployment_id.clone();
-    let app_name = db_entry.app_name.clone();
-    let deploy_id = id.clone();
-    tokio::spawn(async move {
-        event_bus
-            .broadcast(format!(
-                "{{\"type\":\"deploy_start\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
-            ))
-            .await;
-
-        match deploy_postgres_impl(&bg_state, &deploy_id).await {
-            Ok(_) => {
-                let _ = oxploy_infra::db::services::core::update_deployment_status(
-                    &bg_state.db,
-                    &deployment_id,
-                    oxploy_infra::db::entities::enums::DeploymentStatus::Done,
-                )
-                .await;
-                event_bus
-                    .broadcast(format!(
-                        "{{\"type\":\"deploy_done\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\"}}"
-                    ))
-                    .await;
-            }
-            Err(e) => {
-                tracing::error!(deployment_id = %deployment_id, error = ?e, "postgres deploy-with-logs failed");
-                let _ = oxploy_infra::db::services::core::update_deployment_status(
-                    &bg_state.db,
-                    &deployment_id,
-                    oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-                )
-                .await;
-                event_bus
-                    .broadcast(format!(
-                        "{{\"type\":\"deploy_error\",\"deploymentId\":\"{deployment_id}\",\"app\":\"{app_name}\",\"error\":\"{e:?}\"}}"
-                    ))
-                    .await;
-            }
-        }
-    });
-
-    Ok(Json(serde_json::json!({
-        "deploymentId": deployment.deployment_id,
-        "status": "running"
-    })))
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    deploy_postgres(auth, State(state), Path(id)).await
 }
 
 /// Change the database password.
@@ -647,7 +535,7 @@ pub async fn rebuild(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Database)?;
     let db_entry = oxploy_infra::db::services::infra::find_postgres_by_id(&state.db, &id)
         .await?

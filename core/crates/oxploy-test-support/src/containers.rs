@@ -90,7 +90,7 @@ impl Verdict {
     }
 }
 
-fn without_credentials(url: &str) -> String {
+pub(crate) fn without_credentials(url: &str) -> String {
     let Some((scheme, after_scheme)) = url.split_once("://") else {
         return "<not a URL>".to_owned();
     };
@@ -173,6 +173,8 @@ impl PostgresContainer {
 }
 
 /// The connection string every test in this binary shares: the override, or a started container's.
+///
+/// The first call in a process has the schemas a killed run left behind dropped from its database.
 /// Panics when there is no database here or the container fails to start; the message says which.
 pub async fn shared_database_url() -> String {
     let verdict = shared().await;
@@ -184,7 +186,9 @@ pub async fn shared_database_url() -> String {
              or, where the test may go unrun, begin it with `skip_without_database`"
         ),
     };
-    verdict.ready_url().expect(&why).to_owned()
+    let url = verdict.ready_url().expect(&why).to_owned();
+    crate::janitor::sweep_at_start(&url).await;
+    url
 }
 
 async fn shared() -> &'static Verdict {
@@ -239,7 +243,7 @@ fn announce(why: &str) {
     ));
 }
 
-fn say(line: &str) {
+pub(crate) fn say(line: &str) {
     use std::io::Write;
 
     let _ = writeln!(std::io::stderr().lock(), "{line}");

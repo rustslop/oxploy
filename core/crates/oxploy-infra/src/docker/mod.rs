@@ -3,7 +3,9 @@
 pub mod client;
 pub mod registry_auth;
 
-pub use client::{DockerClient, ExecOutput, ExecResult, is_conflict};
+pub use client::{
+    AttachedContainer, AttachedExec, DockerClient, ExecChunk, ExecOutput, ExecResult, is_conflict,
+};
 
 /// Single source of truth for the Swarm service name of an application.
 ///

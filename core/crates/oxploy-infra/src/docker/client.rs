@@ -679,6 +679,51 @@ impl DockerClient {
         self.find_container_by_label("com.docker.swarm.service.name", app_name).await
     }
 
+    /// Find a running container matching a Docker container name filter.
+    #[instrument(skip(self))]
+    pub async fn find_running_container_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<String>, InfraError> {
+        let mut filters = HashMap::new();
+        filters.insert("status".to_string(), vec!["running".to_string()]);
+        filters.insert("name".to_string(), vec![name.to_string()]);
+        let options = ListContainersOptionsBuilder::default().filters(&filters).build();
+        let containers =
+            self.docker.list_containers(Some(options)).await.map_err(InfraError::Docker)?;
+        Ok(containers.into_iter().next().and_then(|c| c.id))
+    }
+
+    /// List container IDs (running or stopped) that currently mount `volume_name`.
+    #[instrument(skip(self))]
+    pub async fn list_containers_using_volume(
+        &self,
+        volume_name: &str,
+    ) -> Result<Vec<String>, InfraError> {
+        let mut filters = HashMap::new();
+        filters.insert("volume".to_string(), vec![volume_name.to_string()]);
+        let options = ListContainersOptionsBuilder::default().all(true).filters(&filters).build();
+        let containers =
+            self.docker.list_containers(Some(options)).await.map_err(InfraError::Docker)?;
+        Ok(containers.into_iter().filter_map(|c| c.id).collect())
+    }
+
+    /// List volume names matching a Docker label filter (`key=value`).
+    #[instrument(skip(self))]
+    pub async fn list_volumes_by_label(
+        &self,
+        label_key: &str,
+        label_value: &str,
+    ) -> Result<Vec<String>, InfraError> {
+        let mut filters = HashMap::new();
+        filters.insert("label".to_string(), vec![format!("{label_key}={label_value}")]);
+        let options = bollard::query_parameters::ListVolumesOptionsBuilder::default()
+            .filters(&filters)
+            .build();
+        let resp = self.docker.list_volumes(Some(options)).await.map_err(InfraError::Docker)?;
+        Ok(resp.volumes.unwrap_or_default().into_iter().map(|v| v.name).collect())
+    }
+
     /// Find a running container for a docker-compose project+service.
     #[instrument(skip(self))]
     pub async fn find_compose_container(
@@ -915,6 +960,310 @@ impl DockerClient {
 
         let exit_code = self.exec_exit_code(&exec.id).await?;
         Ok(ExecOutput { stdout, stderr: String::from_utf8_lossy(&stderr).into_owned(), exit_code })
+    }
+
+    /// Start a non-TTY exec inside `container_id` with no shell around it and
+    /// return an [`AttachedExec`] handle that streams stdout/stderr chunks
+    /// without buffering the entire output in memory.
+    #[instrument(skip_all)]
+    pub async fn start_exec_output(
+        &self,
+        container_id: &str,
+        cmd: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<AttachedExec, InfraError> {
+        let config = CreateExecOptions {
+            attach_stdin: Some(false),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(false),
+            env: (!env.is_empty())
+                .then(|| env.iter().map(|(name, value)| format!("{name}={value}")).collect()),
+            cmd: Some(cmd.iter().map(|part| (*part).to_string()).collect()),
+            ..Default::default()
+        };
+        let exec =
+            self.docker.create_exec(container_id, config).await.map_err(InfraError::Docker)?;
+        let start_config = StartExecOptions { tty: false, detach: false, output_capacity: None };
+        let output = match self
+            .docker
+            .start_exec(&exec.id, Some(start_config))
+            .await
+            .map_err(InfraError::Docker)?
+        {
+            StartExecResults::Attached { output, .. } => output,
+            StartExecResults::Detached => {
+                return Err(InfraError::OperationFailed(format!(
+                    "the exec in {container_id} did not attach"
+                )));
+            }
+        };
+        Ok(AttachedExec { docker: self.clone(), exec_id: exec.id, output })
+    }
+
+    /// Run a command inside a running container with no shell around it,
+    /// streaming `reader` into stdin without buffering the whole payload in
+    /// memory, and return stdout/stderr, exit code, and bytes streamed.
+    #[instrument(skip_all)]
+    pub async fn exec_with_stdin_stream<R>(
+        &self,
+        container_id: &str,
+        cmd: &[&str],
+        env: &[(&str, &str)],
+        mut reader: R,
+    ) -> Result<(ExecResult, u64), InfraError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+    {
+        use futures_util::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let config = CreateExecOptions {
+            attach_stdin: Some(true),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(false),
+            env: (!env.is_empty())
+                .then(|| env.iter().map(|(name, value)| format!("{name}={value}")).collect()),
+            cmd: Some(cmd.iter().map(|part| (*part).to_string()).collect()),
+            ..Default::default()
+        };
+        let exec =
+            self.docker.create_exec(container_id, config).await.map_err(InfraError::Docker)?;
+        let start_config = StartExecOptions { tty: false, detach: false, output_capacity: None };
+        let (output, mut stdin) = match self
+            .docker
+            .start_exec(&exec.id, Some(start_config))
+            .await
+            .map_err(InfraError::Docker)?
+        {
+            StartExecResults::Attached { output, input } => (output, input),
+            StartExecResults::Detached => {
+                return Err(InfraError::OperationFailed(format!(
+                    "the exec in {container_id} did not attach"
+                )));
+            }
+        };
+
+        let feed = async {
+            let copied = tokio::io::copy(&mut reader, &mut stdin).await;
+            let _ = stdin.flush().await;
+            let _ = stdin.shutdown().await;
+            copied
+        };
+        let drain = async {
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            let mut stream = output;
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
+                        stderr.push_str(&String::from_utf8_lossy(&message));
+                    }
+                    Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
+                        if stdout.len() < 65_536 =>
+                    {
+                        stdout.push_str(&String::from_utf8_lossy(&message));
+                    }
+                    _ => {}
+                }
+            }
+            (stdout, stderr)
+        };
+        let (copied, (stdout, stderr)) = tokio::join!(feed, drain);
+
+        let exit_code = self.exec_exit_code(&exec.id).await?;
+        let bytes_written = match copied {
+            Ok(n) => n,
+            Err(e) if exit_code == 0 => {
+                return Err(InfraError::OperationFailed(format!(
+                    "the exec in {container_id} ended before it read all of its input: {e}"
+                )));
+            }
+            Err(_) => 0,
+        };
+        Ok((ExecResult { stdout, stderr, exit_code }, bytes_written))
+    }
+
+    async fn create_helper_container(
+        &self,
+        image: &str,
+        body: ContainerCreateBody,
+    ) -> Result<String, InfraError> {
+        match self.docker.create_container(None, body.clone()).await {
+            Ok(resp) => Ok(resp.id),
+            Err(bollard::errors::Error::DockerResponseServerError { status_code: 404, .. }) => {
+                self.pull_image_blocking(image).await?;
+                let resp =
+                    self.docker.create_container(None, body).await.map_err(InfraError::Docker)?;
+                Ok(resp.id)
+            }
+            Err(e) => Err(InfraError::Docker(e)),
+        }
+    }
+
+    /// Run a short-lived helper container on this server's daemon and stream
+    /// its stdout/stderr without buffering the entire output in memory.
+    ///
+    /// Callers must call [`AttachedContainer::finish`] or
+    /// [`AttachedContainer::cleanup`] so the helper container is removed.
+    #[instrument(skip_all)]
+    pub async fn run_container_stream_output(
+        &self,
+        image: &str,
+        cmd: &[&str],
+        binds: Vec<String>,
+    ) -> Result<AttachedContainer, InfraError> {
+        let host_config = bollard::service::HostConfig {
+            binds: (!binds.is_empty()).then_some(binds),
+            auto_remove: Some(false),
+            ..Default::default()
+        };
+        let body = ContainerCreateBody {
+            image: Some(image.to_owned()),
+            cmd: Some(cmd.iter().map(|s| (*s).to_owned()).collect()),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(false),
+            host_config: Some(host_config),
+            ..Default::default()
+        };
+        let container_id = self.create_helper_container(image, body).await?;
+
+        let attach_opts = bollard::query_parameters::AttachContainerOptionsBuilder::default()
+            .stdout(true)
+            .stderr(true)
+            .stream(true)
+            .build();
+        let attached = match self.docker.attach_container(&container_id, Some(attach_opts)).await {
+            Ok(attached) => attached,
+            Err(e) => {
+                let _ = self.remove_container(&container_id, true).await;
+                return Err(InfraError::Docker(e));
+            }
+        };
+
+        if let Err(e) = self.docker.start_container(&container_id, None).await {
+            let _ = self.remove_container(&container_id, true).await;
+            return Err(InfraError::Docker(e));
+        }
+
+        Ok(AttachedContainer { docker: self.clone(), container_id, output: attached.output })
+    }
+
+    /// Run a short-lived helper container on this server's daemon, streaming
+    /// `reader` into its stdin without buffering the whole payload in memory,
+    /// then wait for exit and remove the container.
+    #[instrument(skip_all)]
+    pub async fn run_container_with_stdin_stream<R>(
+        &self,
+        image: &str,
+        cmd: &[&str],
+        binds: Vec<String>,
+        mut reader: R,
+    ) -> Result<(ExecResult, u64), InfraError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+    {
+        use futures_util::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let host_config = bollard::service::HostConfig {
+            binds: (!binds.is_empty()).then_some(binds),
+            auto_remove: Some(false),
+            ..Default::default()
+        };
+        let body = ContainerCreateBody {
+            image: Some(image.to_owned()),
+            cmd: Some(cmd.iter().map(|s| (*s).to_owned()).collect()),
+            attach_stdin: Some(true),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            open_stdin: Some(true),
+            stdin_once: Some(true),
+            tty: Some(false),
+            host_config: Some(host_config),
+            ..Default::default()
+        };
+        let container_id = self.create_helper_container(image, body).await?;
+
+        let attach_opts = bollard::query_parameters::AttachContainerOptionsBuilder::default()
+            .stdin(true)
+            .stdout(true)
+            .stderr(true)
+            .stream(true)
+            .build();
+        let attached = match self.docker.attach_container(&container_id, Some(attach_opts)).await {
+            Ok(a) => a,
+            Err(e) => {
+                let _ = self.remove_container(&container_id, true).await;
+                return Err(InfraError::Docker(e));
+            }
+        };
+
+        if let Err(e) = self.docker.start_container(&container_id, None).await {
+            let _ = self.remove_container(&container_id, true).await;
+            return Err(InfraError::Docker(e));
+        }
+
+        let mut stdin = attached.input;
+        let output = attached.output;
+
+        let feed = async {
+            let copied = tokio::io::copy(&mut reader, &mut stdin).await;
+            let _ = stdin.flush().await;
+            let _ = stdin.shutdown().await;
+            copied
+        };
+        let drain = async {
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            let mut stream = output;
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
+                        stderr.push_str(&String::from_utf8_lossy(&message));
+                    }
+                    Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
+                        if stdout.len() < 65_536 =>
+                    {
+                        stdout.push_str(&String::from_utf8_lossy(&message));
+                    }
+                    _ => {}
+                }
+            }
+            (stdout, stderr)
+        };
+
+        let (copied, (stdout, stderr)) = tokio::join!(feed, drain);
+
+        let wait_res = self.wait_container_exit_code(&container_id).await;
+        let _ = self.remove_container(&container_id, true).await;
+        let exit_code = wait_res?;
+
+        let bytes_written = match copied {
+            Ok(n) => n,
+            Err(e) if exit_code == 0 => {
+                return Err(InfraError::OperationFailed(format!(
+                    "helper container {container_id} ended before reading all input: {e}"
+                )));
+            }
+            Err(_) => 0,
+        };
+        Ok((ExecResult { stdout, stderr, exit_code }, bytes_written))
+    }
+
+    async fn wait_container_exit_code(&self, container_id: &str) -> Result<i64, InfraError> {
+        use futures_util::StreamExt;
+        let options = bollard::query_parameters::WaitContainerOptionsBuilder::default()
+            .condition("not-running")
+            .build();
+        let mut wait_stream = self.docker.wait_container(container_id, Some(options));
+        if let Some(item) = wait_stream.next().await {
+            let resp = item.map_err(InfraError::Docker)?;
+            return Ok(resp.status_code);
+        }
+        Ok(-1)
     }
 
     /// The exit code of an ended exec.
@@ -1667,6 +2016,102 @@ pub struct ExecOutput {
     pub stderr: String,
     /// Process exit code (-1 if unknown).
     pub exit_code: i64,
+}
+
+/// One streamed chunk from a container exec or helper container.
+#[derive(Debug, Clone)]
+pub enum ExecChunk {
+    /// Raw stdout bytes.
+    Stdout(Vec<u8>),
+    /// Lossy-decoded stderr text.
+    Stderr(String),
+}
+
+/// Streaming handle for an attached container exec.
+pub struct AttachedExec {
+    docker: DockerClient,
+    exec_id: String,
+    output: std::pin::Pin<Box<dyn Stream<Item = Result<LogOutput, bollard::errors::Error>> + Send>>,
+}
+
+impl std::fmt::Debug for AttachedExec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachedExec").field("exec_id", &self.exec_id).finish_non_exhaustive()
+    }
+}
+
+impl AttachedExec {
+    /// Read the next stdout or stderr chunk, or `None` when the stream ends.
+    pub async fn next_chunk(&mut self) -> Result<Option<ExecChunk>, InfraError> {
+        use futures_util::StreamExt;
+        while let Some(item) = self.output.next().await {
+            match item.map_err(InfraError::Docker)? {
+                LogOutput::StdOut { message } | LogOutput::Console { message } => {
+                    return Ok(Some(ExecChunk::Stdout(message.to_vec())));
+                }
+                LogOutput::StdErr { message } => {
+                    return Ok(Some(ExecChunk::Stderr(
+                        String::from_utf8_lossy(&message).into_owned(),
+                    )));
+                }
+                LogOutput::StdIn { .. } => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// Wait for the exec to finish and return its exit code.
+    pub async fn finish(self) -> Result<i64, InfraError> {
+        self.docker.exec_exit_code(&self.exec_id).await
+    }
+}
+
+/// Streaming handle for an attached short-lived helper container.
+pub struct AttachedContainer {
+    docker: DockerClient,
+    container_id: String,
+    output: std::pin::Pin<Box<dyn Stream<Item = Result<LogOutput, bollard::errors::Error>> + Send>>,
+}
+
+impl std::fmt::Debug for AttachedContainer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachedContainer")
+            .field("container_id", &self.container_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AttachedContainer {
+    /// Read the next stdout or stderr chunk, or `None` when the stream ends.
+    pub async fn next_chunk(&mut self) -> Result<Option<ExecChunk>, InfraError> {
+        use futures_util::StreamExt;
+        while let Some(item) = self.output.next().await {
+            match item.map_err(InfraError::Docker)? {
+                LogOutput::StdOut { message } | LogOutput::Console { message } => {
+                    return Ok(Some(ExecChunk::Stdout(message.to_vec())));
+                }
+                LogOutput::StdErr { message } => {
+                    return Ok(Some(ExecChunk::Stderr(
+                        String::from_utf8_lossy(&message).into_owned(),
+                    )));
+                }
+                LogOutput::StdIn { .. } => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// Wait for the helper container to exit, remove it, and return its exit code.
+    pub async fn finish(self) -> Result<i64, InfraError> {
+        let exit = self.docker.wait_container_exit_code(&self.container_id).await;
+        let _ = self.docker.remove_container(&self.container_id, true).await;
+        exit
+    }
+
+    /// Force-remove the helper container without waiting (for early aborts).
+    pub async fn cleanup(self) {
+        let _ = self.docker.remove_container(&self.container_id, true).await;
+    }
 }
 
 #[cfg(test)]

@@ -126,39 +126,57 @@ impl QueueDispatcher {
                     .map_err(|e| {
                         JobError::Other(format!("invalid database_deploy payload: {e}"))
                     })?;
-                db_deploy::run_database_deploy(db, &self.docker, payload).await?;
+                db_deploy::run_database_deploy(db, payload).await?;
                 Ok(JobOutput::Null)
             }
             JobKind::Backup => {
                 let mut payload: BackupJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid backup payload: {e}")))?;
                 let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
-                if (payload.database_user.is_none() || payload.database_password.is_none())
-                    && let Some((user, password)) =
-                        resolve_backup_db_credentials(db, &payload.backup_id).await?
+                if (payload.database_user.is_none()
+                    || payload.database_password.is_none()
+                    || payload.server_id.is_none())
+                    && let Some(resolved) = resolve_backup_target(db, &payload.backup_id).await?
                 {
-                    payload.database_user.get_or_insert(user);
-                    payload.database_password.get_or_insert(password);
+                    if let Some(user) = resolved.user {
+                        payload.database_user.get_or_insert(user);
+                    }
+                    if let Some(password) = resolved.password {
+                        payload.database_password.get_or_insert(password);
+                    }
+                    if payload.server_id.is_none() {
+                        payload.server_id = resolved.server_id;
+                    }
                 }
-                Ok(output(backup::run_backup(db, &self.docker, &s3, payload).await?)?)
+                Ok(output(backup::run_backup(db, &s3, payload).await?)?)
             }
             JobKind::Restore => {
                 let mut payload: RestoreJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid restore payload: {e}")))?;
                 let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
-                if payload.database_password.is_empty() {
-                    payload.database_password =
-                        resolve_restore_db_password(db, &payload.backup_id, &payload.database_type)
-                            .await?
-                            .unwrap_or_default();
+                if payload.database_password.is_empty() || payload.server_id.is_none() {
+                    let (password, server_id) =
+                        resolve_restore_target(db, &payload.backup_id, &payload.database_type)
+                            .await?;
+                    if payload.database_password.is_empty() {
+                        payload.database_password = password.unwrap_or_default();
+                    }
+                    if payload.server_id.is_none() {
+                        payload.server_id = server_id;
+                    }
                 }
-                Ok(output(restore::run_restore(db, &self.docker, &s3, payload).await?)?)
+                Ok(output(restore::run_restore(db, &s3, payload).await?)?)
             }
             JobKind::VolumeRestore => {
-                let payload: VolumeRestoreJob = serde_json::from_value(job.payload.clone())
+                let mut payload: VolumeRestoreJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid volume_restore payload: {e}")))?;
                 let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
-                Ok(output(restore::run_volume_restore(&s3, payload).await?)?)
+                if payload.server_id.is_none()
+                    && let Some(resolved) = resolve_backup_target(db, &payload.backup_id).await?
+                {
+                    payload.server_id = resolved.server_id;
+                }
+                Ok(output(restore::run_volume_restore(db, &s3, payload).await?)?)
             }
             JobKind::WebServerRestore => {
                 let payload: WebServerRestoreJob = serde_json::from_value(job.payload.clone())
@@ -166,7 +184,7 @@ impl QueueDispatcher {
                         JobError::Other(format!("invalid web_server_restore payload: {e}"))
                     })?;
                 let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
-                Ok(output(restore::run_webserver_restore(&s3, payload).await?)?)
+                Ok(output(restore::run_webserver_restore(db, &s3, payload).await?)?)
             }
             JobKind::Cleanup => {
                 let payload: CleanupJob = serde_json::from_value(job.payload.clone())
@@ -200,20 +218,23 @@ async fn build_s3_for_destination(
         .map_err(JobError::S3)
 }
 
-/// The database user a `backup` job dumps as, and the password of that user,
-/// read in one go from the engine row the backup names.
+struct ResolvedBackupTarget {
+    user: Option<String>,
+    password: Option<String>,
+    server_id: Option<String>,
+}
+
+/// Resolve the database credentials and owning `server_id` for a `backup` row.
 ///
 /// A dump runs as a user with that user's own password (JOB-027): as the
 /// application user of the row for every engine but MySQL, whose dump runs as
 /// `root` with `database_root_password`, the user its restore runs as
-/// (`restore_mysql`).
-///
-/// `None` when the backup is gone or names no engine row that exists, and the
-/// dump then runs as the default user of its image without a password.
-async fn resolve_backup_db_credentials(
+/// (`restore_mysql`). Compose backups carry no DB credentials but still resolve
+/// their owning compose `server_id`.
+async fn resolve_backup_target(
     db: &DatabaseConnection,
     backup_id: &str,
-) -> JobResult<Option<(String, String)>> {
+) -> JobResult<Option<ResolvedBackupTarget>> {
     fn decrypted(stored: &str) -> JobResult<String> {
         secrets::decrypt_stored(stored).map_err(|e| JobError::Other(e.to_string()))
     }
@@ -224,50 +245,78 @@ async fn resolve_backup_db_credentials(
     if let Some(id) = record.postgres_id.as_deref()
         && let Some(pg) = find_postgres_by_id(db, id).await?
     {
-        return decrypted(&pg.database_password).map(|password| Some((pg.database_user, password)));
+        return Ok(Some(ResolvedBackupTarget {
+            user: Some(pg.database_user),
+            password: Some(decrypted(&pg.database_password)?),
+            server_id: pg.server_id,
+        }));
     }
     if let Some(id) = record.mysql_id.as_deref()
         && let Some(m) = find_mysql_by_id(db, id).await?
     {
-        return decrypted(&m.database_root_password)
-            .map(|password| Some(("root".to_owned(), password)));
+        return Ok(Some(ResolvedBackupTarget {
+            user: Some("root".to_owned()),
+            password: Some(decrypted(&m.database_root_password)?),
+            server_id: m.server_id,
+        }));
     }
     if let Some(id) = record.mariadb_id.as_deref()
         && let Some(m) = find_mariadb_by_id(db, id).await?
     {
-        return decrypted(&m.database_password).map(|password| Some((m.database_user, password)));
+        return Ok(Some(ResolvedBackupTarget {
+            user: Some(m.database_user),
+            password: Some(decrypted(&m.database_password)?),
+            server_id: m.server_id,
+        }));
     }
     if let Some(id) = record.mongo_id.as_deref()
         && let Some(m) = find_mongo_by_id(db, id).await?
     {
-        return decrypted(&m.database_password).map(|password| Some((m.database_user, password)));
+        return Ok(Some(ResolvedBackupTarget {
+            user: Some(m.database_user),
+            password: Some(decrypted(&m.database_password)?),
+            server_id: m.server_id,
+        }));
     }
     if let Some(id) = record.libsql_id.as_deref()
         && let Some(l) = find_libsql_by_id(db, id).await?
     {
-        return decrypted(&l.database_password).map(|password| Some((l.database_user, password)));
+        return Ok(Some(ResolvedBackupTarget {
+            user: Some(l.database_user),
+            password: Some(decrypted(&l.database_password)?),
+            server_id: l.server_id,
+        }));
+    }
+    if let Some(id) = record.compose_id.as_deref()
+        && let Some(c) = oxploy_infra::db::services::core::find_compose_by_id(db, id).await?
+    {
+        return Ok(Some(ResolvedBackupTarget {
+            user: None,
+            password: None,
+            server_id: c.server_id,
+        }));
     }
     Ok(None)
 }
 
-async fn resolve_restore_db_password(
+async fn resolve_restore_target(
     db: &DatabaseConnection,
     backup_id: &str,
     db_type: &DatabaseRestoreType,
-) -> JobResult<Option<String>> {
-    if let Some((_, password)) = resolve_backup_db_credentials(db, backup_id).await? {
-        return Ok(Some(password));
+) -> JobResult<(Option<String>, Option<String>)> {
+    if let Some(resolved) = resolve_backup_target(db, backup_id).await? {
+        return Ok((resolved.password, resolved.server_id));
     }
     if matches!(db_type, DatabaseRestoreType::Redis)
         && let Some(record) = find_backup_by_id(db, backup_id).await?
         && let Some(id) = record.postgres_id.as_deref()
         && let Some(r) = find_redis_by_id(db, id).await?
     {
-        return secrets::decrypt_stored(&r.database_password)
-            .map(Some)
-            .map_err(|e| JobError::Other(e.to_string()));
+        let password = secrets::decrypt_stored(&r.database_password)
+            .map_err(|e| JobError::Other(e.to_string()))?;
+        return Ok((Some(password), r.server_id));
     }
-    Ok(None)
+    Ok((None, None))
 }
 
 /// What became of the worker pool when the server shut it down.

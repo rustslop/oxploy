@@ -1,24 +1,24 @@
-//! Restore job logic — download S3 backup and pipe into database restore command.
+//! Restore job logic — stream S3 backup directly into database restore command.
 //!
 //! Maps to: dokploy/packages/server/src/utils/restore/
 //!
 //! Pipeline:
-//! 1. Download the backup file from S3 via [`S3Service::get_object`]
-//! 2. Find the running container for the database service
-//! 3. Execute the engine-specific restore command inside the container
-//!    (`docker exec -i` for PostgreSQL, LibSQL and Redis; the Docker API for
-//!    MySQL and MariaDB, whose password goes in the environment of the exec,
-//!    and for MongoDB, whose password goes in a temporary `--config` file),
-//!    piping the backup data as stdin
-//! 4. Verify the restore command succeeded
+//! 1. Resolve [`ServerContext`] for `job.server_id`
+//! 2. Find the running container for the database service on that server
+//! 3. Open a streaming download from S3 via [`S3Service::get_object_stream`]
+//! 4. Execute the engine-specific restore command inside the container through
+//!    the Docker API, streaming backup bytes directly into stdin without
+//!    buffering the whole dump on the Oxploy host
+//! 5. Verify the restore command succeeded
 
 use std::process::Stdio;
 
 use oxploy_infra::docker::DockerClient;
-use sea_orm::DatabaseConnection;
-use tracing::{info, instrument, warn};
-
 use oxploy_infra::s3::S3Service;
+use oxploy_infra::server::ServerContext;
+use sea_orm::DatabaseConnection;
+use tokio::io::AsyncRead;
+use tracing::{info, instrument, warn};
 
 use crate::job::{
     DatabaseRestoreType, RestoreJob, RestoreResult, VolumeRestoreJob, VolumeRestoreResult,
@@ -30,26 +30,22 @@ use crate::{JobError, JobResult};
 // Main restore entry point
 // ---------------------------------------------------------------------------
 
-/// Execute a database restore from an S3 backup.
+/// Execute a database restore from an S3 backup on the owning server.
 ///
-/// Downloads the backup file from S3, finds the target container,
-/// and pipes the data into the appropriate restore command.
-#[instrument(skip(db, docker, s3), fields(
+/// Resolves [`ServerContext`] for `job.server_id`, finds the target container
+/// on that server, and streams the backup directly from S3 into the restore
+/// command's stdin without buffering the whole archive on the Oxploy host.
+#[instrument(skip(db, s3, job), fields(
     backup_id = %job.backup_id,
     app_name = %job.app_name,
     database_type = ?job.database_type,
+    server_id = ?job.server_id,
 ))]
 pub async fn run_restore(
     db: &DatabaseConnection,
-    docker: &DockerClient,
     s3: &S3Service,
     job: RestoreJob,
 ) -> JobResult<RestoreResult> {
-    // Reserved for future use (container lookup, persistence); restore
-    // outcome is written to the backup's log_path below (wiring-fixes
-    // task 11) and status updates flow through the API spawn site.
-    let _ = db;
-
     info!(
         s3_key = %job.s3_key,
         service_name = %job.service_name,
@@ -59,15 +55,19 @@ pub async fn run_restore(
     append_restore_log(&job.log_path, &format!("--- Restore started for {} ---", job.app_name))
         .await;
 
-    // 1. Download backup from S3
-    let data = s3.get_object(&job.s3_key).await.map_err(JobError::S3)?;
+    // 1. Resolve owning server context
+    let server_ctx = match ServerContext::resolve(db, job.server_id.as_deref()).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let err = JobError::Infra(e);
+            append_restore_log(&job.log_path, &format!("restore failed: {err}")).await;
+            return Err(err);
+        }
+    };
+    let docker = server_ctx.docker();
 
-    let bytes_restored = data.len() as u64;
-    info!(bytes = bytes_restored, "backup downloaded from S3");
-    append_restore_log(&job.log_path, &format!("Downloaded {bytes_restored} bytes from S3")).await;
-
-    // 2. Find the running container for the service
-    let container_id = match find_container_for_service(&job.service_name).await {
+    // 2. Find the running container for the service on the target server
+    let container_id = match find_container_for_service(docker, &job.service_name).await {
         Ok(id) => id,
         Err(e) => {
             append_restore_log(&job.log_path, &format!("restore failed: {e}")).await;
@@ -75,13 +75,33 @@ pub async fn run_restore(
         }
     };
 
-    // 3. Dispatch to engine-specific restore
+    // 3. Open streaming download from S3 (no full-file buffer on Oxploy host)
+    let stream = match s3.get_object_stream(&job.s3_key).await {
+        Ok(s) => s,
+        Err(e) => {
+            let err = JobError::S3(e);
+            append_restore_log(&job.log_path, &format!("restore failed: {err}")).await;
+            return Err(err);
+        }
+    };
+    let reader = stream.into_async_read();
+
+    // 4. Dispatch to engine-specific streaming restore
     let dispatch = match &job.database_type {
         DatabaseRestoreType::Postgres => {
-            restore_postgres(&container_id, &job.database, &job.database_user, &data).await
+            restore_postgres(
+                docker,
+                &container_id,
+                &job.database,
+                &job.database_user,
+                &job.database_password,
+                reader,
+            )
+            .await
         }
         DatabaseRestoreType::Mysql => {
-            restore_mysql(docker, &container_id, &job.database, &job.database_password, &data).await
+            restore_mysql(docker, &container_id, &job.database, &job.database_password, reader)
+                .await
         }
         DatabaseRestoreType::Mariadb => {
             restore_mariadb(
@@ -90,7 +110,7 @@ pub async fn run_restore(
                 &job.database,
                 &job.database_user,
                 &job.database_password,
-                &data,
+                reader,
             )
             .await
         }
@@ -101,23 +121,32 @@ pub async fn run_restore(
                 &job.database,
                 &job.database_user,
                 &job.database_password,
-                &data,
+                reader,
             )
             .await
         }
-        DatabaseRestoreType::Libsql => restore_libsql(&container_id, &job.database, &data).await,
+        DatabaseRestoreType::Libsql => {
+            restore_libsql(docker, &container_id, &job.database, reader).await
+        }
         DatabaseRestoreType::Redis => {
-            restore_redis(&container_id, &job.database_password, &data).await
+            restore_redis(docker, &container_id, &job.database_password, reader).await
         }
     };
 
-    if let Err(e) = dispatch {
-        append_restore_log(&job.log_path, &format!("restore failed: {e}")).await;
-        return Err(e);
-    }
+    let bytes_restored = match dispatch {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            append_restore_log(&job.log_path, &format!("restore failed: {e}")).await;
+            return Err(e);
+        }
+    };
 
-    info!(backup_id = %job.backup_id, "restore completed successfully");
-    append_restore_log(&job.log_path, "Restore completed successfully").await;
+    info!(backup_id = %job.backup_id, bytes = bytes_restored, "restore completed successfully");
+    append_restore_log(
+        &job.log_path,
+        &format!("Restore completed successfully ({bytes_restored} bytes streamed)"),
+    )
+    .await;
 
     Ok(RestoreResult { backup_id: job.backup_id, s3_key: job.s3_key, bytes_restored })
 }
@@ -150,7 +179,7 @@ async fn append_restore_log(log_path: &Option<String>, line: &str) {
 // Container discovery
 // ---------------------------------------------------------------------------
 
-/// Find the running container ID for a service by name.
+/// Find the running container ID for a service by name on `docker`.
 ///
 /// Two-step lookup (wiring-fixes task 11):
 /// 1. Swarm label `com.docker.swarm.service.name={service}` (covers Swarm
@@ -158,52 +187,25 @@ async fn append_restore_log(log_path: &Option<String>, line: &str) {
 /// 2. Name fallback — oxploy-deployed database containers are named after
 ///    their app name and carry only `com.oxploy.*` labels, so match by
 ///    container name (without the `oxploy-` prefix).
-#[instrument(skip(service_name), fields(service_name = %service_name))]
-async fn find_container_for_service(service_name: &str) -> JobResult<String> {
-    // Step 1: Swarm service-name label.
-    let output = tokio::process::Command::new("docker")
-        .args([
-            "ps",
-            "-q",
-            "--filter",
-            "status=running",
-            "--filter",
-            &format!("label=com.docker.swarm.service.name={service_name}"),
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
+#[instrument(skip(docker, service_name), fields(service_name = %service_name))]
+async fn find_container_for_service(
+    docker: &DockerClient,
+    service_name: &str,
+) -> JobResult<String> {
+    if let Some(container_id) = docker
+        .find_swarm_container(service_name)
         .await
-        .map_err(|e| JobError::Other(format!("failed to list containers: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::RestoreFailed(format!("docker ps failed: {stderr}")));
-    }
-
-    let container_id =
-        String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or("").trim().to_string();
-
-    if !container_id.is_empty() {
+        .map_err(|e| JobError::RestoreFailed(format!("failed to list containers: {e}")))?
+    {
         return Ok(container_id);
     }
 
-    // Step 2: name fallback — oxploy-deployed database containers are named
-    // after their app_name and carry `com.oxploy.*` labels (not the Swarm
-    // service-name label), so match by container name instead.
     let bare_name = service_name.strip_prefix("oxploy-").unwrap_or(service_name);
-    let output = tokio::process::Command::new("docker")
-        .args(["ps", "-q", "--filter", "status=running", "--filter", &format!("name={bare_name}")])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
+    if let Some(container_id) = docker
+        .find_running_container_by_name(bare_name)
         .await
-        .map_err(|e| JobError::Other(format!("failed to list containers: {e}")))?;
-
-    let container_id =
-        String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or("").trim().to_string();
-
-    if !container_id.is_empty() {
+        .map_err(|e| JobError::RestoreFailed(format!("failed to list containers: {e}")))?
+    {
         return Ok(container_id);
     }
 
@@ -211,70 +213,51 @@ async fn find_container_for_service(service_name: &str) -> JobResult<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Engine-specific restore functions
+// Engine-specific streaming restore functions
 // ---------------------------------------------------------------------------
 
-/// Restore a PostgreSQL database from a custom-format dump.
+/// Restore a PostgreSQL database from a custom-format dump stream via Docker API.
 ///
 /// Uses `pg_restore --clean --if-exists` to drop existing objects before
 /// restoring. The dump format is `--format=custom` (matching backup.rs).
-#[instrument(skip(container_id, database, data), fields(
+#[instrument(skip(docker, container_id, database, username, password, reader), fields(
     container_id = %container_id,
     database = %database,
 ))]
-async fn restore_postgres(
+async fn restore_postgres<R: AsyncRead + Unpin + Send>(
+    docker: &DockerClient,
     container_id: &str,
     database: &str,
     username: &str,
-    data: &[u8],
-) -> JobResult<()> {
-    let mut child = tokio::process::Command::new("docker")
-        .args([
-            "exec",
-            "-i",
+    password: &str,
+    reader: R,
+) -> JobResult<u64> {
+    let env = if password.is_empty() { Vec::new() } else { vec![("PGPASSWORD", password)] };
+    let (result, bytes_restored) = docker
+        .exec_with_stdin_stream(
             container_id,
-            "pg_restore",
-            "-U",
-            username,
-            "-d",
-            database,
-            "--clean",
-            "--if-exists",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::Other(format!("failed to spawn pg_restore: {e}")))?;
-
-    // Pipe backup data to stdin
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin.write_all(data).await.map_err(|e| {
-            JobError::RestoreFailed(format!("failed to write to pg_restore stdin: {e}"))
-        })?;
-        drop(stdin);
-    }
-
-    let output = child
-        .wait_with_output()
+            &["pg_restore", "-U", username, "-d", database, "--clean", "--if-exists"],
+            &env,
+            reader,
+        )
         .await
-        .map_err(|e| JobError::Other(format!("pg_restore wait failed: {e}")))?;
+        .map_err(|e| JobError::Other(format!("failed to run pg_restore: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        // pg_restore returns non-zero for warnings too; log but don't fail
-        // unless the output is empty (genuine failure)
-        warn!(stderr = %stderr, "pg_restore completed with warnings");
+    if result.exit_code != 0 {
+        let stderr = result.stderr.trim();
+        // pg_restore returns non-zero for non-fatal warnings too; log but only
+        // fail on genuine errors.
+        warn!(stderr = %stderr, exit_code = result.exit_code, "pg_restore completed with warnings");
         if stderr.contains("FATAL") || stderr.contains("error:") {
             return Err(JobError::RestoreFailed(format!(
-                "pg_restore failed for {container_id}/{database}: {stderr}"
+                "pg_restore failed for {container_id}/{database} (exit {}): {stderr}",
+                result.exit_code
             )));
         }
     }
 
     info!("postgres restore completed");
-    Ok(())
+    Ok(bytes_restored)
 }
 
 /// The environment the MySQL and MariaDB clients get their password in.
@@ -285,29 +268,24 @@ fn password_env(password: &str) -> Vec<(&'static str, &str)> {
     if password.is_empty() { Vec::new() } else { vec![("MYSQL_PWD", password)] }
 }
 
-/// Restore a MySQL database from a plain SQL dump.
-///
-/// Pipes SQL into `mysql -u root {database}`. The password travels in the
-/// `MYSQL_PWD` environment of the exec, which the Docker API carries, so it
-/// is on no command line of the host, and no shell reads it, so a single
-/// quote in it breaks nothing.
-#[instrument(skip(docker, container_id, database, password, data), fields(
+/// Restore a MySQL database from a plain SQL dump stream via Docker API.
+#[instrument(skip(docker, container_id, database, password, reader), fields(
     container_id = %container_id,
     database = %database,
 ))]
-async fn restore_mysql(
+async fn restore_mysql<R: AsyncRead + Unpin + Send>(
     docker: &DockerClient,
     container_id: &str,
     database: &str,
     password: &str,
-    data: &[u8],
-) -> JobResult<()> {
-    let result = docker
-        .exec_with_stdin(
+    reader: R,
+) -> JobResult<u64> {
+    let (result, bytes_restored) = docker
+        .exec_with_stdin_stream(
             container_id,
             &["mysql", "-u", "root", database],
             &password_env(password),
-            data,
+            reader,
         )
         .await
         .map_err(|e| JobError::Other(format!("failed to run the mysql restore: {e}")))?;
@@ -321,33 +299,28 @@ async fn restore_mysql(
     }
 
     info!("mysql restore completed");
-    Ok(())
+    Ok(bytes_restored)
 }
 
-/// Restore a MariaDB database from a plain SQL dump.
-///
-/// Pipes SQL into `mariadb -u {username} {database}`. The password travels in
-/// the `MYSQL_PWD` environment of the exec, which the Docker API carries, so
-/// it is on no command line of the host, and no shell reads it, so a single
-/// quote in it breaks nothing.
-#[instrument(skip(docker, container_id, database, username, password, data), fields(
+/// Restore a MariaDB database from a plain SQL dump stream via Docker API.
+#[instrument(skip(docker, container_id, database, username, password, reader), fields(
     container_id = %container_id,
     database = %database,
 ))]
-async fn restore_mariadb(
+async fn restore_mariadb<R: AsyncRead + Unpin + Send>(
     docker: &DockerClient,
     container_id: &str,
     database: &str,
     username: &str,
     password: &str,
-    data: &[u8],
-) -> JobResult<()> {
-    let result = docker
-        .exec_with_stdin(
+    reader: R,
+) -> JobResult<u64> {
+    let (result, bytes_restored) = docker
+        .exec_with_stdin_stream(
             container_id,
             &["mariadb", "-u", username, database],
             &password_env(password),
-            data,
+            reader,
         )
         .await
         .map_err(|e| JobError::Other(format!("failed to run the mariadb restore: {e}")))?;
@@ -361,7 +334,7 @@ async fn restore_mariadb(
     }
 
     info!("mariadb restore completed");
-    Ok(())
+    Ok(bytes_restored)
 }
 
 /// Format the YAML contents of a MongoDB Database Tools (`mongorestore` /
@@ -439,25 +412,24 @@ pub(crate) async fn remove_mongo_password_config(
     }
 }
 
-/// Restore a MongoDB database from an archive dump.
+/// Restore a MongoDB database from an archive dump stream via Docker API.
 ///
-/// Pipes archive data into `mongorestore --archive --drop` through the Docker
-/// API with no shell around it. When a password is set, it is uploaded to a
-/// private (`0600`) temporary YAML file inside the container and passed via
-/// `--config`, then removed once `mongorestore` exits, so no command line on
-/// the host holds the password and no shell quoting stands in its way.
-#[instrument(skip(docker, container_id, database, username, password, data), fields(
+/// Streams archive bytes into `mongorestore --archive --drop` through the
+/// Docker API with no shell around it. When a password is set, it is uploaded
+/// to a private (`0600`) temporary YAML file inside the container and passed
+/// via `--config`, then removed once `mongorestore` exits.
+#[instrument(skip(docker, container_id, database, username, password, reader), fields(
     container_id = %container_id,
     database = %database,
 ))]
-async fn restore_mongo(
+async fn restore_mongo<R: AsyncRead + Unpin + Send>(
     docker: &DockerClient,
     container_id: &str,
     database: &str,
     username: &str,
     password: &str,
-    data: &[u8],
-) -> JobResult<()> {
+    reader: R,
+) -> JobResult<u64> {
     let config_path = write_mongo_password_config(docker, container_id, password)
         .await
         .map_err(|e| JobError::Other(format!("failed to write the mongo restore config: {e}")))?;
@@ -472,7 +444,7 @@ async fn restore_mongo(
     args.extend(["--db", database, "--archive", "--drop"]);
 
     let exec_result = docker
-        .exec_with_stdin(container_id, &args, &[], data)
+        .exec_with_stdin_stream(container_id, &args, &[], reader)
         .await
         .map_err(|e| JobError::Other(format!("failed to run the mongo restore: {e}")));
 
@@ -480,7 +452,7 @@ async fn restore_mongo(
         remove_mongo_password_config(docker, container_id, path).await;
     }
 
-    let result = exec_result?;
+    let (result, bytes_restored) = exec_result?;
 
     if result.exit_code != 0 {
         let stderr = result.stderr.trim();
@@ -491,117 +463,87 @@ async fn restore_mongo(
     }
 
     info!("mongo restore completed");
-    Ok(())
+    Ok(bytes_restored)
 }
 
-/// Restore a LibSQL database from a text SQL dump.
-///
-/// Pipes SQL text into `sqlite3 /var/lib/libsql/{database}`.
-#[instrument(skip(container_id, database, data), fields(
+/// Restore a LibSQL database from a text SQL dump stream via Docker API.
+#[instrument(skip(docker, container_id, database, reader), fields(
     container_id = %container_id,
     database = %database,
 ))]
-async fn restore_libsql(container_id: &str, database: &str, data: &[u8]) -> JobResult<()> {
+async fn restore_libsql<R: AsyncRead + Unpin + Send>(
+    docker: &DockerClient,
+    container_id: &str,
+    database: &str,
+    reader: R,
+) -> JobResult<u64> {
     let db_path = format!("/var/lib/libsql/{database}");
-    let mut child = tokio::process::Command::new("docker")
-        .args(["exec", "-i", container_id, "sqlite3", &db_path])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::Other(format!("failed to spawn sqlite3 restore: {e}")))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin.write_all(data).await.map_err(|e| {
-            JobError::RestoreFailed(format!("failed to write to sqlite3 stdin: {e}"))
-        })?;
-        drop(stdin);
-    }
-
-    let output = child
-        .wait_with_output()
+    let (result, bytes_restored) = docker
+        .exec_with_stdin_stream(container_id, &["sqlite3", &db_path], &[], reader)
         .await
-        .map_err(|e| JobError::Other(format!("sqlite3 restore wait failed: {e}")))?;
+        .map_err(|e| JobError::Other(format!("failed to run sqlite3 restore: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if result.exit_code != 0 {
+        let stderr = result.stderr.trim();
         return Err(JobError::RestoreFailed(format!(
-            "sqlite3 restore failed for {container_id}/{database}: {stderr}"
+            "sqlite3 restore failed for {container_id}/{database} (exit {}): {stderr}",
+            result.exit_code
         )));
     }
 
     info!("libsql restore completed");
-    Ok(())
+    Ok(bytes_restored)
 }
 
-/// Restore a Redis database from an RDB dump or RESP protocol data.
+/// Restore a Redis database from a RESP protocol stream via Docker API.
 ///
-/// Pipes data into `redis-cli --pipe` which accepts raw RESP protocol.
-/// For RDB files, the backup is copied to the data directory and Redis
-/// is restarted to load it.
-#[instrument(skip(container_id, password, data), fields(
+/// Streams data into `redis-cli --pipe`, passing any password via the
+/// `REDISCLI_AUTH` environment variable with no shell around it.
+#[instrument(skip(docker, container_id, password, reader), fields(
     container_id = %container_id,
 ))]
-async fn restore_redis(container_id: &str, password: &str, data: &[u8]) -> JobResult<()> {
-    let cmd = if password.is_empty() {
-        "redis-cli --pipe".to_string()
-    } else {
-        format!("redis-cli -a '{password}' --pipe")
-    };
-
-    let mut child = tokio::process::Command::new("docker")
-        .args(["exec", "-i", container_id, "sh", "-c", &cmd])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::Other(format!("failed to spawn redis-cli --pipe: {e}")))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin.write_all(data).await.map_err(|e| {
-            JobError::RestoreFailed(format!("failed to write to redis-cli stdin: {e}"))
-        })?;
-        drop(stdin);
-    }
-
-    let output = child
-        .wait_with_output()
+async fn restore_redis<R: AsyncRead + Unpin + Send>(
+    docker: &DockerClient,
+    container_id: &str,
+    password: &str,
+    reader: R,
+) -> JobResult<u64> {
+    let env = if password.is_empty() { Vec::new() } else { vec![("REDISCLI_AUTH", password)] };
+    let (result, bytes_restored) = docker
+        .exec_with_stdin_stream(container_id, &["redis-cli", "--pipe"], &env, reader)
         .await
-        .map_err(|e| JobError::Other(format!("redis-cli restore wait failed: {e}")))?;
+        .map_err(|e| JobError::Other(format!("failed to run redis-cli restore: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if result.exit_code != 0 {
+        let stderr = result.stderr.trim();
         return Err(JobError::RestoreFailed(format!(
-            "redis restore failed for {container_id}: {stderr}"
+            "redis restore failed for {container_id} (exit {}): {stderr}",
+            result.exit_code
         )));
     }
 
     info!("redis restore completed");
-    Ok(())
+    Ok(bytes_restored)
 }
 
 // ---------------------------------------------------------------------------
-// Volume restore (compose-scoped)
+// Volume restore (compose-scoped, streaming over Docker API)
 // ---------------------------------------------------------------------------
 
-/// Execute a volume restore from an S3 backup.
+/// Execute a volume restore from an S3 backup on the owning server.
 ///
-/// Downloads a tar archive from S3, checks the target volume state,
-/// and extracts the archive into the volume using a helper container.
-///
-/// # Errors
-///
-/// Returns [`JobError::RestoreFailed`] if:
-/// - Containers are using the target volume (must stop them first)
-/// - The helper container fails to extract the archive
-#[instrument(skip(s3), fields(
+/// Resolves [`ServerContext`] for `job.server_id`, verifies no containers use
+/// the volume, recreates it, and streams the tar archive from S3 straight into
+/// a short-lived helper container without buffering the whole archive on the
+/// Oxploy host.
+#[instrument(skip(db, s3, job), fields(
     backup_id = %job.backup_id,
     app_name = %job.app_name,
     volume_name = %job.volume_name,
+    server_id = ?job.server_id,
 ))]
 pub async fn run_volume_restore(
+    db: &DatabaseConnection,
     s3: &S3Service,
     job: VolumeRestoreJob,
 ) -> JobResult<VolumeRestoreResult> {
@@ -611,26 +553,31 @@ pub async fn run_volume_restore(
         "starting volume restore from S3"
     );
 
-    // 1. Download backup from S3
-    let data = s3.get_object(&job.s3_key).await.map_err(JobError::S3)?;
-    let bytes_restored = data.len() as u64;
-    info!(bytes = bytes_restored, "volume backup downloaded from S3");
+    // 1. Resolve owning server context
+    let server_ctx =
+        ServerContext::resolve(db, job.server_id.as_deref()).await.map_err(JobError::Infra)?;
+    let docker = server_ctx.docker();
 
     // 2. Check if any containers are using this volume
-    check_volume_not_in_use(&job.volume_name).await?;
+    check_volume_not_in_use(docker, &job.volume_name).await?;
 
-    // 3. Remove existing volume if present (it's safe now — no containers using it)
-    remove_volume_if_exists(&job.volume_name).await?;
+    // 3. Open S3 stream before removing the existing volume
+    let stream = s3.get_object_stream(&job.s3_key).await.map_err(JobError::S3)?;
 
-    // 4. Create the volume (idempotent)
-    create_volume(&job.volume_name).await?;
+    // 4. Remove existing volume if present (safe now — no containers using it)
+    remove_volume_if_exists(docker, &job.volume_name).await?;
 
-    // 5. Extract tar into the volume using a helper container
-    extract_tar_into_volume(&job.volume_name, &data).await?;
+    // 5. Create the volume (idempotent)
+    create_volume(docker, &job.volume_name).await?;
+
+    // 6. Stream tar into the volume using a helper container on the target server
+    let bytes_restored =
+        extract_tar_into_volume(docker, &job.volume_name, stream.into_async_read()).await?;
 
     info!(
         backup_id = %job.backup_id,
         volume_name = %job.volume_name,
+        bytes = bytes_restored,
         "volume restore completed successfully"
     );
 
@@ -642,27 +589,13 @@ pub async fn run_volume_restore(
     })
 }
 
-/// Check that no containers are currently using the target volume.
-///
-/// Returns an error if containers are attached, since restoring into an
-/// in-use volume would corrupt data.
-#[instrument(skip(volume_name))]
-async fn check_volume_not_in_use(volume_name: &str) -> JobResult<()> {
-    let output = tokio::process::Command::new("docker")
-        .args(["ps", "-a", "-q", "--filter", &format!("volume={volume_name}")])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
+/// Check that no containers on `docker` are currently using the target volume.
+#[instrument(skip(docker, volume_name))]
+async fn check_volume_not_in_use(docker: &DockerClient, volume_name: &str) -> JobResult<()> {
+    let containers = docker
+        .list_containers_using_volume(volume_name)
         .await
-        .map_err(|e| JobError::Other(format!("failed to check volume usage: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::RestoreFailed(format!("docker ps failed: {stderr}")));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let containers: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+        .map_err(|e| JobError::RestoreFailed(format!("failed to check volume usage: {e}")))?;
 
     if !containers.is_empty() {
         return Err(JobError::RestoreFailed(format!(
@@ -674,113 +607,80 @@ async fn check_volume_not_in_use(volume_name: &str) -> JobResult<()> {
     Ok(())
 }
 
-/// Remove a Docker volume if it exists (ignores "not found" errors).
-#[instrument(skip(volume_name))]
-async fn remove_volume_if_exists(volume_name: &str) -> JobResult<()> {
-    let output = tokio::process::Command::new("docker")
-        .args(["volume", "rm", volume_name, "--force"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| JobError::Other(format!("failed to remove volume: {e}")))?;
-
-    // `docker volume rm --force` may fail silently if volume doesn't exist,
-    // which is fine for our use case.
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        // Ignore "no such volume" errors
-        if !stderr.contains("no such volume") && !stderr.contains("Error response") {
-            warn!(stderr = %stderr, "volume removal warning");
+/// Remove a Docker volume on `docker` if it exists (ignores 404).
+#[instrument(skip(docker, volume_name))]
+async fn remove_volume_if_exists(docker: &DockerClient, volume_name: &str) -> JobResult<()> {
+    match docker.remove_volume(volume_name).await {
+        Ok(())
+        | Err(oxploy_infra::error::InfraError::Docker(
+            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+        )) => Ok(()),
+        Err(e) => {
+            warn!(volume = %volume_name, error = %e, "volume removal warning");
+            Ok(())
         }
     }
+}
 
+/// Create a Docker volume on `docker` (idempotent).
+#[instrument(skip(docker, volume_name))]
+async fn create_volume(docker: &DockerClient, volume_name: &str) -> JobResult<()> {
+    docker.create_volume(volume_name).await.map_err(|e| {
+        JobError::RestoreFailed(format!("failed to create volume {volume_name}: {e}"))
+    })?;
     Ok(())
 }
 
-/// Create a Docker volume (idempotent).
-#[instrument(skip(volume_name))]
-async fn create_volume(volume_name: &str) -> JobResult<()> {
-    let output = tokio::process::Command::new("docker")
-        .args(["volume", "create", volume_name])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| JobError::Other(format!("failed to create volume: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::RestoreFailed(format!(
-            "failed to create volume {volume_name}: {stderr}"
-        )));
-    }
-
-    Ok(())
-}
-
-/// Extract a tar archive into a Docker volume using a helper container.
-///
-/// Runs a temporary `alpine` container that mounts the target volume and
-/// extracts the tar data from stdin.
-#[instrument(skip(volume_name, data), fields(volume_name = %volume_name))]
-async fn extract_tar_into_volume(volume_name: &str, data: &[u8]) -> JobResult<()> {
-    let mut child = tokio::process::Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "-i",
-            "-v",
-            &format!("{volume_name}:/volume_data"),
+/// Stream a tar archive from `reader` into a Docker volume using a short-lived
+/// helper container on `docker`.
+#[instrument(skip(docker, volume_name, reader), fields(volume_name = %volume_name))]
+async fn extract_tar_into_volume<R: AsyncRead + Unpin + Send>(
+    docker: &DockerClient,
+    volume_name: &str,
+    reader: R,
+) -> JobResult<u64> {
+    let binds = vec![format!("{volume_name}:/volume_data")];
+    let (result, bytes_restored) = docker
+        .run_container_with_stdin_stream(
             "alpine",
-            "tar",
-            "xf",
-            "-",
-            "-C",
-            "/volume_data",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::Other(format!("failed to spawn tar extract: {e}")))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin.write_all(data).await.map_err(|e| {
-            JobError::RestoreFailed(format!("failed to write tar data to stdin: {e}"))
-        })?;
-        drop(stdin);
-    }
-
-    let output = child
-        .wait_with_output()
+            &["tar", "xf", "-", "-C", "/volume_data"],
+            binds,
+            reader,
+        )
         .await
-        .map_err(|e| JobError::Other(format!("tar extract wait failed: {e}")))?;
+        .map_err(|e| JobError::Other(format!("failed to run volume tar extract: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if result.exit_code != 0 {
+        let stderr = result.stderr.trim();
         return Err(JobError::RestoreFailed(format!(
-            "volume restore failed for {volume_name}: {stderr}"
+            "volume restore failed for {volume_name} (exit {}): {stderr}",
+            result.exit_code
         )));
     }
 
-    info!(volume = %volume_name, "volume restore completed");
-    Ok(())
+    info!(volume = %volume_name, bytes = bytes_restored, "volume restore completed");
+    Ok(bytes_restored)
 }
 
 // ---------------------------------------------------------------------------
-// Web-server restore
+// Web-server restore (streaming)
 // ---------------------------------------------------------------------------
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
 
 /// Restore web-server data (Traefik configs, certs) from an S3 backup.
 ///
-/// Downloads the tar archive from S3 and extracts it into the data directory.
-#[instrument(skip(s3), fields(
+/// Streams the tar archive from S3 directly into `tar xf -` on the target
+/// server without buffering the whole archive on the Oxploy host.
+#[instrument(skip(db, s3, job), fields(
     backup_id = %job.backup_id,
     data_dir = %job.data_dir,
+    server_id = ?job.server_id,
 ))]
 pub async fn run_webserver_restore(
+    db: &DatabaseConnection,
     s3: &S3Service,
     job: WebServerRestoreJob,
 ) -> JobResult<WebServerRestoreResult> {
@@ -790,48 +690,88 @@ pub async fn run_webserver_restore(
         "starting web-server restore from S3"
     );
 
-    // 1. Download backup from S3
-    let data = s3.get_object(&job.s3_key).await.map_err(JobError::S3)?;
-    let bytes_restored = data.len() as u64;
-    info!(bytes = bytes_restored, "web-server backup downloaded from S3");
+    let server_ctx =
+        ServerContext::resolve(db, job.server_id.as_deref()).await.map_err(JobError::Infra)?;
+    let stream = s3.get_object_stream(&job.s3_key).await.map_err(JobError::S3)?;
+    let mut reader = stream.into_async_read();
 
-    // 2. Extract tar into the data directory
-    let path = std::path::Path::new(&job.data_dir);
-    if !path.is_dir() {
-        std::fs::create_dir_all(path)
-            .map_err(|e| JobError::Other(format!("failed to create data directory: {e}")))?;
-    }
+    let bytes_restored = if let Some(ssh) = server_ctx.ssh() {
+        let quoted = shell_quote(&job.data_dir);
+        let cmd = format!("mkdir -p {quoted} && tar xf - -C {quoted} --exclude monitoring");
+        let (out, bytes) =
+            ssh.execute_command_with_stdin_stream(&cmd, reader).await.map_err(|e| {
+                JobError::RestoreFailed(format!("remote web-server restore failed: {e}"))
+            })?;
+        if out.exit_code != 0 {
+            return Err(JobError::RestoreFailed(format!(
+                "remote web-server restore failed for {} (exit {}): {}",
+                job.data_dir,
+                out.exit_code,
+                out.stderr.trim()
+            )));
+        }
+        bytes
+    } else {
+        let path = std::path::Path::new(&job.data_dir);
+        if !path.is_dir() {
+            tokio::fs::create_dir_all(path)
+                .await
+                .map_err(|e| JobError::Other(format!("failed to create data directory: {e}")))?;
+        }
 
-    let mut child = tokio::process::Command::new("tar")
-        .args(["xf", "-", "-C", &job.data_dir, "--exclude", "monitoring"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::Other(format!("failed to spawn tar extract: {e}")))?;
+        let mut child = tokio::process::Command::new("tar")
+            .args(["xf", "-", "-C", &job.data_dir, "--exclude", "monitoring"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| JobError::Other(format!("failed to spawn tar extract: {e}")))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        stdin.write_all(&data).await.map_err(|e| {
-            JobError::RestoreFailed(format!("failed to write web-server backup to stdin: {e}"))
-        })?;
-        drop(stdin);
-    }
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| JobError::Other("tar extract had no piped stdin".to_owned()))?;
+        let mut stderr_pipe = child.stderr.take();
 
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| JobError::Other(format!("tar extract wait failed: {e}")))?;
+        let feed = async {
+            use tokio::io::AsyncWriteExt;
+            let copied = tokio::io::copy(&mut reader, &mut stdin).await;
+            let _ = stdin.flush().await;
+            drop(stdin);
+            copied
+        };
+        let drain_err = async {
+            use tokio::io::AsyncReadExt;
+            let mut buf = Vec::new();
+            if let Some(ref mut err) = stderr_pipe {
+                let _ = err.take(65_536).read_to_end(&mut buf).await;
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        };
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(JobError::RestoreFailed(format!(
-            "web-server restore failed for {}: {stderr}",
-            job.data_dir
-        )));
-    }
+        let (copied, stderr) = tokio::join!(feed, drain_err);
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| JobError::Other(format!("tar extract wait failed: {e}")))?;
 
-    info!(backup_id = %job.backup_id, "web-server restore completed successfully");
+        if !status.success() {
+            return Err(JobError::RestoreFailed(format!(
+                "web-server restore failed for {}: {}",
+                job.data_dir,
+                stderr.trim()
+            )));
+        }
+        copied.map_err(|e| {
+            JobError::RestoreFailed(format!("failed to stream web-server backup to tar: {e}"))
+        })?
+    };
+
+    info!(
+        backup_id = %job.backup_id,
+        bytes = bytes_restored,
+        "web-server restore completed successfully"
+    );
 
     Ok(WebServerRestoreResult { backup_id: job.backup_id, s3_key: job.s3_key, bytes_restored })
 }

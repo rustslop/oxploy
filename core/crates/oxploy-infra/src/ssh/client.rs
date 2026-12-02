@@ -146,6 +146,53 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
+/// One streamed chunk from a remote SSH command.
+#[derive(Debug, Clone)]
+pub enum SshChunk {
+    /// Raw stdout bytes.
+    Stdout(Vec<u8>),
+    /// Lossy-decoded stderr text.
+    Stderr(String),
+}
+
+/// Streaming handle for a remote command executed over SSH.
+pub struct SshStreamExec {
+    channel: russh::Channel<client::Msg>,
+    exit_code: i32,
+}
+
+impl std::fmt::Debug for SshStreamExec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshStreamExec").field("exit_code", &self.exit_code).finish_non_exhaustive()
+    }
+}
+
+impl SshStreamExec {
+    /// Read the next stdout or stderr chunk, or `None` once the channel closes.
+    pub async fn next_chunk(&mut self) -> Option<SshChunk> {
+        loop {
+            let msg = self.channel.wait().await?;
+            match msg {
+                ChannelMsg::Data { data } => return Some(SshChunk::Stdout(data.to_vec())),
+                ChannelMsg::ExtendedData { data, ext: 1 } => {
+                    return Some(SshChunk::Stderr(String::from_utf8_lossy(&data).into_owned()));
+                }
+                ChannelMsg::ExitStatus { exit_status } => {
+                    self.exit_code = exit_status as i32;
+                }
+                ChannelMsg::Close => return None,
+                _ => {}
+            }
+        }
+    }
+
+    /// Exit code reported by the remote process (`-1` if none was received).
+    #[must_use]
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+    }
+}
+
 impl SshClient {
     /// Default known_hosts path relative to the data directory.
     pub fn default_known_hosts_path(data_dir: &str) -> PathBuf {
@@ -222,6 +269,116 @@ impl SshClient {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
+    }
+
+    /// Start a remote command and return a streaming handle over its stdout/stderr.
+    #[instrument(skip(self))]
+    pub async fn start_command_stream(&self, command: &str) -> Result<SshStreamExec, InfraError> {
+        let channel =
+            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
+        channel.exec(true, command).await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
+        Ok(SshStreamExec { channel, exit_code: -1 })
+    }
+
+    /// Execute a remote command, streaming `reader` into its stdin without
+    /// buffering the whole payload in memory.
+    #[instrument(skip(self, reader))]
+    pub async fn execute_command_with_stdin_stream<R>(
+        &self,
+        command: &str,
+        mut reader: R,
+    ) -> Result<(CommandOutput, u64), InfraError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+    {
+        use tokio::io::AsyncReadExt;
+
+        let mut channel =
+            self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
+        channel.exec(true, command).await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
+
+        let mut buf = vec![0u8; 16_384];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut exit_code = -1_i32;
+        let mut total_written = 0_u64;
+        let mut stdin_done = false;
+        let mut read_err: Option<std::io::Error> = None;
+
+        loop {
+            if stdin_done {
+                let Some(msg) = channel.wait().await else {
+                    break;
+                };
+                match msg {
+                    ChannelMsg::Data { data } if stdout.len() < 65_536 => {
+                        stdout.extend_from_slice(&data);
+                    }
+                    ChannelMsg::ExtendedData { data, ext: 1 } if stderr.len() < 65_536 => {
+                        stderr.extend_from_slice(&data);
+                    }
+                    ChannelMsg::ExitStatus { exit_status } => {
+                        exit_code = exit_status as i32;
+                    }
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+            } else {
+                tokio::select! {
+                    // Reading from stdin stream; dropping on cancellation does not lose bytes already read.
+                    res = reader.read(&mut buf) => {
+                        match res {
+                            Ok(0) => {
+                                stdin_done = true;
+                                let _ = channel.eof().await;
+                            }
+                            Ok(n) => {
+                                total_written = total_written.saturating_add(n as u64);
+                                if channel.data(&buf[..n]).await.is_err() {
+                                    stdin_done = true;
+                                }
+                            }
+                            Err(e) => {
+                                read_err = Some(e);
+                                stdin_done = true;
+                                let _ = channel.eof().await;
+                            }
+                        }
+                    }
+                    // Waiting on SSH channel messages is cancel-safe in russh.
+                    msg = channel.wait() => {
+                        match msg {
+                            Some(ChannelMsg::Data { data }) if stdout.len() < 65_536 => {
+                                stdout.extend_from_slice(&data);
+                            }
+                            Some(ChannelMsg::ExtendedData { data, ext: 1 }) if stderr.len() < 65_536 => {
+                                stderr.extend_from_slice(&data);
+                            }
+                            Some(ChannelMsg::ExitStatus { exit_status }) => {
+                                exit_code = exit_status as i32;
+                            }
+                            Some(ChannelMsg::Close) | None => break,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(e) = read_err
+            && exit_code == 0
+        {
+            return Err(InfraError::Io(e));
+        }
+
+        Ok((
+            CommandOutput {
+                exit_code,
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            },
+            total_written,
+        ))
     }
 
     async fn open_sftp(&self) -> Result<SftpSession, InfraError> {

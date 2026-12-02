@@ -60,6 +60,8 @@ use oxploy_infra::error::InfraError;
 use oxploy_infra::git::{
     GitAuth, apply_patches, apply_patches_for_compose, clone_repo_with_options,
 };
+use oxploy_infra::process::ProcessExecutor;
+use oxploy_infra::server::{FileApi, ServerContext};
 
 use crate::build::{self, generate_image_tag};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
@@ -195,7 +197,7 @@ pub struct BuildContext {
 /// they started is killed. Step 6's service update, and everything after it,
 /// runs once begun whatever a cancel request says: it is what replaces the
 /// running version, and stopping it half way is worse than finishing.
-#[instrument(skip(db, docker, cancel), fields(
+#[instrument(skip(db, cancel), fields(
     deployment_id = %job.deployment_id,
     application_id = %job.application_id,
     app_name = %job.app_name,
@@ -203,7 +205,6 @@ pub struct BuildContext {
 #[allow(clippy::large_futures)]
 pub async fn run_application_deploy(
     db: &DatabaseConnection,
-    docker: &DockerClient,
     job: DeployJob,
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<DeployResult> {
@@ -214,7 +215,7 @@ pub async fn run_application_deploy(
     let log_path = job.log_path.clone();
     let app_name = job.app_name.clone();
 
-    let result = run_application_deploy_inner(db, docker, job, cancel).await;
+    let result = run_application_deploy_inner(db, job, cancel).await;
 
     // Asked to stop before it replaced anything: nothing failed and nothing
     // was deployed. The job ends as `cancelled` and the deployment row
@@ -271,7 +272,6 @@ pub async fn run_application_deploy(
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
 async fn run_application_deploy_inner(
     db: &DatabaseConnection,
-    docker: &DockerClient,
     job: DeployJob,
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<DeployResult> {
@@ -295,6 +295,11 @@ async fn run_application_deploy_inner(
             resource_type: "application".to_owned(),
             id: job.application_id.clone(),
         })?;
+
+    // 2a. Resolve the target server context (never falls back to local on error).
+    let target_server_id = job.server_id.as_deref().or(app.server_id.as_deref());
+    let server_ctx = ServerContext::resolve(db, target_server_id).await.map_err(JobError::Infra)?;
+    let docker = server_ctx.docker();
 
     // 2b. A `git` source keeps its settings in the custom_git_* columns. They
     // win over the shared repository columns, which `repo_url` still sets.
@@ -356,12 +361,12 @@ async fn run_application_deploy_inner(
         &job.deployment_id,
     );
 
-    // 4b. Resolve a build-server Docker client when `buildServerId` is set
+    // 4b. Resolve a build-server context when `buildServerId` is set
     // (apps-builds task 11): build-type jobs execute against the configured
     // build server's daemon over SSH; the service still lands on the target
     // server's daemon.
-    let build_client = resolve_build_docker_client(db, &app, &job.data_dir).await?;
-    let effective_build_client = build_client.as_ref().unwrap_or(docker);
+    let build_server_ctx = resolve_build_server_context(db, &app).await?;
+    let effective_build_client = build_server_ctx.as_ref().map_or(docker, ServerContext::docker);
 
     let build_output = match source_type {
         "docker" => {
@@ -452,7 +457,7 @@ async fn run_application_deploy_inner(
                 // The stream is the daemon's API request body. Dropped, it
                 // closes the request and the daemon ends the push.
                 let push = async {
-                    docker
+                    effective_build_client
                         .push_image_blocking(&output.image_tag, Some(ra.to_auth_config()))
                         .await
                         .map_err(JobError::Infra)
@@ -480,7 +485,7 @@ async fn run_application_deploy_inner(
     // 5. Create or update Swarm service — with mounts and published ports
     // from the mount/port tables (apps-builds task 1).
     let service_name = swarm_service_name(&job.app_name);
-    let mounts = resolve_app_mounts(db, &app, &job.data_dir).await?;
+    let mounts = resolve_app_mounts(db, &app, &job.data_dir, &server_ctx).await?;
     let published_ports = resolve_endpoint_ports(db, &job.application_id).await?;
     create_or_update_swarm_service(
         docker,
@@ -574,14 +579,13 @@ async fn run_application_deploy_inner(
 /// replaced. Step 8 itself, which builds images and recreates containers, is
 /// never interrupted: a `compose up` stopped half way leaves the service half
 /// deployed.
-#[instrument(skip(db, docker, cancel), fields(
+#[instrument(skip(db, cancel), fields(
     deployment_id = %job.deployment_id,
     compose_id = %job.compose_id,
     app_name = %job.app_name,
 ))]
 pub async fn run_compose_deploy(
     db: &DatabaseConnection,
-    docker: &DockerClient,
     job: ComposeDeployJob,
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<ComposeDeployResult> {
@@ -589,7 +593,7 @@ pub async fn run_compose_deploy(
     let deployment_id = job.deployment_id.clone();
     let compose_id = job.compose_id.clone();
     let log_path = job.log_path.clone();
-    let result = run_compose_deploy_inner(db, docker, job, cancel).await;
+    let result = run_compose_deploy_inner(db, job, cancel).await;
 
     // Asked to stop before it replaced anything: nothing failed and nothing
     // was deployed. The job ends as `cancelled` and the deployment row
@@ -641,7 +645,6 @@ pub async fn run_compose_deploy(
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
 async fn run_compose_deploy_inner(
     db: &DatabaseConnection,
-    docker: &DockerClient,
     job: ComposeDeployJob,
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<ComposeDeployResult> {
@@ -666,6 +669,11 @@ async fn run_compose_deploy_inner(
             resource_type: "compose".to_owned(),
             id: job.compose_id.clone(),
         })?;
+
+    // 2a. Resolve the target server context (never falls back to local on error).
+    let target_server_id = job.server_id.as_deref().or(compose.server_id.as_deref());
+    let server_ctx = ServerContext::resolve(db, target_server_id).await.map_err(JobError::Infra)?;
+    let docker = server_ctx.docker();
 
     let is_stack =
         matches!(compose.compose_type, oxploy_infra::db::entities::enums::ComposeType::Stack);
@@ -744,17 +752,28 @@ async fn run_compose_deploy_inner(
         None
     };
 
+    // 7b. For remote servers, transfer the prepared compose directory via SFTP.
+    if !server_ctx.is_local() {
+        append_log(
+            &Some(job.log_path.clone()),
+            &format!("Syncing compose files to remote server at {}", compose_dir.display()),
+        )
+        .await;
+        sync_dir_to_remote(&server_ctx, &compose_dir, &compose_dir).await?;
+    }
+
     // 8. Isolated deployment network (task 6): attachable network named after
     // the randomization key, with dokploy-traefik connected to it.
     if job.isolated_deployment {
         ensure_isolated_network(docker, &randomization_key, is_stack).await;
-        connect_traefik_to_network(&randomization_key).await;
+        connect_traefik_to_network(&server_ctx, &randomization_key).await;
     }
 
     // 9. Fresh volumes (task 8): down --volumes before up (best-effort).
     if job.fresh_volumes && !is_stack {
         append_log(&Some(job.log_path.clone()), "Tearing down volumes (fresh deploy)").await;
         let _ = run_docker_args(
+            &server_ctx,
             &["compose", "-p", &job.app_name, "down", "--volumes"]
                 .iter()
                 .map(|s| (*s).to_owned())
@@ -788,7 +807,7 @@ async fn run_compose_deploy_inner(
     };
 
     for args in invocations {
-        run_docker_args(&args, Some(&compose_dir), &job.log_path).await?;
+        run_docker_args(&server_ctx, &args, Some(&compose_dir), &job.log_path).await?;
     }
 
     // Count services for the result
@@ -1153,27 +1172,28 @@ async fn ensure_isolated_network(docker: &DockerClient, name: &str, is_stack: bo
 /// canonical name from [`oxploy_traefik::TRAEFIK_CONTAINER_NAME`]) to the
 /// isolated network so the routed services stay reachable (best-effort,
 /// upstream parity). Uses `Command::arg` only — never a shell string.
-async fn connect_traefik_to_network(network: &str) {
+async fn connect_traefik_to_network(server_ctx: &ServerContext, network: &str) {
     if network.is_empty() {
         return;
     }
-    let traefik = tokio::process::Command::new("docker")
-        .args(["ps", "--filter", &format!("name={}", oxploy_traefik::TRAEFIK_CONTAINER_NAME), "-q"])
-        .output()
-        .await;
-    let container = traefik
+    let ps_cmd = format!(
+        "docker ps --filter {} -q",
+        shell_quote(&format!("name={}", oxploy_traefik::TRAEFIK_CONTAINER_NAME))
+    );
+    let container = server_ctx
+        .executor()
+        .exec(&ps_cmd)
+        .await
         .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(str::to_owned));
+        .filter(oxploy_infra::process::ProcessOutput::success)
+        .and_then(|o| o.stdout.lines().next().map(str::to_owned));
     let Some(container) = container.filter(|c| !c.is_empty()) else {
         return;
     };
-    let connected = tokio::process::Command::new("docker")
-        .args(["network", "connect", network, &container])
-        .output()
-        .await;
-    match connected {
-        Ok(o) if o.status.success() => {
+    let connect_cmd =
+        format!("docker network connect {} {}", shell_quote(network), shell_quote(&container));
+    match server_ctx.executor().exec(&connect_cmd).await {
+        Ok(o) if o.success() => {
             info!(network = %network, container = oxploy_traefik::TRAEFIK_CONTAINER_NAME, "connected oxploy-traefik to isolated network");
         }
         _ => {
@@ -1270,21 +1290,20 @@ async fn update_compose_status(
 /// - Traefik gets a dedicated `{subdomain}.{wildcard}` router instead of
 ///   domain-table routing;
 /// - the preview deployment record's status is updated on completion.
-#[instrument(skip(db, docker, cancel), fields(
+#[instrument(skip(db, cancel), fields(
     deployment_id = %job.deployment_id,
     application_id = %job.application_id,
     preview_app_name = %job.app_name,
 ))]
 pub async fn run_preview_deploy(
     db: &DatabaseConnection,
-    docker: &DockerClient,
     job: DeployJob,
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<DeployResult> {
     let preview_id = job.preview_deployment_id.clone();
     let deployment_id = job.deployment_id.clone();
 
-    let result = Box::pin(run_application_deploy(db, docker, job, cancel)).await;
+    let result = Box::pin(run_application_deploy(db, job, cancel)).await;
 
     // Best-effort preview status update (Done on success, Error on
     // failure) — mirrors upstream deployPreviewApplication. A preview deploy
@@ -1655,6 +1674,7 @@ async fn resolve_app_mounts(
     db: &DatabaseConnection,
     app: &oxploy_infra::db::entities::application::Model,
     data_dir: &str,
+    server_ctx: &ServerContext,
 ) -> JobResult<Vec<Mount>> {
     use oxploy_domain::swarm::MountKind;
 
@@ -1695,11 +1715,26 @@ async fn resolve_app_mounts(
                     }
                 };
                 if let Some(parent) = host_path.parent() {
-                    tokio::fs::create_dir_all(parent).await.map_err(JobError::Io)?;
+                    if server_ctx.is_local() {
+                        tokio::fs::create_dir_all(parent).await.map_err(JobError::Io)?;
+                    } else {
+                        let cmd = format!("mkdir -p {}", shell_quote(&parent.to_string_lossy()));
+                        let out =
+                            server_ctx.executor().exec(&cmd).await.map_err(JobError::Infra)?;
+                        if !out.success() {
+                            return Err(JobError::DeployFailed(format!(
+                                "failed to create remote mount directory {}: {}",
+                                parent.display(),
+                                out.stderr
+                            )));
+                        }
+                    }
                 }
-                tokio::fs::write(&host_path, row.content.as_deref().unwrap_or_default())
+                server_ctx
+                    .files()
+                    .write(&host_path, row.content.as_deref().unwrap_or_default().as_bytes())
                     .await
-                    .map_err(JobError::Io)?;
+                    .map_err(JobError::Infra)?;
                 host_path.to_string_lossy().into_owned()
             }
             MountKind::Bind | MountKind::Volume => spec.source.clone().unwrap_or_default(),
@@ -1750,58 +1785,23 @@ async fn resolve_endpoint_ports(
 // Build server targeting (apps-builds task 11)
 // ---------------------------------------------------------------------------
 
-/// Resolve a Docker client for the application's configured build server.
+/// Resolve a [`ServerContext`] for the application's configured build server.
 ///
 /// Returns `None` when no `buildServerId` is set (build on the target
-/// server's daemon). Connection failures fall back to the local daemon with
-/// a warning rather than failing the whole deploy.
+/// server's daemon). Connection failures fail the deploy instead of silently
+/// falling back to local.
 #[instrument(skip(db, app), fields(application_id = %app.application_id))]
-async fn resolve_build_docker_client(
+async fn resolve_build_server_context(
     db: &DatabaseConnection,
     app: &oxploy_infra::db::entities::application::Model,
-    data_dir: &str,
-) -> JobResult<Option<DockerClient>> {
-    use oxploy_infra::db::services::core::find_server_by_id;
-
+) -> JobResult<Option<ServerContext>> {
     let Some(build_server_id) = app.build_server_id.as_deref().filter(|id| !id.is_empty()) else {
         return Ok(None);
     };
 
-    let server = find_server_by_id(db, build_server_id)
-        .await
-        .map_err(JobError::Database)?
-        .ok_or_else(|| JobError::NotFound {
-            resource_type: "build server".to_owned(),
-            id: build_server_id.to_owned(),
-        })?;
-
-    let ssh_key_id = server.ssh_key_id.clone().ok_or_else(|| {
-        JobError::Other(format!("build server {build_server_id} has no SSH key configured"))
-    })?;
-    let ssh_key =
-        find_ssh_key_by_id(db, &ssh_key_id).await.map_err(JobError::Database)?.ok_or_else(
-            || JobError::NotFound { resource_type: "ssh_key".to_owned(), id: ssh_key_id },
-        )?;
-
-    let known_hosts_path = oxploy_infra::ssh::SshClient::default_known_hosts_path(data_dir);
-    let ssh_client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
-        &server.ip_address,
-        u16::try_from(server.port).unwrap_or(22),
-        &server.username,
-        &ssh_key.private_key,
-        None,
-        &known_hosts_path,
-    )
-    .await
-    .map_err(JobError::Infra)?;
-
-    // Connection failures FAIL the deploy instead of silently building on
-    // the local daemon — a misconfigured build server must not quietly
-    // shift build load onto the target server (judge apps-builds round 8,
-    // finding 3).
-    let client = DockerClient::connect_via_ssh(ssh_client, &server.ip_address, 2375).await?;
+    let ctx = ServerContext::resolve(db, Some(build_server_id)).await.map_err(JobError::Infra)?;
     info!(build_server_id = %build_server_id, "build jobs will execute on remote build server");
-    Ok(Some(client))
+    Ok(Some(ctx))
 }
 
 /// Parse a stored env column into key-value pairs.
@@ -2532,32 +2532,111 @@ fn write_traefik_yaml_atomically(path: &std::path::Path, yaml: &str) -> Result<(
 /// Arguments are passed via `Command::arg` only — no shell, no string
 /// concatenation. Custom compose commands reach this function only after
 /// [`crate::compose_builder::sanitize_command`] rejected shell metacharacters.
-#[instrument(skip(args, log_path), fields(args = args.join(" ")))]
+#[instrument(skip(server_ctx, args, log_path), fields(args = args.join(" ")))]
 async fn run_docker_args(
+    server_ctx: &ServerContext,
     args: &[String],
     cwd: Option<&std::path::Path>,
     log_path: &str,
 ) -> JobResult<()> {
-    let mut command = tokio::process::Command::new("docker");
-    command.args(args);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
+    if server_ctx.is_local() {
+        let mut command = tokio::process::Command::new("docker");
+        command.args(args);
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+
+        let output = command
+            .output()
+            .await
+            .map_err(|e| JobError::Other(format!("docker {} failed to start: {e}", args[0])))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        append_log(&Some(log_path.to_owned()), &stdout).await;
+        append_log(&Some(log_path.to_owned()), &stderr).await;
+
+        if !output.status.success() {
+            return Err(JobError::DeployFailed(format!(
+                "docker {} failed: {stderr}",
+                args.join(" ")
+            )));
+        }
+
+        return Ok(());
     }
-    command.stdout(std::process::Stdio::piped());
-    command.stderr(std::process::Stdio::piped());
 
-    let output = command
-        .output()
-        .await
-        .map_err(|e| JobError::Other(format!("docker {} failed to start: {e}", args[0])))?;
+    let quoted_args: Vec<String> = args.iter().map(|a| shell_quote(a)).collect();
+    let cmd = format!("docker {}", quoted_args.join(" "));
+    let output = match cwd {
+        Some(dir) => server_ctx.executor().exec_in_dir(&cmd, dir).await.map_err(JobError::Infra)?,
+        None => server_ctx.executor().exec(&cmd).await.map_err(JobError::Infra)?,
+    };
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    append_log(&Some(log_path.to_owned()), &stdout).await;
-    append_log(&Some(log_path.to_owned()), &stderr).await;
+    append_log(&Some(log_path.to_owned()), &output.stdout).await;
+    append_log(&Some(log_path.to_owned()), &output.stderr).await;
 
-    if !output.status.success() {
-        return Err(JobError::DeployFailed(format!("docker {} failed: {stderr}", args.join(" "))));
+    if !output.success() {
+        return Err(JobError::DeployFailed(format!(
+            "docker {} failed: {}",
+            args.join(" "),
+            output.stderr
+        )));
+    }
+
+    Ok(())
+}
+
+/// POSIX single-quote a string for safe interpolation into a remote shell command.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Recursively upload `local_dir` to `remote_dir` over SFTP, skipping `.git`.
+async fn sync_dir_to_remote(
+    server_ctx: &ServerContext,
+    local_dir: &Path,
+    remote_dir: &Path,
+) -> JobResult<()> {
+    let mkdir_cmd = format!("mkdir -p {}", shell_quote(&remote_dir.to_string_lossy()));
+    let out = server_ctx.executor().exec(&mkdir_cmd).await.map_err(JobError::Infra)?;
+    if !out.success() {
+        return Err(JobError::DeployFailed(format!(
+            "failed to create remote directory {}: {}",
+            remote_dir.display(),
+            out.stderr
+        )));
+    }
+
+    let mut stack = vec![(local_dir.to_path_buf(), remote_dir.to_path_buf())];
+    while let Some((cur_local, cur_remote)) = stack.pop() {
+        let mut entries = tokio::fs::read_dir(&cur_local).await.map_err(JobError::Io)?;
+        while let Some(entry) = entries.next_entry().await.map_err(JobError::Io)? {
+            let name = entry.file_name();
+            if name == ".git" {
+                continue;
+            }
+            let local_path = entry.path();
+            let remote_path = cur_remote.join(&name);
+            let file_type = entry.file_type().await.map_err(JobError::Io)?;
+            if file_type.is_dir() {
+                let cmd = format!("mkdir -p {}", shell_quote(&remote_path.to_string_lossy()));
+                let out = server_ctx.executor().exec(&cmd).await.map_err(JobError::Infra)?;
+                if !out.success() {
+                    return Err(JobError::DeployFailed(format!(
+                        "failed to create remote directory {}: {}",
+                        remote_path.display(),
+                        out.stderr
+                    )));
+                }
+                stack.push((local_path, remote_path));
+            } else if file_type.is_file() {
+                let data = tokio::fs::read(&local_path).await.map_err(JobError::Io)?;
+                server_ctx.files().write(&remote_path, &data).await.map_err(JobError::Infra)?;
+            }
+        }
     }
 
     Ok(())

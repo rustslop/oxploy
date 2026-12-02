@@ -13,8 +13,8 @@
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
 | EXE-001 | One `ServerContext` for Docker, shell and files | O | 🟡 | Implemented on 2026-12-02 in the commit of P03.S01: `ServerContext` (`core/crates/oxploy-infra/src/server/context.rs`) holds `DockerClient`, `ServerExecutor` (`ProcessExecutor`), and `ServerFiles` (`FileApi` over local fs or SFTP), with `ServerContext::resolve(db, server_id)` returning local only for empty/`local` and opening SSH plus a `direct-streamlocal` Docker tunnel otherwise without falling back to local. Not yet verified: that is the final pass (D-21). | P03.S01 |
-| EXE-002 | Application deploy honors its server | DC | ❌ | `core/crates/oxploy-api/src/routers/application.rs:633` always passes the local client. Live: an app on an unroutable server reported `done` and ran locally | P03.S02 |
-| EXE-003 | Compose deploy honors its server | DC | ❌ | Same pattern: `core/crates/oxploy-api/src/routers/compose.rs:614` | P03.S02 |
+| EXE-002 | Application deploy honors its server | DC | 🟡 | Implemented on 2026-12-02 in the commit of P03.S02: `run_application_deploy` and `run_preview_deploy` (`core/crates/oxploy-jobs/src/deploy.rs`) now resolve `ServerContext::resolve(db, server_id)` instead of taking a local `DockerClient`, targeting the server's Docker daemon (and build server's `ServerContext` when configured) and writing file mounts through `ServerFiles`. Not yet verified: that is the final pass (D-21). | P03.S02 |
+| EXE-003 | Compose deploy honors its server | DC | 🟡 | Implemented on 2026-12-02 in the commit of P03.S02: `run_compose_deploy` (`core/crates/oxploy-jobs/src/deploy.rs`) now resolves `ServerContext::resolve(db, server_id)`, syncs the prepared compose directory to remote servers over SFTP (`ServerFiles`), and executes `docker compose`/`docker stack` and Traefik network attachment through `ServerExecutor`. Not yet verified: that is the final pass (D-21). | P03.S02 |
 | EXE-004 | Database lifecycle honors its server | DC | ❌ | `core/crates/oxploy-api/src/routers/postgres.rs:198`; `deploy_database` has no server input | P03.S03 |
 | EXE-005 | Backup and restore honor the server | DC | ❌ | `server_id` is "reserved" in `core/crates/oxploy-api/src/routers/backup.rs` | P03.S03 |
 | EXE-006 | Docker tools take a server | DC | ❌ | `core/crates/oxploy-api/src/routers/docker.rs` only uses `state.docker` | P03.S04 |
@@ -53,6 +53,7 @@
 - **Acceptance:** A service with `server_id = B` exists on B and not on A. A deploy to an unreachable server fails with a clear message, and creates nothing locally. Cancelling a remote deploy stops the remote build.
 - **Verify:** `just e2e two_node_app_deploy two_node_compose_deploy`
 - **Size:** L
+- **Implemented:** 2026-12-02. Verification is deferred to the final pass (D-21). Check first, with `just e2e two_node_app_deploy two_node_compose_deploy`, that an app or compose service with `server_id = B` lands on B and not on A, that deploying to an unreachable server fails cleanly without creating anything locally, and that cancelling a remote deploy stops the remote build.
 
 ### P03.S03 — Databases and backups run on the right server
 - **Features:** EXE-004, EXE-005

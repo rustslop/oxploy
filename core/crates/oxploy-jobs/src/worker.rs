@@ -109,20 +109,17 @@ impl QueueDispatcher {
                     payload.build_secrets = app.build_secrets;
                 }
                 if payload.is_preview {
-                    Ok(output(
-                        deploy::run_preview_deploy(db, &self.docker, payload, cancel).await?,
-                    )?)
+                    Ok(output(deploy::run_preview_deploy(db, payload, cancel).await?)?)
                 } else {
                     Ok(output(
-                        Box::pin(deploy::run_application_deploy(db, &self.docker, payload, cancel))
-                            .await?,
+                        Box::pin(deploy::run_application_deploy(db, payload, cancel)).await?,
                     )?)
                 }
             }
             JobKind::ComposeDeploy => {
                 let payload: ComposeDeployJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid compose_deploy payload: {e}")))?;
-                Ok(output(deploy::run_compose_deploy(db, &self.docker, payload, cancel).await?)?)
+                Ok(output(deploy::run_compose_deploy(db, payload, cancel).await?)?)
             }
             JobKind::DatabaseDeploy => {
                 let payload: DatabaseDeployJob = serde_json::from_value(job.payload.clone())

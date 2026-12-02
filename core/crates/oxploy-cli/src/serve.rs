@@ -135,9 +135,6 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let db = Database::connect(&args.database_url).await?;
     tracing::info!("Database connected");
 
-    // Cancel any deployments stuck in "Running" from a previous crash.
-    // This must happen before the scheduler or HTTP server starts, to
-    // ensure advisory locks are not held by ghost deployments.
     // Re-apply the persisted Traefik dashboard preference (defer
     // R-dashboard-startup): `toggle-apply` is the only path that writes the
     // `api.dashboard` flag into the static config, so a preference saved
@@ -159,10 +156,32 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         Err(e) => tracing::warn!(error = %e, "could not load web server settings at boot"),
     }
 
-    match oxploy_infra::db::services::core::cancel_stale_running_deployments(&db).await {
-        Ok(0) => tracing::info!("no stale deployments to cancel"),
-        Ok(n) => tracing::info!(n, "cancelled stale running deployments from previous session"),
-        Err(e) => tracing::warn!(error = %e, "failed to cancel stale deployments — continuing"),
+    // Crash recovery (P02.S06): the jobs the last run of this server left
+    // held go back on the queue or fail, and the deployments nothing can
+    // resume are cancelled. This must happen before the worker pool or the
+    // HTTP server starts, so that a job put back is claimed at once and no
+    // deployment is being created while the ones without a job are found.
+    match oxploy_jobs::recovery::at_boot(&db).await {
+        Ok(found) => {
+            tracing::info!(
+                requeued = found.jobs.requeued.len(),
+                failed = found.jobs.failed.len(),
+                cancelled_deployments = found.never_resumed,
+                "recovered what the previous run of the server left"
+            );
+            if !found.jobs.failed.is_empty() {
+                // Best-effort, as every notification: `notify_event` logs and
+                // swallows the errors of a channel.
+                let notify_db = db.clone();
+                tokio::spawn(async move {
+                    oxploy_jobs::recovery::notify_failed(&notify_db, &found.jobs.failed).await;
+                });
+            }
+        }
+        Err(e) => tracing::warn!(
+            error = %e,
+            "could not recover the jobs the previous run of the server left — continuing"
+        ),
     }
 
     let docker = oxploy_infra::docker::DockerClient::connect_defaults()?;
@@ -175,8 +194,9 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 
     let mut state = AppState::new(db.clone(), config.clone(), docker.clone());
 
-    // Start the durable job queue worker pool (P02.S03).
-    let _worker_handles = oxploy_jobs::worker::spawn_worker_pool(
+    // Start the durable job queue worker pool (P02.S03), with the sweeper of
+    // the jobs of dead workers (P02.S06).
+    let workers = oxploy_jobs::worker::WorkerPool::spawn(
         &db,
         docker.clone(),
         oxploy_jobs::worker::DEFAULT_WORKER_COUNT,
@@ -231,8 +251,24 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         .await;
     });
 
-    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+    // Graceful shutdown (P02.S06). The signal stops the HTTP server and, at
+    // the same moment, the queue workers stop claiming. What they are running
+    // gets SHUTDOWN_GRACE to finish; after that the pool lets it go, back on
+    // the queue, so it runs again when the server comes back.
+    let stopper = workers.stopper();
+    let shutdown = async move {
+        shutdown_signal().await;
+        stopper.stop();
+    };
+    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
 
+    let outcome = workers.finish(oxploy_jobs::worker::SHUTDOWN_GRACE).await;
+    tracing::info!(
+        finished = outcome.finished,
+        released = outcome.released,
+        stuck = outcome.stuck,
+        "queue workers stopped"
+    );
     tracing::info!("Server shut down gracefully");
     Ok(())
 }

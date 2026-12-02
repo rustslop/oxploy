@@ -128,8 +128,10 @@ written, and fails until that step is done:
   and never read. P04.S01.
 - `app_git_nixpacks`: Nixpacks is the `nixpacks` binary on the host the
   server runs on, and only the published image carries it. P05.S01.
-- `crash_recovery`: a stale deployment is marked `cancelled` at boot and
-  nothing is resumed. P02.S06.
+- `crash_recovery`: P02.S06 implemented the recovery on 2026-12-02 (a job
+  whose worker stopped is interrupted and put back on the queue), and the
+  scenario has not been run against it yet. It stays ignored until the
+  verification pass (D-21).
 - `rbac_denied`: every member reads every project by its id. P14.S01.
 
 A test holds this to the plan: each waiting scenario names a step whose

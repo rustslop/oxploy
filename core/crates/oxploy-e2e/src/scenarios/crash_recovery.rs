@@ -2,8 +2,8 @@
 //! server is back, the interrupted deploy is finished without anyone asking,
 //! and the next deploy works.
 //!
-//! It waits for P02.S06: today a stale deployment is marked `cancelled` at
-//! boot, and nothing is resumed.
+//! It waits for the verification pass: P02.S06 implemented the recovery on
+//! 2026-12-02, and this has not been run against it yet.
 
 use std::time::Duration;
 

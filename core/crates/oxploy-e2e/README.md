@@ -418,12 +418,15 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-116 tests need no Docker: the check log, the runner's selection, outcome
+121 tests need no Docker: the check log, the runner's selection, outcome
 handling and topologies, the scenario registry against the plan, the smoke
 script the runner replaced staying deleted, with no file of the repository
-citing it as a file or a command again (P01.S07: a test finds each line where
-a Markdown file puts the script or the test of its helpers in a code span or a
-code block, and each line of any other file that names either),
+citing it as a file or a command again (P01.S07 and TST-026: a test finds
+each line where a Markdown file shows the script or the test of its helpers
+as code or as an address, which is a code span, a code block, the
+destination of a link or HTML, and each line of any other file that names
+either; tests of the reader hold each of those, the prose that stays prose,
+and the walk that reads a directory whatever its name begins with),
 the documents that sent people to that script sending them to the runner, the
 placement helper (a service on node B and not on node A, and the three ways
 that is not so), what node B runs when it starts, the image it runs and the

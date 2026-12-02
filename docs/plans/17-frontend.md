@@ -43,6 +43,7 @@
 | UI-023 | Variable tabs load saved values, so saving does not wipe them | O | 🟡 | `admin/src/lib/pages/project/ApplicationDetail.svelte`, `admin/src/lib/pages/project/ComposeDetail.svelte`. Typechecked and unit-tested, and the API route is tested. Not clicked through | P17.S09 |
 | UI-022 | Pages for the Rust reference features: builds, groups, terminals, alert history | KPTY | ❌ | No pages yet. Plans P20 to P26 each add their own table and form | P17.S11 |
 | UI-024 | The built admin SPA renders in a browser | O | 🟡 | Until P01.S05 the production build was a blank page: `manualChunks` in `admin/vite.config.ts` split the vendors into four chunks that import each other in a cycle, and Chromium stopped on `Cannot access 'Es' before initialization`. Nothing had loaded the built SPA in a browser: the old Playwright config used the dev server, and no scenario opens one. The split is gone, and Rollup's own chunking stands in. Measured in headless Chromium with the built files from a static server: the first page pulls 12 scripts, 688 KiB uncompressed, and shows the sign-in page; with the split it pulled 5 scripts, 1,405 KiB, and showed nothing. The suite's sign-in then passed against the product. Not done: on a clean install, which is the browser suite on the E2E stack, in P01.S10 | P01.S10 |
+| UI-025 | Deployment queue page and its clean buttons | D | ❌ | No page calls `GET /deployments/queue` (P02.S04), and nothing under `admin/src` calls `clean-queues`, `clear-deployments` or `clean-deployment-queue`. No other P17 step names them | P17.S12 |
 
 ## Steps
 
@@ -133,3 +134,11 @@
 - **Acceptance:** Each feature can be used from the browser, and the browser smoke covers it.
 - **Verify:** `cd admin && bunx playwright test rust_refs`
 - **Size:** M
+
+### P17.S12 — Deployment queue page
+- **Features:** UI-025
+- **Depends on:** P17.S01, P02.S04
+- **Do:** One table of `GET /deployments/queue` (kind, status, server, application or compose, deployment, queued at, started at) with the server and application filters, and buttons for `clean-queues`, `clear-deployments` and `settings/clean-deployment-queue` that show the counts each returns. No new dependencies.
+- **Acceptance:** A queued deployment shows in the table and leaves it after Clean queues; a running one stays.
+- **Verify:** `cd admin && bunx playwright test queue`
+- **Size:** S

@@ -1630,20 +1630,20 @@ pub async fn clean_monitoring(
     Ok(Json(serde_json::json!({"status": "ok", "message": "Monitoring data cleaned"})))
 }
 
-/// Clear all pending deployment jobs.
+/// Cancel every deployment job that is still queued, on every server. One a
+/// worker is running is left alone.
 #[instrument(skip_all)]
 pub async fn clean_all_deployment_queue(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let cancelled = oxploy_infra::db::services::core::cancel_stale_running_deployments(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to clear deployment queue: {e}")))?;
+    let queue = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter::default());
+    let cancelled = oxploy_jobs::queue::cancel_queued(&state.db, queue).await?.len();
     Ok(Json(serde_json::json!({
         "status": "ok",
         "cancelled": cancelled,
-        "message": format!("Cancelled {cancelled} stale deployments")
+        "message": format!("Cancelled {cancelled} queued deployments")
     })))
 }
 

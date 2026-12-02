@@ -22,10 +22,12 @@ use oxploy_infra::db::entities::deployment;
 use oxploy_infra::db::entities::enums::{DeploymentStatus, JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
 use oxploy_infra::db::services::core::generate_id;
-use sea_orm::sea_query::{Expr, LockBehavior, LockType};
+use sea_orm::sea_query::extension::postgres::PgExpr;
+use sea_orm::sea_query::{Expr, LockBehavior, LockType, SimpleExpr};
 use sea_orm::{
     ActiveEnum, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
-    NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, Statement, TransactionTrait,
+    NotSet, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Select, Set, Statement,
+    TransactionTrait,
 };
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -271,6 +273,131 @@ pub async fn find_job(
     Ok(job::Entity::find_by_id(job_id.to_owned()).one(db).await?)
 }
 
+/// The states a job is in while it is in the queue: waiting for a worker, or
+/// being run by one. A job in any other state has left it.
+pub const IN_QUEUE: [JobStatus; 3] =
+    [JobStatus::Queued, JobStatus::Running, JobStatus::CancelRequested];
+
+/// The kinds whose job deploys something and so has a `deployment` row: an
+/// application or preview deployment, a compose deployment, or a database
+/// deployment. Together they are the deployment queue.
+pub const DEPLOYMENT_KINDS: [JobKind; 3] =
+    [JobKind::Deploy, JobKind::ComposeDeploy, JobKind::DatabaseDeploy];
+
+/// Which jobs a listing or a bulk cancel is about. A field that is set must
+/// match; a field left empty matches every job.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JobFilter<'a> {
+    /// The server the work runs on (`server_id`).
+    pub server_id: Option<&'a str>,
+    /// The application the payload names (`application_id`).
+    pub application_id: Option<&'a str>,
+    /// The compose the payload names (`compose_id`).
+    pub compose_id: Option<&'a str>,
+    /// Only jobs whose payload names one of these deployments (`deployment_id`).
+    pub deployment_ids: Option<&'a [String]>,
+    /// Only jobs of these kinds; empty matches every kind.
+    pub kinds: &'a [JobKind],
+    /// Only jobs in one of these states; empty matches every state.
+    pub statuses: &'a [JobStatus],
+}
+
+/// A field of a job's payload, as text: `payload ->> key`.
+fn payload_field(key: &str) -> SimpleExpr {
+    Expr::col(job::Column::Payload).cast_json_field(key)
+}
+
+/// Every job that matches `filter`, oldest first.
+fn filtered(filter: &JobFilter<'_>) -> Select<job::Entity> {
+    // Here alone: next to `ActiveEnum`, which has its own `as_enum`, the trait
+    // would make that call ambiguous elsewhere in this file.
+    use sea_orm::sea_query::ExprTrait;
+
+    let mut query = job::Entity::find();
+    if let Some(server_id) = filter.server_id {
+        query = query.filter(job::Column::ServerId.eq(server_id));
+    }
+    if let Some(application_id) = filter.application_id {
+        query = query.filter(payload_field("application_id").eq(application_id));
+    }
+    if let Some(compose_id) = filter.compose_id {
+        query = query.filter(payload_field("compose_id").eq(compose_id));
+    }
+    if let Some(ids) = filter.deployment_ids {
+        query = query.filter(payload_field("deployment_id").is_in(ids.iter().map(String::as_str)));
+    }
+    if !filter.statuses.is_empty() {
+        query = query.filter(job::Column::Status.is_in(filter.statuses.iter().copied()));
+    }
+    if !filter.kinds.is_empty() {
+        query = query.filter(job::Column::Kind.is_in(filter.kinds.iter().copied()));
+    }
+    query.order_by_asc(job::Column::CreatedAt).order_by_asc(job::Column::Id)
+}
+
+/// The jobs that match `filter`, oldest first.
+///
+/// The deployment queue is [`DEPLOYMENT_KINDS`] in the states of [`IN_QUEUE`].
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if the read fails.
+#[instrument(
+    skip_all,
+    fields(server_id = ?filter.server_id, application_id = ?filter.application_id, compose_id = ?filter.compose_id)
+)]
+pub async fn list_jobs<C: ConnectionTrait>(
+    db: &C,
+    filter: JobFilter<'_>,
+) -> Result<Vec<job::Model>, QueueError> {
+    Ok(filtered(&filter).all(db).await?)
+}
+
+/// Cancel every `queued` job that matches `filter`, and return the jobs
+/// cancelled.
+///
+/// Each move is [`transition`]'s, so a linked `deployment` row becomes
+/// `cancelled` with its job. A job a worker holds is never matched, and one a
+/// worker claims while this runs is left to it: its move finds the row no
+/// longer `queued` and changes nothing.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if a read or a move fails.
+#[instrument(
+    skip_all,
+    fields(server_id = ?filter.server_id, application_id = ?filter.application_id, compose_id = ?filter.compose_id)
+)]
+pub async fn cancel_queued<C: ConnectionTrait>(
+    db: &C,
+    filter: JobFilter<'_>,
+) -> Result<Vec<job::Model>, QueueError> {
+    let mut waiting = filter;
+    waiting.statuses = &[JobStatus::Queued];
+    let mut cancelled = Vec::new();
+    for queued in filtered(&waiting).all(db).await? {
+        match transition(
+            db,
+            &queued.id,
+            JobStatus::Queued,
+            JobStatus::Cancelled,
+            Holder::Anyone,
+            None,
+        )
+        .await
+        {
+            Ok(row) => {
+                debug!(job_id = %row.id, kind = %row.kind, "queued job cancelled");
+                cancelled.push(row);
+            }
+            // A worker claimed it first. It is running now, and is left alone.
+            Err(QueueError::Conflict { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(cancelled)
+}
+
 /// May a job in `from` move to `to`?
 ///
 /// These are the moves, and why each exists:
@@ -316,6 +443,9 @@ fn is_final(status: JobStatus) -> bool {
 
 /// The only writer of `job.status`.
 ///
+/// It runs on any connection, so a caller can make a move inside a
+/// transaction it has begun.
+///
 /// The move is one statement that finds the row by its id, by the state the
 /// caller expects it to be in, and, for a job a worker holds, by the worker
 /// that holds it. So two callers cannot move the same job at once: the
@@ -339,8 +469,8 @@ fn is_final(status: JobStatus) -> bool {
 /// [`QueueError::NotFound`] if no job has that id, and
 /// [`QueueError::Database`] if the statement fails.
 #[instrument(skip_all, fields(job_id, from, to))]
-pub async fn transition(
-    db: &DatabaseConnection,
+pub async fn transition<C: ConnectionTrait>(
+    db: &C,
     job_id: &str,
     from: JobStatus,
     to: JobStatus,

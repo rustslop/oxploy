@@ -5,9 +5,10 @@
 //!
 //! Pipeline:
 //! 1. Acquire the backup config from DB (destination, database type, etc.)
-//! 2. Dump the database inside its container (`docker exec` for most engines,
-//!    the Docker API for MySQL and MariaDB, whose password goes in the
-//!    environment of the exec)
+//! 2. Dump the database inside its container (`docker exec` for PostgreSQL and
+//!    LibSQL; the Docker API for MySQL and MariaDB, whose password goes in the
+//!    environment of the exec, and for MongoDB, whose password goes in a
+//!    temporary `--config` file)
 //! 3. Upload the dump to S3 via [`S3Service`]
 //! 4. Rotate old backups (keep latest N based on `keep_latest_count`)
 //!
@@ -353,7 +354,16 @@ async fn dump_database(docker: &DockerClient, job: &BackupJob) -> JobResult<Vec<
             )
             .await
         }
-        "mongo" => dump_mongo(&job.service_name, &job.database).await,
+        "mongo" => {
+            dump_mongo(
+                docker,
+                &job.service_name,
+                &job.database,
+                job.database_user.as_deref(),
+                job.database_password.as_deref(),
+            )
+            .await
+        }
         "libsql" => dump_libsql(&job.service_name, &job.database).await,
         _ => Err(JobError::Other(format!(
             "unsupported database type for backup: {}",
@@ -454,25 +464,57 @@ async fn dump_mysql_compat(
     Ok(output.stdout)
 }
 
-/// Dump a MongoDB database via `docker exec mongodump`.
-async fn dump_mongo(service_name: &str, database: &str) -> JobResult<Vec<u8>> {
-    let output = tokio::process::Command::new("docker")
-        .arg("exec")
-        .arg(service_name)
-        .arg("mongodump")
-        .arg("--db")
-        .arg(database)
-        .arg("--archive")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| JobError::Other(format!("failed to execute mongodump: {e}")))?;
+/// Dump a MongoDB database with `mongodump` through the Docker API.
+///
+/// Uses the database user and password resolved from the engine row
+/// (JOB-027, JOB-033). When a password is set, it is uploaded to a private
+/// (`0600`) temporary YAML file inside the container and passed via `--config`,
+/// then removed once `mongodump` exits, so no command line on the host holds
+/// the password and no shell quoting stands in its way.
+#[instrument(skip_all, fields(
+    service_name = %service_name,
+    database = %database,
+))]
+async fn dump_mongo(
+    docker: &DockerClient,
+    service_name: &str,
+    database: &str,
+    database_user: Option<&str>,
+    database_password: Option<&str>,
+) -> JobResult<Vec<u8>> {
+    let config_path = crate::restore::write_mongo_password_config(
+        docker,
+        service_name,
+        database_password.unwrap_or(""),
+    )
+    .await
+    .map_err(|e| JobError::Other(format!("failed to write the mongo backup config: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut args = vec!["mongodump"];
+    if let Some(user) = database_user.filter(|user| !user.is_empty()) {
+        args.extend(["--username", user, "--authenticationDatabase", "admin"]);
+    }
+    if let Some(path) = config_path.as_deref() {
+        args.extend(["--config", path]);
+    }
+    args.extend(["--db", database, "--archive"]);
+
+    let exec_result = docker
+        .exec_output(service_name, &args, &[])
+        .await
+        .map_err(|e| JobError::Other(format!("failed to execute mongodump: {e}")));
+
+    if let Some(path) = config_path.as_deref() {
+        crate::restore::remove_mongo_password_config(docker, service_name, path).await;
+    }
+
+    let output = exec_result?;
+
+    if output.exit_code != 0 {
+        let stderr = output.stderr.trim();
         return Err(JobError::DeployFailed(format!(
-            "mongodump failed for {service_name}/{database}: {stderr}"
+            "mongodump failed for {service_name}/{database} (exit {}): {stderr}",
+            output.exit_code
         )));
     }
 

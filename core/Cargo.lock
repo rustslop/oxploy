@@ -4364,6 +4364,7 @@ dependencies = [
  "chrono-tz",
  "croner",
  "futures",
+ "nix",
  "oxploy-auth",
  "oxploy-domain",
  "oxploy-infra",

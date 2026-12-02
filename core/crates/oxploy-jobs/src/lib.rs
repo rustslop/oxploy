@@ -4,6 +4,7 @@
 
 pub mod backup;
 pub mod build;
+pub mod cancel;
 pub mod cleanup;
 pub mod compose_builder;
 pub mod concurrency;
@@ -84,6 +85,10 @@ pub enum JobError {
     /// Build type is not yet supported.
     #[error("unsupported build type: {0}")]
     UnsupportedBuildType(String),
+
+    /// The job was asked to stop, and its handler stopped it.
+    #[error("cancelled while running")]
+    Cancelled,
 
     /// Generic error.
     #[error("{0}")]

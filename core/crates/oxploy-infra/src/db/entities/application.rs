@@ -4,7 +4,9 @@
 
 use sea_orm::entity::prelude::*;
 
-use super::enums::{ApplicationStatus, BuildType, CertificateType, SourceType, TriggerType};
+use super::enums::{
+    ApplicationStatus, BuildType, CancelSuperseded, CertificateType, SourceType, TriggerType,
+};
 
 /// Application (service) model.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -129,6 +131,8 @@ pub struct Model {
     /// Skip the default `oxploy-network` attachment.
     #[sea_orm(column_name = "detachDefaultNetwork")]
     pub detach_default_network: bool,
+    /// Which older deployments a new one cancels (JOB-008).
+    pub cancel_superseded: CancelSuperseded,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

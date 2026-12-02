@@ -36,6 +36,7 @@ pub struct ApplicationResponse {
     pub branch: Option<String>,
     pub docker_image: Option<String>,
     pub registry_url: Option<String>,
+    pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -60,6 +61,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             branch: m.branch,
             docker_image: m.docker_image,
             registry_url: m.registry_url,
+            cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -345,6 +347,34 @@ pub struct UpdateApplicationRequest {
     pub cpu_limit: Option<String>,
     #[garde(skip)]
     pub memory_limit: Option<String>,
+    /// Which older deployments a new one cancels: `never`, `queued_only` or
+    /// `queued_and_running` (JOB-008). Unknown values are rejected with 422.
+    #[garde(skip)]
+    pub cancel_superseded: Option<String>,
+}
+
+/// Map a request `cancel_superseded` string to the entity enum. Unknown
+/// values are REJECTED with a 422, so a typo never silently turns off
+/// superseding.
+fn parse_cancel_superseded(
+    mode: &str,
+) -> Result<oxploy_infra::db::entities::enums::CancelSuperseded, ApiError> {
+    use oxploy_infra::db::entities::enums::CancelSuperseded;
+    match mode {
+        "never" => Ok(CancelSuperseded::Never),
+        "queued_only" => Ok(CancelSuperseded::QueuedOnly),
+        "queued_and_running" => Ok(CancelSuperseded::QueuedAndRunning),
+        other => Err(ApiError::Validation {
+            fields: std::iter::once((
+                "cancel_superseded".to_owned(),
+                vec![format!(
+                    "unknown cancel_superseded '{other}' (expected one of never, queued_only, queued_and_running)"
+                )],
+            ))
+            .into_iter()
+            .collect(),
+        }),
+    }
 }
 
 /// Map a request `source_type` string to the entity enum. Unknown values
@@ -461,6 +491,9 @@ pub async fn update_application(
     }
     if let Some(memory_limit) = body.memory_limit {
         active.memory_limit = Set(Some(memory_limit));
+    }
+    if let Some(mode) = body.cancel_superseded {
+        active.cancel_superseded = Set(parse_cancel_superseded(&mode)?);
     }
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -646,6 +679,10 @@ pub(crate) async fn enqueue_application_deploy(
     job.git_token = None;
 
     let deployment_id = deployment.deployment_id.clone();
+    // What this deployment supersedes is cancelled before it is queued, so
+    // that it is never among the jobs it cancels (JOB-008).
+    oxploy_jobs::cancel::supersede(&state.db, &app.application_id, None, app.cancel_superseded)
+        .await?;
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::Deploy,
         &job,
@@ -1437,7 +1474,13 @@ pub async fn mark_running(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
-/// Cancel the active deployment for an application.
+/// Cancel the deployments of an application that are still in the queue
+/// (JOB-006).
+///
+/// A queued deployment is cancelled. A running one is asked to stop: its
+/// worker kills what it started while it is still preparing, and lets it
+/// finish if it is already replacing the service. The running version of the
+/// application is not touched.
 #[instrument(skip_all)]
 pub async fn cancel_deployment(
     auth: AuthUser,
@@ -1445,51 +1488,19 @@ pub async fn cancel_deployment(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
-    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+    oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    oxploy_infra::db::services::core::update_application_status(
-        &state.db,
-        &id,
-        ApplicationStatus::Idle,
-    )
-    .await?;
-
-    let deployments =
-        oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
-
-    if let Some(latest) = deployments.into_iter().find(|d| {
-        d.status.as_ref().is_some_and(|s| {
-            matches!(s, oxploy_infra::db::entities::enums::DeploymentStatus::Running)
-        })
-    }) {
-        oxploy_infra::db::services::core::update_deployment_status(
-            &state.db,
-            &latest.deployment_id,
-            oxploy_infra::db::entities::enums::DeploymentStatus::Cancelled,
-        )
-        .await?;
-    }
-
-    let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
-    match state.docker.inspect_service(&service_name).await {
-        Ok(_) => {
-            let _ = state.docker.scale_service(&service_name, 0).await;
-        }
-        Err(oxploy_infra::error::InfraError::Docker(
-            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
-        )) => {
-            tracing::info!(service = %service_name, "service not found, skipping scale-down");
-        }
-        Err(e) => {
-            tracing::warn!(service = %service_name, error = %e, "failed to inspect service");
-        }
-    }
-
+    let scope = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter {
+        application_id: Some(&id),
+        ..Default::default()
+    });
+    let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
     Ok(Json(serde_json::json!({
-        "success": true,
-        "message": "Deployment cancellation requested"
+        "ok": true,
+        "cancelled": outcome.cancelled.len(),
+        "stopping": outcome.stopping.len()
     })))
 }
 
@@ -1530,7 +1541,12 @@ pub async fn clear_deployments(
     })))
 }
 
-/// Kill the active build container for an application.
+/// Kill the build of an application's running deployment (JOB-007).
+///
+/// The worker running it is asked to stop, and kills the build this
+/// deployment started: no other build on the host, and not the application's
+/// running service. A deployment still queued is left alone;
+/// `cancel-deployment` is the route for those.
 #[instrument(skip_all)]
 pub async fn kill_build(
     auth: AuthUser,
@@ -1538,29 +1554,27 @@ pub async fn kill_build(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
-    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+    oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let containers = state
-        .docker
-        .list_containers()
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
-    let build_prefix = format!("oxploy-build-{}", app.app_name);
-    let mut killed = 0u64;
-    for c in &containers {
-        let names = c.names.clone().unwrap_or_default();
-        if names.iter().any(|n| n.contains(&build_prefix))
-            && let Some(cid) = c.id.as_deref()
-            && state.docker.stop_container(cid, Some(0)).await.is_ok()
-        {
-            killed += 1;
-        }
-    }
-
-    Ok(Json(serde_json::json!({"ok": true, "killed": killed})))
+    let scope = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter {
+        application_id: Some(&id),
+        statuses: &RUNNING,
+        ..Default::default()
+    });
+    let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "stopping": outcome.stopping.len()
+    })))
 }
+
+/// The states of a job a worker holds.
+pub(crate) const RUNNING: [oxploy_infra::db::entities::enums::JobStatus; 2] = [
+    oxploy_infra::db::entities::enums::JobStatus::Running,
+    oxploy_infra::db::entities::enums::JobStatus::CancelRequested,
+];
 
 // ---------------------------------------------------------------------------
 // Group C: Config & Monitoring
@@ -2098,6 +2112,7 @@ mod tests {
             docker_image: None,
             registry_url: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -2133,6 +2148,7 @@ mod tests {
             docker_image: None,
             registry_url: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -2159,6 +2175,7 @@ mod tests {
             docker_image: None,
             registry_url: None,
             created_at: "2025-06-15T10:00:00Z".to_string(),
+            cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
         // Serialize to JSON value, then verify every field matches
@@ -2193,6 +2210,7 @@ mod tests {
             docker_image: None,
             registry_url: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
         let s = serde_json::to_string(&resp).unwrap();
@@ -2854,6 +2872,7 @@ mod tests {
             docker_image: None,
             registry_url: None,
             created_at: String::new(),
+            cancel_superseded: "never".to_string(),
             updated_at: String::new(),
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -2885,6 +2904,7 @@ mod tests {
             docker_image: None,
             registry_url: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
         // Verify serialization produces valid JSON that roundtrips as a Value

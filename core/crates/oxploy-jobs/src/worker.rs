@@ -18,6 +18,7 @@ use oxploy_infra::s3::S3Service;
 use sea_orm::DatabaseConnection;
 use tracing::{error, info, warn};
 
+use crate::cancel::CancelScope;
 use crate::job::{
     BackupJob, CleanupJob, ComposeDeployJob, DatabaseDeployJob, DatabaseRestoreType, DeployJob,
     RestoreJob, VolumeRestoreJob, WebServerRestoreJob,
@@ -52,7 +53,31 @@ impl QueueDispatcher {
 }
 
 impl JobHandler for QueueDispatcher {
+    /// The job, run on its own. Nothing asks it to stop, so its deploy is
+    /// never given up.
     async fn run(&self, db: &DatabaseConnection, job: &job::Model) -> JobResult<()> {
+        Box::pin(self.run_job(db, job, &CancelScope::new())).await
+    }
+
+    /// The job, run with the [`CancelScope`] its worker stops when the job is
+    /// asked to stop. A deploy given up ends with [`JobError::Cancelled`].
+    async fn run_with_cancel<'a>(
+        &'a self,
+        db: &'a DatabaseConnection,
+        job: &'a job::Model,
+        cancel: &'a CancelScope,
+    ) -> JobResult<()> {
+        Box::pin(self.run_job(db, job, cancel)).await
+    }
+}
+
+impl QueueDispatcher {
+    async fn run_job(
+        &self,
+        db: &DatabaseConnection,
+        job: &job::Model,
+        cancel: &CancelScope,
+    ) -> JobResult<()> {
         match job.kind {
             JobKind::Deploy => {
                 let mut payload: DeployJob = serde_json::from_value(job.payload.clone())
@@ -68,16 +93,17 @@ impl JobHandler for QueueDispatcher {
                     payload.build_secrets = app.build_secrets;
                 }
                 if payload.is_preview {
-                    Box::pin(deploy::run_preview_deploy(db, &self.docker, payload)).await?;
+                    Box::pin(deploy::run_preview_deploy(db, &self.docker, payload, cancel)).await?;
                 } else {
-                    Box::pin(deploy::run_application_deploy(db, &self.docker, payload)).await?;
+                    Box::pin(deploy::run_application_deploy(db, &self.docker, payload, cancel))
+                        .await?;
                 }
                 Ok(())
             }
             JobKind::ComposeDeploy => {
                 let payload: ComposeDeployJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid compose_deploy payload: {e}")))?;
-                deploy::run_compose_deploy(db, &self.docker, payload).await?;
+                deploy::run_compose_deploy(db, &self.docker, payload, cancel).await?;
                 Ok(())
             }
             JobKind::DatabaseDeploy => {

@@ -361,6 +361,8 @@ impl JobScheduler {
     /// Call once at startup, before [`Self::start`]: the missed runs are
     /// caught up after it, and no cron may fire before that. Idempotent:
     /// [`Self::register_cleanup_job`] upserts by `cleanup:{server_id}` key.
+    /// After startup the settings API converges these crons in the request
+    /// that saves the flag, through [`Self::refresh_tz_aware_crons`] (JOB-028).
     /// Serialized against the DST sweep by the mutation lock.
     #[instrument(skip(self))]
     pub async fn register_cleanup_crons(&self) -> Result<usize, JobError> {
@@ -779,10 +781,10 @@ impl JobScheduler {
     /// Spawn the daylight-saving watchdog: every [`DST_CHECK_INTERVAL`],
     /// run [`Self::refresh_tz_aware_crons`] so tz-aware crons follow the
     /// instance zone across DST transitions without a restart or a
-    /// per-schedule re-save. A zone *settings* change is refreshed in the
-    /// PATCH that persists it (see the settings API); this watchdog is the
-    /// backstop when that notify fails, and the only path for DST
-    /// transitions.
+    /// per-schedule re-save. A zone or cleanup-flag *settings* change is
+    /// converged in the request that persists it (see the settings API); this
+    /// watchdog is the backstop when that notify fails, and the only path for
+    /// DST transitions.
     ///
     /// Detached like the rest of the scheduler: it runs for the life of the
     /// process and does not join graceful shutdown — a sweep is idempotent,

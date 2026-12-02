@@ -162,6 +162,7 @@ pub async fn update_settings(
         active.traefik_dashboard = Set(traefik_dashboard);
     }
     let timezone_in_request = instance_timezone.is_some();
+    let cleanup_in_request = body.enable_docker_cleanup.is_some();
     if let Some(instance_timezone) = instance_timezone {
         active.instance_timezone = Set(Some(instance_timezone));
     }
@@ -176,9 +177,12 @@ pub async fn update_settings(
     // A zone just persisted must reach the live crons in this same request:
     // schedule responses resolve the new zone per request, so leaving the
     // crons on the old registration would diverge displayed and actual fire
-    // times until the 15-minute DST watchdog sweeps (final audit fix).
-    if timezone_in_request {
-        notify_scheduler_timezone_refresh(&state).await;
+    // times until the 15-minute DST watchdog sweeps (final audit fix). The
+    // cleanup flag is saved here too, and the same pass retires or registers
+    // the `cleanup:{server}` crons as it now stands, so a cleanup turned off
+    // does not fire once more before the next sweep (JOB-028).
+    if timezone_in_request || cleanup_in_request {
+        notify_scheduler_refresh(&state).await;
     }
 
     Ok(Json(SettingsResponse {
@@ -192,20 +196,23 @@ pub async fn update_settings(
     }))
 }
 
-/// Re-register the live tz-aware crons under the instance zone just written
-/// (see [`update_settings`]).
+/// Converge the live crons on the settings just saved (see
+/// [`update_settings`] and [`update_docker_cleanup`]): one pass of the sweep
+/// the DST watchdog runs, which re-registers the tz-aware crons under a zone
+/// just saved and retires or registers the `cleanup:{server}` crons as the
+/// cleanup flag now stands.
 ///
 /// Mirrors the schedule CRUD's notify helpers: the settings row is already
 /// saved, so a failed refresh only costs the old registration until the DST
-/// watchdog's next sweep — it must never fail the PATCH.
-async fn notify_scheduler_timezone_refresh(state: &AppState) {
+/// watchdog's next sweep — it must never fail the request.
+async fn notify_scheduler_refresh(state: &AppState) {
     if let Some(ref scheduler) = state.scheduler
         && let Err(e) = scheduler.refresh_tz_aware_crons().await
     {
         tracing::warn!(
             error = %e,
-            "failed to re-register tz-aware crons after a timezone change — the DST watchdog \
-             will retry"
+            "failed to converge the live crons on the saved settings — the DST watchdog will \
+             retry"
         );
     }
 }
@@ -1671,6 +1678,11 @@ pub struct UpdateCleanupRequest {
     pub enabled: bool,
 }
 
+/// Save the cleanup flag and converge the `cleanup:{server}` crons on it.
+///
+/// The crons are converged in this same request: left to the DST watchdog, a
+/// cleanup turned off at 23:45 still fired at 23:50 and one turned on was
+/// registered only by the next sweep, up to 15 minutes later (JOB-028).
 #[instrument(skip_all)]
 pub async fn update_docker_cleanup(
     auth: AuthUser,
@@ -1688,6 +1700,7 @@ pub async fn update_docker_cleanup(
         .update(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
+    notify_scheduler_refresh(&state).await;
     Ok(Json(serde_json::json!({"status": "ok", "enabled": body.enabled})))
 }
 

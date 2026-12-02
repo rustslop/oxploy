@@ -36,6 +36,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::server::{ServerContext, is_local_server_id};
 
 /// Keep-alive ping interval in seconds.
 const PING_INTERVAL_SECS: u64 = 45;
@@ -184,6 +185,203 @@ pub struct DeploymentLogsQuery {
     pub app_name: String,
 }
 
+/// Query parameters for `/ws/docker-container-logs/{id}`.
+#[derive(Debug, Default, Deserialize)]
+pub struct ContainerLogsQuery {
+    /// Target server ID (optional; resolved from the container's owning resource when omitted).
+    #[serde(default)]
+    pub server_id: Option<String>,
+    /// Number of historical lines to tail (default 500).
+    pub tail: Option<u64>,
+    /// Optional UNIX timestamp lower bound.
+    pub since: Option<i64>,
+}
+
+/// Query parameters for `/ws/docker-container-terminal/{id}`.
+#[derive(Debug, Default, Deserialize)]
+pub struct ContainerTerminalQuery {
+    /// Target server ID (optional; resolved from the container's owning resource when omitted).
+    #[serde(default)]
+    pub server_id: Option<String>,
+    /// Initial terminal width in columns.
+    pub cols: Option<u16>,
+    /// Initial terminal height in rows.
+    pub rows: Option<u16>,
+}
+
+/// Query parameters for `/ws/listen-docker-stats-monitoring/{id}`.
+#[derive(Debug, Default, Deserialize)]
+pub struct ContainerStatsQuery {
+    /// Target server ID (optional; resolved from the container's owning resource when omitted).
+    #[serde(default)]
+    pub server_id: Option<String>,
+}
+
+/// Match a Docker container identifier against a managed resource `app_name`.
+///
+/// Exact matches (plain database/standalone containers) rank ahead of Swarm
+/// (`{app_name}.<slot>.<task>`) and Compose (`{app_name}-...` / `{app_name}_...`)
+/// prefixes; among prefix matches the longest `app_name` wins.
+fn match_app_name(container_id: &str, app_name: &str) -> Option<(bool, usize)> {
+    let normalized = container_id.trim_start_matches('/');
+    if app_name.is_empty() {
+        return None;
+    }
+    if normalized == app_name {
+        return Some((true, app_name.len()));
+    }
+    let rest = normalized.strip_prefix(app_name)?;
+    if rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_') {
+        Some((false, app_name.len()))
+    } else {
+        None
+    }
+}
+
+/// Look up the owning `server_id` for a container name matching a managed
+/// application, compose stack, database, or preview deployment.
+///
+/// Returns `Ok(Some(server_id))` when a resource matched (`None` inside means
+/// local host), or `Ok(None)` when `container_id` does not match any stored
+/// resource name (for example, a raw Docker container hex ID).
+async fn lookup_container_server_id(
+    db: &sea_orm::DatabaseConnection,
+    container_id: &str,
+) -> Result<Option<Option<String>>, oxploy_infra::error::InfraError> {
+    use oxploy_infra::db::services::{core as core_svc, infra as infra_svc};
+    use oxploy_infra::error::InfraError;
+
+    let mut best: Option<((bool, usize), Option<String>)> = None;
+    let mut consider = |app_name: &str, server_id: &Option<String>| {
+        if let Some(rank) = match_app_name(container_id, app_name)
+            && best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank)
+        {
+            best = Some((rank, server_id.clone()));
+        }
+    };
+
+    let apps = core_svc::find_all_applications(db)
+        .await
+        .map_err(|e| InfraError::OperationFailed(format!("failed to list applications: {e}")))?;
+    let mut app_servers = std::collections::HashMap::with_capacity(apps.len());
+    for app in &apps {
+        consider(&app.app_name, &app.server_id);
+        app_servers.insert(app.application_id.as_str(), app.server_id.clone());
+    }
+
+    let previews = infra_svc::find_all_preview_deployments(db).await.map_err(|e| {
+        InfraError::OperationFailed(format!("failed to list preview deployments: {e}"))
+    })?;
+    for preview in &previews {
+        let server_id = app_servers.get(preview.application_id.as_str()).cloned().flatten();
+        consider(&preview.app_name, &server_id);
+    }
+
+    let composes = core_svc::find_all_composes(db)
+        .await
+        .map_err(|e| InfraError::OperationFailed(format!("failed to list composes: {e}")))?;
+    for compose in &composes {
+        consider(&compose.app_name, &compose.server_id);
+    }
+
+    let postgres_list = infra_svc::find_all_postgres(db)
+        .await
+        .map_err(|e| InfraError::OperationFailed(format!("failed to list postgres: {e}")))?;
+    for pg in &postgres_list {
+        consider(&pg.app_name, &pg.server_id);
+    }
+
+    let mysql_list = infra_svc::find_all_mysql(db)
+        .await
+        .map_err(|e| InfraError::OperationFailed(format!("failed to list mysql: {e}")))?;
+    for m in &mysql_list {
+        consider(&m.app_name, &m.server_id);
+    }
+
+    let mariadb_list = infra_svc::find_all_mariadb(db)
+        .await
+        .map_err(|e| InfraError::OperationFailed(format!("failed to list mariadb: {e}")))?;
+    for m in &mariadb_list {
+        consider(&m.app_name, &m.server_id);
+    }
+
+    let mongo_list = infra_svc::find_all_mongo(db)
+        .await
+        .map_err(|e| InfraError::OperationFailed(format!("failed to list mongo: {e}")))?;
+    for m in &mongo_list {
+        consider(&m.app_name, &m.server_id);
+    }
+
+    let redis_list = infra_svc::find_all_redis(db)
+        .await
+        .map_err(|e| InfraError::OperationFailed(format!("failed to list redis: {e}")))?;
+    for r in &redis_list {
+        consider(&r.app_name, &r.server_id);
+    }
+
+    let libsql_list = infra_svc::find_all_libsql(db)
+        .await
+        .map_err(|e| InfraError::OperationFailed(format!("failed to list libsql: {e}")))?;
+    for l in &libsql_list {
+        consider(&l.app_name, &l.server_id);
+    }
+
+    Ok(best.map(|(_, server_id)| server_id))
+}
+
+/// Resolve a single [`ServerContext`] (and SSH tunnel, when remote) for a
+/// WebSocket container operation.
+///
+/// 1. When `explicit_server_id` is non-empty, resolves that server directly
+///    via [`ServerContext::resolve`] (never falling back to local).
+/// 2. Otherwise matches `container_id` against managed resources in Postgres
+///    and resolves the owning server.
+/// 3. If `container_id` is an opaque Docker ID or unmanaged container name,
+///    checks the local daemon and then registered remote servers, closing any
+///    probe tunnel that does not own the container and keeping the single
+///    matching tunnel for the life of the WebSocket connection.
+async fn resolve_container_server(
+    db: &sea_orm::DatabaseConnection,
+    container_id: &str,
+    explicit_server_id: Option<&str>,
+) -> Result<ServerContext, oxploy_infra::error::InfraError> {
+    if let Some(sid) = explicit_server_id.filter(|s| !s.is_empty()) {
+        return ServerContext::resolve(db, Some(sid)).await;
+    }
+
+    if let Some(resource_server_id) = lookup_container_server_id(db, container_id).await? {
+        return ServerContext::resolve(db, resource_server_id.as_deref()).await;
+    }
+
+    if let Ok(local) = ServerContext::resolve(db, None).await {
+        if local.docker().inspect_container(container_id).await.is_ok() {
+            return Ok(local);
+        }
+        local.close().await;
+    }
+
+    let servers = oxploy_infra::db::services::core::find_all_servers(db).await.map_err(|e| {
+        oxploy_infra::error::InfraError::OperationFailed(format!("failed to list servers: {e}"))
+    })?;
+
+    for server in servers {
+        if is_local_server_id(Some(&server.server_id)) {
+            continue;
+        }
+        let Ok(ctx) = ServerContext::resolve(db, Some(&server.server_id)).await else {
+            continue;
+        };
+        if ctx.docker().inspect_container(container_id).await.is_ok() {
+            return Ok(ctx);
+        }
+        ctx.close().await;
+    }
+
+    Err(oxploy_infra::error::InfraError::OperationFailed(format!(
+        "container {container_id} not found on local or any configured server"
+    )))
+}
+
 // ---------------------------------------------------------------------------
 // 1. /ws/terminal — SSH terminal (russh PTY)
 // ---------------------------------------------------------------------------
@@ -220,7 +418,16 @@ async fn handle_terminal(
 
     // If container_id is provided, delegate to Docker exec terminal
     if let Some(container_id) = &query.container_id {
-        handle_docker_exec_terminal(&mut socket, &state, container_id, cols, rows, reauth).await;
+        handle_docker_exec_terminal(
+            &mut socket,
+            &state,
+            container_id,
+            Some(query.server_id.as_str()),
+            cols,
+            rows,
+            reauth,
+        )
+        .await;
         return;
     }
 
@@ -312,7 +519,7 @@ async fn handle_terminal(
                             break;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                     Some(Ok(Message::Ping(data))) => {
                         let _ = socket.send(Message::Pong(data)).await;
                     }
@@ -351,99 +558,85 @@ async fn handle_terminal(
             }
         }
     }
+
+    drop(pty);
+    ssh_client.disconnect().await;
 }
 
-/// Handle Docker exec terminal when container_id is provided.
-// Complexity is inherent: interactive exec loop: select over stdout/stdin/reauth/ping arms.
-async fn handle_docker_exec_terminal(
+/// Relay an attached Docker exec TTY stream over a WebSocket until either
+/// side closes or live credential re-validation fails.
+async fn relay_exec_tty<O, I>(
     socket: &mut WebSocket,
     state: &AppState,
-    container_id: &str,
-    cols: u16,
-    rows: u16,
-    reauth: Option<WsCredential>,
-) {
-    use bollard::exec::StartExecResults;
+    output: O,
+    input: I,
+    reauth: Option<&WsCredential>,
+    send_close_on_eof: bool,
+) where
+    O: futures_util::Stream<Item = Result<bollard::container::LogOutput, bollard::errors::Error>>,
+    I: tokio::io::AsyncWrite,
+{
     use tokio::io::AsyncWriteExt;
 
-    let docker = &state.docker;
-    let exec_id = match docker
-        .create_exec(
-            container_id,
-            &[
-                "/bin/sh",
-                "-c",
-                "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi",
-            ],
-        )
-        .await
-    {
-        Ok(id) => id,
-        Err(e) => {
-            let _ = socket.send(Message::Text(format!("Failed to create exec: {e}").into())).await;
-            return;
-        }
-    };
-
-    let _ = docker.resize_exec(&exec_id, cols, rows).await;
-
-    let (mut output, mut input) = match docker.start_exec_tty(&exec_id).await {
-        Ok(StartExecResults::Attached { output, input }) => (output, input),
-        Ok(StartExecResults::Detached) => {
-            let _ = socket.send(Message::Text("Exec detached unexpectedly".into())).await;
-            return;
-        }
-        Err(e) => {
-            let _ = socket.send(Message::Text(format!("Failed to start exec: {e}").into())).await;
-            return;
-        }
-    };
-
+    let mut exec_output = std::pin::pin!(output);
+    let mut stdin_handle = std::pin::pin!(input);
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
     let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
 
     loop {
         tokio::select! {
+            // Cancellation safety: StreamExt::next is cancel-safe.
+            chunk = exec_output.next() => {
+                match chunk {
+                    Some(Ok(
+                        bollard::container::LogOutput::StdOut { message }
+                        | bollard::container::LogOutput::StdErr { message }
+                        | bollard::container::LogOutput::Console { message },
+                    )) => {
+                        if !message.is_empty()
+                            && socket.send(Message::Binary(message)).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => {
+                        if send_close_on_eof {
+                            let _ = socket.send(Message::Close(None)).await;
+                        }
+                        break;
+                    }
+                }
+            }
+            // Cancellation safety: WebSocket::recv is cancel-safe.
             msg = socket.recv() => {
                 match msg {
-                    Some(Ok(Message::Text(text))) => {
-                        if input.write_all(text.as_bytes()).await.is_err() {
-                            break;
-                        }
-                    }
                     Some(Ok(Message::Binary(data))) => {
-                        if input.write_all(&data).await.is_err() {
+                        if stdin_handle.write_all(&data).await.is_err() {
                             break;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Text(text))) => {
+                        if stdin_handle.write_all(text.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                     Some(Ok(Message::Ping(data))) => {
                         let _ = socket.send(Message::Pong(data)).await;
                     }
                     _ => {}
                 }
             }
-            output_msg = output.next() => {
-                match output_msg {
-                    Some(Ok(
-                        bollard::container::LogOutput::StdOut { message }
-                        | bollard::container::LogOutput::StdErr { message },
-                    )) => {
-                        if socket.send(Message::Binary(message)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) | None => break,
-                }
-            }
+            // Cancellation safety: Interval::tick is cancel-safe.
             _ = ping_interval.tick() => {
                 if socket.send(Message::Ping(vec![].into())).await.is_err() {
                     break;
                 }
             }
+            // Cancellation safety: Interval::tick is cancel-safe.
             _ = reauth_interval.tick() => {
-                if let Some(cred) = &reauth
+                if let Some(cred) = reauth
                     && !ws_credential_still_valid(state, cred).await
                 {
                     close_auth_expired(socket).await;
@@ -452,6 +645,73 @@ async fn handle_docker_exec_terminal(
             }
         }
     }
+}
+
+/// Handle Docker exec terminal when container_id is provided.
+async fn handle_docker_exec_terminal(
+    socket: &mut WebSocket,
+    state: &AppState,
+    container_id: &str,
+    server_id: Option<&str>,
+    cols: u16,
+    rows: u16,
+    reauth: Option<WsCredential>,
+) {
+    use bollard::exec::StartExecResults;
+
+    let ctx = match resolve_container_server(&state.db, container_id, server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = socket
+                .send(Message::Text(format!("Failed to resolve container server: {e}").into()))
+                .await;
+            return;
+        }
+    };
+
+    {
+        let docker = ctx.docker();
+        let exec_id = match docker
+            .create_exec(
+                container_id,
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi",
+                ],
+            )
+            .await
+        {
+            Ok(id) => id,
+            Err(e) => {
+                let _ =
+                    socket.send(Message::Text(format!("Failed to create exec: {e}").into())).await;
+                ctx.close().await;
+                return;
+            }
+        };
+
+        let _ = docker.resize_exec(&exec_id, cols, rows).await;
+
+        let (output, input) = match docker.start_exec_tty(&exec_id).await {
+            Ok(StartExecResults::Attached { output, input }) => (output, input),
+            Ok(StartExecResults::Detached) => {
+                let _ = socket.send(Message::Text("Exec detached unexpectedly".into())).await;
+                ctx.close().await;
+                return;
+            }
+            Err(e) => {
+                let _ =
+                    socket.send(Message::Text(format!("Failed to start exec: {e}").into())).await;
+                ctx.close().await;
+                return;
+            }
+        };
+
+        relay_exec_tty(socket, state, output, input, reauth.as_ref(), false).await;
+    }
+
+    ctx.close().await;
 }
 
 // ---------------------------------------------------------------------------
@@ -466,10 +726,13 @@ pub async fn container_logs_ws(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Path(container_id): Path<String>,
+    Query(query): Query<ContainerLogsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
     let reauth = WsCredential::from_headers(&headers);
-    Ok(ws.on_upgrade(move |socket| stream_container_logs(socket, state, container_id, reauth)))
+    Ok(ws.on_upgrade(move |socket| {
+        stream_container_logs(socket, state, container_id, query, reauth)
+    }))
 }
 
 /// Stream Docker container logs to the connected client.
@@ -477,61 +740,89 @@ async fn stream_container_logs(
     mut socket: WebSocket,
     state: AppState,
     container_id: String,
+    query: ContainerLogsQuery,
     reauth: Option<WsCredential>,
 ) {
-    let docker = &state.docker;
-    let log_stream = docker.container_logs(&container_id, 500, None);
-    let mut stream = std::pin::pin!(log_stream);
-    let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
-    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
+    let ctx = match resolve_container_server(&state.db, &container_id, query.server_id.as_deref())
+        .await
+    {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = socket
+                .send(Message::Text(
+                    serde_json::json!({
+                        "error": format!("failed to resolve container server: {e}")
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await;
+            return;
+        }
+    };
 
-    loop {
-        tokio::select! {
-            item = stream.next() => {
-                match item {
-                    Some(Ok(log_output)) => {
-                        let text = match log_output {
-                            bollard::container::LogOutput::StdOut { message }
-                            | bollard::container::LogOutput::StdErr { message } => {
-                                String::from_utf8_lossy(&message).into_owned()
+    {
+        let log_stream =
+            ctx.docker().container_logs(&container_id, query.tail.unwrap_or(500), query.since);
+        let mut stream = std::pin::pin!(log_stream);
+        let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+        let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
+
+        loop {
+            tokio::select! {
+                // Cancellation safety: StreamExt::next is cancel-safe.
+                item = stream.next() => {
+                    match item {
+                        Some(Ok(log_output)) => {
+                            let text = match log_output {
+                                bollard::container::LogOutput::StdOut { message }
+                                | bollard::container::LogOutput::StdErr { message } => {
+                                    String::from_utf8_lossy(&message).into_owned()
+                                }
+                                bollard::container::LogOutput::Console { message } => {
+                                    String::from_utf8_lossy(&message).into_owned()
+                                }
+                                _ => String::new(),
+                            };
+                            if !text.is_empty()
+                                && socket.send(Message::Text(text.into())).await.is_err()
+                            {
+                                break;
                             }
-                            bollard::container::LogOutput::Console { message } => {
-                                String::from_utf8_lossy(&message).into_owned()
-                            }
-                            _ => String::new(),
-                        };
-                        if !text.is_empty() && socket.send(Message::Text(text.into())).await.is_err()
-                        {
-                            break;
                         }
+                        Some(Err(_)) | None => break,
                     }
-                    Some(Err(_)) | None => break,
                 }
-            }
-            msg = socket.recv() => {
-                match msg {
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(Message::Ping(data))) => {
-                        let _ = socket.send(Message::Pong(data)).await;
+                // Cancellation safety: WebSocket::recv is cancel-safe.
+                msg = socket.recv() => {
+                    match msg {
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                        Some(Ok(Message::Ping(data))) => {
+                            let _ = socket.send(Message::Pong(data)).await;
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            _ = ping_interval.tick() => {
-                if socket.send(Message::Ping(vec![].into())).await.is_err() {
-                    break;
+                // Cancellation safety: Interval::tick is cancel-safe.
+                _ = ping_interval.tick() => {
+                    if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                        break;
+                    }
                 }
-            }
-            _ = reauth_interval.tick() => {
-                if let Some(cred) = &reauth
-                    && !ws_credential_still_valid(&state, cred).await
-                {
-                    close_auth_expired(&mut socket).await;
-                    break;
+                // Cancellation safety: Interval::tick is cancel-safe.
+                _ = reauth_interval.tick() => {
+                    if let Some(cred) = &reauth
+                        && !ws_credential_still_valid(&state, cred).await
+                    {
+                        close_auth_expired(&mut socket).await;
+                        break;
+                    }
                 }
             }
         }
     }
+
+    ctx.close().await;
 }
 
 // ---------------------------------------------------------------------------
@@ -546,12 +837,15 @@ pub async fn container_terminal_ws(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Path(container_id): Path<String>,
+    Query(query): Query<ContainerTerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Exec shell in a container — mirror the REST docker exec routes
     // (Execute/Docker).
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
     let reauth = WsCredential::from_headers(&headers);
-    Ok(ws.on_upgrade(move |socket| handle_container_terminal(socket, state, container_id, reauth)))
+    Ok(ws.on_upgrade(move |socket| {
+        handle_container_terminal(socket, state, container_id, query, reauth)
+    }))
 }
 
 /// Bidirectional terminal: create a Docker exec, relay WebSocket input as
@@ -561,117 +855,85 @@ async fn handle_container_terminal(
     mut socket: WebSocket,
     state: AppState,
     container_id: String,
+    query: ContainerTerminalQuery,
     reauth: Option<WsCredential>,
 ) {
-    // Create the exec instance in the container
-    let exec_id = match state
-        .docker
-        .create_exec(
-            &container_id,
-            &["/bin/sh", "-c", "TERM=xterm-256color; export TERM; exec /bin/sh"],
-        )
+    let ctx = match resolve_container_server(&state.db, &container_id, query.server_id.as_deref())
         .await
     {
-        Ok(id) => id,
+        Ok(ctx) => ctx,
         Err(e) => {
             let _ = socket
-                .send(Message::Text(format!("{{\"error\": \"exec create failed: {e}\"}}").into()))
+                .send(Message::Text(
+                    serde_json::json!({
+                        "error": format!("failed to resolve container server: {e}")
+                    })
+                    .to_string()
+                    .into(),
+                ))
                 .await;
             return;
         }
     };
 
-    // Start the exec with TTY enabled. Returns Attached { output, input }.
-    let exec_result = match state.docker.start_exec_tty(&exec_id).await {
-        Ok(result) => result,
-        Err(e) => {
-            let _ = socket
-                .send(Message::Text(format!("{{\"error\": \"exec start failed: {e}\"}}").into()))
+    {
+        let docker = ctx.docker();
+        // Create the exec instance in the container
+        let exec_id = match docker
+            .create_exec(
+                &container_id,
+                &["/bin/sh", "-c", "TERM=xterm-256color; export TERM; exec /bin/sh"],
+            )
+            .await
+        {
+            Ok(id) => id,
+            Err(e) => {
+                let _ = socket
+                    .send(Message::Text(
+                        serde_json::json!({ "error": format!("exec create failed: {e}") })
+                            .to_string()
+                            .into(),
+                    ))
+                    .await;
+                ctx.close().await;
+                return;
+            }
+        };
+
+        if query.cols.is_some() || query.rows.is_some() {
+            let _ = docker
+                .resize_exec(&exec_id, query.cols.unwrap_or(80), query.rows.unwrap_or(24))
                 .await;
+        }
+
+        // Start the exec with TTY enabled. Returns Attached { output, input }.
+        let exec_result = match docker.start_exec_tty(&exec_id).await {
+            Ok(result) => result,
+            Err(e) => {
+                let _ = socket
+                    .send(Message::Text(
+                        serde_json::json!({ "error": format!("exec start failed: {e}") })
+                            .to_string()
+                            .into(),
+                    ))
+                    .await;
+                ctx.close().await;
+                return;
+            }
+        };
+
+        let bollard::exec::StartExecResults::Attached { output, input } = exec_result else {
+            let _ = socket
+                .send(Message::Text("{\"error\": \"exec detached unexpectedly\"}".into()))
+                .await;
+            ctx.close().await;
             return;
-        }
-    };
+        };
 
-    let bollard::exec::StartExecResults::Attached { output, input } = exec_result else {
-        let _ =
-            socket.send(Message::Text("{\"error\": \"exec detached unexpectedly\"}".into())).await;
-        return;
-    };
-
-    let mut exec_output = std::pin::pin!(output);
-    let mut stdin_handle = std::pin::pin!(input);
-    let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
-    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
-
-    loop {
-        tokio::select! {
-            chunk = exec_output.next() => {
-                match chunk {
-                    Some(Ok(log_output)) => {
-                        let data = match log_output {
-                            bollard::container::LogOutput::StdOut { message }
-                            | bollard::container::LogOutput::StdErr { message } => {
-                                message.to_vec()
-                            }
-                            bollard::container::LogOutput::Console { message } => {
-                                message.to_vec()
-                            }
-                            _ => Vec::new(),
-                        };
-                        if !data.is_empty()
-                            && socket
-                                .send(Message::Binary(data.into()))
-                                .await
-                                .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Some(Err(_)) | None => {
-                        // Exec process exited or stream ended
-                        let _ = socket.send(Message::Close(None)).await;
-                        break;
-                    }
-                }
-            }
-            msg = socket.recv() => {
-                match msg {
-                    Some(Ok(Message::Binary(data))) => {
-                        // Forward binary input to exec stdin
-                        use tokio::io::AsyncWriteExt;
-                        if stdin_handle.write_all(&data).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Text(text))) => {
-                        // Text input — convert to bytes and forward
-                        use tokio::io::AsyncWriteExt;
-                        if stdin_handle.write_all(text.as_bytes()).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(Message::Ping(data))) => {
-                        let _ = socket.send(Message::Pong(data)).await;
-                    }
-                    _ => {}
-                }
-            }
-            _ = ping_interval.tick() => {
-                if socket.send(Message::Ping(vec![].into())).await.is_err() {
-                    break;
-                }
-            }
-            _ = reauth_interval.tick() => {
-                if let Some(cred) = &reauth
-                    && !ws_credential_still_valid(&state, cred).await
-                {
-                    close_auth_expired(&mut socket).await;
-                    break;
-                }
-            }
-        }
+        relay_exec_tty(&mut socket, &state, output, input, reauth.as_ref(), true).await;
     }
+
+    ctx.close().await;
 }
 
 // ---------------------------------------------------------------------------
@@ -798,10 +1060,13 @@ pub async fn container_stats_ws(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Path(container_id): Path<String>,
+    Query(query): Query<ContainerStatsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
     let reauth = WsCredential::from_headers(&headers);
-    Ok(ws.on_upgrade(move |socket| stream_container_stats(socket, state, container_id, reauth)))
+    Ok(ws.on_upgrade(move |socket| {
+        stream_container_stats(socket, state, container_id, query, reauth)
+    }))
 }
 
 /// Stream Docker container stats (CPU, memory, network, block I/O).
@@ -809,50 +1074,77 @@ async fn stream_container_stats(
     mut socket: WebSocket,
     state: AppState,
     container_id: String,
+    query: ContainerStatsQuery,
     reauth: Option<WsCredential>,
 ) {
-    let stats_stream = state.docker.stats(&container_id);
-    let mut stream = std::pin::pin!(stats_stream);
-    let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
-    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
+    let ctx = match resolve_container_server(&state.db, &container_id, query.server_id.as_deref())
+        .await
+    {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = socket
+                .send(Message::Text(
+                    serde_json::json!({
+                        "error": format!("failed to resolve container server: {e}")
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await;
+            return;
+        }
+    };
 
-    loop {
-        tokio::select! {
-            item = stream.next() => {
-                match item {
-                    Some(Ok(stats)) => {
-                        let json = serde_json::to_string(&stats).unwrap_or_default();
-                        if socket.send(Message::Text(json.into())).await.is_err() {
-                            break;
+    {
+        let stats_stream = ctx.docker().stats(&container_id);
+        let mut stream = std::pin::pin!(stats_stream);
+        let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+        let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
+
+        loop {
+            tokio::select! {
+                // Cancellation safety: StreamExt::next is cancel-safe.
+                item = stream.next() => {
+                    match item {
+                        Some(Ok(stats)) => {
+                            let json = serde_json::to_string(&stats).unwrap_or_default();
+                            if socket.send(Message::Text(json.into())).await.is_err() {
+                                break;
+                            }
                         }
+                        Some(Err(_)) | None => break,
                     }
-                    Some(Err(_)) | None => break,
                 }
-            }
-            msg = socket.recv() => {
-                match msg {
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(Message::Ping(data))) => {
-                        let _ = socket.send(Message::Pong(data)).await;
+                // Cancellation safety: WebSocket::recv is cancel-safe.
+                msg = socket.recv() => {
+                    match msg {
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                        Some(Ok(Message::Ping(data))) => {
+                            let _ = socket.send(Message::Pong(data)).await;
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            _ = ping_interval.tick() => {
-                if socket.send(Message::Ping(vec![].into())).await.is_err() {
-                    break;
+                // Cancellation safety: Interval::tick is cancel-safe.
+                _ = ping_interval.tick() => {
+                    if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                        break;
+                    }
                 }
-            }
-            _ = reauth_interval.tick() => {
-                if let Some(cred) = &reauth
-                    && !ws_credential_still_valid(&state, cred).await
-                {
-                    close_auth_expired(&mut socket).await;
-                    break;
+                // Cancellation safety: Interval::tick is cancel-safe.
+                _ = reauth_interval.tick() => {
+                    if let Some(cred) = &reauth
+                        && !ws_credential_still_valid(&state, cred).await
+                    {
+                        close_auth_expired(&mut socket).await;
+                        break;
+                    }
                 }
             }
         }
     }
+
+    ctx.close().await;
 }
 
 // ---------------------------------------------------------------------------

@@ -28,7 +28,9 @@
 //! puts once on the queue the backups, and tells of the other crons, that fell
 //! due while the server was off (JOB-015, P02.S07). A scheduled backup is the
 //! `backup` job a manual route starts, put on the queue by
-//! [`crate::backup::enqueue_scheduled`] (JOB-023). The monitoring sampler is
+//! [`crate::backup::enqueue_scheduled`] (JOB-023), and the nightly cleanup of a
+//! server is a `cleanup` job, put there by
+//! [`crate::cleanup::enqueue_scheduled`] (JOB-024). The monitoring sampler is
 //! kept out of it.
 
 use std::collections::{HashMap, HashSet};
@@ -353,7 +355,8 @@ impl JobScheduler {
     ///
     /// Reads `enable_docker_cleanup` from web_server_settings and server
     /// entities. For each enabled server (and the local Dokploy server),
-    /// registers a `50 23 * * *` cron that runs `run_cleanup`.
+    /// registers a `50 23 * * *` cron that puts a `cleanup` job on the queue
+    /// ([`crate::cleanup::enqueue_scheduled`]).
     ///
     /// Call once at startup, before [`Self::start`]: the missed runs are
     /// caught up after it, and no cron may fire before that. Idempotent:
@@ -411,7 +414,6 @@ impl JobScheduler {
     /// removed first so re-registration (settings reload, DST sweep) replaces
     /// the job instead of duplicating it.
     async fn register_cleanup_job(&self, server_id: &str, cron_expr: &str) -> Result<(), JobError> {
-        let docker = self.docker.clone();
         let db = self.db.clone();
         let key = format!("cleanup:{server_id}");
         let server_id_owned = server_id.to_string();
@@ -430,39 +432,13 @@ impl JobScheduler {
             normalize_cron_expression(cron_expr).as_ref(),
             tz,
             move |_uuid, _l| {
-                let docker = docker.clone();
                 let db = db.clone();
                 let server_id = server_id_owned.clone();
                 let key = closure_key.clone();
 
                 Box::pin(async move {
                     record_fire(&db, &key).await;
-                    info!(server_id = %server_id, "running scheduled Docker cleanup");
-
-                    let cleanup_job = crate::job::CleanupJob {
-                        server_id: server_id.clone(),
-                        prune_dangling: true,
-                        min_age_hours: 24,
-                    };
-
-                    match crate::cleanup::run_cleanup(&db, &docker, cleanup_job).await {
-                        Ok(result) => {
-                            info!(
-                                server_id = %server_id,
-                                containers_removed = result.containers_removed,
-                                images_removed = result.images_removed,
-                                bytes_freed = result.bytes_freed,
-                                "scheduled Docker cleanup completed"
-                            );
-                        }
-                        Err(e) => {
-                            error!(
-                                server_id = %server_id,
-                                error = %e,
-                                "scheduled Docker cleanup failed"
-                            );
-                        }
-                    }
+                    fire_cleanup(&db, &server_id).await;
                 })
             },
         )
@@ -876,6 +852,21 @@ pub(crate) async fn fire_backup(db: &DatabaseConnection, data_dir: &str, backup_
             backup_id = %backup_id,
             error = %e,
             "scheduled backup could not be put on the queue"
+        ),
+    }
+}
+
+async fn fire_cleanup(db: &DatabaseConnection, server_id: &str) {
+    match crate::cleanup::enqueue_scheduled(db, server_id).await {
+        Ok(job_id) => info!(
+            server_id = %server_id,
+            job_id = %job_id,
+            "scheduled Docker cleanup put on the queue"
+        ),
+        Err(e) => error!(
+            server_id = %server_id,
+            error = %e,
+            "scheduled Docker cleanup could not be put on the queue"
         ),
     }
 }

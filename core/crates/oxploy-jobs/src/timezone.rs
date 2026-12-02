@@ -129,6 +129,33 @@ pub fn next_run_in_timezone(
     parsed.find_next_occurrence(&after.with_timezone(&tz), false).ok()
 }
 
+/// Last fire time of a 5/6/7-field cron expression in `tz`, at or before
+/// `before`: the run that a server starting at `before` may have missed (see
+/// [`crate::catchup`]).
+///
+/// `before` is cut to whole seconds first. The search hands back the fraction
+/// of a second it was given along with the match, and a match that carried the
+/// boot's own fraction would read as later than a fire of the same second.
+/// Returns `None` when the expression cannot be parsed or has no occurrence at
+/// or before `before`.
+#[must_use]
+pub fn previous_run_in_timezone(
+    cron: &str,
+    tz: chrono_tz::Tz,
+    before: DateTime<Utc>,
+) -> Option<DateTime<chrono_tz::Tz>> {
+    use chrono::SubsecRound as _;
+
+    let normalized = crate::scheduler::normalize_cron_expression(cron);
+    let parsed = croner::parser::CronParser::builder()
+        .seconds(croner::parser::Seconds::Required)
+        .dom_and_dow(true)
+        .build()
+        .parse(normalized.as_ref())
+        .ok()?;
+    parsed.find_previous_occurrence(&before.trunc_subsecs(0).with_timezone(&tz), true).ok()
+}
+
 // ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------

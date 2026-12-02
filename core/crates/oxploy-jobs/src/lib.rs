@@ -5,6 +5,7 @@
 pub mod backup;
 pub mod build;
 pub mod cancel;
+pub mod catchup;
 pub mod cleanup;
 pub mod compose_builder;
 pub mod concurrency;

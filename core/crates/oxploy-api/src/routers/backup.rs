@@ -1402,12 +1402,11 @@ async fn load_backup_for_manual_run(
     Ok(backup)
 }
 
-/// Spawn a backup job in the background.
+/// Put the backup job of a manual route on the queue, and return the job's id.
 ///
-/// Resolves the S3 destination credentials, builds an [`S3Service`], and
-/// dispatches to [`oxploy_jobs::backup::run_backup`].
-///
-/// The deployment record and the job are one transaction: a job the queue
+/// The job is built by [`oxploy_jobs::backup::enqueue_backup`], which the cron
+/// of a scheduled backup goes through too (JOB-023), so both start the same
+/// job. The deployment record and the job are one transaction: a job the queue
 /// does not take leaves no record behind (JOB-022).
 async fn enqueue_backup_job(
     state: AppState,
@@ -1417,54 +1416,17 @@ async fn enqueue_backup_job(
     database: &str,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<String, ApiError> {
-    let backup_type_str = if database_type == "web-server" {
-        "web-server".to_owned()
-    } else {
-        backup_type_to_str(backup.backup_type).to_owned()
-    };
-    let data_dir = Some(state.config.data_dir.clone());
-    let log_path = format!(
-        "{}/logs/backups/{}.log",
-        data_dir.as_deref().unwrap_or("/var/lib/oxploy"),
-        backup.backup_id
-    );
-    let tx = state.db.begin().await?;
-    let deployment = oxploy_infra::db::services::core::create_deployment(
-        &tx,
-        format!("Backup: {}", backup.app_name),
-        log_path,
-        None,
-        None,
-    )
-    .await?;
-
-    let job = oxploy_jobs::job::BackupJob {
-        backup_id: backup.backup_id.clone(),
-        destination_id: backup.destination_id.clone(),
-        app_name: backup.app_name.clone(),
-        database_type: database_type.to_owned(),
-        service_name: service_name.to_owned(),
-        database: database.to_owned(),
-        prefix: backup.prefix.clone(),
-        keep_latest_count: backup.keep_latest_count,
-        backup_type: backup_type_str,
-        database_user: None,
-        database_password: None,
-        data_dir,
-        include_encryption_key: backup.include_encryption_key,
-        deployment_id: Some(deployment.deployment_id.clone()),
-    };
-
-    let new_job = oxploy_jobs::queue::NewJob::new(
-        oxploy_infra::db::entities::enums::JobKind::Backup,
-        &job,
-        None,
+    oxploy_jobs::backup::enqueue_backup(
+        &state.db,
+        &state.config.data_dir,
+        &backup,
+        database_type,
+        service_name,
+        database,
         actor,
     )
-    .map_err(ApiError::from)?;
-    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
-    tx.commit().await?;
-    Ok(queued.id)
+    .await
+    .map_err(ApiError::from)
 }
 
 #[cfg(test)]

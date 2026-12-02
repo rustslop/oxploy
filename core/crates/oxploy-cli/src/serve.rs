@@ -222,9 +222,10 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     }
 
     // Missed runs (P02.S07): a backup that fell due while the server was off
-    // runs once now, and the channels are told of any other cron that missed
-    // its run. Before the scheduler starts, so that no cron fires while the
-    // missed runs are told apart from the fired ones.
+    // is put once on the queue now, as its cron would have put it (P02.S12),
+    // and the channels are told of any other cron that missed its run. Before
+    // the scheduler starts, so that no cron fires while the missed runs are
+    // told apart from the fired ones.
     match scheduler.catch_up_missed_runs().await {
         Ok(caught_up) => tracing::info!(
             replayed = caught_up.replayed.len(),

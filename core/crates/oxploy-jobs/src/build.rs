@@ -13,6 +13,7 @@ use tracing::{info, instrument, warn};
 
 use oxploy_domain::types::BuildType;
 use oxploy_infra::docker::DockerClient;
+use oxploy_infra::docker::registry_auth::normalize_registry_address;
 
 use crate::JobError;
 use crate::cancel::CancelScope;
@@ -116,7 +117,7 @@ async fn build_dockerfile(
     // temporary CLI config dir so base images can be pulled from private
     // registries. The login targets the same daemon (DOCKER_HOST) as the
     // client. `None` when no registry auth is configured.
-    let auth_config_dir = cli_registry_login(
+    let auth_session = cli_registry_login(
         docker,
         ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()),
         &ctx.deployment_id,
@@ -129,11 +130,17 @@ async fn build_dockerfile(
     // The command runs via a helper so the registry logout + credential-dir
     // cleanup below executes on EVERY exit path — including spawn failure
     // and a cancel (judge apps-builds round 9, finding 1).
-    let spawn_result =
-        run_docker_build_command(docker, auth_config_dir.as_deref(), &args, &secrets, cancel).await;
+    let spawn_result = run_docker_build_command(
+        docker,
+        auth_session.as_ref().map(|(dir, _)| dir.as_path()),
+        &args,
+        &secrets,
+        cancel,
+    )
+    .await;
 
-    if let Some(dir) = &auth_config_dir {
-        cli_registry_logout(docker, dir).await;
+    if let Some((dir, host)) = &auth_session {
+        cli_registry_logout(docker, dir, host).await;
     }
 
     let output = spawn_result?;
@@ -320,9 +327,14 @@ async fn cli_registry_login(
     registry_auth: Option<&RegistryAuth>,
     deployment_id: &str,
     cancel: &CancelScope,
-) -> Result<Option<std::path::PathBuf>, JobError> {
+) -> Result<Option<(std::path::PathBuf, String)>, JobError> {
     use tokio::io::AsyncWriteExt;
     let Some(ra) = registry_auth else { return Ok(None) };
+
+    let host = normalize_registry_address(&ra.registry_url);
+    if host.is_empty() {
+        return Err(JobError::BuildFailed("registry URL is empty".to_owned()));
+    }
 
     let config_dir = crate::deploy::registry_dir_for(deployment_id);
     // Removed by the worker when the deploy ends, however it ends.
@@ -347,7 +359,7 @@ async fn cli_registry_login(
         .arg("--config")
         .arg(&config_dir)
         .arg("login")
-        .arg(&ra.registry_url)
+        .arg(&host)
         .arg("-u")
         .arg(&ra.username)
         .arg("--password-stdin")
@@ -375,23 +387,21 @@ async fn cli_registry_login(
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let _ = std::fs::remove_dir_all(&config_dir);
-        return Err(JobError::BuildFailed(format!(
-            "docker login to {} failed: {stderr}",
-            ra.registry_url
-        )));
+        return Err(JobError::BuildFailed(format!("docker login to {host} failed: {stderr}")));
     }
 
-    info!(registry = %ra.registry_url, "docker registry login succeeded");
-    Ok(Some(config_dir))
+    info!(registry = %host, "docker registry login succeeded");
+    Ok(Some((config_dir, host)))
 }
 
 /// Best-effort registry logout and cleanup of the temporary CLI config dir.
-async fn cli_registry_logout(docker: &DockerClient, config_dir: &std::path::Path) {
+async fn cli_registry_logout(docker: &DockerClient, config_dir: &std::path::Path, host: &str) {
     let output = docker
         .cli_command()
         .arg("--config")
         .arg(config_dir)
         .arg("logout")
+        .arg(host)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
@@ -433,6 +443,14 @@ async fn build_nixpacks(
 
     let args = nixpacks_build_args(ctx, &ctx.env_vars);
 
+    let auth_session = cli_registry_login(
+        docker,
+        ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()),
+        &ctx.deployment_id,
+        cancel,
+    )
+    .await?;
+
     let mut command = tokio::process::Command::new("nixpacks");
     // Nixpacks shells out to `docker` itself — export the client's
     // DOCKER_HOST so the build runs against the same daemon (build server
@@ -440,10 +458,19 @@ async fn build_nixpacks(
     if let Some(host) = docker.cli_docker_host() {
         command.env("DOCKER_HOST", host);
     }
+    if let Some((dir, _)) = &auth_session {
+        command.env("DOCKER_CONFIG", dir);
+    }
     command.args(&args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     // Nixpacks runs `docker build` itself. Its process group is killed as a
     // whole, so that build dies with it.
-    let output = cancel.run(&mut command).await?;
+    let spawn_result = cancel.run(&mut command).await;
+
+    if let Some((dir, host)) = &auth_session {
+        cli_registry_logout(docker, dir, host).await;
+    }
+
+    let output = spawn_result?;
 
     log_command_output(ctx, &output).await;
 
@@ -727,10 +754,28 @@ fn resolve_env_references(input: &str, env_vars: &HashMap<String, String>) -> St
 /// Generate a Docker image tag from the app name and a short commit/ULID hash.
 #[must_use]
 pub fn generate_image_tag(app_name: &str, registry_url: &str, hash: &str) -> String {
-    if registry_url.is_empty() {
+    generate_image_tag_with_prefix(app_name, registry_url, None, hash)
+}
+
+/// Generate a Docker image tag with an optional registry image prefix.
+///
+/// Any `http://` or `https://` scheme is stripped from `registry_url` so the
+/// tag is a valid Docker reference.
+#[must_use]
+pub fn generate_image_tag_with_prefix(
+    app_name: &str,
+    registry_url: &str,
+    image_prefix: Option<&str>,
+    hash: &str,
+) -> String {
+    let base = normalize_registry_address(registry_url.trim());
+    if base.is_empty() {
         format!("localhost:5000/{app_name}:{hash}")
+    } else if let Some(prefix) =
+        image_prefix.map(|p| p.trim().trim_matches('/')).filter(|p| !p.is_empty())
+    {
+        format!("{base}/{prefix}/{app_name}:{hash}")
     } else {
-        let base = registry_url.trim_end_matches('/');
         format!("{base}/{app_name}:{hash}")
     }
 }

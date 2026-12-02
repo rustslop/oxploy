@@ -29,6 +29,7 @@ pub struct ApplicationResponse {
     pub description: Option<String>,
     pub environment_id: String,
     pub server_id: Option<String>,
+    pub build_server_id: Option<String>,
     pub build_type: String,
     pub source_type: String,
     pub application_status: String,
@@ -36,6 +37,8 @@ pub struct ApplicationResponse {
     pub branch: Option<String>,
     pub docker_image: Option<String>,
     pub registry_url: Option<String>,
+    pub registry_id: Option<String>,
+    pub build_registry_id: Option<String>,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -54,6 +57,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             description: m.description,
             environment_id: m.environment_id,
             server_id: m.server_id,
+            build_server_id: m.build_server_id,
             build_type: format!("{:?}", m.build_type).to_lowercase(),
             source_type: format!("{:?}", m.source_type).to_lowercase(),
             application_status: format!("{:?}", m.application_status).to_lowercase(),
@@ -61,6 +65,8 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             branch: m.branch,
             docker_image: m.docker_image,
             registry_url: m.registry_url,
+            registry_id: m.registry_id,
+            build_registry_id: m.build_registry_id,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -158,6 +164,8 @@ pub struct CreateApplicationRequest {
     #[garde(skip)]
     pub server_id: Option<String>,
     #[garde(skip)]
+    pub build_server_id: Option<String>,
+    #[garde(skip)]
     pub build_type: Option<String>,
     #[garde(skip)]
     pub source_type: Option<String>,
@@ -170,6 +178,10 @@ pub struct CreateApplicationRequest {
     #[garde(skip)]
     pub registry_url: Option<String>,
     #[garde(skip)]
+    pub registry_id: Option<String>,
+    #[garde(skip)]
+    pub build_registry_id: Option<String>,
+    #[garde(skip)]
     pub build_secrets: Option<String>,
     #[garde(skip)]
     pub owner: Option<String>,
@@ -179,6 +191,50 @@ pub struct CreateApplicationRequest {
     pub custom_git_url: Option<String>,
     #[garde(skip)]
     pub custom_git_branch: Option<String>,
+}
+
+/// Validate that a registry is configured whenever `build_server_id` and
+/// `server_id` resolve to different servers, and that any referenced registry
+/// ID exists.
+async fn validate_build_server_registry(
+    db: &sea_orm::DatabaseConnection,
+    server_id: Option<&str>,
+    build_server_id: Option<&str>,
+    registry_id: Option<&str>,
+    build_registry_id: Option<&str>,
+    registry_url: Option<&str>,
+) -> Result<(), ApiError> {
+    let chosen_registry_id = build_registry_id
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| registry_id.filter(|s| !s.trim().is_empty()));
+    let has_registry_url = registry_url.is_some_and(|s| !s.trim().is_empty());
+
+    if let Some(reg_id) = chosen_registry_id
+        && oxploy_infra::db::services::infra::find_registry_by_id(db, reg_id).await?.is_none()
+    {
+        return Err(ApiError::Validation {
+            fields: std::collections::HashMap::from([(
+                "registry_id".to_owned(),
+                vec![format!("registry {reg_id} not found")],
+            )]),
+        });
+    }
+
+    if oxploy_infra::server::build_and_target_servers_differ(build_server_id, server_id)
+        && chosen_registry_id.is_none()
+        && !has_registry_url
+    {
+        return Err(ApiError::Validation {
+            fields: std::collections::HashMap::from([(
+                "registry_id".to_owned(),
+                vec![
+                    "a registry is required when build_server_id and server_id differ; set build_registry_id, registry_id, or registry_url".to_owned(),
+                ],
+            )]),
+        });
+    }
+
+    Ok(())
 }
 
 /// Create a new application.
@@ -204,6 +260,15 @@ pub async fn create_application(
     if let Some(ref source_type) = body.source_type {
         parse_source_type(source_type)?;
     }
+    validate_build_server_registry(
+        &state.db,
+        body.server_id.as_deref(),
+        body.build_server_id.as_deref(),
+        body.registry_id.as_deref(),
+        body.build_registry_id.as_deref(),
+        body.registry_url.as_deref(),
+    )
+    .await?;
     // Find the default environment for the project.
     let envs =
         oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
@@ -245,6 +310,9 @@ pub async fn create_application(
     if let Some(server_id) = body.server_id {
         active.server_id = Set(Some(server_id));
     }
+    if let Some(build_server_id) = body.build_server_id {
+        active.build_server_id = Set(crate::routers::proxy_sync::non_empty(build_server_id));
+    }
     if let Some(branch) = body.branch {
         active.branch = Set(Some(branch));
     }
@@ -264,7 +332,13 @@ pub async fn create_application(
         active.docker_image = Set(Some(docker_image));
     }
     if let Some(registry_url) = body.registry_url {
-        active.registry_url = Set(Some(registry_url));
+        active.registry_url = Set(crate::routers::proxy_sync::non_empty(registry_url));
+    }
+    if let Some(registry_id) = body.registry_id {
+        active.registry_id = Set(crate::routers::proxy_sync::non_empty(registry_id));
+    }
+    if let Some(build_registry_id) = body.build_registry_id {
+        active.build_registry_id = Set(crate::routers::proxy_sync::non_empty(build_registry_id));
     }
     if let Some(build_secrets) = body.build_secrets {
         active.build_secrets = Set(Some(build_secrets));
@@ -311,6 +385,8 @@ pub struct UpdateApplicationRequest {
     #[garde(skip)]
     pub server_id: Option<String>,
     #[garde(skip)]
+    pub build_server_id: Option<String>,
+    #[garde(skip)]
     pub build_type: Option<String>,
     #[garde(skip)]
     pub source_type: Option<String>,
@@ -328,6 +404,10 @@ pub struct UpdateApplicationRequest {
     pub docker_image: Option<String>,
     #[garde(skip)]
     pub registry_url: Option<String>,
+    #[garde(skip)]
+    pub registry_id: Option<String>,
+    #[garde(skip)]
+    pub build_registry_id: Option<String>,
     #[garde(skip)]
     pub build_secrets: Option<String>,
     #[garde(skip)]
@@ -440,6 +520,33 @@ pub async fn update_application(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    let effective_server_id = body.server_id.as_deref().or(existing.server_id.as_deref());
+    let effective_build_server_id = match body.build_server_id.as_deref() {
+        Some(v) => (!v.trim().is_empty()).then_some(v),
+        None => existing.build_server_id.as_deref(),
+    };
+    let effective_registry_id = match body.registry_id.as_deref() {
+        Some(v) => (!v.trim().is_empty()).then_some(v),
+        None => existing.registry_id.as_deref(),
+    };
+    let effective_build_registry_id = match body.build_registry_id.as_deref() {
+        Some(v) => (!v.trim().is_empty()).then_some(v),
+        None => existing.build_registry_id.as_deref(),
+    };
+    let effective_registry_url = match body.registry_url.as_deref() {
+        Some(v) => (!v.trim().is_empty()).then_some(v),
+        None => existing.registry_url.as_deref(),
+    };
+    validate_build_server_registry(
+        &state.db,
+        effective_server_id,
+        effective_build_server_id,
+        effective_registry_id,
+        effective_build_registry_id,
+        effective_registry_url,
+    )
+    .await?;
+
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -449,6 +556,9 @@ pub async fn update_application(
     }
     if let Some(server_id) = body.server_id {
         active.server_id = Set(Some(server_id));
+    }
+    if let Some(build_server_id) = body.build_server_id {
+        active.build_server_id = Set(crate::routers::proxy_sync::non_empty(build_server_id));
     }
     if let Some(branch) = body.branch {
         active.branch = Set(Some(branch));
@@ -469,7 +579,13 @@ pub async fn update_application(
         active.docker_image = Set(Some(docker_image));
     }
     if let Some(registry_url) = body.registry_url {
-        active.registry_url = Set(Some(registry_url));
+        active.registry_url = Set(crate::routers::proxy_sync::non_empty(registry_url));
+    }
+    if let Some(registry_id) = body.registry_id {
+        active.registry_id = Set(crate::routers::proxy_sync::non_empty(registry_id));
+    }
+    if let Some(build_registry_id) = body.build_registry_id {
+        active.build_registry_id = Set(crate::routers::proxy_sync::non_empty(build_registry_id));
     }
     if let Some(build_secrets) = body.build_secrets {
         active.build_secrets = Set(Some(build_secrets));
@@ -652,7 +768,11 @@ pub(crate) async fn enqueue_application_deploy(
         source_type: format!("{:?}", app.source_type).to_lowercase(),
         docker_image: app.docker_image.clone(),
         registry_url: app.registry_url.clone(),
-        registry_id: app.registry_id.clone(),
+        registry_id: app
+            .build_registry_id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .or_else(|| app.registry_id.clone()),
         repository: app.repository.clone(),
         owner: app.owner.clone(),
         branch: app.branch.clone(),
@@ -2128,6 +2248,7 @@ mod tests {
             description: Some("A test application".to_string()),
             environment_id: "env_01".to_string(),
             server_id: Some("srv_01".to_string()),
+            build_server_id: None,
             build_type: "nixpacks".to_string(),
             source_type: "github".to_string(),
             application_status: "running".to_string(),
@@ -2135,6 +2256,8 @@ mod tests {
             branch: Some("main".to_string()),
             docker_image: None,
             registry_url: None,
+            registry_id: None,
+            build_registry_id: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
@@ -2164,6 +2287,7 @@ mod tests {
             description: None,
             environment_id: "env_01".to_string(),
             server_id: None,
+            build_server_id: None,
             build_type: "dockerfile".to_string(),
             source_type: "docker".to_string(),
             application_status: "idle".to_string(),
@@ -2171,6 +2295,8 @@ mod tests {
             branch: None,
             docker_image: None,
             registry_url: None,
+            registry_id: None,
+            build_registry_id: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
@@ -2191,6 +2317,7 @@ mod tests {
             description: Some("test".to_string()),
             environment_id: "e1".to_string(),
             server_id: None,
+            build_server_id: None,
             build_type: "static".to_string(),
             source_type: "git".to_string(),
             application_status: "running".to_string(),
@@ -2198,6 +2325,8 @@ mod tests {
             branch: Some("develop".to_string()),
             docker_image: None,
             registry_url: None,
+            registry_id: None,
+            build_registry_id: None,
             created_at: "2025-06-15T10:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
@@ -2226,6 +2355,7 @@ mod tests {
             description: Some("desc".to_string()),
             environment_id: "env_01".to_string(),
             server_id: None,
+            build_server_id: None,
             build_type: "nixpacks".to_string(),
             source_type: "github".to_string(),
             application_status: "idle".to_string(),
@@ -2233,6 +2363,8 @@ mod tests {
             branch: None,
             docker_image: None,
             registry_url: None,
+            registry_id: None,
+            build_registry_id: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
@@ -2888,6 +3020,7 @@ mod tests {
             description: None,
             environment_id: String::new(),
             server_id: None,
+            build_server_id: None,
             build_type: String::new(),
             source_type: String::new(),
             application_status: String::new(),
@@ -2895,6 +3028,8 @@ mod tests {
             branch: None,
             docker_image: None,
             registry_url: None,
+            registry_id: None,
+            build_registry_id: None,
             created_at: String::new(),
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
@@ -2920,6 +3055,7 @@ mod tests {
             description: Some("Line1\nLine2\tTabbed".to_string()),
             environment_id: "env_01".to_string(),
             server_id: None,
+            build_server_id: None,
             build_type: "nixpacks".to_string(),
             source_type: "github".to_string(),
             application_status: "running".to_string(),
@@ -2927,6 +3063,8 @@ mod tests {
             branch: Some("feature/branch-name".to_string()),
             docker_image: None,
             registry_url: None,
+            registry_id: None,
+            build_registry_id: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),

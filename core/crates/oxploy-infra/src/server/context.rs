@@ -1,6 +1,6 @@
 //! Unified server execution context for local and remote servers (D-05).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -10,6 +10,7 @@ use tracing::instrument;
 use crate::db::services::core::find_server_by_id;
 use crate::db::services::infra::find_ssh_key_by_id;
 use crate::docker::DockerClient;
+use crate::docker::registry_auth::normalize_registry_address;
 use crate::error::InfraError;
 use crate::process::{LocalExecutor, ProcessExecutor, ProcessOutput, RemoteExecutor};
 use crate::ssh::SshClient;
@@ -207,6 +208,45 @@ fn shell_quote(s: &str) -> String {
 #[must_use]
 pub fn is_local_server_id(server_id: Option<&str>) -> bool {
     matches!(server_id, None | Some("" | "local"))
+}
+
+/// Returns `true` when `build_server_id` selects a server distinct from `target_server_id`.
+///
+/// An unset or empty `build_server_id` means "build on the target server" and returns `false`.
+/// Passing `Some("local")` explicitly selects the local Oxploy host, which differs from any
+/// remote target server.
+#[must_use]
+pub fn build_and_target_servers_differ(
+    build_server_id: Option<&str>,
+    target_server_id: Option<&str>,
+) -> bool {
+    let Some(raw_build) = build_server_id.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let build_canon = if is_local_server_id(Some(raw_build)) { None } else { Some(raw_build) };
+    let target_canon = if is_local_server_id(target_server_id) { None } else { target_server_id };
+    build_canon != target_canon
+}
+
+/// Temporary `docker --config` directory created by [`ServerContext::docker_login`].
+#[derive(Debug)]
+pub struct DockerAuthSession {
+    config_dir: PathBuf,
+    registry_host: String,
+}
+
+impl DockerAuthSession {
+    /// Path of the temporary Docker CLI configuration directory on the owning server.
+    #[must_use]
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    /// Normalized registry host address logged into this session.
+    #[must_use]
+    pub fn registry_host(&self) -> &str {
+        &self.registry_host
+    }
 }
 
 /// Single entry point for reaching Docker, a shell, and files on a server.
@@ -461,6 +501,227 @@ impl ServerContext {
             )));
         }
         Ok(())
+    }
+
+    /// Authenticate `docker` against `registry_url` on this server using a private
+    /// temporary `--config` directory and `--password-stdin`.
+    ///
+    /// Pass the returned [`DockerAuthSession`] to [`Self::docker_push`] or
+    /// [`Self::docker_pull`], and always clean it up with [`Self::docker_logout`].
+    #[instrument(skip(self, password), fields(local = self.is_local()))]
+    pub async fn docker_login(
+        &self,
+        registry_url: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<DockerAuthSession, InfraError> {
+        let host = normalize_registry_address(registry_url);
+        if host.is_empty() {
+            return Err(InfraError::OperationFailed("registry URL is empty".to_owned()));
+        }
+
+        if self.is_local() {
+            use tokio::io::AsyncWriteExt as _;
+
+            let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let config_dir =
+                std::env::temp_dir().join(format!("oxploy-registry-{}-{seq}", std::process::id()));
+            if let Err(e) = tokio::fs::remove_dir_all(&config_dir).await
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(InfraError::Io(e));
+            }
+            let mut builder = tokio::fs::DirBuilder::new();
+            #[cfg(unix)]
+            builder.mode(0o700);
+            builder.create(&config_dir).await.map_err(InfraError::Io)?;
+
+            let mut cmd = self.docker.cli_command();
+            cmd.arg("--config")
+                .arg(&config_dir)
+                .arg("login")
+                .arg("--username")
+                .arg(username)
+                .arg("--password-stdin")
+                .arg(&host)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+
+            let mut child = match cmd.spawn() {
+                Ok(child) => child,
+                Err(e) => {
+                    let _ = tokio::fs::remove_dir_all(&config_dir).await;
+                    return Err(InfraError::OperationFailed(format!(
+                        "failed to spawn docker login for {host}: {e}"
+                    )));
+                }
+            };
+
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(password.as_bytes()).await;
+                let _ = stdin.flush().await;
+            }
+
+            let output = match child.wait_with_output().await {
+                Ok(out) => out,
+                Err(e) => {
+                    let _ = tokio::fs::remove_dir_all(&config_dir).await;
+                    return Err(InfraError::OperationFailed(format!(
+                        "docker login to {host} failed: {e}"
+                    )));
+                }
+            };
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let _ = tokio::fs::remove_dir_all(&config_dir).await;
+                return Err(InfraError::OperationFailed(format!(
+                    "docker login to {host} failed: {}",
+                    stderr.trim()
+                )));
+            }
+
+            return Ok(DockerAuthSession { config_dir, registry_host: host });
+        }
+
+        let ssh = self
+            .ssh
+            .as_ref()
+            .ok_or_else(|| InfraError::ssh_msg("remote ServerContext has no SSH client"))?;
+
+        let mktemp =
+            self.executor().exec("umask 077 && mktemp -d /tmp/oxploy-registry-XXXXXX").await?;
+        if !mktemp.success() {
+            return Err(InfraError::OperationFailed(format!(
+                "failed to create remote registry config dir (exit {}): {}",
+                mktemp.exit_code,
+                mktemp.stderr.trim()
+            )));
+        }
+        let remote_dir = mktemp.stdout.trim();
+        if remote_dir.is_empty() {
+            return Err(InfraError::OperationFailed(
+                "mktemp returned an empty path for remote registry config dir".to_owned(),
+            ));
+        }
+
+        let cmd = format!(
+            "docker --config {} login --username {} --password-stdin {}",
+            shell_quote(remote_dir),
+            shell_quote(username),
+            shell_quote(&host),
+        );
+        let (output, _) = match ssh
+            .execute_command_with_stdin_stream(
+                &cmd,
+                std::io::Cursor::new(password.as_bytes().to_vec()),
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(e) => {
+                let _ = self.executor().exec(&format!("rm -rf {}", shell_quote(remote_dir))).await;
+                return Err(e);
+            }
+        };
+
+        if output.exit_code != 0 {
+            let _ = self.executor().exec(&format!("rm -rf {}", shell_quote(remote_dir))).await;
+            return Err(InfraError::OperationFailed(format!(
+                "remote docker login to {host} failed (exit {}): {}",
+                output.exit_code,
+                output.stderr.trim()
+            )));
+        }
+
+        Ok(DockerAuthSession { config_dir: PathBuf::from(remote_dir), registry_host: host })
+    }
+
+    /// Best-effort logout and removal of a temporary [`DockerAuthSession`] on this server.
+    #[instrument(skip(self, session), fields(local = self.is_local(), host = %session.registry_host))]
+    pub async fn docker_logout(&self, session: DockerAuthSession) {
+        if self.is_local() {
+            let _ = self
+                .docker
+                .cli_command()
+                .arg("--config")
+                .arg(&session.config_dir)
+                .arg("logout")
+                .arg(&session.registry_host)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .await;
+            let _ = tokio::fs::remove_dir_all(&session.config_dir).await;
+            return;
+        }
+
+        if let Some(dir) = session.config_dir.to_str() {
+            let cmd = format!(
+                "docker --config {} logout {} >/dev/null 2>&1; rm -rf {}",
+                shell_quote(dir),
+                shell_quote(&session.registry_host),
+                shell_quote(dir),
+            );
+            let _ = self.executor().exec(&cmd).await;
+        }
+    }
+
+    async fn run_docker_image_transfer(
+        &self,
+        subcommand: &str,
+        image: &str,
+        auth: Option<&DockerAuthSession>,
+    ) -> Result<ProcessOutput, InfraError> {
+        if self.is_local() {
+            let mut cmd = self.docker.cli_command();
+            if let Some(session) = auth {
+                cmd.arg("--config").arg(&session.config_dir);
+            }
+            cmd.arg(subcommand)
+                .arg(image)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            let output = cmd.output().await.map_err(|e| {
+                InfraError::OperationFailed(format!("failed to run docker {subcommand}: {e}"))
+            })?;
+            return Ok(ProcessOutput {
+                exit_code: output.status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
+        }
+
+        let cmd = if let Some(session) = auth {
+            let dir = path_str(&session.config_dir)?;
+            format!("docker --config {} {subcommand} {}", shell_quote(dir), shell_quote(image))
+        } else {
+            format!("docker {subcommand} {}", shell_quote(image))
+        };
+        self.executor().exec(&cmd).await
+    }
+
+    /// Push `image` from this server's Docker daemon to its registry.
+    #[instrument(skip(self, auth), fields(image = %image, local = self.is_local()))]
+    pub async fn docker_push(
+        &self,
+        image: &str,
+        auth: Option<&DockerAuthSession>,
+    ) -> Result<ProcessOutput, InfraError> {
+        self.run_docker_image_transfer("push", image, auth).await
+    }
+
+    /// Pull `image` onto this server's Docker daemon from its registry.
+    #[instrument(skip(self, auth), fields(image = %image, local = self.is_local()))]
+    pub async fn docker_pull(
+        &self,
+        image: &str,
+        auth: Option<&DockerAuthSession>,
+    ) -> Result<ProcessOutput, InfraError> {
+        self.run_docker_image_transfer("pull", image, auth).await
     }
 
     /// Close the Docker tunnel and disconnect the underlying SSH session, if any.

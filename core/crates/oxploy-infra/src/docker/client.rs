@@ -1324,6 +1324,16 @@ impl DockerClient {
         self.docker.create_service(config, None).await.map_err(InfraError::Docker)
     }
 
+    /// Deploy a Docker Swarm service with optional registry credentials.
+    #[instrument(skip(self, auth))]
+    pub async fn create_service_with_auth(
+        &self,
+        config: ServiceSpec,
+        auth: Option<bollard::auth::DockerCredentials>,
+    ) -> Result<bollard::models::ServiceCreateResponse, InfraError> {
+        self.docker.create_service(config, auth).await.map_err(InfraError::Docker)
+    }
+
     /// Inspect a Swarm service by name or ID.
     #[instrument(skip(self))]
     pub async fn inspect_service(
@@ -1349,6 +1359,23 @@ impl DockerClient {
             .map_err(|_| InfraError::OperationFailed("Service version too large for i32".into()))?;
         let options = UpdateServiceOptionsBuilder::default().version(version_i32).build();
         self.docker.update_service(name, spec, options, None).await.map_err(InfraError::Docker)?;
+        Ok(())
+    }
+
+    /// Update a Swarm service with optional registry credentials.
+    #[instrument(skip(self, auth))]
+    pub async fn update_service_with_auth(
+        &self,
+        name: &str,
+        spec: ServiceSpec,
+        version: u64,
+        auth: Option<bollard::auth::DockerCredentials>,
+    ) -> Result<(), InfraError> {
+        let version_i32: i32 = version
+            .try_into()
+            .map_err(|_| InfraError::OperationFailed("Service version too large for i32".into()))?;
+        let options = UpdateServiceOptionsBuilder::default().version(version_i32).build();
+        self.docker.update_service(name, spec, options, auth).await.map_err(InfraError::Docker)?;
         Ok(())
     }
 
@@ -1440,7 +1467,11 @@ impl DockerClient {
         use futures_util::StreamExt;
         let mut stream = self.pull_image_with_auth(image, auth);
         while let Some(result) = stream.next().await {
-            result.map_err(InfraError::Docker)?;
+            let info = result.map_err(InfraError::Docker)?;
+            if let Some(detail) = info.error_detail {
+                let message = detail.message.unwrap_or_else(|| "image pull failed".to_owned());
+                return Err(InfraError::OperationFailed(message));
+            }
         }
         Ok(())
     }
@@ -1455,8 +1486,13 @@ impl DockerClient {
         auth: Option<bollard::auth::DockerCredentials>,
     ) -> impl Stream<Item = Result<bollard::models::PushImageInfo, bollard::errors::Error>> {
         use bollard::query_parameters::PushImageOptions;
-        let options = PushImageOptions { tag: Some(image.to_string()), platform: None };
-        self.docker.push_image(image, Some(options), auth)
+        let last_slash = image.rfind('/').map_or(0, |i| i + 1);
+        let (repo, tag) = image[last_slash..].find(':').map_or((image, None), |rel_colon| {
+            let idx = last_slash + rel_colon;
+            (&image[..idx], Some(image[idx + 1..].to_owned()))
+        });
+        let options = PushImageOptions { tag, platform: None };
+        self.docker.push_image(repo, Some(options), auth)
     }
 
     /// Push an image to a registry with optional auth, consuming the entire stream.
@@ -1471,7 +1507,11 @@ impl DockerClient {
         use futures_util::StreamExt;
         let mut stream = self.push_image(image, auth);
         while let Some(result) = stream.next().await {
-            result.map_err(InfraError::Docker)?;
+            let info = result.map_err(InfraError::Docker)?;
+            if let Some(detail) = info.error_detail {
+                let message = detail.message.unwrap_or_else(|| "image push failed".to_owned());
+                return Err(InfraError::OperationFailed(message));
+            }
         }
         Ok(())
     }

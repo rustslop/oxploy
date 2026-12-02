@@ -134,6 +134,7 @@ pub async fn create_registry(
     let reg = oxploy_infra::db::services::infra::create_registry(
         &state.db,
         body.registry_name,
+        body.image_prefix.and_then(crate::routers::proxy_sync::non_empty),
         body.username,
         enc_password,
         body.registry_url,
@@ -212,74 +213,57 @@ pub async fn update_registry(
     Ok(Json(RegistryResponse::from(updated)))
 }
 
-/// Test a registry's credentials with `docker login --password-stdin`
-/// (local daemon; proxy-domains task 8). The password is piped via stdin —
-/// never argv, env, or logs.
+/// Query parameters for testing a registry connection on a specific server.
+#[derive(Debug, Default, Deserialize)]
+pub struct TestRegistryConnectionQuery {
+    /// Target server ID to run `docker login` on (defaults to local host).
+    pub server_id: Option<String>,
+}
+
+/// Test a registry's credentials with `docker login --password-stdin`.
+///
+/// Runs on the local host by default or on a remote server via SSH when
+/// `server_id` is supplied. The password is piped via stdin — never argv,
+/// env, or logs.
 #[instrument(skip_all)]
 pub async fn test_registry_connection(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<TestRegistryConnectionQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Registry)?;
     let reg = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
 
-    // Strip scheme for the docker CLI host argument.
-    let host = reg
-        .registry_url
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .to_owned();
-    if host.is_empty() {
+    if oxploy_infra::docker::registry_auth::normalize_registry_address(&reg.registry_url).is_empty()
+    {
         return Err(ApiError::BadRequest("registry url is empty".into()));
     }
 
-    let config_dir =
-        tempfile::tempdir().map_err(|e| ApiError::Internal(format!("tempdir: {e}")))?;
+    // J-20: decrypt the stored password (legacy plaintext passes
+    // through unchanged) — never write ciphertext to `docker login`.
+    let password = crypto::decrypt_value(state.encryption_key.as_deref(), &reg.password)
+        .map_err(|e| ApiError::Internal(format!("password decryption failed: {e}")))?;
 
-    let mut cmd = state.docker.cli_command();
-    cmd.args([
-        "--config",
-        config_dir.path().to_str().unwrap_or_default(),
-        "login",
-        "--password-stdin",
-        "--username",
-        &reg.username,
-        &host,
-    ]);
-    cmd.stdin(std::process::Stdio::piped());
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    let mut child =
-        cmd.spawn().map_err(|e| ApiError::Internal(format!("docker login spawn failed: {e}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt as _;
-        // J-20: decrypt the stored password (legacy plaintext passes
-        // through unchanged) — never write ciphertext to `docker login`.
-        let password = crypto::decrypt_value(state.encryption_key.as_deref(), &reg.password)
-            .map_err(|e| ApiError::Internal(format!("password decryption failed: {e}")))?;
-        let _ = stdin.write_all(password.as_bytes()).await;
-        // stdin dropped here closes the pipe.
+    let server_ctx =
+        oxploy_infra::server::ServerContext::resolve(&state.db, query.server_id.as_deref())
+            .await
+            .map_err(|e| ApiError::Upstream(format!("failed to connect to server: {e}")))?;
+
+    let login_res = server_ctx.docker_login(&reg.registry_url, &reg.username, &password).await;
+    match login_res {
+        Ok(session) => {
+            server_ctx.docker_logout(session).await;
+            server_ctx.close().await;
+            Ok(Json(serde_json::json!({ "ok": true })))
+        }
+        Err(e) => {
+            server_ctx.close().await;
+            Err(ApiError::Upstream(e.to_string()))
+        }
     }
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| ApiError::Internal(format!("docker login failed: {e}")))?;
-
-    // Best-effort logout to avoid leaving state in the throwaway config dir.
-    let mut logout = state.docker.cli_command();
-    logout.args(["--config", config_dir.path().to_str().unwrap_or_default(), "logout", &host]);
-    let _ = logout.output().await;
-
-    if !output.status.success() {
-        // stderr from docker login contains no credentials.
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(ApiError::Upstream(stderr.trim().to_owned()));
-    }
-    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[cfg(test)]

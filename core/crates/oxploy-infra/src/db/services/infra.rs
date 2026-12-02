@@ -63,6 +63,7 @@ pub async fn paginate<E: EntityTrait>(
 pub async fn create_registry(
     db: &DatabaseConnection,
     name: String,
+    image_prefix: Option<String>,
     username: String,
     password: String,
     registry_url: String,
@@ -72,7 +73,7 @@ pub async fn create_registry(
     let model = registry::ActiveModel {
         registry_id: Set(generate_id()),
         registry_name: Set(name),
-        image_prefix: Set(None),
+        image_prefix: Set(image_prefix),
         username: Set(username),
         password: Set(password),
         registry_url: Set(registry_url),

@@ -314,7 +314,11 @@ async fn spawn_deploys_for_apps(
             source_type: format!("{:?}", app.source_type).to_lowercase(),
             docker_image: app.docker_image.clone(),
             registry_url: app.registry_url.clone(),
-            registry_id: app.registry_id.clone(),
+            registry_id: app
+                .build_registry_id
+                .clone()
+                .filter(|id| !id.is_empty())
+                .or_else(|| app.registry_id.clone()),
             repository: app.repository.clone(),
             owner: app.owner.clone(),
             branch: app.branch.clone(),
@@ -438,7 +442,11 @@ pub(crate) async fn spawn_matching_previews(
             source_type: format!("{:?}", app.source_type).to_lowercase(),
             docker_image: app.docker_image.clone(),
             registry_url: app.registry_url.clone(),
-            registry_id: app.registry_id.clone(),
+            registry_id: app
+                .build_registry_id
+                .clone()
+                .filter(|id| !id.is_empty())
+                .or_else(|| app.registry_id.clone()),
             repository: app.repository.clone(),
             owner: app.owner.clone(),
             branch: Some(pr_branch.to_owned()),

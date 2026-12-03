@@ -214,10 +214,8 @@ pub fn validate_static_config_compatibility(
     custom_nginx_configuration: Option<&str>,
 ) -> Result<(), BuildOptionValidationError> {
     if custom_nginx_configuration.is_some_and(|c| !c.trim().is_empty()) {
-        let image = static_image
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_STATIC_IMAGE);
+        let image =
+            static_image.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_STATIC_IMAGE);
         if classify_static_image(image) != StaticServerKind::Nginx {
             return Err(BuildOptionValidationError::new(
                 "custom_nginx_configuration",
@@ -350,12 +348,12 @@ fn detect_heredoc_opener(line: &str) -> Option<(String, bool)> {
                 false
             };
             let rest = line.get(j..)?;
-            let delim = if let Some(inner) = rest.strip_prefix('\'') {
-                inner.split('\'').next().unwrap_or("")
-            } else if let Some(inner) = rest.strip_prefix('"') {
-                inner.split('"').next().unwrap_or("")
-            } else {
-                rest.split(|c: char| c.is_ascii_whitespace() || c == ';').next().unwrap_or("")
+            let delim = match (rest.strip_prefix('\''), rest.strip_prefix('"')) {
+                (Some(inner), _) => inner.split('\'').next().unwrap_or(""),
+                (_, Some(inner)) => inner.split('"').next().unwrap_or(""),
+                (None, None) => {
+                    rest.split(|c: char| c.is_ascii_whitespace() || c == ';').next().unwrap_or("")
+                }
             };
             if !delim.is_empty()
                 && delim.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')

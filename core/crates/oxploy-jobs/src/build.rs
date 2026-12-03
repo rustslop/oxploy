@@ -126,8 +126,11 @@ async fn build_dockerfile(
         prepare_injected_dockerfile(ctx, &source_dockerfile, &build_args, cancel).await?
     } else {
         if !ctx.inject_build_args_to_dockerfile {
-            debug_log(ctx, "skipping Dockerfile ARG injection (inject_build_args_to_dockerfile=false)")
-                .await;
+            debug_log(
+                ctx,
+                "skipping Dockerfile ARG injection (inject_build_args_to_dockerfile=false)",
+            )
+            .await;
         }
         None
     };
@@ -752,9 +755,15 @@ async fn build_static(
         .map_err(|e| JobError::BuildFailed(e.message))?;
 
     let server_kind = classify_static_image(&static_image);
-    let publish_dir = ctx.publish_directory.as_deref().filter(|p| !p.trim().is_empty()).unwrap_or(".");
-    let (dockerfile_content, extra_config) =
-        static_build_files(publish_dir, &static_image, server_kind, ctx.is_static_spa, custom_nginx);
+    let publish_dir =
+        ctx.publish_directory.as_deref().filter(|p| !p.trim().is_empty()).unwrap_or(".");
+    let (dockerfile_content, extra_config) = static_build_files(
+        publish_dir,
+        &static_image,
+        server_kind,
+        ctx.is_static_spa,
+        custom_nginx,
+    );
 
     let build_dir = &ctx.build_dir;
     let dockerfile_path = build_dir.join(STATIC_DOCKERFILE_NAME);
@@ -855,27 +864,30 @@ fn static_build_files<'a>(
                 .filter(|c| !c.trim().is_empty())
                 .or_else(|| is_static_spa.then_some(DEFAULT_SPA_NGINX_CONF));
 
-            if let Some(conf) = nginx_conf {
-                let dockerfile = format!(
-                    "FROM {static_image}\n\
-                     COPY {publish_dir} /usr/share/nginx/html\n\
-                     RUN rm -f /usr/share/nginx/html/{STATIC_DOCKERFILE_NAME} /usr/share/nginx/html/{STATIC_NGINX_CONF_NAME}\n\
-                     COPY {STATIC_NGINX_CONF_NAME} /etc/nginx/conf.d/default.conf\n\
-                     RUN nginx -t\n\
-                     EXPOSE 80\n\
-                     CMD [\"nginx\", \"-g\", \"daemon off;\"]\n"
-                );
-                (dockerfile, Some((STATIC_NGINX_CONF_NAME, conf)))
-            } else {
-                let dockerfile = format!(
-                    "FROM {static_image}\n\
-                     COPY {publish_dir} /usr/share/nginx/html\n\
-                     RUN rm -f /usr/share/nginx/html/{STATIC_DOCKERFILE_NAME} /usr/share/nginx/html/{STATIC_NGINX_CONF_NAME}\n\
-                     EXPOSE 80\n\
-                     CMD [\"nginx\", \"-g\", \"daemon off;\"]\n"
-                );
-                (dockerfile, None)
-            }
+            nginx_conf.map_or_else(
+                || {
+                    let dockerfile = format!(
+                        "FROM {static_image}\n\
+                         COPY {publish_dir} /usr/share/nginx/html\n\
+                         RUN rm -f /usr/share/nginx/html/{STATIC_DOCKERFILE_NAME} /usr/share/nginx/html/{STATIC_NGINX_CONF_NAME}\n\
+                         EXPOSE 80\n\
+                         CMD [\"nginx\", \"-g\", \"daemon off;\"]\n"
+                    );
+                    (dockerfile, None)
+                },
+                |conf| {
+                    let dockerfile = format!(
+                        "FROM {static_image}\n\
+                         COPY {publish_dir} /usr/share/nginx/html\n\
+                         RUN rm -f /usr/share/nginx/html/{STATIC_DOCKERFILE_NAME} /usr/share/nginx/html/{STATIC_NGINX_CONF_NAME}\n\
+                         COPY {STATIC_NGINX_CONF_NAME} /etc/nginx/conf.d/default.conf\n\
+                         RUN nginx -t\n\
+                         EXPOSE 80\n\
+                         CMD [\"nginx\", \"-g\", \"daemon off;\"]\n"
+                    );
+                    (dockerfile, Some((STATIC_NGINX_CONF_NAME, conf)))
+                },
+            )
         }
         StaticServerKind::Caddy => {
             if is_static_spa {
@@ -978,11 +990,7 @@ async fn build_railpack(
     debug_log(ctx, &format!("railpack {}", redact_cli_args(&prepare_args))).await;
 
     let mut command = tokio::process::Command::new("railpack");
-    command
-        .args(&prepare_args)
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.args(&prepare_args).env("NO_COLOR", "1").stdout(Stdio::piped()).stderr(Stdio::piped());
     let output = cancel.run(&mut command).await?;
     log_command_output(ctx, &output).await;
     if !output.status.success() {
@@ -1767,9 +1775,17 @@ mod tests {
 
     #[test]
     fn test_static_dockerfile_content_spa_has_try_files() {
-        let (plain_df, plain_cfg) =
-            static_build_files("./dist", DEFAULT_STATIC_IMAGE, StaticServerKind::Nginx, false, None);
-        assert!(!plain_df.contains("try_files"), "plain static should not add fallback: {plain_df}");
+        let (plain_df, plain_cfg) = static_build_files(
+            "./dist",
+            DEFAULT_STATIC_IMAGE,
+            StaticServerKind::Nginx,
+            false,
+            None,
+        );
+        assert!(
+            !plain_df.contains("try_files"),
+            "plain static should not add fallback: {plain_df}"
+        );
         assert!(plain_cfg.is_none());
         let (spa_df, spa_cfg) =
             static_build_files("./dist", DEFAULT_STATIC_IMAGE, StaticServerKind::Nginx, true, None);

@@ -188,8 +188,10 @@ pub fn daemon_config_with_network_settings(
         obj.insert("default-address-pools".to_owned(), docker_default_address_pools());
     }
 
-    let mut rendered = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
-        .map_err(|e| InfraError::OperationFailed(format!("failed to serialize daemon.json: {e}")))?;
+    let mut rendered =
+        serde_json::to_string_pretty(&serde_json::Value::Object(obj)).map_err(|e| {
+            InfraError::OperationFailed(format!("failed to serialize daemon.json: {e}"))
+        })?;
     rendered.push('\n');
     Ok(Some(rendered))
 }
@@ -258,11 +260,7 @@ pub async fn check_sysbox_installed(ctx: &ServerContext) -> Result<SysboxStatus,
     let detected_runtimes: Vec<String> =
         out.stdout.split_whitespace().map(ToOwned::to_owned).collect();
     let installed = detected_runtimes.iter().any(|r| r == SYSBOX_RUNTIME);
-    Ok(SysboxStatus {
-        installed,
-        runtime: SYSBOX_RUNTIME.to_owned(),
-        detected_runtimes,
-    })
+    Ok(SysboxStatus { installed, runtime: SYSBOX_RUNTIME.to_owned(), detected_runtimes })
 }
 
 /// Install Sysbox on the target Debian/Ubuntu server via its [`ServerContext`].

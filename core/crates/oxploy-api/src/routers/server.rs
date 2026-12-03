@@ -316,10 +316,7 @@ pub async fn update_server(
         }
         if !conflicts.is_empty() {
             return Err(ApiError::Validation {
-                fields: std::collections::HashMap::from([(
-                    "runtime_target".to_owned(),
-                    conflicts,
-                )]),
+                fields: std::collections::HashMap::from([("runtime_target".to_owned(), conflicts)]),
             });
         }
     }

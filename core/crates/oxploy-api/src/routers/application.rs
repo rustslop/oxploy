@@ -644,6 +644,7 @@ fn apply_health_check_update(
     }
 }
 
+#[allow(clippy::option_option)]
 fn deserialize_nullable_i32<'de, D>(deserializer: D) -> Result<Option<Option<i32>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -651,9 +652,7 @@ where
     Option::<i32>::deserialize(deserializer).map(Some)
 }
 
-fn deserialize_nullable_json<'de, D>(
-    deserializer: D,
-) -> Result<Option<serde_json::Value>, D::Error>
+fn deserialize_nullable_json<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -661,21 +660,21 @@ where
 }
 
 struct ContainerOptionsPatch {
-    limits_memory_swap: Option<Option<String>>,
-    limits_memory_swappiness: Option<Option<i32>>,
-    limits_cpuset: Option<Option<String>>,
-    limits_cpu_shares: Option<Option<i32>>,
-    custom_docker_run_options: Option<Option<String>>,
+    limits_memory_swap: NullablePatch<String>,
+    limits_memory_swappiness: NullablePatch<i32>,
+    limits_cpuset: NullablePatch<String>,
+    limits_cpu_shares: NullablePatch<i32>,
+    custom_docker_run_options: NullablePatch<String>,
     custom_labels: Option<serde_json::Value>,
     custom_network_aliases: Option<serde_json::Value>,
     gpu_enabled: Option<bool>,
-    gpu_driver: Option<Option<String>>,
-    gpu_count: Option<Option<String>>,
+    gpu_driver: NullablePatch<String>,
+    gpu_count: NullablePatch<String>,
     gpu_device_ids: Option<serde_json::Value>,
-    gpu_options: Option<Option<String>>,
-    container_runtime: Option<Option<String>>,
+    gpu_options: NullablePatch<String>,
+    container_runtime: NullablePatch<String>,
     is_consistent_container_name_enabled: Option<bool>,
-    custom_container_name: Option<Option<String>>,
+    custom_container_name: NullablePatch<String>,
 }
 
 struct ContainerOptionsBase {
@@ -767,50 +766,51 @@ async fn validate_container_options_patch(
     patch: ContainerOptionsPatch,
 ) -> Result<ValidatedContainerOptionsPatch, ApiError> {
     let runtime = oxploy_infra::server::resolve_server_runtime_target(db, target_server_id).await?;
-    let allow_privileged = oxploy_infra::db::services::core::find_web_server_settings(db, "default")
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|s| s.allow_privileged_container_options);
+    let allow_privileged =
+        oxploy_infra::db::services::core::find_web_server_settings(db, "default")
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|s| s.allow_privileged_container_options);
 
     let mut eff = base;
     let limits_memory_swap = match patch.limits_memory_swap {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             let norm = normalize_opt_string(v);
             eff.limits_memory_swap.clone_from(&norm);
             NullablePatch::Set(norm)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
     let limits_memory_swappiness = match patch.limits_memory_swappiness {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             eff.limits_memory_swappiness = v;
             NullablePatch::Set(v)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
     let limits_cpuset = match patch.limits_cpuset {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             let norm = normalize_opt_string(v);
             eff.limits_cpuset.clone_from(&norm);
             NullablePatch::Set(norm)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
     let limits_cpu_shares = match patch.limits_cpu_shares {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             eff.limits_cpu_shares = v;
             NullablePatch::Set(v)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
     let custom_docker_run_options = match patch.custom_docker_run_options {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             let norm = normalize_opt_string(v);
             eff.custom_docker_run_options.clone_from(&norm);
             NullablePatch::Set(norm)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
     let custom_labels_present = patch.custom_labels.is_some();
     if let Some(v) = patch.custom_labels {
@@ -824,51 +824,51 @@ async fn validate_container_options_patch(
         eff.gpu_enabled = v;
     }
     let gpu_driver = match patch.gpu_driver {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             let norm = normalize_opt_string(v);
             eff.gpu_driver.clone_from(&norm);
             NullablePatch::Set(norm)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
     let gpu_count = match patch.gpu_count {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             let norm = normalize_opt_string(v);
             eff.gpu_count.clone_from(&norm);
             NullablePatch::Set(norm)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
     let gpu_device_ids_present = patch.gpu_device_ids.is_some();
     if let Some(v) = patch.gpu_device_ids {
         eff.gpu_device_ids = (!v.is_null()).then_some(v);
     }
     let gpu_options = match patch.gpu_options {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             let norm = normalize_opt_string(v);
             eff.gpu_options.clone_from(&norm);
             NullablePatch::Set(norm)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
     let container_runtime = match patch.container_runtime {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             let norm = normalize_opt_string(v);
             eff.container_runtime.clone_from(&norm);
             NullablePatch::Set(norm)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
     if let Some(v) = patch.is_consistent_container_name_enabled {
         eff.is_consistent_container_name_enabled = v;
     }
     let custom_container_name = match patch.custom_container_name {
-        Some(v) => {
+        NullablePatch::Set(v) => {
             let norm = normalize_opt_string(v);
             eff.custom_container_name.clone_from(&norm);
             NullablePatch::Set(norm)
         }
-        None => NullablePatch::Unchanged,
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
 
     let domain_opts = oxploy_domain::container_options::AppContainerOptions {
@@ -905,7 +905,8 @@ async fn validate_container_options_patch(
 
     let custom_labels = if custom_labels_present {
         NullablePatch::Set(
-            (!validated.custom_labels.is_empty()).then(|| serde_json::json!(validated.custom_labels)),
+            (!validated.custom_labels.is_empty())
+                .then(|| serde_json::json!(validated.custom_labels)),
         )
     } else {
         NullablePatch::Unchanged
@@ -1066,21 +1067,41 @@ pub async fn create_application(
         resolved_server_id.as_deref(),
         ContainerOptionsBase::empty(),
         ContainerOptionsPatch {
-            limits_memory_swap: body.limits_memory_swap.map(Some),
-            limits_memory_swappiness: body.limits_memory_swappiness.map(Some),
-            limits_cpuset: body.limits_cpuset.map(Some),
-            limits_cpu_shares: body.limits_cpu_shares.map(Some),
-            custom_docker_run_options: body.custom_docker_run_options.map(Some),
+            limits_memory_swap: body
+                .limits_memory_swap
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            limits_memory_swappiness: body
+                .limits_memory_swappiness
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            limits_cpuset: body
+                .limits_cpuset
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            limits_cpu_shares: body
+                .limits_cpu_shares
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            custom_docker_run_options: body
+                .custom_docker_run_options
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
             custom_labels: body.custom_labels,
             custom_network_aliases: body.custom_network_aliases,
             gpu_enabled: body.gpu_enabled,
-            gpu_driver: body.gpu_driver.map(Some),
-            gpu_count: body.gpu_count.map(Some),
+            gpu_driver: body
+                .gpu_driver
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            gpu_count: body
+                .gpu_count
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
             gpu_device_ids: body.gpu_device_ids,
-            gpu_options: body.gpu_options.map(Some),
-            container_runtime: body.container_runtime.map(Some),
+            gpu_options: body
+                .gpu_options
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            container_runtime: body
+                .container_runtime
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
             is_consistent_container_name_enabled: body.is_consistent_container_name_enabled,
-            custom_container_name: body.custom_container_name.map(Some),
+            custom_container_name: body
+                .custom_container_name
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
         },
     )
     .await?;
@@ -1535,21 +1556,33 @@ pub async fn update_application(
         resolved_server_id.as_deref(),
         ContainerOptionsBase::from_model(&existing),
         ContainerOptionsPatch {
-            limits_memory_swap: body.limits_memory_swap,
-            limits_memory_swappiness: body.limits_memory_swappiness,
-            limits_cpuset: body.limits_cpuset,
-            limits_cpu_shares: body.limits_cpu_shares,
-            custom_docker_run_options: body.custom_docker_run_options,
+            limits_memory_swap: body
+                .limits_memory_swap
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            limits_memory_swappiness: body
+                .limits_memory_swappiness
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            limits_cpuset: body.limits_cpuset.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            limits_cpu_shares: body
+                .limits_cpu_shares
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            custom_docker_run_options: body
+                .custom_docker_run_options
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
             custom_labels: body.custom_labels,
             custom_network_aliases: body.custom_network_aliases,
             gpu_enabled: body.gpu_enabled,
-            gpu_driver: body.gpu_driver,
-            gpu_count: body.gpu_count,
+            gpu_driver: body.gpu_driver.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            gpu_count: body.gpu_count.map_or(NullablePatch::Unchanged, NullablePatch::Set),
             gpu_device_ids: body.gpu_device_ids,
-            gpu_options: body.gpu_options,
-            container_runtime: body.container_runtime,
+            gpu_options: body.gpu_options.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            container_runtime: body
+                .container_runtime
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
             is_consistent_container_name_enabled: body.is_consistent_container_name_enabled,
-            custom_container_name: body.custom_container_name,
+            custom_container_name: body
+                .custom_container_name
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
         },
     )
     .await?;

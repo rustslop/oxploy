@@ -18,8 +18,8 @@ use crate::db::entities::{
     ai, backup, certificate, custom_notification, deployment, destination, discord, domain,
     email_notification, git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount,
     mysql, notification, ntfy, organization, patch, port, postgres, preview_deployment,
-    project_tag, pushover, redirect, redis, registry, resend, resource_transfer, rollback, schedule,
-    security, slack, ssh_key, tag, teams, telegram, volume_backup, web_server_settings,
+    project_tag, pushover, redirect, redis, registry, resend, resource_transfer, rollback,
+    schedule, security, slack, ssh_key, tag, teams, telegram, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {

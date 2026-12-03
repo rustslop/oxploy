@@ -76,12 +76,7 @@ impl TransferResourceKind {
     pub const fn is_database(self) -> bool {
         matches!(
             self,
-            Self::Postgres
-                | Self::Mysql
-                | Self::Mariadb
-                | Self::Mongo
-                | Self::Redis
-                | Self::Libsql
+            Self::Postgres | Self::Mysql | Self::Mariadb | Self::Mongo | Self::Redis | Self::Libsql
         )
     }
 
@@ -343,10 +338,10 @@ pub fn validate_move_servers(
 /// Derive a display name for a cloned resource.
 #[must_use]
 pub fn derive_clone_display_name(source_name: &str, requested_name: Option<&str>) -> String {
-    match requested_name.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(name) => name.to_owned(),
-        None => format!("{source_name} (copy)"),
-    }
+    requested_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("{source_name} (copy)"), str::to_owned)
 }
 
 /// Derive and validate a unique Docker-safe `app_name` for a cloned resource.
@@ -397,7 +392,7 @@ pub fn derive_clone_app_name(
         prefix.pop();
     }
     if prefix.is_empty() || !prefix.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
-        prefix = "app".to_owned();
+        "app".clone_into(&mut prefix);
     }
 
     let candidate = format!("{prefix}{tail}");

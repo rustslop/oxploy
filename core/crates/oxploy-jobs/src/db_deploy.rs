@@ -254,12 +254,12 @@ async fn deploy_postgres(
     )
     .await
     {
-            Ok(net) => net,
-            Err(e) => {
-                let _ = update_postgres_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
+        Ok(net) => net,
+        Err(e) => {
+            let _ = update_postgres_status(db, id, ApplicationStatus::Error).await;
+            return Err(e);
+        }
+    };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -339,12 +339,12 @@ async fn deploy_mysql(
     )
     .await
     {
-            Ok(net) => net,
-            Err(e) => {
-                let _ = update_mysql_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
+        Ok(net) => net,
+        Err(e) => {
+            let _ = update_mysql_status(db, id, ApplicationStatus::Error).await;
+            return Err(e);
+        }
+    };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -424,12 +424,12 @@ async fn deploy_mariadb(
     )
     .await
     {
-            Ok(net) => net,
-            Err(e) => {
-                let _ = update_mariadb_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
+        Ok(net) => net,
+        Err(e) => {
+            let _ = update_mariadb_status(db, id, ApplicationStatus::Error).await;
+            return Err(e);
+        }
+    };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -507,12 +507,12 @@ async fn deploy_mongo(
     )
     .await
     {
-            Ok(net) => net,
-            Err(e) => {
-                let _ = update_mongo_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
+        Ok(net) => net,
+        Err(e) => {
+            let _ = update_mongo_status(db, id, ApplicationStatus::Error).await;
+            return Err(e);
+        }
+    };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -602,12 +602,12 @@ async fn deploy_redis(
     )
     .await
     {
-            Ok(net) => net,
-            Err(e) => {
-                let _ = update_redis_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
+        Ok(net) => net,
+        Err(e) => {
+            let _ = update_redis_status(db, id, ApplicationStatus::Error).await;
+            return Err(e);
+        }
+    };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -697,12 +697,12 @@ async fn deploy_libsql(
     )
     .await
     {
-            Ok(net) => net,
-            Err(e) => {
-                let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
+        Ok(net) => net,
+        Err(e) => {
+            let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;
+            return Err(e);
+        }
+    };
 
     let res = pull_and_start_container(
         server_ctx.docker(),

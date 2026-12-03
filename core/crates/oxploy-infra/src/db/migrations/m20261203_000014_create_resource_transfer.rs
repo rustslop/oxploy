@@ -16,8 +16,10 @@ pub struct Migration;
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
-        db.execute_unprepared("ALTER TYPE \"job_kind\" ADD VALUE IF NOT EXISTS 'resource_transfer'")
-            .await?;
+        db.execute_unprepared(
+            "ALTER TYPE \"job_kind\" ADD VALUE IF NOT EXISTS 'resource_transfer'",
+        )
+        .await?;
 
         manager
             .create_table(
@@ -65,12 +67,7 @@ impl MigrationTrait for Migration {
                             .not_null()
                             .default(1),
                     )
-                    .col(
-                        ColumnDef::new(ResourceTransfer::Suffix)
-                            .text()
-                            .not_null()
-                            .default(""),
-                    )
+                    .col(ColumnDef::new(ResourceTransfer::Suffix).text().not_null().default(""))
                     .col(ColumnDef::new(ResourceTransfer::EnvironmentId).text())
                     .col(
                         ColumnDef::new(ResourceTransfer::CreatedAt)
@@ -103,9 +100,7 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table(ResourceTransfer::Table).to_owned())
-            .await?;
+        manager.drop_table(Table::drop().table(ResourceTransfer::Table).to_owned()).await?;
         // PostgreSQL cannot drop an enum value; migrations are forward-only (D-16).
         Ok(())
     }

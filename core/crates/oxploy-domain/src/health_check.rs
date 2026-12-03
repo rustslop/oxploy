@@ -143,7 +143,9 @@ pub struct GeneratedHealthCheck {
 /// # Errors
 ///
 /// Returns [`HealthCheckValidationError`] for unknown values.
-pub fn validate_health_check_type(raw: &str) -> Result<HealthCheckType, HealthCheckValidationError> {
+pub fn validate_health_check_type(
+    raw: &str,
+) -> Result<HealthCheckType, HealthCheckValidationError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "http" => Ok(HealthCheckType::Http),
         "cmd" | "command" => Ok(HealthCheckType::Cmd),
@@ -486,7 +488,8 @@ pub fn generate_health_check(
             cmd.to_owned()
         }
         HealthCheckType::Http => {
-            let port = cfg.port.or(fallback_port).filter(|&p| (1..=65535).contains(&p)).unwrap_or(80);
+            let port =
+                cfg.port.or(fallback_port).filter(|&p| (1..=65535).contains(&p)).unwrap_or(80);
             let scheme =
                 if cfg.scheme.trim().eq_ignore_ascii_case("https") { "https" } else { "http" };
             let host = format_host_for_url(&cfg.host);
@@ -533,16 +536,18 @@ fn build_http_probe_script(
     let wget_tls = if is_https { " --no-check-certificate" } else { "" };
     let wget_method = if method == "HEAD" { " --spider" } else { "" };
 
-    let (curl_cmd, wget_cmd) = match response_text {
-        None => (
-            format!(
-                "code=$(curl -sS{curl_tls} {curl_method} -o /dev/null -w '%{{http_code}}' {q_url}) && [ \"$code\" = {q_code} ]"
-            ),
-            format!(
-                "code=$(wget -q -S{wget_tls}{wget_method} -O /dev/null {q_url} 2>&1 | awk '/^[[:space:]]*HTTP\\/[0-9.]+[[:space:]]+[0-9]+/{{c=$2}} END{{print c}}'); [ \"$code\" = {q_code} ]"
-            ),
-        ),
-        Some(text) => {
+    let (curl_cmd, wget_cmd) = response_text.map_or_else(
+        || {
+            (
+                format!(
+                    "code=$(curl -sS{curl_tls} {curl_method} -o /dev/null -w '%{{http_code}}' {q_url}) && [ \"$code\" = {q_code} ]"
+                ),
+                format!(
+                    "code=$(wget -q -S{wget_tls}{wget_method} -O /dev/null {q_url} 2>&1 | awk '/^[[:space:]]*HTTP\\/[0-9.]+[[:space:]]+[0-9]+/{{c=$2}} END{{print c}}'); [ \"$code\" = {q_code} ]"
+                ),
+            )
+        },
+        |text| {
             let q_text = sh_single_quote(text);
             (
                 format!(
@@ -552,8 +557,8 @@ fn build_http_probe_script(
                     "body=$( (code=$(wget -q -S{wget_tls}{wget_method} -O - {q_url} 2>&1 1>&3 | awk '/^[[:space:]]*HTTP\\/[0-9.]+[[:space:]]+[0-9]+/{{c=$2}} END{{print c}}'); [ \"$code\" = {q_code} ]) 3>&1 ) && printf '%s\\n' \"$body\" | grep -F -q -e {q_text}"
                 ),
             )
-        }
-    };
+        },
+    );
 
     format!(
         "if command -v curl >/dev/null 2>&1; then {curl_cmd}; elif command -v wget >/dev/null 2>&1; then {wget_cmd}; else exit 1; fi"
@@ -582,12 +587,13 @@ pub fn deploy_readiness_timeout_secs(
     let to_secs = |ns: Option<i64>, default: u64| -> u64 {
         ns.and_then(|v| u64::try_from(v.max(0) / NANOS_PER_SEC).ok()).unwrap_or(default)
     };
-    let interval_s = to_secs(interval_ns, 5).max(1);
-    let timeout_s = to_secs(timeout_ns, 5).max(1);
-    let start_s = to_secs(start_period_ns, 0);
-    let retries_u = retries.and_then(|r| u64::try_from(r.max(1)).ok()).unwrap_or(3);
+    let interval_secs = to_secs(interval_ns, 5).max(1);
+    let timeout_secs = to_secs(timeout_ns, 5).max(1);
+    let start_secs = to_secs(start_period_ns, 0);
+    let retry_count = retries.and_then(|r| u64::try_from(r.max(1)).ok()).unwrap_or(3);
 
-    let probe_budget = start_s.saturating_add(retries_u.saturating_mul(interval_s.saturating_add(timeout_s)));
+    let probe_budget = start_secs
+        .saturating_add(retry_count.saturating_mul(interval_secs.saturating_add(timeout_secs)));
     probe_budget
         .saturating_add(MIN_DEPLOY_READINESS_TIMEOUT_SECS)
         .clamp(MIN_DEPLOY_READINESS_TIMEOUT_SECS, MAX_DEPLOY_READINESS_TIMEOUT_SECS)

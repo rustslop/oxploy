@@ -55,10 +55,7 @@ impl MigrationTrait for Migration {
                     )
                     .add_column(ColumnDef::new(Application::HealthCheckPort).integer().null())
                     .add_column(
-                        ColumnDef::new(Application::HealthCheckPath)
-                            .text()
-                            .not_null()
-                            .default("/"),
+                        ColumnDef::new(Application::HealthCheckPath).text().not_null().default("/"),
                     )
                     .add_column(
                         ColumnDef::new(Application::HealthCheckReturnCode)
@@ -119,10 +116,7 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
-        manager
-            .get_connection()
-            .execute_unprepared("DROP TYPE \"health_check_type\"")
-            .await?;
+        manager.get_connection().execute_unprepared("DROP TYPE \"health_check_type\"").await?;
         Ok(())
     }
 }

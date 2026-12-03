@@ -353,17 +353,22 @@ struct HealthCheckUpdate {
     start_period: Option<i32>,
 }
 
+enum NullablePatch<T> {
+    Unchanged,
+    Set(Option<T>),
+}
+
 struct ValidatedHealthCheckUpdate {
     enabled: Option<bool>,
     check_type: Option<HealthCheckType>,
-    command: Option<Option<String>>,
+    command: NullablePatch<String>,
     method: Option<String>,
     scheme: Option<String>,
     host: Option<String>,
-    port: Option<Option<i32>>,
+    port: Option<i32>,
     path: Option<String>,
     return_code: Option<i32>,
-    response_text: Option<Option<String>>,
+    response_text: NullablePatch<String>,
     interval: Option<i32>,
     timeout: Option<i32>,
     retries: Option<i32>,
@@ -402,16 +407,16 @@ fn validate_health_check_update(
     let command = match patch.command {
         Some(raw) => {
             let normalized = hc::validate_health_check_command(&raw).map_err(hc_err)?;
-            effective.command = normalized.clone();
-            Some(normalized)
+            effective.command.clone_from(&normalized);
+            NullablePatch::Set(normalized)
         }
-        None => None,
+        None => NullablePatch::Unchanged,
     };
 
     let method = match patch.method {
         Some(raw) => {
             let normalized = hc::validate_health_check_method(&raw).map_err(hc_err)?;
-            effective.method = normalized.clone();
+            effective.method.clone_from(&normalized);
             Some(normalized)
         }
         None => None,
@@ -420,7 +425,7 @@ fn validate_health_check_update(
     let scheme = match patch.scheme {
         Some(raw) => {
             let normalized = hc::validate_health_check_scheme(&raw).map_err(hc_err)?;
-            effective.scheme = normalized.clone();
+            effective.scheme.clone_from(&normalized);
             Some(normalized)
         }
         None => None,
@@ -429,7 +434,7 @@ fn validate_health_check_update(
     let host = match patch.host {
         Some(raw) => {
             let normalized = hc::validate_health_check_host(&raw).map_err(hc_err)?;
-            effective.host = normalized.clone();
+            effective.host.clone_from(&normalized);
             Some(normalized)
         }
         None => None,
@@ -439,7 +444,7 @@ fn validate_health_check_update(
         Some(p) => {
             let valid = hc::validate_health_check_port(p).map_err(hc_err)?;
             effective.port = Some(valid);
-            Some(Some(valid))
+            Some(valid)
         }
         None => None,
     };
@@ -447,7 +452,7 @@ fn validate_health_check_update(
     let path = match patch.path {
         Some(raw) => {
             let normalized = hc::validate_health_check_path(&raw).map_err(hc_err)?;
-            effective.path = normalized.clone();
+            effective.path.clone_from(&normalized);
             Some(normalized)
         }
         None => None,
@@ -465,10 +470,10 @@ fn validate_health_check_update(
     let response_text = match patch.response_text {
         Some(raw) => {
             let normalized = hc::validate_health_check_response_text(&raw).map_err(hc_err)?;
-            effective.response_text = normalized.clone();
-            Some(normalized)
+            effective.response_text.clone_from(&normalized);
+            NullablePatch::Set(normalized)
         }
-        None => None,
+        None => NullablePatch::Unchanged,
     };
 
     let interval = match patch.interval {
@@ -537,7 +542,7 @@ fn apply_health_check_update(
     if let Some(v) = validated.check_type {
         active.health_check_type = Set(v);
     }
-    if let Some(v) = validated.command {
+    if let NullablePatch::Set(v) = validated.command {
         active.health_check_command = Set(v);
     }
     if let Some(v) = validated.method {
@@ -550,7 +555,7 @@ fn apply_health_check_update(
         active.health_check_host = Set(v);
     }
     if let Some(v) = validated.port {
-        active.health_check_port = Set(v);
+        active.health_check_port = Set(Some(v));
     }
     if let Some(v) = validated.path {
         active.health_check_path = Set(v);
@@ -558,7 +563,7 @@ fn apply_health_check_update(
     if let Some(v) = validated.return_code {
         active.health_check_return_code = Set(v);
     }
-    if let Some(v) = validated.response_text {
+    if let NullablePatch::Set(v) = validated.response_text {
         active.health_check_response_text = Set(v);
     }
     if let Some(v) = validated.interval {

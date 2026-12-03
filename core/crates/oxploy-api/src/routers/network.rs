@@ -40,6 +40,7 @@ fn canonical_server_id(server_id: Option<&str>) -> Option<String> {
 
 /// Deserialize a nullable patch field where omitted (`None`), explicit `null`
 /// (`Some(None)`), and a value (`Some(Some(v))`) are distinct.
+#[allow(clippy::option_option)]
 pub(crate) fn deserialize_nullable_string<'de, D>(
     deserializer: D,
 ) -> Result<Option<Option<String>>, D::Error>
@@ -401,7 +402,9 @@ pub async fn create_network(
         Some(sid) => {
             existing_query.filter(oxploy_infra::db::entities::network::Column::ServerId.eq(sid))
         }
-        None => existing_query.filter(oxploy_infra::db::entities::network::Column::ServerId.is_null()),
+        None => {
+            existing_query.filter(oxploy_infra::db::entities::network::Column::ServerId.is_null())
+        }
     };
     if let Some(existing) = existing_query
         .one(&state.db)

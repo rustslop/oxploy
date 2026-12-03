@@ -8,16 +8,8 @@ use sea_orm_migration::prelude::*;
 pub struct Migration;
 
 /// Deployable resource tables that can target a named Docker network.
-const RESOURCE_TABLES: &[&str] = &[
-    "application",
-    "compose",
-    "postgres",
-    "mysql",
-    "mariadb",
-    "mongo",
-    "redis",
-    "libsql",
-];
+const RESOURCE_TABLES: &[&str] =
+    &["application", "compose", "postgres", "mysql", "mariadb", "mongo", "redis", "libsql"];
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {

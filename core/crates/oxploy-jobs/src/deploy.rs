@@ -600,8 +600,9 @@ async fn run_application_deploy_with_contexts(
 
     match server_ctx.runtime_target() {
         RuntimeTarget::Swarm => {
-            if let Err(e) =
-                docker.ensure_network(&target_network.name, "overlay", target_network.internal, true).await
+            if let Err(e) = docker
+                .ensure_network(&target_network.name, "overlay", target_network.internal, true)
+                .await
             {
                 warn!(
                     network = %target_network.name,
@@ -1831,11 +1832,7 @@ async fn resolve_network_id_list(
 
     Ok(raw
         .into_iter()
-        .map(|entry| {
-            rows.iter()
-                .find(|r| r.network_id == entry)
-                .map_or(entry, |r| r.name.clone())
-        })
+        .map(|entry| rows.iter().find(|r| r.network_id == entry).map_or(entry, |r| r.name.clone()))
         .collect())
 }
 
@@ -1865,10 +1862,8 @@ fn resolve_network_attachments_for_target(
         if !name.is_empty()
             && !attachments.iter().any(|a| a.target.as_deref() == Some(name.as_str()))
         {
-            attachments.push(NetworkAttachmentConfig {
-                target: Some(name.clone()),
-                ..Default::default()
-            });
+            attachments
+                .push(NetworkAttachmentConfig { target: Some(name.clone()), ..Default::default() });
         }
     }
 
@@ -4048,7 +4043,12 @@ async fn deploy_standalone_container(
     let primary_network = target_network.name.as_str();
     let primary_driver = target_network.driver.unwrap_or("bridge");
     if let Err(e) = docker
-        .ensure_network(primary_network, primary_driver, target_network.internal, target_network.attachable)
+        .ensure_network(
+            primary_network,
+            primary_driver,
+            target_network.internal,
+            target_network.attachable,
+        )
         .await
     {
         debug!(network = %primary_network, error = %e, "standalone target network ensure returned error");

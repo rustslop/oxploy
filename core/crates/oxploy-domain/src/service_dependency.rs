@@ -14,9 +14,11 @@ use thiserror::Error;
 
 use crate::transfer::TransferResourceKind;
 
-/// The deployable services a dependency edge can join: an application, a
-/// compose stack or one of the six managed databases. The same closed set as
-/// [`TransferResourceKind`], under the name this feature uses for it.
+/// The kind of service a dependency edge can join.
+///
+/// An application, a compose stack or one of the six managed databases: the
+/// same closed set as [`TransferResourceKind`], under the name this feature
+/// uses for it.
 pub type ServiceKind = TransferResourceKind;
 
 /// One service in a project's dependency graph.
@@ -74,9 +76,7 @@ pub enum DependencyError {
 
 /// The edges of one service, as `existing` holds them: the node each edge's
 /// `service` points at the nodes it depends on.
-fn depends_on_map<'a>(
-    existing: &'a [DependencyEdge],
-) -> BTreeMap<&'a ServiceRef, BTreeSet<&'a ServiceRef>> {
+fn depends_on_map(existing: &[DependencyEdge]) -> BTreeMap<&ServiceRef, BTreeSet<&ServiceRef>> {
     let mut deps_of: BTreeMap<&ServiceRef, BTreeSet<&ServiceRef>> = BTreeMap::new();
     for edge in existing {
         deps_of.entry(&edge.service).or_default().insert(&edge.depends_on);
@@ -136,7 +136,9 @@ pub fn validate_edge(
 }
 
 /// Every service that depends on `trigger`, directly or through another
-/// dependent, in the order they are to be deployed in: each after every one of
+/// dependent.
+///
+/// They come in the order they are to be deployed in: each after every one of
 /// its dependencies that is in the list, and ties by [`ServiceRef`] order.
 /// `trigger` itself is not in the list.
 #[must_use]

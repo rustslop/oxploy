@@ -872,7 +872,10 @@ impl TryFrom<&service_dependency::Model> for DependencyEdge {
 
     fn try_from(row: &service_dependency::Model) -> Result<Self, DomainError> {
         Ok(Self {
-            service: ServiceRef::new(ServiceKind::parse(&row.service_type)?, row.service_id.clone()),
+            service: ServiceRef::new(
+                ServiceKind::parse(&row.service_type)?,
+                row.service_id.clone(),
+            ),
             depends_on: ServiceRef::new(
                 ServiceKind::parse(&row.depends_on_type)?,
                 row.depends_on_id.clone(),

@@ -1968,7 +1968,9 @@ const fn to_service_type(kind: TransferResourceKind) -> ServiceType {
     }
 }
 
-pub(crate) const fn to_database_deploy_type(kind: TransferResourceKind) -> Option<DatabaseDeployType> {
+pub(crate) const fn to_database_deploy_type(
+    kind: TransferResourceKind,
+) -> Option<DatabaseDeployType> {
     match kind {
         TransferResourceKind::Postgres => Some(DatabaseDeployType::Postgres),
         TransferResourceKind::Mysql => Some(DatabaseDeployType::Mysql),

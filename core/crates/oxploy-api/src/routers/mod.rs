@@ -400,10 +400,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/compose/{id}/dependencies",
             get(dependencies::list_compose).post(dependencies::add_compose),
         )
-        .route(
-            "/compose/{id}/dependencies/{dependency_id}",
-            delete(dependencies::remove_compose),
-        )
+        .route("/compose/{id}/dependencies/{dependency_id}", delete(dependencies::remove_compose))
         .route("/compose/{id}/load-services", get(compose::load_services))
         .route("/compose/{id}/load-mounts", get(compose::load_mounts_by_service))
         .route("/compose/{id}/fetch-source-type", get(compose::fetch_source_type))

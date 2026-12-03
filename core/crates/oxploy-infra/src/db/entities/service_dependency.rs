@@ -20,6 +20,8 @@ pub struct Model {
     pub created_at: DateTimeWithTimeZone,
 }
 
+// The table has no foreign key, so no relation; `DeriveRelation` still needs the enum.
+#[allow(clippy::empty_enums)]
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {}
 

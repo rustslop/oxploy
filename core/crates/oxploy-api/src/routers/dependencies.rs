@@ -13,6 +13,7 @@
 #![allow(missing_docs)]
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use axum::{
     Json,
@@ -20,9 +21,7 @@ use axum::{
     http::StatusCode,
 };
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_domain::service_dependency::{
-    DependencyEdge, ServiceKind, ServiceRef, validate_edge,
-};
+use oxploy_domain::service_dependency::{DependencyEdge, ServiceKind, ServiceRef, validate_edge};
 use oxploy_infra::db::entities::project;
 use oxploy_infra::db::entities::service_dependency;
 use oxploy_infra::db::services::core::{
@@ -33,7 +32,9 @@ use oxploy_infra::db::services::infra::{
     find_libsql_by_id, find_mariadb_by_id, find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
     find_redis_by_id,
 };
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, QuerySelect, Set, TransactionTrait};
+use sea_orm::{
+    ActiveModelTrait, DatabaseConnection, EntityTrait, QuerySelect, Set, TransactionTrait,
+};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -112,9 +113,7 @@ async fn locate(db: &DatabaseConnection, service: &ServiceRef) -> Result<Located
             (row.app_name, row.environment_id)
         }
     };
-    let environment = find_environment_by_id(db, &environment_id)
-        .await?
-        .ok_or_else(not_found)?;
+    let environment = find_environment_by_id(db, &environment_id).await?.ok_or_else(not_found)?;
     Ok(Located { name, project_id: environment.project_id })
 }
 
@@ -144,13 +143,13 @@ async fn responses(
             parsed(&row.service_type, &row.service_id)?,
             parsed(&row.depends_on_type, &row.depends_on_id)?,
         ] {
-            if !names.contains_key(&service) {
-                let name = match locate(db, &service).await {
+            if let Entry::Vacant(entry) = names.entry(service) {
+                let name = match locate(db, entry.key()).await {
                     Ok(located) => located.name,
                     Err(ApiError::NotFound(_)) => String::new(),
                     Err(e) => return Err(e),
                 };
-                names.insert(service, name);
+                entry.insert(name);
             }
         }
     }

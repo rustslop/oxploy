@@ -74,6 +74,16 @@ pub struct DeployJob {
     pub app_name: String,
     /// Server ID to deploy to.
     pub server_id: Option<String>,
+    /// The managed network to attach to on that server, when the deploy picks
+    /// one for it (RUN-025, RUN-024). A job that carries none uses the
+    /// application's own network.
+    #[serde(default)]
+    pub network_id: Option<String>,
+    /// The log of the deployment that groups one job per server (RUN-025).
+    /// The job writes to it one line when it starts and one when it ends, so
+    /// that log says what became of the deploy on each server.
+    #[serde(default)]
+    pub group_log_path: Option<String>,
     /// Internal port the container exposes.
     pub internal_port: Option<i32>,
     /// Whether this is a preview deployment.
@@ -465,6 +475,8 @@ mod tests {
             clean_cache: None,
             app_name: "my-app".to_string(),
             server_id: None,
+            network_id: None,
+            group_log_path: None,
             internal_port: Some(3000),
             is_preview: false,
             preview_deployment_id: None,
@@ -668,6 +680,8 @@ mod tests {
             clean_cache: Some(true),
             app_name: "pr-42-preview".to_string(),
             server_id: Some("srv_remote".to_string()),
+            network_id: None,
+            group_log_path: None,
             internal_port: None,
             is_preview: true,
             preview_deployment_id: Some("preview_42".to_string()),

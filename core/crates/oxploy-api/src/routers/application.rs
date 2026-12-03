@@ -22,6 +22,21 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tracing::instrument;
 
+/// One server an application deploys to (RUN-025).
+#[derive(Debug, Clone, Serialize)]
+pub struct ApplicationServerResponse {
+    /// The server, or `None` for the one Oxploy itself runs on.
+    pub server_id: Option<String>,
+    /// The server's name, once it was read; `None` for the one Oxploy itself
+    /// runs on and where no read was made.
+    pub server_name: Option<String>,
+    /// The managed network to attach to on that server.
+    pub network_id: Option<String>,
+    /// Whether it is the application's primary server, the one `server_id`
+    /// names. Every other is a row of `application_server`.
+    pub primary: bool,
+}
+
 /// Response for application resources.
 #[derive(Debug, Serialize)]
 pub struct ApplicationResponse {
@@ -32,6 +47,9 @@ pub struct ApplicationResponse {
     pub environment_id: String,
     pub server_id: Option<String>,
     pub network_id: Option<String>,
+    /// Every server the application deploys to, the primary one first. The
+    /// primary is always there; [`with_application_servers`] adds the others.
+    pub servers: Vec<ApplicationServerResponse>,
     pub build_server_id: Option<String>,
     pub build_type: String,
     pub source_type: String,
@@ -100,6 +118,14 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             (Some(owner), Some(repo)) => Some(format!("https://github.com/{owner}/{repo}")),
             _ => None,
         };
+        // The primary server needs no read; the others are attached by
+        // `attach_servers`, which also gives the primary its name.
+        let servers = vec![ApplicationServerResponse {
+            server_id: m.server_id.clone(),
+            server_name: None,
+            network_id: m.network_id.clone(),
+            primary: true,
+        }];
         Self {
             id: m.application_id,
             name: m.name,
@@ -108,6 +134,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             environment_id: m.environment_id,
             server_id: m.server_id,
             network_id: m.network_id,
+            servers,
             build_server_id: m.build_server_id,
             build_type: format!("{:?}", m.build_type).to_lowercase(),
             source_type: format!("{:?}", m.source_type).to_lowercase(),
@@ -169,6 +196,110 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
+    }
+}
+
+/// One server an application deploys to, with the managed network to attach
+/// to there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeployTarget {
+    /// The server, or `None` for the one Oxploy itself runs on.
+    pub server_id: Option<String>,
+    /// The network chosen for the application on that server.
+    pub network_id: Option<String>,
+}
+
+/// Every server the application deploys to (RUN-025): the one its `server_id`
+/// names first, then one for each row of `application_server`.
+pub(crate) async fn application_targets(
+    db: &sea_orm::DatabaseConnection,
+    app: &oxploy_infra::db::entities::application::Model,
+) -> Result<Vec<DeployTarget>, ApiError> {
+    let mut targets =
+        vec![DeployTarget { server_id: app.server_id.clone(), network_id: app.network_id.clone() }];
+    for row in
+        oxploy_infra::db::services::core::find_application_servers(db, &app.application_id).await?
+    {
+        let server_id = Some(row.server_id);
+        if targets.iter().any(|target| target.server_id == server_id) {
+            continue;
+        }
+        targets.push(DeployTarget { server_id, network_id: row.network_id });
+    }
+    Ok(targets)
+}
+
+/// The responses with the servers each application deploys to: the primary
+/// one first, then those of `application_server`, each with its server's name.
+pub(crate) async fn with_application_servers(
+    db: &sea_orm::DatabaseConnection,
+    mut responses: Vec<ApplicationResponse>,
+) -> Result<Vec<ApplicationResponse>, ApiError> {
+    if responses.is_empty() {
+        return Ok(responses);
+    }
+    let ids: Vec<String> = responses.iter().map(|response| response.id.clone()).collect();
+    let rows = oxploy_infra::db::services::core::find_application_servers_of(db, &ids).await?;
+    let mut named: Vec<Option<String>> =
+        responses.iter().map(|response| response.server_id.clone()).collect();
+    named.extend(rows.iter().map(|row| Some(row.server_id.clone())));
+    let names = server_names(db, named).await?;
+    attach_servers(&mut responses, &rows, &names);
+    Ok(responses)
+}
+
+/// [`with_application_servers`] for one application.
+async fn application_with_servers(
+    db: &sea_orm::DatabaseConnection,
+    app: oxploy_infra::db::entities::application::Model,
+) -> Result<ApplicationResponse, ApiError> {
+    let mut response = ApplicationResponse::from(app);
+    let rows = oxploy_infra::db::services::core::find_application_servers(db, &response.id).await?;
+    let mut named = vec![response.server_id.clone()];
+    named.extend(rows.iter().map(|row| Some(row.server_id.clone())));
+    let names = server_names(db, named).await?;
+    attach_servers(std::slice::from_mut(&mut response), &rows, &names);
+    Ok(response)
+}
+
+/// The names of the servers among `ids` that have a row, by id.
+async fn server_names(
+    db: &sea_orm::DatabaseConnection,
+    ids: Vec<Option<String>>,
+) -> Result<std::collections::HashMap<String, String>, ApiError> {
+    let ids: Vec<String> =
+        ids.into_iter().flatten().collect::<std::collections::HashSet<_>>().into_iter().collect();
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    Ok(oxploy_infra::db::entities::server::Entity::find()
+        .filter(oxploy_infra::db::entities::server::Column::ServerId.is_in(ids))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|server| (server.server_id, server.name))
+        .collect())
+}
+
+/// Give each response its servers: the primary one, named, then its rows.
+fn attach_servers(
+    responses: &mut [ApplicationResponse],
+    rows: &[oxploy_infra::db::entities::application_server::Model],
+    names: &std::collections::HashMap<String, String>,
+) {
+    for response in responses {
+        response.servers.truncate(1);
+        if let Some(primary) = response.servers.first_mut() {
+            primary.server_name = response.server_id.as_ref().and_then(|id| names.get(id).cloned());
+        }
+        response.servers.extend(rows.iter().filter(|row| row.application_id == response.id).map(
+            |row| ApplicationServerResponse {
+                server_id: Some(row.server_id.clone()),
+                server_name: names.get(&row.server_id).cloned(),
+                network_id: row.network_id.clone(),
+                primary: false,
+            },
+        ));
     }
 }
 
@@ -242,7 +373,11 @@ pub async fn list_applications(
         .data
     };
     let total = apps.len();
-    let items: Vec<ApplicationResponse> = apps.into_iter().map(ApplicationResponse::from).collect();
+    let items: Vec<ApplicationResponse> = with_application_servers(
+        &state.db,
+        apps.into_iter().map(ApplicationResponse::from).collect(),
+    )
+    .await?;
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
@@ -693,6 +828,29 @@ struct ContainerOptionsBase {
     container_runtime: Option<String>,
     is_consistent_container_name_enabled: bool,
     custom_container_name: Option<String>,
+}
+
+impl ContainerOptionsPatch {
+    /// A patch that changes nothing: the base as it is, checked against a server.
+    fn unchanged() -> Self {
+        Self {
+            limits_memory_swap: NullablePatch::Unchanged,
+            limits_memory_swappiness: NullablePatch::Unchanged,
+            limits_cpuset: NullablePatch::Unchanged,
+            limits_cpu_shares: NullablePatch::Unchanged,
+            custom_docker_run_options: NullablePatch::Unchanged,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: None,
+            gpu_driver: NullablePatch::Unchanged,
+            gpu_count: NullablePatch::Unchanged,
+            gpu_device_ids: None,
+            gpu_options: NullablePatch::Unchanged,
+            container_runtime: NullablePatch::Unchanged,
+            is_consistent_container_name_enabled: None,
+            custom_container_name: NullablePatch::Unchanged,
+        }
+    }
 }
 
 impl ContainerOptionsBase {
@@ -1204,7 +1362,7 @@ pub async fn create_application(
     apply_container_options_patch(&mut active, validated_container_options);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(application_with_servers(&state.db, updated).await?))
 }
 
 /// Get an application by ID.
@@ -1218,7 +1376,7 @@ pub async fn get_application(
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
-    Ok(Json(ApplicationResponse::from(app)))
+    Ok(Json(application_with_servers(&state.db, app).await?))
 }
 
 /// Request body for updating an application.
@@ -1587,6 +1745,26 @@ pub async fn update_application(
     )
     .await?;
 
+    // The primary server cannot be one the application already deploys to as
+    // an additional server (RUN-025): that would deploy to it twice.
+    if resolved_server_id != existing.server_id
+        && let Some(primary) = resolved_server_id.as_deref()
+        && oxploy_infra::db::services::core::find_application_servers(
+            &state.db,
+            &existing.application_id,
+        )
+        .await?
+        .iter()
+        .any(|row| row.server_id == primary)
+    {
+        return Err(super::field_validation_error(
+            "server_id",
+            format!(
+                "server {primary} is already an additional server of this application; remove it from those before making it the primary one"
+            ),
+        ));
+    }
+
     let existing_server_id = existing.server_id.clone();
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -1757,10 +1935,425 @@ pub async fn update_application(
     apply_container_options_patch(&mut active, validated_container_options);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(application_with_servers(&state.db, updated).await?))
 }
 
-/// Delete an application by ID.
+/// `?server_id=` on a request that stops, starts, reloads or deletes an
+/// application: the one server to act on. Without it the request acts on
+/// every server the application deploys to (RUN-025).
+#[derive(Debug, Default, Deserialize)]
+pub struct ServerScope {
+    /// The server, or `None` for every one of them.
+    pub server_id: Option<String>,
+}
+
+/// The servers a request acts on.
+#[derive(Debug)]
+struct ScopedTargets {
+    /// The servers, the application's primary one first.
+    targets: Vec<DeployTarget>,
+    /// Whether they are every server the application deploys to.
+    every: bool,
+}
+
+/// The servers a request that stops, starts, reloads or deletes an application
+/// acts on: all of them, or the one it names. A server the application does
+/// not deploy to is a 422, so that a mistyped id never acts on the wrong one.
+async fn scoped_targets(
+    state: &AppState,
+    app: &oxploy_infra::db::entities::application::Model,
+    scope: Option<&str>,
+) -> Result<ScopedTargets, ApiError> {
+    let all = application_targets(&state.db, app).await?;
+    let Some(raw) = scope.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(ScopedTargets { every: true, targets: all });
+    };
+    let wanted = if oxploy_infra::server::is_local_server_id(Some(raw)) {
+        None
+    } else {
+        Some(raw.to_owned())
+    };
+    all.iter()
+        .find(|target| target.server_id == wanted)
+        .cloned()
+        .map(|target| ScopedTargets { every: all.len() == 1, targets: vec![target] })
+        .ok_or_else(|| {
+            super::field_validation_error(
+                "server_id",
+                format!("server {raw} is not one this application deploys to"),
+            )
+        })
+}
+
+/// What a request did on one server of an application (RUN-025).
+#[derive(Debug, Serialize)]
+pub struct ServerOutcome {
+    /// The server, or `None` for the one Oxploy itself runs on.
+    pub server_id: Option<String>,
+    /// How the server is named in answers: its name, its id, or `the local
+    /// server`.
+    pub server_name: String,
+    /// `done` or `error`.
+    pub status: &'static str,
+    /// Why it failed, when it did.
+    pub error: Option<String>,
+}
+
+/// The text an [`ApiError`] answers with.
+fn detail_of(error: &ApiError) -> String {
+    match error {
+        ApiError::BadRequest(d)
+        | ApiError::Forbidden(d)
+        | ApiError::NotFound(d)
+        | ApiError::Conflict(d)
+        | ApiError::Internal(d)
+        | ApiError::Upstream(d)
+        | ApiError::Unavailable(d)
+        | ApiError::NotImplemented(d)
+        | ApiError::TooManyRequests(d) => d.clone(),
+        ApiError::Unauthorized => "unauthorized".to_owned(),
+        ApiError::RateLimited => "too many requests".to_owned(),
+        ApiError::Validation { fields } => {
+            fields.values().flatten().cloned().collect::<Vec<_>>().join(", ")
+        }
+    }
+}
+
+/// What a request does to an application's workload on a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifecycle {
+    /// Scale the service to zero, or stop the containers.
+    Stop,
+    /// Scale the service back, or start the containers.
+    Start,
+    /// Restart it.
+    Reload,
+    /// Remove it, as a delete does: nothing to remove is no failure.
+    TearDown,
+}
+
+impl Lifecycle {
+    /// The word for a failure on one server, and the one for what the request
+    /// did on the others.
+    const fn verbs(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Stop => ("stop", "stopped"),
+            Self::Start => ("start", "started"),
+            Self::Reload => ("reload", "reloaded"),
+            Self::TearDown => ("delete", "deleted"),
+        }
+    }
+}
+
+/// [`Lifecycle::Stop`] on the server `ctx` reaches.
+async fn stop_on(
+    ctx: &oxploy_infra::server::ServerContext,
+    service_name: &str,
+    app_name: &str,
+) -> Result<(), ApiError> {
+    match ctx.runtime_target() {
+        oxploy_domain::RuntimeTarget::Swarm => match scale(ctx.docker(), service_name, 0).await {
+            Ok(Scaled::Taken) => Ok(()),
+            Ok(Scaled::NoService(status)) => {
+                tracing::info!(service = %service_name, status, "service absent, nothing to stop");
+                Ok(())
+            }
+            Err(e) => {
+                Err(ApiError::Internal(format!("failed to stop service {service_name}: {e}")))
+            }
+        },
+        oxploy_domain::RuntimeTarget::Standalone => {
+            let ids =
+                list_standalone_app_containers(ctx.docker(), app_name).await.map_err(|e| {
+                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
+                })?;
+            for cid in ids {
+                if let Err(e) = ctx.docker().stop_container(&cid, Some(10)).await {
+                    tracing::warn!(container = %cid, error = %e, "failed to stop standalone container");
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// [`Lifecycle::Start`] on the server `ctx` reaches.
+async fn start_on(
+    ctx: &oxploy_infra::server::ServerContext,
+    service_name: &str,
+    app_name: &str,
+    replicas: i32,
+) -> Result<(), ApiError> {
+    match ctx.runtime_target() {
+        oxploy_domain::RuntimeTarget::Swarm => {
+            match scale(ctx.docker(), service_name, replicas.max(1) as u64).await {
+                Ok(Scaled::Taken) => Ok(()),
+                Ok(Scaled::NoService(status)) => {
+                    tracing::info!(service = %service_name, status, "no swarm service to scale, recording running status");
+                    Ok(())
+                }
+                Err(e) => {
+                    Err(ApiError::Internal(format!("failed to start service {service_name}: {e}")))
+                }
+            }
+        }
+        oxploy_domain::RuntimeTarget::Standalone => {
+            let ids =
+                list_standalone_app_containers(ctx.docker(), app_name).await.map_err(|e| {
+                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
+                })?;
+            for cid in ids {
+                if let Err(e) = ctx.docker().start_container_by_name(&cid).await {
+                    tracing::warn!(container = %cid, error = %e, "failed to start standalone container");
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// [`Lifecycle::Reload`] on the server `ctx` reaches.
+async fn reload_on(
+    ctx: &oxploy_infra::server::ServerContext,
+    service_name: &str,
+    app_name: &str,
+    replicas: i32,
+) -> Result<(), ApiError> {
+    match ctx.runtime_target() {
+        oxploy_domain::RuntimeTarget::Swarm => {
+            match ctx.docker().inspect_service(service_name).await {
+                Ok(_) => {
+                    // Force a rolling restart by scaling to 0 then back to replicas
+                    if let Err(e) = ctx.docker().scale_service(service_name, 0).await {
+                        Err(ApiError::Internal(format!("failed to reload service: {e}")))
+                    } else {
+                        ctx.docker()
+                            .scale_service(service_name, replicas.max(1) as u64)
+                            .await
+                            .map_err(|e| {
+                                ApiError::Internal(format!("failed to restart service: {e}"))
+                            })
+                    }
+                }
+                Err(oxploy_infra::error::InfraError::Docker(
+                    bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+                )) => Err(ApiError::NotFound(format!(
+                    "service {service_name} not found — deploy the application first"
+                ))),
+                Err(e) => Err(ApiError::Internal(format!("failed to inspect service: {e}"))),
+            }
+        }
+        oxploy_domain::RuntimeTarget::Standalone => {
+            match list_standalone_app_containers(ctx.docker(), app_name).await {
+                Ok(ids) if ids.is_empty() => Err(ApiError::NotFound(format!(
+                    "standalone container for {service_name} not found — deploy the application first"
+                ))),
+                Ok(ids) => {
+                    let mut res = Ok(());
+                    for cid in ids {
+                        if let Err(e) = ctx.docker().stop_container(&cid, Some(10)).await {
+                            res = Err(ApiError::Internal(format!(
+                                "failed to stop standalone container: {e}"
+                            )));
+                            break;
+                        }
+                        if let Err(e) = ctx.docker().start_container_by_name(&cid).await {
+                            res = Err(ApiError::Internal(format!(
+                                "failed to restart standalone container: {e}"
+                            )));
+                            break;
+                        }
+                    }
+                    res
+                }
+                Err(e) => {
+                    Err(ApiError::Internal(format!("failed to list standalone containers: {e}")))
+                }
+            }
+        }
+    }
+}
+
+/// [`Lifecycle::TearDown`] on the server `ctx` reaches. Nothing to remove is
+/// no failure; anything else is, and is returned rather than only logged, so
+/// that the answer can say which server still holds the application.
+async fn teardown_on(
+    ctx: &oxploy_infra::server::ServerContext,
+    service_name: &str,
+    app_name: &str,
+) -> Result<(), ApiError> {
+    match ctx.runtime_target() {
+        oxploy_domain::RuntimeTarget::Swarm => {
+            if let Err(e) = ctx.docker().remove_service(service_name).await {
+                match e {
+                    oxploy_infra::error::InfraError::Docker(
+                        bollard::errors::Error::DockerResponseServerError {
+                            status_code: 404 | 503,
+                            ..
+                        },
+                    ) => {
+                        tracing::info!(service = %service_name, "service absent, nothing to remove");
+                    }
+                    other => {
+                        return Err(ApiError::Internal(format!(
+                            "failed to remove swarm service {service_name}: {other}"
+                        )));
+                    }
+                }
+            }
+        }
+        oxploy_domain::RuntimeTarget::Standalone => {
+            let ids =
+                list_standalone_app_containers(ctx.docker(), app_name).await.map_err(|e| {
+                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
+                })?;
+            for cid in ids {
+                if let Err(e) = ctx.docker().remove_container(&cid, true).await {
+                    tracing::warn!(container = %cid, error = %e, "failed to remove standalone container");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `action` on the application's workload on each of `targets`. Each server is
+/// reached on its own, and what it did fails or succeeds on its own: a server
+/// that cannot be reached does not stop the request from reaching the others.
+async fn lifecycle_on_targets(
+    state: &AppState,
+    app: &oxploy_infra::db::entities::application::Model,
+    targets: &[DeployTarget],
+    action: Lifecycle,
+) -> Vec<(DeployTarget, Result<(), ApiError>)> {
+    let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
+    let mut results = Vec::with_capacity(targets.len());
+    for target in targets {
+        let result = match state.resolve_server(target.server_id.as_deref()).await {
+            Ok(ctx) => {
+                let result = match action {
+                    Lifecycle::Stop => Box::pin(stop_on(&ctx, &service_name, &app.app_name)).await,
+                    Lifecycle::Start => {
+                        Box::pin(start_on(&ctx, &service_name, &app.app_name, app.replicas)).await
+                    }
+                    Lifecycle::Reload => {
+                        Box::pin(reload_on(&ctx, &service_name, &app.app_name, app.replicas)).await
+                    }
+                    Lifecycle::TearDown => {
+                        Box::pin(teardown_on(&ctx, &service_name, &app.app_name)).await
+                    }
+                };
+                ctx.close().await;
+                result
+            }
+            Err(e) => Err(ApiError::Internal(format!(
+                "failed to reach server {}: {e}",
+                server_label(&state.db, target.server_id.as_deref()).await
+            ))),
+        };
+        results.push((target.clone(), result));
+    }
+    results
+}
+
+/// What [`lifecycle_on_targets`] did, as the answer says it; or the failure,
+/// which names each server that failed with its reason and each one where the
+/// request did what it asked, so that a server that fails does not hide the
+/// others (RUN-025). When there was one server, its own error is the answer.
+async fn outcomes_of(
+    db: &sea_orm::DatabaseConnection,
+    results: &[(DeployTarget, Result<(), ApiError>)],
+) -> Vec<ServerOutcome> {
+    let mut outcomes = Vec::with_capacity(results.len());
+    for (target, result) in results {
+        outcomes.push(ServerOutcome {
+            server_id: target.server_id.clone(),
+            server_name: server_label(db, target.server_id.as_deref()).await,
+            status: if result.is_ok() { "done" } else { "error" },
+            error: result.as_ref().err().map(detail_of),
+        });
+    }
+    outcomes
+}
+
+/// What [`lifecycle_on_targets`] did, as the answer says it; or the failure,
+/// which names each server that failed with its reason and each one where the
+/// request did what it asked, so that a server that fails does not hide the
+/// others (RUN-025). When there was one server, its own error is the answer.
+async fn outcomes_or_failure(
+    db: &sea_orm::DatabaseConnection,
+    action: Lifecycle,
+    results: Vec<(DeployTarget, Result<(), ApiError>)>,
+) -> Result<Vec<ServerOutcome>, ApiError> {
+    let outcomes = outcomes_of(db, &results).await;
+    let failed = outcomes.iter().filter(|outcome| outcome.status == "error").collect::<Vec<_>>();
+    if failed.is_empty() {
+        return Ok(outcomes);
+    }
+    if results.len() == 1 {
+        let mut errors: Vec<ApiError> =
+            results.into_iter().filter_map(|(_, result)| result.err()).collect();
+        if let Some(error) = errors.pop() {
+            return Err(error);
+        }
+    }
+    let (verb, past) = action.verbs();
+    let reasons = failed
+        .iter()
+        .map(|outcome| {
+            format!("{}: {}", outcome.server_name, outcome.error.as_deref().unwrap_or("failed"))
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut said =
+        format!("{} failed on {} of {} servers: {reasons}", verb, failed.len(), outcomes.len());
+    let succeeded = outcomes
+        .iter()
+        .filter(|outcome| outcome.status == "done")
+        .map(|outcome| outcome.server_name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !succeeded.is_empty() {
+        let _ = std::fmt::Write::write_fmt(&mut said, format_args!("; {past} on {succeeded}"));
+    }
+    Err(ApiError::Internal(said))
+}
+
+/// How the server `server_id` is named to a user: by its name, or by its id
+/// when it has no row, and `the local server` when it is the one Oxploy
+/// itself runs on.
+async fn server_label(db: &sea_orm::DatabaseConnection, server_id: Option<&str>) -> String {
+    use sea_orm::EntityTrait;
+
+    let Some(id) = server_id else {
+        return "the local server".to_owned();
+    };
+    oxploy_infra::db::entities::server::Entity::find_by_id(id.to_owned())
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map_or_else(|| id.to_owned(), |server| server.name)
+}
+
+/// Remove the application's live Traefik dynamic config on each of `targets`,
+/// so that stale routing dies with what was removed there.
+async fn remove_proxy_configs(state: &AppState, app_name: &str, targets: &[DeployTarget]) {
+    for target in targets {
+        if let Err(e) = crate::routers::proxy_sync::remove_proxy_config(
+            &state.db,
+            target.server_id.as_deref(),
+            app_name,
+            &state.config.data_dir,
+        )
+        .await
+        {
+            tracing::warn!(app_name = %app_name, server_id = ?target.server_id, error = ?e, "failed to remove proxy config");
+        }
+    }
+}
+
+/// Delete an application by ID, or remove it from one of its servers.
 ///
 /// J-4 fix (run 6): DELETE previously removed only the DB rows — the running
 /// swarm service (`oxploy-{app_name}`) and the live Traefik dynamic config
@@ -1768,86 +2361,82 @@ pub async fn update_application(
 /// routing to a deleted application. Teardown now mirrors deploy: remove the
 /// swarm service (404/503 = nothing deployed / not a swarm manager — not an
 /// error), remove the dynamic config, THEN delete the DB rows.
+///
+/// Without `?server_id=` the application is removed from every server it
+/// deploys to (RUN-025), then its rows are deleted; the answer says what
+/// became of the removal on each server, since a server that keeps a stale
+/// workload must not pass unmentioned. With `?server_id=` naming one of its
+/// additional servers, the application is removed from that server alone and
+/// stays deployed to the others; when that fails the server stays among the
+/// application's, so that the request can be made again. The primary server,
+/// the one `server_id` names, is not removed this way.
 #[instrument(skip_all)]
 pub async fn delete_application(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(scope): Query<ServerScope>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    // Tear down the swarm service on the owning server (best-effort: 404/503
-    // mean there is nothing to remove; other failures warn but do not block
-    // the delete — a stale DB row is worse than a retry-able service removal).
-    let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
-    match state.resolve_server(app.server_id.as_deref()).await {
-        Ok(ctx) => {
-            match ctx.runtime_target() {
-                oxploy_domain::RuntimeTarget::Swarm => {
-                    if let Err(e) = ctx.docker().remove_service(&service_name).await {
-                        match e {
-                            oxploy_infra::error::InfraError::Docker(
-                                bollard::errors::Error::DockerResponseServerError {
-                                    status_code: 404 | 503,
-                                    ..
-                                },
-                            ) => {
-                                tracing::info!(service = %service_name, "service absent, nothing to remove");
-                            }
-                            other => {
-                                tracing::warn!(
-                                    service = %service_name,
-                                    error = %other,
-                                    "failed to remove swarm service during delete (continuing)"
-                                );
-                            }
-                        }
-                    }
-                }
-                oxploy_domain::RuntimeTarget::Standalone => {
-                    if let Ok(ids) =
-                        list_standalone_app_containers(ctx.docker(), &app.app_name).await
-                    {
-                        for cid in ids {
-                            let _ = ctx.docker().stop_container(&cid, Some(10)).await;
-                            let _ = ctx.docker().remove_container(&cid, true).await;
-                        }
-                    }
-                }
-            }
-            ctx.close().await;
+    let scoped = scoped_targets(&state, &app, scope.server_id.as_deref()).await?;
+    let action = Lifecycle::TearDown;
+    if !scoped.every {
+        // One additional server: remove the application there, and only then
+        // stop deploying to it.
+        let target = scoped.targets.first().cloned().ok_or_else(|| {
+            ApiError::Internal("no server to remove the application from".to_owned())
+        })?;
+        if target.server_id == app.server_id {
+            return Err(super::field_validation_error(
+                "server_id",
+                format!(
+                    "server {} is this application's primary server: delete the application to remove it there, or make another server the primary one first",
+                    server_label(&state.db, target.server_id.as_deref()).await
+                ),
+            ));
         }
-        Err(e) => {
-            tracing::warn!(
-                service = %service_name,
-                server_id = ?app.server_id,
-                error = %e,
-                "failed to resolve server during delete (continuing)"
-            );
-        }
+        let results = lifecycle_on_targets(&state, &app, &scoped.targets, action).await;
+        outcomes_or_failure(&state.db, action, results).await?;
+        remove_proxy_configs(&state, &app.app_name, std::slice::from_ref(&target)).await;
+        let Some(server_id) = target.server_id.clone() else {
+            return Err(ApiError::Internal(
+                "the local server cannot be an additional server".to_owned(),
+            ));
+        };
+        oxploy_infra::db::services::core::remove_application_server(&state.db, &id, &server_id)
+            .await?;
+        return Ok(Json(serde_json::json!({
+            "ok": true,
+            "removed_server_id": server_id,
+        })));
     }
+
+    // Tear down the workload on every server (best-effort: 404/503 mean there
+    // is nothing to remove; other failures do not block the delete — a stale
+    // DB row is worse than a retry-able service removal — but the answer says
+    // which server still holds one).
+    let results = lifecycle_on_targets(&state, &app, &scoped.targets, action).await;
+    let outcomes = outcomes_of(&state.db, &results).await;
 
     // Remove the live Traefik dynamic config so stale routing dies with the
     // application.
-    if let Err(e) = crate::routers::proxy_sync::remove_proxy_config(
-        &state.db,
-        app.server_id.as_deref(),
-        &app.app_name,
-        &state.config.data_dir,
-    )
-    .await
-    {
-        tracing::warn!(app_name = %app.app_name, error = ?e, "failed to remove proxy config");
-    }
+    remove_proxy_configs(&state, &app.app_name, &scoped.targets).await;
 
     oxploy_infra::db::services::core::delete_application(&state.db, &id).await?;
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "servers": outcomes
+    })))
 }
 
-/// Deploy an application (spawn a background deploy job).
+/// Deploy an application (spawn a background deploy job per server).
+///
+/// An application that deploys to several servers (RUN-025) gets one job per
+/// server, grouped under the one deployment this answers with.
 #[instrument(skip_all)]
 pub async fn deploy(
     auth: AuthUser,
@@ -1859,17 +2448,68 @@ pub async fn deploy(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let (deployment_id, job_id) =
+    let enqueued =
         enqueue_application_deploy(&state, &app, crate::routers::actor_of(&auth)).await?;
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
         Json(serde_json::json!({
-            "job_id": job_id,
-            "deploymentId": deployment_id,
+            "job_id": enqueued.first_job_id(),
+            "job_ids": enqueued.job_ids,
+            "deploymentId": enqueued.deployment_id,
             "status": "queued"
         })),
     ))
+}
+
+/// What a started deploy of an application answers with.
+#[derive(Debug, Clone)]
+pub(crate) struct EnqueuedDeploy {
+    /// The deployment the jobs are grouped under.
+    pub deployment_id: String,
+    /// The job of each server, in the order of the servers: the application's
+    /// primary one first. One job when the application deploys to one server.
+    pub job_ids: Vec<String>,
+}
+
+impl EnqueuedDeploy {
+    /// The job of the application's primary server.
+    #[must_use]
+    pub fn first_job_id(&self) -> String {
+        self.job_ids.first().cloned().unwrap_or_default()
+    }
+}
+
+/// What differs between the places that start a deploy of an application.
+pub(crate) struct DeployStart {
+    /// The title of the deployment.
+    pub title: String,
+    /// Where the log of a deploy to one server is written.
+    pub log_path: String,
+    /// Who started it.
+    pub actor: oxploy_jobs::queue::Actor,
+    /// Whether the application is marked `running` as the deploy is queued.
+    pub mark_running: bool,
+}
+
+/// The deploy an authenticated user or a schedule starts from the API.
+impl DeployStart {
+    fn from_api(
+        state: &AppState,
+        app: &oxploy_infra::db::entities::application::Model,
+        actor: oxploy_jobs::queue::Actor,
+    ) -> Self {
+        Self {
+            title: format!("deploy-{}", app.app_name),
+            log_path: format!(
+                "{}/deployments/{}/log",
+                state.config.data_dir.trim_end_matches('/'),
+                app.application_id
+            ),
+            actor,
+            mark_running: true,
+        }
+    }
 }
 
 /// Create a deployment record and enqueue a durable deploy job for an
@@ -1881,32 +2521,49 @@ pub(crate) async fn spawn_application_deploy(
     app: &oxploy_infra::db::entities::application::Model,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<String, ApiError> {
-    let (deployment_id, _job_id) = enqueue_application_deploy(state, app, actor).await?;
+    let deployment_id = enqueue_application_deploy(state, app, actor).await?.deployment_id;
     Ok(deployment_id)
 }
 
 /// Create a deployment record and enqueue a durable `JobKind::Deploy` row,
-/// returning `(deployment_id, job_id)`.
+/// returning the deployment and the job.
 ///
 /// The record, the application's `running` status, the deployments this one
 /// supersedes and the job are written in one transaction. A job the queue
 /// refuses, as the 429 of `deployment_queue_limit` does, rolls all of it back:
 /// no deployment row is left `running` with no job behind it, and the
 /// application keeps the status it had (JOB-022).
+///
+/// A deploy to several servers (RUN-025) is one transaction too: each server
+/// gets its own deployment row under the one deployment, and a job of its own,
+/// so that a server whose queue is full refuses the whole deploy and leaves
+/// nothing behind on the others.
 #[instrument(skip(state, app), fields(application_id = %app.application_id, app_name = %app.app_name))]
 pub(crate) async fn enqueue_application_deploy(
     state: &AppState,
     app: &oxploy_infra::db::entities::application::Model,
     actor: oxploy_jobs::queue::Actor,
-) -> Result<(String, String), ApiError> {
+) -> Result<EnqueuedDeploy, ApiError> {
+    let start = DeployStart::from_api(state, app, actor);
+    enqueue_application_deploy_titled(state, app, start).await
+}
+
+/// [`enqueue_application_deploy`] with the title, the log and the actor the
+/// caller gives, for the places that start a deploy of their own.
+#[instrument(skip(state, app, start), fields(application_id = %app.application_id, app_name = %app.app_name))]
+pub(crate) async fn enqueue_application_deploy_titled(
+    state: &AppState,
+    app: &oxploy_infra::db::entities::application::Model,
+    start: DeployStart,
+) -> Result<EnqueuedDeploy, ApiError> {
     use sea_orm::TransactionTrait;
 
     let id = app.application_id.clone();
     let tx = state.db.begin().await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &tx,
-        format!("deploy-{}", app.app_name),
-        format!("{}/deployments/{id}/log", state.config.data_dir.trim_end_matches('/')),
+        start.title.clone(),
+        start.log_path.clone(),
         Some(id.clone()),
         None,
     )
@@ -1914,9 +2571,12 @@ pub(crate) async fn enqueue_application_deploy(
 
     // Update app status to running
     use oxploy_infra::db::entities::enums::ApplicationStatus;
-    let mut app_active: oxploy_infra::db::entities::application::ActiveModel = app.clone().into();
-    app_active.application_status = Set(ApplicationStatus::Running);
-    oxploy_infra::db::services::core::update_application(&tx, app_active).await?;
+    if start.mark_running {
+        let mut app_active: oxploy_infra::db::entities::application::ActiveModel =
+            app.clone().into();
+        app_active.application_status = Set(ApplicationStatus::Running);
+        oxploy_infra::db::services::core::update_application(&tx, app_active).await?;
+    }
 
     // Resolve the internal container port from the application's port
     // configuration (wiring-fixes task 3: hardcoded None always meant 80).
@@ -1960,6 +2620,8 @@ pub(crate) async fn enqueue_application_deploy(
         clean_cache: app.clean_cache,
         app_name: app.app_name.clone(),
         server_id: app.server_id.clone(),
+        network_id: None, // a deploy to several servers sets it per server below
+        group_log_path: None,
         internal_port,
         is_preview: false,
         preview_deployment_id: None,
@@ -1988,20 +2650,80 @@ pub(crate) async fn enqueue_application_deploy(
     job.git_token = None;
 
     let deployment_id = deployment.deployment_id.clone();
-    // What this deployment supersedes is cancelled before it is queued, so
-    // that it is never among the jobs it cancels (JOB-008).
+    let targets = application_targets(&state.db, app).await?;
+    // What this deployment supersedes is cancelled before any of its jobs is
+    // queued, so that none of them is among the jobs it cancels (JOB-008).
     oxploy_jobs::cancel::supersede(&tx, &app.application_id, None, app.cancel_superseded).await?;
-    let new_job = oxploy_jobs::queue::NewJob::new(
-        oxploy_infra::db::entities::enums::JobKind::Deploy,
-        &job,
-        job.server_id.as_deref(),
-        actor,
-    )
-    .map_err(ApiError::from)?;
-    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+
+    let mut job_ids = Vec::with_capacity(targets.len());
+    if targets.len() < 2 {
+        let new_job = oxploy_jobs::queue::NewJob::new(
+            oxploy_infra::db::entities::enums::JobKind::Deploy,
+            &job,
+            job.server_id.as_deref(),
+            start.actor,
+        )
+        .map_err(ApiError::from)?;
+        let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+        job_ids.push(queued.id);
+    } else {
+        // One job per server, grouped under the one deployment (RUN-025). Each
+        // server gets a deployment row of its own under it, which its job
+        // writes its status and failure reason to, and a log of its own; the
+        // job also says in the deployment's log what became of it there.
+        let deployments_dir = format!(
+            "{}/deployments/{}",
+            state.config.data_dir.trim_end_matches('/'),
+            deployment_id
+        );
+        // The deployment's own log, which each job writes a line to as it
+        // starts and as it ends, is a file of its own, apart from the log the
+        // application's other deployments share.
+        let group_log_path = format!("{deployments_dir}/log");
+        oxploy_infra::db::entities::deployment::Entity::update_many()
+            .col_expr(
+                oxploy_infra::db::entities::deployment::Column::LogPath,
+                sea_orm::sea_query::Expr::value(group_log_path.clone()),
+            )
+            .filter(
+                oxploy_infra::db::entities::deployment::Column::DeploymentId
+                    .eq(deployment_id.clone()),
+            )
+            .exec(&tx)
+            .await?;
+        for target in targets {
+            let label = server_label(&state.db, target.server_id.as_deref()).await;
+            let part_id = oxploy_infra::db::services::core::generate_id();
+            let part = oxploy_infra::db::services::core::create_deployment_part(
+                &tx,
+                &part_id,
+                &deployment_id,
+                format!("{} ({label})", start.title),
+                format!("{deployments_dir}/{part_id}.log"),
+                target.server_id.clone(),
+            )
+            .await?;
+            let mut job = job.clone();
+            job.deployment_id = part.deployment_id.clone();
+            job.log_path = part.log_path.clone();
+            job.server_id = target.server_id.clone();
+            job.network_id = target.network_id.clone();
+            job.group_log_path = Some(group_log_path.clone());
+            let new_job = oxploy_jobs::queue::NewJob::new(
+                oxploy_infra::db::entities::enums::JobKind::Deploy,
+                &job,
+                job.server_id.as_deref(),
+                start.actor.clone(),
+            )
+            .map_err(ApiError::from)?;
+            let queued =
+                oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+            job_ids.push(queued.id);
+        }
+    }
     tx.commit().await?;
 
-    Ok((deployment_id, queued.id))
+    Ok(EnqueuedDeploy { deployment_id, job_ids })
 }
 
 /// `POST /deploy/{refreshToken}` — public CI-triggered deploy
@@ -2205,115 +2927,69 @@ async fn list_standalone_app_containers(
         .collect())
 }
 
-/// Stop an application (scale Swarm service to 0 replicas, or stop standalone containers).
+/// Stop an application: scale its Swarm service to 0 replicas, or stop its
+/// standalone containers, on every server it deploys to, or on the one
+/// `?server_id=` names (RUN-025).
+///
+/// The application is marked `idle` only once it is stopped on every server
+/// it deploys to. A server where stopping fails does not hide the others: the
+/// request fails, naming each server with what became of it there.
 #[instrument(skip_all)]
 pub async fn stop(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(scope): Query<ServerScope>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
-    let ctx = state
-        .resolve_server(existing.server_id.as_deref())
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to stop service {service_name}: {e}")))?;
-    match ctx.runtime_target() {
-        oxploy_domain::RuntimeTarget::Swarm => {
-            let scale_result = scale(ctx.docker(), &service_name, 0).await;
-            ctx.close().await;
-            match scale_result {
-                Ok(Scaled::Taken) => {}
-                Ok(Scaled::NoService(status)) => {
-                    tracing::info!(service = %service_name, status, "service absent, nothing to stop");
-                }
-                Err(e) => {
-                    return Err(ApiError::Internal(format!(
-                        "failed to stop service {service_name}: {e}"
-                    )));
-                }
-            }
-        }
-        oxploy_domain::RuntimeTarget::Standalone => {
-            let ids =
-                list_standalone_app_containers(ctx.docker(), &existing.app_name).await.map_err(
-                    |e| ApiError::Internal(format!("failed to list standalone containers: {e}")),
-                )?;
-            for cid in ids {
-                if let Err(e) = ctx.docker().stop_container(&cid, Some(10)).await {
-                    tracing::warn!(container = %cid, error = %e, "failed to stop standalone container");
-                }
-            }
-            ctx.close().await;
-        }
+    let scoped = scoped_targets(&state, &existing, scope.server_id.as_deref()).await?;
+    let results = lifecycle_on_targets(&state, &existing, &scoped.targets, Lifecycle::Stop).await;
+    let outcomes = outcomes_or_failure(&state.db, Lifecycle::Stop, results).await?;
+
+    if scoped.every {
+        use oxploy_infra::db::entities::enums::ApplicationStatus;
+        let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+        active.application_status = Set(ApplicationStatus::Idle);
+        oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     }
 
-    use oxploy_infra::db::entities::enums::ApplicationStatus;
-    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
-    active.application_status = Set(ApplicationStatus::Idle);
-    oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
 }
 
-/// Start an application (scale Swarm service back to configured replicas, or start standalone containers).
+/// Start an application: scale its Swarm service back to its replicas, or
+/// start its standalone containers, on every server it deploys to, or on the
+/// one `?server_id=` names (RUN-025).
+///
+/// The application is marked `running` once it is started on every server it
+/// deploys to. A server where starting fails does not hide the others.
 #[instrument(skip_all)]
 pub async fn start(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(scope): Query<ServerScope>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
-    let ctx = state
-        .resolve_server(existing.server_id.as_deref())
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to start service {service_name}: {e}")))?;
-    match ctx.runtime_target() {
-        oxploy_domain::RuntimeTarget::Swarm => {
-            let scale_result =
-                scale(ctx.docker(), &service_name, existing.replicas.max(1) as u64).await;
-            ctx.close().await;
-            match scale_result {
-                Ok(Scaled::Taken) => {}
-                Ok(Scaled::NoService(status)) => {
-                    tracing::info!(service = %service_name, status, "no swarm service to scale, recording running status");
-                }
-                Err(e) => {
-                    return Err(ApiError::Internal(format!(
-                        "failed to start service {service_name}: {e}"
-                    )));
-                }
-            }
-        }
-        oxploy_domain::RuntimeTarget::Standalone => {
-            let ids =
-                list_standalone_app_containers(ctx.docker(), &existing.app_name).await.map_err(
-                    |e| ApiError::Internal(format!("failed to list standalone containers: {e}")),
-                )?;
-            for cid in ids {
-                if let Err(e) = ctx.docker().start_container_by_name(&cid).await {
-                    tracing::warn!(container = %cid, error = %e, "failed to start standalone container");
-                }
-            }
-            ctx.close().await;
-        }
+    let scoped = scoped_targets(&state, &existing, scope.server_id.as_deref()).await?;
+    let results = lifecycle_on_targets(&state, &existing, &scoped.targets, Lifecycle::Start).await;
+    let outcomes = outcomes_or_failure(&state.db, Lifecycle::Start, results).await?;
+
+    if scoped.every {
+        use oxploy_infra::db::entities::enums::ApplicationStatus;
+        let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+        active.application_status = Set(ApplicationStatus::Running);
+        oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     }
 
-    use oxploy_infra::db::entities::enums::ApplicationStatus;
-    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
-    active.application_status = Set(ApplicationStatus::Running);
-    oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
 }
 
 /// Redeploy an application (trigger a new deploy).
@@ -2327,80 +3003,29 @@ pub async fn redeploy(
     deploy(auth, State(state), Path(id)).await
 }
 
-/// Reload an application (force restart the Swarm service).
+/// Reload an application: force the restart of its Swarm service, or of its
+/// standalone containers.
+///
+/// It is done on every server the application deploys to, or on the one
+/// `?server_id=` names (RUN-025). A server where the reload fails does not
+/// hide the others.
 #[instrument(skip_all)]
 pub async fn reload(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(scope): Query<ServerScope>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
-    let ctx = state
-        .resolve_server(app.server_id.as_deref())
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to inspect service: {e}")))?;
-    let reload_result = match ctx.runtime_target() {
-        oxploy_domain::RuntimeTarget::Swarm => {
-            match ctx.docker().inspect_service(&service_name).await {
-                Ok(_) => {
-                    // Force a rolling restart by scaling to 0 then back to replicas
-                    if let Err(e) = ctx.docker().scale_service(&service_name, 0).await {
-                        Err(ApiError::Internal(format!("failed to reload service: {e}")))
-                    } else {
-                        ctx.docker()
-                            .scale_service(&service_name, app.replicas.max(1) as u64)
-                            .await
-                            .map_err(|e| {
-                                ApiError::Internal(format!("failed to restart service: {e}"))
-                            })
-                    }
-                }
-                Err(oxploy_infra::error::InfraError::Docker(
-                    bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
-                )) => Err(ApiError::NotFound(format!(
-                    "service {service_name} not found — deploy the application first"
-                ))),
-                Err(e) => Err(ApiError::Internal(format!("failed to inspect service: {e}"))),
-            }
-        }
-        oxploy_domain::RuntimeTarget::Standalone => {
-            match list_standalone_app_containers(ctx.docker(), &app.app_name).await {
-                Ok(ids) if ids.is_empty() => Err(ApiError::NotFound(format!(
-                    "standalone container for {service_name} not found — deploy the application first"
-                ))),
-                Ok(ids) => {
-                    let mut res = Ok(());
-                    for cid in ids {
-                        if let Err(e) = ctx.docker().stop_container(&cid, Some(10)).await {
-                            res = Err(ApiError::Internal(format!(
-                                "failed to stop standalone container: {e}"
-                            )));
-                            break;
-                        }
-                        if let Err(e) = ctx.docker().start_container_by_name(&cid).await {
-                            res = Err(ApiError::Internal(format!(
-                                "failed to restart standalone container: {e}"
-                            )));
-                            break;
-                        }
-                    }
-                    res
-                }
-                Err(e) => {
-                    Err(ApiError::Internal(format!("failed to list standalone containers: {e}")))
-                }
-            }
-        }
-    };
-    ctx.close().await;
-    reload_result?;
+    let scoped = scoped_targets(&state, &app, scope.server_id.as_deref()).await?;
+    let results = lifecycle_on_targets(&state, &app, &scoped.targets, Lifecycle::Reload).await;
+    let outcomes = outcomes_or_failure(&state.db, Lifecycle::Reload, results).await?;
 
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
 }
 
 /// Request body for saving environment variables and builder inputs.
@@ -3261,8 +3886,11 @@ pub async fn search(
             oxploy_infra::db::entities::application::Entity,
         >(&state.db, page, per_page)
         .await?;
-        let items: Vec<ApplicationResponse> =
-            result.data.into_iter().map(ApplicationResponse::from).collect();
+        let items: Vec<ApplicationResponse> = with_application_servers(
+            &state.db,
+            result.data.into_iter().map(ApplicationResponse::from).collect(),
+        )
+        .await?;
         let pagination =
             PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
         return Ok(Json(PaginatedResponse::new(items, &pagination, result.total as usize)));
@@ -3278,8 +3906,11 @@ pub async fn search(
     )
     .await?;
 
-    let responses: Vec<ApplicationResponse> =
-        items.into_iter().map(ApplicationResponse::from).collect();
+    let responses: Vec<ApplicationResponse> = with_application_servers(
+        &state.db,
+        items.into_iter().map(ApplicationResponse::from).collect(),
+    )
+    .await?;
     let pagination = PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
     Ok(Json(PaginatedResponse::new(responses, &pagination, total as usize)))
 }
@@ -3375,6 +4006,106 @@ pub async fn read_logs(
     })))
 }
 
+/// Request body for adding a server an application deploys to.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct AddApplicationServerRequest {
+    /// A registered server. The one Oxploy itself runs on is the application's
+    /// server when `server_id` is unset, and cannot be added as another one.
+    #[garde(length(min = 1, max = 200))]
+    pub server_id: String,
+    /// The managed network to attach to on that server (RUN-024).
+    #[garde(skip)]
+    pub network_id: Option<String>,
+}
+
+/// List the servers an application deploys to (RUN-025), its primary one first.
+#[instrument(skip_all)]
+pub async fn list_servers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<ApplicationServerResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    Ok(Json(application_with_servers(&state.db, app).await?.servers))
+}
+
+/// Add a server the application deploys to (RUN-025).
+///
+/// The server must be registered, with the network on it when one is given
+/// ([`super::network::resolve_and_validate_target_network`]); it must not be
+/// one the application deploys to already; and the application's container
+/// options must be able to apply on the server's runtime target, so that the
+/// next deploy, which makes a job for every server, is not refused on this
+/// one. Nothing is deployed or removed by this request.
+#[instrument(skip_all)]
+pub async fn add_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<AddApplicationServerRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    body.validate()?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let requested = body.server_id.trim();
+    if oxploy_infra::server::is_local_server_id(Some(requested)) {
+        return Err(super::field_validation_error(
+            "server_id",
+            "the local server is the application's server when server_id is unset, and cannot be added as another one".to_owned(),
+        ));
+    }
+    if oxploy_infra::db::services::core::find_server_by_id(&state.db, requested).await?.is_none() {
+        return Err(super::field_validation_error(
+            "server_id",
+            format!("server {requested} not found"),
+        ));
+    }
+    let (server_id, network_id) = super::network::resolve_and_validate_target_network(
+        &state.db,
+        Some(requested),
+        None,
+        body.network_id.as_deref(),
+    )
+    .await?;
+    let server_id = server_id.unwrap_or_else(|| requested.to_owned());
+    if application_targets(&state.db, &app)
+        .await?
+        .iter()
+        .any(|target| target.server_id.as_deref() == Some(server_id.as_str()))
+    {
+        return Err(super::field_validation_error(
+            "server_id",
+            format!("the application already deploys to server {requested}"),
+        ));
+    }
+    validate_container_options_patch(
+        &state.db,
+        Some(server_id.as_str()),
+        ContainerOptionsBase::from_model(&app),
+        ContainerOptionsPatch::unchanged(),
+    )
+    .await?;
+
+    oxploy_infra::db::services::core::add_application_server(
+        &state.db,
+        &app.application_id,
+        &server_id,
+        network_id,
+    )
+    .await?;
+    let updated = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    Ok(Json(application_with_servers(&state.db, updated).await?))
+}
+
 /// Request body for moving an application to a different environment.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3399,7 +4130,7 @@ pub async fn move_application(
     active.environment_id = Set(body.target_environment_id);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(application_with_servers(&state.db, updated).await?))
 }
 
 #[cfg(test)]
@@ -3522,6 +4253,7 @@ mod tests {
             environment_id: "env_01".to_string(),
             server_id: Some("srv_01".to_string()),
             network_id: None,
+            servers: Vec::new(),
             build_server_id: None,
             build_type: "nixpacks".to_string(),
             source_type: "github".to_string(),
@@ -3609,6 +4341,7 @@ mod tests {
             environment_id: "env_01".to_string(),
             server_id: None,
             network_id: None,
+            servers: Vec::new(),
             build_server_id: None,
             build_type: "dockerfile".to_string(),
             source_type: "docker".to_string(),
@@ -3687,6 +4420,7 @@ mod tests {
             environment_id: "e1".to_string(),
             server_id: None,
             network_id: None,
+            servers: Vec::new(),
             build_server_id: None,
             build_type: "static".to_string(),
             source_type: "git".to_string(),
@@ -3773,6 +4507,7 @@ mod tests {
             environment_id: "env_01".to_string(),
             server_id: None,
             network_id: None,
+            servers: Vec::new(),
             build_server_id: None,
             build_type: "nixpacks".to_string(),
             source_type: "github".to_string(),
@@ -4486,6 +5221,7 @@ mod tests {
             environment_id: String::new(),
             server_id: None,
             network_id: None,
+            servers: Vec::new(),
             build_server_id: None,
             build_type: String::new(),
             source_type: String::new(),
@@ -4569,6 +5305,7 @@ mod tests {
             environment_id: "env_01".to_string(),
             server_id: None,
             network_id: None,
+            servers: Vec::new(),
             build_server_id: None,
             build_type: "nixpacks".to_string(),
             source_type: "github".to_string(),

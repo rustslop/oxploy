@@ -290,6 +290,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/start", post(application::start))
         .route("/applications/{id}/redeploy", post(application::redeploy))
         .route("/applications/{id}/reload", post(application::reload))
+        // The servers an application deploys to (RUN-025): `DELETE
+        // /applications/{id}?server_id=` removes one of them.
+        .route(
+            "/applications/{id}/servers",
+            get(application::list_servers).post(application::add_server),
+        )
         .route("/applications/{id}/environment", get(application::get_environment))
         .route("/applications/{id}/save-environment", post(application::save_environment))
         .route("/applications/{id}/save-build-type", post(application::save_build_type))

@@ -14,8 +14,8 @@ use crate::db::entities::enums::{
     ServerStatus, ServerTypeEnum, ShellType, SourceType, SourceTypeCompose,
 };
 use crate::db::entities::{
-    application, compose, deployment, environment, member, organization, project, schedule, server,
-    web_server_settings,
+    application, application_server, compose, deployment, environment, member, organization,
+    project, schedule, server, web_server_settings,
 };
 
 // ---------------------------------------------------------------------------
@@ -527,12 +527,78 @@ pub async fn update_application<C: ConnectionTrait>(
 }
 
 /// Delete an application by primary key.
+///
+/// The rows of `application_server` go with it: their foreign key cascades.
 #[instrument(skip(db), fields(application_id = %application_id))]
 pub async fn delete_application(
     db: &DatabaseConnection,
     application_id: &str,
 ) -> Result<DeleteResult, DbErr> {
     application::Entity::delete_by_id(application_id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Application servers (RUN-025)
+// ===========================================================================
+
+/// The servers an application deploys to besides the one its `serverId`
+/// names, oldest first.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn find_application_servers(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<Vec<application_server::Model>, DbErr> {
+    application_server::Entity::find()
+        .filter(application_server::Column::ApplicationId.eq(application_id))
+        .order_by_asc(application_server::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// The same for several applications at once, oldest first.
+#[instrument(skip(db, application_ids))]
+pub async fn find_application_servers_of(
+    db: &DatabaseConnection,
+    application_ids: &[String],
+) -> Result<Vec<application_server::Model>, DbErr> {
+    if application_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    application_server::Entity::find()
+        .filter(application_server::Column::ApplicationId.is_in(application_ids.iter().cloned()))
+        .order_by_asc(application_server::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// Add a server an application deploys to.
+#[instrument(skip(db), fields(application_id = %application_id, server_id = %server_id))]
+pub async fn add_application_server<C: ConnectionTrait>(
+    db: &C,
+    application_id: &str,
+    server_id: &str,
+    network_id: Option<String>,
+) -> Result<application_server::Model, DbErr> {
+    application_server::ActiveModel {
+        application_id: Set(application_id.to_owned()),
+        server_id: Set(server_id.to_owned()),
+        network_id: Set(network_id),
+        created_at: Set(now_rfc3339()),
+    }
+    .insert(db)
+    .await
+}
+
+/// Remove a server from the servers an application deploys to.
+#[instrument(skip(db), fields(application_id = %application_id, server_id = %server_id))]
+pub async fn remove_application_server(
+    db: &DatabaseConnection,
+    application_id: &str,
+    server_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    application_server::Entity::delete_by_id((application_id.to_owned(), server_id.to_owned()))
+        .exec(db)
+        .await
 }
 
 // ===========================================================================
@@ -673,7 +739,17 @@ pub async fn create_deployment<C: ConnectionTrait>(
     app_id: Option<String>,
     compose_id: Option<String>,
 ) -> Result<deployment::Model, DbErr> {
-    let model = deployment::ActiveModel {
+    new_deployment(title, log_path, app_id, compose_id).insert(db).await
+}
+
+/// The row of a new deployment, not saved yet.
+fn new_deployment(
+    title: String,
+    log_path: String,
+    app_id: Option<String>,
+    compose_id: Option<String>,
+) -> deployment::ActiveModel {
+    deployment::ActiveModel {
         deployment_id: Set(generate_id()),
         title: Set(title),
         description: Set(None),
@@ -694,9 +770,230 @@ pub async fn create_deployment<C: ConnectionTrait>(
         rollback_id: Set(None),
         volume_backup_id: Set(None),
         build_server_id: Set(None),
+        parent_deployment_id: Set(None),
+    }
+}
+
+/// Create one server's part of a deployment to several servers (RUN-025).
+///
+/// The part has the deployment `parent_id` as its parent, names no
+/// application and no compose of its own, and is reached through its parent.
+/// It is what one job writes its status and its failure reason to, so that a
+/// server that fails says so without speaking for the others. Its id is
+/// `deployment_id`, which the caller makes so that it can name the part's log
+/// file after it.
+#[instrument(skip(db), fields(parent_id = %parent_id, deployment_id = %deployment_id, server_id = ?server_id))]
+pub async fn create_deployment_part<C: ConnectionTrait>(
+    db: &C,
+    deployment_id: &str,
+    parent_id: &str,
+    title: String,
+    log_path: String,
+    server_id: Option<String>,
+) -> Result<deployment::Model, DbErr> {
+    let mut model = new_deployment(title, log_path, None, None);
+    model.deployment_id = Set(deployment_id.to_owned());
+    model.parent_deployment_id = Set(Some(parent_id.to_owned()));
+    model.server_id = Set(server_id);
+    model.insert(db).await
+}
+
+/// The deployments that are the parts, one per server, of the deployment
+/// `parent_id` (RUN-025), in the order they were made.
+#[instrument(skip(db), fields(parent_id = %parent_id))]
+pub async fn find_deployment_parts<C: ConnectionTrait>(
+    db: &C,
+    parent_id: &str,
+) -> Result<Vec<deployment::Model>, DbErr> {
+    deployment::Entity::find()
+        .filter(deployment::Column::ParentDeploymentId.eq(parent_id))
+        .order_by_asc(deployment::Column::CreatedAt)
+        .order_by_asc(deployment::Column::DeploymentId)
+        .all(db)
+        .await
+}
+
+/// One server's part of a deployment to several servers, as its parent's
+/// status is read from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeploymentPart<'a> {
+    /// The status of the part's row, or `None` while it has none.
+    pub status: Option<DeploymentStatus>,
+    /// How the server is named in the parent's failure reason.
+    pub label: &'a str,
+    /// Why the part failed, when it did.
+    pub error_message: Option<&'a str>,
+}
+
+/// What became of a deployment to several servers, read from its parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeploymentOutcome {
+    /// `running` while any part runs; otherwise `error` if any part failed,
+    /// else `cancelled` if any was cancelled, else `done`.
+    pub status: DeploymentStatus,
+    /// Whether every part has ended.
+    pub finished: bool,
+    /// The reason the deployment did not simply succeed, naming each server.
+    pub error_message: Option<String>,
+}
+
+/// Read the outcome of a deployment to several servers from its parts
+/// (RUN-025). Pure.
+///
+/// A server that fails does not hide the others: the status says `error`, and
+/// the reason names each server that failed with why, and then each server
+/// the application was deployed to and each one where it was cancelled.
+#[must_use]
+pub fn summarize_deployment_parts(parts: &[DeploymentPart<'_>]) -> Option<DeploymentOutcome> {
+    let in_progress = parts.iter().filter(|part| !part_has_ended(part.status)).count();
+    if in_progress > 0 {
+        return Some(DeploymentOutcome {
+            status: DeploymentStatus::Running,
+            finished: false,
+            error_message: None,
+        });
+    }
+
+    let names = |wanted: DeploymentStatus| {
+        parts
+            .iter()
+            .filter(|part| part.status == Some(wanted))
+            .map(|part| part.label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let failed = names(DeploymentStatus::Error);
+    let cancelled = names(DeploymentStatus::Cancelled);
+    let done = names(DeploymentStatus::Done);
+
+    let status = if !failed.is_empty() {
+        DeploymentStatus::Error
+    } else if !cancelled.is_empty() {
+        DeploymentStatus::Cancelled
+    } else {
+        DeploymentStatus::Done
     };
 
-    model.insert(db).await
+    let mut said: Vec<String> = Vec::new();
+    if !failed.is_empty() {
+        let reasons = parts
+            .iter()
+            .filter(|part| part.status == Some(DeploymentStatus::Error))
+            .map(|part| match part.error_message {
+                Some(reason) if !reason.trim().is_empty() => {
+                    format!("{}: {}", part.label, reason.trim())
+                }
+                _ => part.label.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let count =
+            parts.iter().filter(|part| part.status == Some(DeploymentStatus::Error)).count();
+        said.push(format!("{count} of {} servers failed: {reasons}", parts.len()));
+    }
+    if !cancelled.is_empty() {
+        said.push(format!("cancelled on {cancelled}"));
+    }
+    if !done.is_empty() {
+        said.push(format!("deployed to {done}"));
+    }
+
+    Some(DeploymentOutcome {
+        status,
+        finished: true,
+        error_message: (status == DeploymentStatus::Done).then_some(said.join("; ")),
+    })
+}
+
+/// Whether a part's status is one it cannot leave.
+fn part_has_ended(status: Option<DeploymentStatus>) -> bool {
+    matches!(
+        status,
+        Some(DeploymentStatus::Done | DeploymentStatus::Error | DeploymentStatus::Cancelled)
+    )
+}
+
+/// Bring the row of a deployment to several servers (RUN-025) up to date with
+/// its parts, once the part `part_id` changed.
+///
+/// Does nothing for a deployment that is nobody's part. The parent row is
+/// locked before its parts are read, so two parts that end at the same moment
+/// each read the other's final status, and the parent ends with the outcome
+/// of both and not of the one that wrote last.
+#[instrument(skip(db), fields(part_id = %part_id))]
+pub async fn refresh_group_deployment<C: ConnectionTrait>(
+    db: &C,
+    part_id: &str,
+) -> Result<(), DbErr> {
+    let Some(part) = deployment::Entity::find_by_id(part_id.to_owned()).one(db).await? else {
+        return Ok(());
+    };
+    let Some(parent_id) = part.parent_deployment_id else {
+        return Ok(());
+    };
+    let Some(parent) = deployment::Entity::find_by_id(parent_id.clone())
+        .lock(sea_orm::sea_query::LockType::Update)
+        .one(db)
+        .await?
+    else {
+        return Ok(());
+    };
+    let parts = find_deployment_parts(db, &parent_id).await?;
+
+    let server_ids: Vec<String> = parts
+        .iter()
+        .filter_map(|part| part.server_id.clone())
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    let names: std::collections::HashMap<String, String> = if server_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        server::Entity::find()
+            .filter(server::Column::ServerId.is_in(server_ids))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|row| (row.server_id, row.name))
+            .collect()
+    };
+    let label_of = |id: &Option<String>| {
+        id.as_ref().map_or_else(
+            || "the local server".to_owned(),
+            |id| names.get(id).cloned().unwrap_or_else(|| id.clone()),
+        )
+    };
+    let labels: Vec<String> = parts.iter().map(|part| label_of(&part.server_id)).collect();
+
+    let read: Vec<DeploymentPart<'_>> = parts
+        .iter()
+        .zip(labels.iter())
+        .map(|(part, label)| DeploymentPart {
+            status: part.status,
+            label: label.as_str(),
+            error_message: part.error_message.as_deref(),
+        })
+        .collect();
+    let Some(outcome) = summarize_deployment_parts(&read) else {
+        return Ok(());
+    };
+
+    let mut active: deployment::ActiveModel = parent.into();
+    active.status = Set(Some(outcome.status));
+    active.error_message = Set(outcome.error_message);
+    if let Some(first) = parts.iter().filter_map(|part| part.started_at.as_deref()).min() {
+        active.started_at = Set(Some(first.to_owned()));
+    }
+    if outcome.finished {
+        let last = parts
+            .iter()
+            .filter_map(|part| part.finished_at.as_deref())
+            .max()
+            .map_or_else(now_rfc3339, str::to_owned);
+        active.finished_at = Set(Some(last));
+    }
+    active.update(db).await?;
+    Ok(())
 }
 
 /// Update the status of an existing deployment.

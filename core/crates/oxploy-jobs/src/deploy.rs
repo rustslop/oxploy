@@ -144,6 +144,23 @@ async fn append_log(log_path: &Option<String>, line: &str) {
     }
 }
 
+/// How the server `server_id` is named in the log of a deployment to several
+/// servers: by its name, or by its id when it has no row, and `the local
+/// server` when the job runs on the one Oxploy itself runs on.
+async fn server_label(db: &DatabaseConnection, server_id: Option<&str>) -> String {
+    use oxploy_infra::db::entities::server;
+
+    let Some(id) = server_id else {
+        return "the local server".to_owned();
+    };
+    server::Entity::find_by_id(id.to_owned())
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map_or_else(|| id.to_owned(), |row| row.name)
+}
+
 // ---------------------------------------------------------------------------
 // Build context -- shared by all build strategies
 // ---------------------------------------------------------------------------
@@ -231,7 +248,26 @@ pub async fn run_application_deploy(
     let log_path = job.log_path.clone();
     let app_name = job.app_name.clone();
 
+    // A job that is one server's part of a deploy to several servers
+    // (RUN-025) says in the log they share what became of it here.
+    let group = match job.group_log_path.clone() {
+        Some(path) => Some((path, server_label(db, job.server_id.as_deref()).await)),
+        None => None,
+    };
+    if let Some((path, label)) = &group {
+        append_log(&Some(path.clone()), &format!("[{label}] deployment started")).await;
+    }
+
     let result = run_application_deploy_inner(db, job, cancel).await;
+
+    if let Some((path, label)) = &group {
+        let line = match &result {
+            Ok(res) => format!("[{label}] done: {}", res.message),
+            Err(JobError::Cancelled) => format!("[{label}] cancelled"),
+            Err(e) => format!("[{label}] FAILED: {e}"),
+        };
+        append_log(&Some(path.clone()), &line).await;
+    }
 
     // Asked to stop before it replaced anything: nothing failed and nothing
     // was deployed. The job ends as `cancelled` and the deployment row
@@ -587,7 +623,10 @@ async fn run_application_deploy_with_contexts(
     let service_name = swarm_service_name(&job.app_name);
     let mounts = resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?;
     let published_ports = resolve_endpoint_ports(db, &job.application_id).await?;
-    let target_network = resolve_target_network(db, app.network_id.as_deref()).await?;
+    // A job that is one server's part of a deploy to several servers takes
+    // the network chosen for that server; any other the application's own.
+    let target_network =
+        resolve_target_network(db, job.network_id.as_deref().or(app.network_id.as_deref())).await?;
     let extra_network_names = resolve_network_id_list(db, &app.network_ids).await?;
     let network_attachments = resolve_network_attachments_for_target(
         &target_network.name,
@@ -5018,6 +5057,8 @@ mod tests {
             clean_cache: None,
             app_name: "test-app".to_owned(),
             server_id: None,
+            network_id: None,
+            group_log_path: None,
             internal_port: Some(3000),
             is_preview: false,
             preview_deployment_id: None,

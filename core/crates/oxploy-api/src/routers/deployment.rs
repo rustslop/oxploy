@@ -14,6 +14,21 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+/// One server's part of a deployment to several servers (RUN-025).
+#[derive(Debug, Clone, Serialize)]
+pub struct DeploymentPartResponse {
+    /// The part's own deployment, whose log and status are this server's.
+    pub deployment_id: String,
+    pub server_id: Option<String>,
+    /// The server's name, or its id, or `the local server`.
+    pub server_name: String,
+    pub status: Option<String>,
+    pub log_path: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error_message: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DeploymentResponse {
     pub id: String,
@@ -29,6 +44,11 @@ pub struct DeploymentResponse {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub error_message: Option<String>,
+    /// The deployment this one is one server's part of (RUN-025), for a part.
+    pub parent_deployment_id: Option<String>,
+    /// The parts, one per server, of a deployment to several servers (RUN-025).
+    /// Empty for any other deployment, and where no read was made for them.
+    pub servers: Vec<DeploymentPartResponse>,
 }
 
 impl From<oxploy_infra::db::entities::deployment::Model> for DeploymentResponse {
@@ -47,8 +67,72 @@ impl From<oxploy_infra::db::entities::deployment::Model> for DeploymentResponse 
             started_at: m.started_at,
             finished_at: m.finished_at,
             error_message: m.error_message,
+            parent_deployment_id: m.parent_deployment_id,
+            servers: Vec::new(),
         }
     }
+}
+
+/// How the server `server_id` is named in an answer: by its name, or by its
+/// id when it has no row, and `the local server` when it is the one Oxploy
+/// itself runs on.
+async fn server_name(
+    db: &sea_orm::DatabaseConnection,
+    server_id: Option<&str>,
+) -> Result<String, ApiError> {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let Some(id) = server_id else {
+        return Ok("the local server".to_owned());
+    };
+    let named = oxploy_infra::db::entities::server::Entity::find()
+        .filter(oxploy_infra::db::entities::server::Column::ServerId.eq(id))
+        .one(db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load server {id}: {e}")))?
+        .map(|server| server.name);
+    Ok(named.unwrap_or_else(|| id.to_owned()))
+}
+
+/// `ids` with the parts, one per server, of each deployment among them
+/// (RUN-025): the jobs of a deployment to several servers name its parts.
+pub(crate) async fn deployment_ids_with_parts(
+    db: &sea_orm::DatabaseConnection,
+    ids: &[String],
+) -> Result<Vec<String>, ApiError> {
+    let mut all = ids.to_vec();
+    for id in ids {
+        for part in oxploy_infra::db::services::core::find_deployment_parts(db, id).await? {
+            all.push(part.deployment_id);
+        }
+    }
+    Ok(all)
+}
+
+/// The responses with the parts of each deployment to several servers.
+pub(crate) async fn with_parts(
+    db: &sea_orm::DatabaseConnection,
+    mut responses: Vec<DeploymentResponse>,
+) -> Result<Vec<DeploymentResponse>, ApiError> {
+    for response in &mut responses {
+        let parts =
+            oxploy_infra::db::services::core::find_deployment_parts(db, &response.id).await?;
+        let mut servers = Vec::with_capacity(parts.len());
+        for part in parts {
+            servers.push(DeploymentPartResponse {
+                deployment_id: part.deployment_id,
+                server_name: server_name(db, part.server_id.as_deref()).await?,
+                status: part.status.map(|s| format!("{s:?}").to_lowercase()),
+                server_id: part.server_id,
+                log_path: part.log_path,
+                started_at: part.started_at,
+                finished_at: part.finished_at,
+                error_message: part.error_message,
+            });
+        }
+        response.servers = servers;
+    }
+    Ok(responses)
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,6 +192,7 @@ pub async fn list_deployments(
         page: query.page.unwrap_or(1).max(1),
         per_page: query.per_page.unwrap_or(50).clamp(1, 200),
     };
+    let filtered = with_parts(&state.db, filtered).await?;
     Ok(Json(PaginatedResponse::from_slice(filtered, &params, total)))
 }
 
@@ -122,7 +207,11 @@ pub async fn get_deployment(
     let dep = oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
-    Ok(Json(DeploymentResponse::from(dep)))
+    let mut responses = with_parts(&state.db, vec![DeploymentResponse::from(dep)]).await?;
+    match responses.pop() {
+        Some(response) => Ok(Json(response)),
+        None => Err(ApiError::Internal("the deployment could not be read back".to_owned())),
+    }
 }
 
 /// List deployments for a specific application.
@@ -135,7 +224,9 @@ pub async fn list_by_application(
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
     let deps =
         oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
-    Ok(Json(deps.into_iter().map(DeploymentResponse::from).collect()))
+    let responses =
+        with_parts(&state.db, deps.into_iter().map(DeploymentResponse::from).collect()).await?;
+    Ok(Json(responses))
 }
 
 /// List deployments for a specific compose.
@@ -185,7 +276,8 @@ pub async fn list_centralized(
     >(&state.db, params.page as u64, params.limit())
     .await?;
     let items: Vec<DeploymentResponse> =
-        result.data.into_iter().map(DeploymentResponse::from).collect();
+        with_parts(&state.db, result.data.into_iter().map(DeploymentResponse::from).collect())
+            .await?;
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
@@ -283,12 +375,14 @@ pub(crate) async fn clear_all_but_latest(
     db: &sea_orm::DatabaseConnection,
     all: Vec<oxploy_infra::db::entities::deployment::Model>,
 ) -> Result<Cleared, ApiError> {
-    use sea_orm::{EntityTrait, TransactionTrait};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 
     let Some((_, old)) = all.split_first() else {
         return Ok(Cleared { cancelled: 0, deleted: 0 });
     };
-    let ids: Vec<String> = old.iter().map(|d| d.deployment_id.clone()).collect();
+    let own: Vec<String> = old.iter().map(|d| d.deployment_id.clone()).collect();
+    // With the parts of each, whose jobs name the parts (RUN-025).
+    let ids = deployment_ids_with_parts(db, &own).await?;
     let scope = deployment_queue(oxploy_jobs::queue::JobFilter {
         deployment_ids: Some(&ids),
         ..Default::default()
@@ -308,6 +402,14 @@ pub(crate) async fn clear_all_but_latest(
         if kept.contains(&deployment.deployment_id.as_str()) {
             continue;
         }
+        // The parts go with the deployment they are parts of (RUN-025).
+        oxploy_infra::db::entities::deployment::Entity::delete_many()
+            .filter(
+                oxploy_infra::db::entities::deployment::Column::ParentDeploymentId
+                    .eq(deployment.deployment_id.clone()),
+            )
+            .exec(&tx)
+            .await?;
         oxploy_infra::db::entities::deployment::Entity::delete_by_id(
             deployment.deployment_id.clone(),
         )
@@ -341,9 +443,11 @@ pub(crate) async fn remove_record(
     id: &str,
 ) -> Result<Removed, ApiError> {
     use oxploy_infra::db::entities::deployment;
-    use sea_orm::{EntityTrait, TransactionTrait};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 
-    let ids = [id.to_owned()];
+    let own = [id.to_owned()];
+    // With the parts of the deployment, whose jobs name the parts (RUN-025).
+    let ids = deployment_ids_with_parts(db, &own).await?;
     let scope = deployment_queue(oxploy_jobs::queue::JobFilter {
         deployment_ids: Some(&ids),
         ..Default::default()
@@ -365,6 +469,11 @@ pub(crate) async fn remove_record(
         )));
     }
 
+    // The parts go with the deployment they are parts of (RUN-025).
+    deployment::Entity::delete_many()
+        .filter(deployment::Column::ParentDeploymentId.eq(id.to_owned()))
+        .exec(&tx)
+        .await?;
     let res = deployment::Entity::delete_by_id(id.to_owned()).exec(&tx).await?;
     if res.rows_affected == 0 {
         // Another request removed it first.
@@ -427,7 +536,7 @@ pub async fn list_by_type(
         .map(DeploymentResponse::from)
         .collect();
 
-    Ok(Json(filtered))
+    Ok(Json(with_parts(&state.db, filtered).await?))
 }
 
 /// Cancel one deployment through the queue (JOB-006).
@@ -448,8 +557,12 @@ pub async fn kill_process(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
 
+    // With the parts of a deployment to several servers, whose jobs name the
+    // parts (RUN-025): cancelling the deployment cancels it on every server.
+    let own = [id.clone()];
+    let ids = deployment_ids_with_parts(&state.db, &own).await?;
     let scope = deployment_queue(oxploy_jobs::queue::JobFilter {
-        deployment_ids: Some(std::slice::from_ref(&id)),
+        deployment_ids: Some(&ids),
         ..Default::default()
     });
     let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
@@ -502,6 +615,24 @@ pub async fn read_logs(
 
     let logs = tokio::fs::read_to_string(&dep.log_path).await.unwrap_or_else(|_| String::new());
 
+    // A deployment to several servers (RUN-025) has one log per server under
+    // the log that says what became of each. They follow it, each under a
+    // line naming its server and its status, so that a server that failed is
+    // read next to the others.
+    let parts = oxploy_infra::db::services::core::find_deployment_parts(&state.db, &id).await?;
+    let mut logs = logs;
+    for part in parts {
+        let status =
+            part.status.map_or_else(|| "unknown".to_owned(), |s| format!("{s:?}").to_lowercase());
+        let name = server_name(&state.db, part.server_id.as_deref()).await?;
+        let part_logs = tokio::fs::read_to_string(&part.log_path).await.unwrap_or_default();
+        let reason = part.error_message.as_deref().map_or_default(|reason| format!(": {reason}"));
+        let _ = std::fmt::Write::write_fmt(
+            &mut logs,
+            format_args!("\n\n===== {name} ({status}){reason} =====\n{part_logs}"),
+        );
+    }
+
     Ok(Json(serde_json::json!({
         "logs": logs,
         "logPath": dep.log_path
@@ -535,6 +666,7 @@ mod tests {
             rollback_id: None,
             volume_backup_id: None,
             build_server_id: None,
+            parent_deployment_id: None,
         };
         let resp = DeploymentResponse::from(model);
         assert_eq!(resp.id, "dep-123");
@@ -566,6 +698,7 @@ mod tests {
             rollback_id: None,
             volume_backup_id: None,
             build_server_id: None,
+            parent_deployment_id: None,
         };
         let resp = DeploymentResponse::from(model);
         assert_eq!(resp.id, "dep-456");

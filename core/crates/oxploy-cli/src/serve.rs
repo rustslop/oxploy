@@ -192,7 +192,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         verify_infrastructure(&docker).await;
     }
 
-    let mut state = AppState::new(db.clone(), config.clone(), docker.clone());
+    let mut state = AppState::new(db.clone(), config.clone());
 
     // Start the durable job queue worker pool (P02.S03), with the sweeper of
     // the jobs of dead workers (P02.S06).

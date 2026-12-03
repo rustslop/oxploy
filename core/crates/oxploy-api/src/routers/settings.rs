@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::error::{ApiError, traefik_required_error};
 use crate::extractors::AuthUser;
+use crate::routers::docker::ServerQuery;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -263,10 +264,14 @@ pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>
 #[instrument(skip_all)]
 pub async fn reload_traefik(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    state.docker.restart_container("traefik", None).await.map_err(traefik_required_error)?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let restart_res = ctx.docker().restart_container("traefik", None).await;
+    ctx.close().await;
+    restart_res.map_err(traefik_required_error)?;
     Ok(Json(serde_json::json!({
         "status": "ok",
         "message": "Traefik reloaded"
@@ -332,8 +337,16 @@ pub async fn toggle_dashboard(
     }
     // Restart the container so the static config is re-read. Best-effort —
     // if Traefik is not installed the persisted preference still stands.
-    if let Err(e) = state.docker.restart_container("traefik", None).await {
-        tracing::warn!(error = %e, "dashboard saved but Traefik restart failed");
+    match state.resolve_server(None).await {
+        Ok(ctx) => {
+            if let Err(e) = ctx.docker().restart_container("traefik", None).await {
+                tracing::warn!(error = %e, "dashboard saved but Traefik restart failed");
+            }
+            ctx.close().await;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "dashboard saved but local server resolution failed");
+        }
     }
 
     Ok(Json(serde_json::json!({
@@ -517,11 +530,10 @@ pub async fn read_traefik_env(
         return Ok(Json(serde_json::json!({ "env": lines })));
     }
 
-    let inspect = state
-        .docker
-        .inspect_container(managed_proxy_container_name())
-        .await
-        .map_err(traefik_required_error)?;
+    let ctx = state.resolve_server(None).await?;
+    let inspect_res = ctx.docker().inspect_container(managed_proxy_container_name()).await;
+    ctx.close().await;
+    let inspect = inspect_res.map_err(traefik_required_error)?;
     let env_vars = inspect.config.and_then(|c| c.env).unwrap_or_default();
     Ok(Json(serde_json::json!({ "env": env_vars })))
 }
@@ -600,19 +612,26 @@ pub async fn write_traefik_env(
     // stands even if the recreation fails. The recreated container's env is
     // merged from BOTH files (traefik.env + dns-challenge.env, credentials
     // winning) so an env save never drops the DNS-01 credentials.
-    let applied = match state.docker.inspect_container(managed_proxy_container_name()).await {
-        Ok(_) => {
-            let merged =
-                crate::routers::proxy_sync::merged_proxy_process_env(&state.config.data_dir);
-            match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::warn!(error = ?e, "traefik.env saved but container recreation failed");
-                    false
-                }
-            }
+    let container_exists = match state.resolve_server(None).await {
+        Ok(ctx) => {
+            let exists =
+                ctx.docker().inspect_container(managed_proxy_container_name()).await.is_ok();
+            ctx.close().await;
+            exists
         }
         Err(_) => false,
+    };
+    let applied = if container_exists {
+        let merged = crate::routers::proxy_sync::merged_proxy_process_env(&state.config.data_dir);
+        match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = ?e, "traefik.env saved but container recreation failed");
+                false
+            }
+        }
+    } else {
+        false
     };
 
     Ok(Json(serde_json::json!({
@@ -633,7 +652,12 @@ pub async fn have_traefik_dashboard_port_enabled(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    match state.docker.inspect_container("traefik").await {
+    let Ok(ctx) = state.resolve_server(None).await else {
+        return Ok(Json(serde_json::json!({ "enabled": false })));
+    };
+    let inspect_res = ctx.docker().inspect_container("traefik").await;
+    ctx.close().await;
+    match inspect_res {
         Ok(inspect) => {
             let enabled = inspect
                 .host_config
@@ -887,11 +911,19 @@ pub async fn health_check(
 #[instrument(skip_all)]
 pub async fn check_infrastructure_health(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    match state.docker.ping().await {
-        Ok(_) => Ok(Json(serde_json::json!({ "docker": "ok" }))),
+    match state.resolve_server(server.server_id.as_deref()).await {
+        Ok(ctx) => {
+            let ping_res = ctx.docker().ping().await;
+            ctx.close().await;
+            match ping_res {
+                Ok(_) => Ok(Json(serde_json::json!({ "docker": "ok" }))),
+                Err(e) => Ok(Json(serde_json::json!({ "docker": format!("error: {e}") }))),
+            }
+        }
         Err(e) => Ok(Json(serde_json::json!({ "docker": format!("error: {e}") }))),
     }
 }
@@ -1016,19 +1048,26 @@ OXPLOY_HTTPS_PORT={https_port}
 
     // Apply step: only when the managed proxy container exists — best-effort
     // like the env path; the persisted file applies at the next recreation.
-    let applied = match state.docker.inspect_container(managed_proxy_container_name()).await {
-        Ok(_) => {
-            let merged =
-                crate::routers::proxy_sync::merged_proxy_process_env(&state.config.data_dir);
-            match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::warn!(error = ?e, "ports saved but container recreation failed");
-                    false
-                }
-            }
+    let container_exists = match state.resolve_server(None).await {
+        Ok(ctx) => {
+            let exists =
+                ctx.docker().inspect_container(managed_proxy_container_name()).await.is_ok();
+            ctx.close().await;
+            exists
         }
         Err(_) => false,
+    };
+    let applied = if container_exists {
+        let merged = crate::routers::proxy_sync::merged_proxy_process_env(&state.config.data_dir);
+        match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = ?e, "ports saved but container recreation failed");
+                false
+            }
+        }
+    } else {
+        false
     };
 
     Ok(Json(serde_json::json!({
@@ -1051,7 +1090,15 @@ pub async fn get_traefik_ports(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let mut ports = vec![80, 443];
-    if let Ok(inspect) = state.docker.inspect_container("traefik").await {
+    let inspect_res = match state.resolve_server(None).await {
+        Ok(ctx) => {
+            let res = ctx.docker().inspect_container("traefik").await;
+            ctx.close().await;
+            res.ok()
+        }
+        Err(_) => None,
+    };
+    if let Some(inspect) = inspect_res {
         if let Some(hc) = &inspect.host_config
             && let Some(pb) = &hc.port_bindings
         {
@@ -1462,7 +1509,10 @@ pub async fn reload_server(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     // Restart the oxploy container (Docker service or standalone container).
-    let _ = state.docker.restart_container("oxploy", None).await;
+    if let Ok(ctx) = state.resolve_server(None).await {
+        let _ = ctx.docker().restart_container("oxploy", None).await;
+        ctx.close().await;
+    }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Server reload initiated"})))
 }
 
@@ -1470,14 +1520,15 @@ pub async fn reload_server(
 #[instrument(skip_all)]
 pub async fn clean_unused_images(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let result = state
-        .docker
-        .prune_images()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to prune images: {e}")))?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let prune_res = ctx.docker().prune_images().await;
+    ctx.close().await;
+    let result =
+        prune_res.map_err(|e| ApiError::Upstream(format!("Failed to prune images: {e}")))?;
     let removed = result.space_reclaimed.unwrap_or(0);
     Ok(Json(serde_json::json!({"status": "ok", "space_reclaimed_bytes": removed})))
 }
@@ -1486,14 +1537,15 @@ pub async fn clean_unused_images(
 #[instrument(skip_all)]
 pub async fn clean_unused_volumes(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let result = state
-        .docker
-        .prune_volumes()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to prune volumes: {e}")))?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let prune_res = ctx.docker().prune_volumes().await;
+    ctx.close().await;
+    let result =
+        prune_res.map_err(|e| ApiError::Upstream(format!("Failed to prune volumes: {e}")))?;
     let reclaimed = result.space_reclaimed.unwrap_or(0);
     Ok(Json(serde_json::json!({"status": "ok", "space_reclaimed_bytes": reclaimed})))
 }
@@ -1502,14 +1554,15 @@ pub async fn clean_unused_volumes(
 #[instrument(skip_all)]
 pub async fn clean_stopped_containers(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let result = state
-        .docker
-        .prune_containers()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to prune containers: {e}")))?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let prune_res = ctx.docker().prune_containers().await;
+    ctx.close().await;
+    let result =
+        prune_res.map_err(|e| ApiError::Upstream(format!("Failed to prune containers: {e}")))?;
     let reclaimed = result.space_reclaimed.unwrap_or(0);
     Ok(Json(serde_json::json!({"status": "ok", "space_reclaimed_bytes": reclaimed})))
 }
@@ -1518,14 +1571,15 @@ pub async fn clean_stopped_containers(
 #[instrument(skip_all)]
 pub async fn clean_docker_builder(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let result = state
-        .docker
-        .prune_build_cache()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to prune build cache: {e}")))?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let prune_res = ctx.docker().prune_build_cache().await;
+    ctx.close().await;
+    let result =
+        prune_res.map_err(|e| ApiError::Upstream(format!("Failed to prune build cache: {e}")))?;
     let reclaimed = result.space_reclaimed.unwrap_or(0);
     Ok(Json(serde_json::json!({"status": "ok", "space_reclaimed_bytes": reclaimed})))
 }
@@ -1534,22 +1588,25 @@ pub async fn clean_docker_builder(
 #[instrument(skip_all)]
 pub async fn clean_docker_prune(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut total_reclaimed: i64 = 0;
-    if let Ok(r) = state.docker.prune_images().await {
+    if let Ok(r) = ctx.docker().prune_images().await {
         total_reclaimed += r.space_reclaimed.unwrap_or(0);
     }
-    if let Ok(r) = state.docker.prune_containers().await {
+    if let Ok(r) = ctx.docker().prune_containers().await {
         total_reclaimed += r.space_reclaimed.unwrap_or(0);
     }
-    if let Ok(r) = state.docker.prune_volumes().await {
+    if let Ok(r) = ctx.docker().prune_volumes().await {
         total_reclaimed += r.space_reclaimed.unwrap_or(0);
     }
-    if let Ok(r) = state.docker.prune_build_cache().await {
+    if let Ok(r) = ctx.docker().prune_build_cache().await {
         total_reclaimed += r.space_reclaimed.unwrap_or(0);
     }
+    ctx.close().await;
     Ok(Json(serde_json::json!({
         "status": "ok",
         "space_reclaimed_bytes": total_reclaimed
@@ -1560,12 +1617,14 @@ pub async fn clean_docker_prune(
 #[instrument(skip_all)]
 pub async fn clean_all(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut results = serde_json::Map::new();
 
-    match state.docker.prune_images().await {
+    match ctx.docker().prune_images().await {
         Ok(r) => {
             results.insert(
                 "images_reclaimed".into(),
@@ -1576,7 +1635,7 @@ pub async fn clean_all(
             results.insert("images_error".into(), serde_json::json!(e.to_string()));
         }
     }
-    match state.docker.prune_containers().await {
+    match ctx.docker().prune_containers().await {
         Ok(r) => {
             results.insert(
                 "containers_reclaimed".into(),
@@ -1587,7 +1646,7 @@ pub async fn clean_all(
             results.insert("containers_error".into(), serde_json::json!(e.to_string()));
         }
     }
-    match state.docker.prune_volumes().await {
+    match ctx.docker().prune_volumes().await {
         Ok(r) => {
             results.insert(
                 "volumes_reclaimed".into(),
@@ -1598,7 +1657,7 @@ pub async fn clean_all(
             results.insert("volumes_error".into(), serde_json::json!(e.to_string()));
         }
     }
-    match state.docker.prune_build_cache().await {
+    match ctx.docker().prune_build_cache().await {
         Ok(r) => {
             results.insert(
                 "build_cache_reclaimed".into(),
@@ -1609,6 +1668,7 @@ pub async fn clean_all(
             results.insert("build_cache_error".into(), serde_json::json!(e.to_string()));
         }
     }
+    ctx.close().await;
 
     // Clean monitoring data.
     let monitoring_dir = std::path::Path::new(&state.config.data_dir).join("monitoring");
@@ -1658,14 +1718,15 @@ pub async fn clean_all_deployment_queue(
 #[instrument(skip_all)]
 pub async fn get_docker_disk_usage(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let info = state
-        .docker
-        .inspect_system()
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to inspect system: {e}")))?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let info_res = ctx.docker().inspect_system().await;
+    ctx.close().await;
+    let info =
+        info_res.map_err(|e| ApiError::Internal(format!("Failed to inspect system: {e}")))?;
     let json = serde_json::to_value(&info)
         .map_err(|e| ApiError::Internal(format!("Failed to serialize: {e}")))?;
     Ok(Json(json))

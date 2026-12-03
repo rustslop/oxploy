@@ -635,26 +635,40 @@ pub async fn delete_application(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    // Tear down the swarm service (best-effort: 404/503 mean there is
-    // nothing to remove; other failures warn but do not block the delete —
-    // a stale DB row is worse than a retry-able service removal).
+    // Tear down the swarm service on the owning server (best-effort: 404/503
+    // mean there is nothing to remove; other failures warn but do not block
+    // the delete — a stale DB row is worse than a retry-able service removal).
     let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
-    if let Err(e) = state.docker.remove_service(&service_name).await {
-        match e {
-            oxploy_infra::error::InfraError::Docker(
-                bollard::errors::Error::DockerResponseServerError {
-                    status_code: 404 | 503, ..
-                },
-            ) => {
-                tracing::info!(service = %service_name, "service absent, nothing to remove");
+    match state.resolve_server(app.server_id.as_deref()).await {
+        Ok(ctx) => {
+            if let Err(e) = ctx.docker().remove_service(&service_name).await {
+                match e {
+                    oxploy_infra::error::InfraError::Docker(
+                        bollard::errors::Error::DockerResponseServerError {
+                            status_code: 404 | 503,
+                            ..
+                        },
+                    ) => {
+                        tracing::info!(service = %service_name, "service absent, nothing to remove");
+                    }
+                    other => {
+                        tracing::warn!(
+                            service = %service_name,
+                            error = %other,
+                            "failed to remove swarm service during delete (continuing)"
+                        );
+                    }
+                }
             }
-            other => {
-                tracing::warn!(
-                    service = %service_name,
-                    error = %other,
-                    "failed to remove swarm service during delete (continuing)"
-                );
-            }
+            ctx.close().await;
+        }
+        Err(e) => {
+            tracing::warn!(
+                service = %service_name,
+                server_id = ?app.server_id,
+                error = %e,
+                "failed to resolve server during delete (continuing)"
+            );
         }
     }
 
@@ -1031,7 +1045,13 @@ pub async fn stop(
     // manager, so no Swarm service can exist. Any other failure is asked
     // again, and the last one is the answer (wiring-fixes task 1, APP-023).
     let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
-    match scale(&state.docker, &service_name, 0).await {
+    let ctx = state
+        .resolve_server(existing.server_id.as_deref())
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to stop service {service_name}: {e}")))?;
+    let scale_result = scale(ctx.docker(), &service_name, 0).await;
+    ctx.close().await;
+    match scale_result {
         Ok(Scaled::Taken) => {}
         Ok(Scaled::NoService(status)) => {
             tracing::info!(service = %service_name, status, "service absent, nothing to stop");
@@ -1069,7 +1089,13 @@ pub async fn start(
     // scale and the start only updates the recorded status. Any other failure
     // is asked again, and the last one is the answer (APP-023).
     let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
-    match scale(&state.docker, &service_name, existing.replicas.max(1) as u64).await {
+    let ctx = state
+        .resolve_server(existing.server_id.as_deref())
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to start service {service_name}: {e}")))?;
+    let scale_result = scale(ctx.docker(), &service_name, existing.replicas.max(1) as u64).await;
+    ctx.close().await;
+    match scale_result {
         Ok(Scaled::Taken) => {}
         Ok(Scaled::NoService(status)) => {
             tracing::info!(service = %service_name, status, "no swarm service to scale, recording running status");
@@ -1111,31 +1137,31 @@ pub async fn reload(
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
     let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
-    match state.docker.inspect_service(&service_name).await {
+    let ctx = state
+        .resolve_server(app.server_id.as_deref())
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to inspect service: {e}")))?;
+    let reload_result = match ctx.docker().inspect_service(&service_name).await {
         Ok(_) => {
             // Force a rolling restart by scaling to 0 then back to replicas
-            state
-                .docker
-                .scale_service(&service_name, 0)
-                .await
-                .map_err(|e| ApiError::Internal(format!("failed to reload service: {e}")))?;
-            state
-                .docker
-                .scale_service(&service_name, app.replicas.max(1) as u64)
-                .await
-                .map_err(|e| ApiError::Internal(format!("failed to restart service: {e}")))?;
+            if let Err(e) = ctx.docker().scale_service(&service_name, 0).await {
+                Err(ApiError::Internal(format!("failed to reload service: {e}")))
+            } else {
+                ctx.docker()
+                    .scale_service(&service_name, app.replicas.max(1) as u64)
+                    .await
+                    .map_err(|e| ApiError::Internal(format!("failed to restart service: {e}")))
+            }
         }
         Err(oxploy_infra::error::InfraError::Docker(
             bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
-        )) => {
-            return Err(ApiError::NotFound(format!(
-                "service {service_name} not found — deploy the application first"
-            )));
-        }
-        Err(e) => {
-            return Err(ApiError::Internal(format!("failed to inspect service: {e}")));
-        }
-    }
+        )) => Err(ApiError::NotFound(format!(
+            "service {service_name} not found — deploy the application first"
+        ))),
+        Err(e) => Err(ApiError::Internal(format!("failed to inspect service: {e}"))),
+    };
+    ctx.close().await;
+    reload_result?;
 
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -2049,11 +2075,18 @@ pub async fn read_logs(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let containers = state
-        .docker
-        .list_containers()
+    let ctx = state
+        .resolve_server(app.server_id.as_deref())
         .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+
+    let containers = match ctx.docker().list_containers().await {
+        Ok(containers) => containers,
+        Err(e) => {
+            ctx.close().await;
+            return Err(ApiError::Internal(format!("failed to list containers: {e}")));
+        }
+    };
 
     let matching: Vec<_> = containers
         .into_iter()
@@ -2061,6 +2094,7 @@ pub async fn read_logs(
         .collect();
 
     if matching.is_empty() {
+        ctx.close().await;
         return Ok(Json(serde_json::json!({"logs": "", "containerId": null})));
     }
 
@@ -2073,19 +2107,21 @@ pub async fn read_logs(
             .or_else(|| chrono::DateTime::parse_from_rfc3339(s).map(|dt| dt.timestamp()).ok())
     });
 
-    let log_stream = state.docker.container_logs_once(&container_id, params.tail, since);
-
-    use futures::StreamExt;
-    let mut logs: Vec<String> = log_stream
-        .filter_map(|item| async move {
-            match item {
-                Ok(log_output) => Some(log_output.to_string()),
-                Err(_) => None,
-            }
-        })
-        .take(1000)
-        .collect()
-        .await;
+    let mut logs: Vec<String> = {
+        use futures::StreamExt;
+        ctx.docker()
+            .container_logs_once(&container_id, params.tail, since)
+            .filter_map(|item| async move {
+                match item {
+                    Ok(log_output) => Some(log_output.to_string()),
+                    Err(_) => None,
+                }
+            })
+            .take(1000)
+            .collect()
+            .await
+    };
+    ctx.close().await;
 
     // Apply search filter if provided
     if let Some(ref search) = params.search

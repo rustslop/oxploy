@@ -943,10 +943,14 @@ pub(crate) async fn recreate_traefik_container(
             extra_env,
         ),
     };
+    let ctx = state
+        .resolve_server(None)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to recreate traefik container: {e}")))?;
     // Best-effort remove: container may not exist yet.
-    let _ = state.docker.remove_container(&spec.name, true).await;
-    state
-        .docker
+    let _ = ctx.docker().remove_container(&spec.name, true).await;
+    let result = ctx
+        .docker()
         .create_and_start_full(
             &spec.name,
             &spec.image,
@@ -958,8 +962,9 @@ pub(crate) async fn recreate_traefik_container(
             spec.restart_policy.as_deref(),
             spec.cmd,
         )
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to recreate traefik container: {e}")))?;
+        .await;
+    ctx.close().await;
+    result.map_err(|e| ApiError::Internal(format!("failed to recreate traefik container: {e}")))?;
     Ok(())
 }
 

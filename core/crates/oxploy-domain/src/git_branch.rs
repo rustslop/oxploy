@@ -42,6 +42,32 @@ pub fn validate_branch_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Shortest abbreviated commit SHA Git accepts.
+const MIN_COMMIT_SHA_LEN: usize = 4;
+
+/// Longest commit SHA: the 64 hex digits of a SHA-256 repository.
+const MAX_COMMIT_SHA_LEN: usize = 64;
+
+/// Validate a commit SHA a deploy is pinned to (SRC-010), returning it in
+/// lower case.
+///
+/// Accepts an abbreviated or a full SHA: 4 to 64 hex digits. Nothing else is
+/// allowed, so the value can never be read as a revision expression, an
+/// option or a ref (P05.S05).
+#[instrument(skip_all)]
+pub fn validate_commit_sha(sha: &str) -> Result<String, String> {
+    let sha = sha.trim();
+    if !(MIN_COMMIT_SHA_LEN..=MAX_COMMIT_SHA_LEN).contains(&sha.len()) {
+        return Err(format!(
+            "commit SHA must be {MIN_COMMIT_SHA_LEN} to {MAX_COMMIT_SHA_LEN} hex digits"
+        ));
+    }
+    if !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("commit SHA must contain only hex digits".into());
+    }
+    Ok(sha.to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

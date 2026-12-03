@@ -6,6 +6,7 @@ use std::path::Path;
 
 use git2::{BranchType, Cred, FetchOptions, PushOptions, RemoteCallbacks, Repository, Signature};
 
+use super::cli;
 use crate::error::InfraError;
 
 /// Configuration for Git authentication.
@@ -32,13 +33,30 @@ pub struct CloneResult {
     pub commit_sha: Option<String>,
 }
 
+/// How a repository is cloned.
+#[derive(Debug, Clone, Default)]
+pub struct CloneOptions {
+    /// The branch to check out. `None` takes the remote's default branch.
+    pub branch: Option<String>,
+    /// Initialize and update submodules with the same credentials.
+    pub enable_submodules: bool,
+    /// Fetch only the newest commit of the branch (a depth of one).
+    pub shallow: bool,
+    /// Replace Git LFS pointers with the files they stand for. git2 has no
+    /// LFS support, so such a clone goes through the `git` CLI.
+    pub git_lfs_enabled: bool,
+    /// Check out this commit instead of the branch tip. An abbreviated or a
+    /// full SHA of 4 to 64 hex digits.
+    pub commit_sha: Option<String>,
+}
+
 /// Clone a Git repository.
 pub fn clone_repo(
     url: &str,
     target_path: &Path,
     auth: &GitAuth,
 ) -> Result<CloneResult, InfraError> {
-    clone_repo_with_branch(url, target_path, auth, None)
+    clone_repository(url, target_path, auth, &CloneOptions::default())
 }
 
 /// Clone a Git repository, optionally checking out a specific branch.
@@ -48,11 +66,11 @@ pub fn clone_repo_with_branch(
     auth: &GitAuth,
     branch: Option<&str>,
 ) -> Result<CloneResult, InfraError> {
-    clone_repo_with_options(url, target_path, auth, branch, false)
+    let options = CloneOptions { branch: branch.map(str::to_owned), ..CloneOptions::default() };
+    clone_repository(url, target_path, auth, &options)
 }
 
-/// Clone a Git repository with full control over clone options
-/// (apps-builds task 9: `enableSubmodules` honored in clone).
+/// Clone a Git repository with full control over the branch and submodules.
 ///
 /// When `enable_submodules` is set, git submodules are initialized and
 /// updated with the same credentials after the initial clone, matching
@@ -64,28 +82,160 @@ pub fn clone_repo_with_options(
     branch: Option<&str>,
     enable_submodules: bool,
 ) -> Result<CloneResult, InfraError> {
+    let options = CloneOptions {
+        branch: branch.map(str::to_owned),
+        enable_submodules,
+        ..CloneOptions::default()
+    };
+    clone_repository(url, target_path, auth, &options)
+}
+
+/// Clone a Git repository as `options` says (P05.S05).
+///
+/// A clone with Git LFS goes through the `git` CLI (the `cli` module), since
+/// git2 cannot run the LFS filter. Every other clone goes through git2 with
+/// a depth of one when `shallow` is set. A pinned commit is checked out
+/// detached; when it is older than what a shallow clone holds, the whole
+/// history is fetched before it is given up on.
+pub fn clone_repository(
+    url: &str,
+    target_path: &Path,
+    auth: &GitAuth,
+    options: &CloneOptions,
+) -> Result<CloneResult, InfraError> {
+    let commit_sha =
+        match options.commit_sha.as_deref().map(oxploy_domain::git_branch::validate_commit_sha) {
+            Some(Ok(sha)) => Some(sha),
+            Some(Err(message)) => {
+                return Err(InfraError::OperationFailed(format!("invalid commit SHA: {message}")));
+            }
+            None => None,
+        };
+    let options = CloneOptions { commit_sha, ..options.clone() };
+
+    if options.git_lfs_enabled {
+        return cli::clone_with_lfs(url, target_path, auth, &options);
+    }
+    clone_with_git2(url, target_path, auth, &options)
+}
+
+/// Clone through git2: everything a clone needs but Git LFS.
+fn clone_with_git2(
+    url: &str,
+    target_path: &Path,
+    auth: &GitAuth,
+    options: &CloneOptions,
+) -> Result<CloneResult, InfraError> {
+    let pinned = options.commit_sha.as_deref();
+    // With a pinned commit the submodules follow the commit, not the tip
+    // the clone starts on, so they are updated once, after the checkout.
+    let unpinned = CloneOptions {
+        enable_submodules: options.enable_submodules && pinned.is_none(),
+        ..options.clone()
+    };
+    let mut repo = clone_git2_once(url, target_path, auth, &unpinned)?;
+    let branch = checked_out_branch(&repo);
+
+    if let Some(sha) = pinned {
+        match checkout_commit(&repo, sha) {
+            Checkout::Done => {}
+            Checkout::NotFound if !options.shallow => return Err(commit_not_found(sha)),
+            Checkout::NotFound => {
+                // The pinned commit is older than the one commit a shallow
+                // clone holds: take the whole history instead.
+                drop(repo);
+                std::fs::remove_dir_all(target_path)?;
+                let full = CloneOptions { shallow: false, ..unpinned };
+                repo = clone_git2_once(url, target_path, auth, &full)?;
+                match checkout_commit(&repo, sha) {
+                    Checkout::Done => {}
+                    Checkout::NotFound => return Err(commit_not_found(sha)),
+                    Checkout::Failed(error) => return Err(*error),
+                }
+            }
+            Checkout::Failed(error) => return Err(*error),
+        }
+        if options.enable_submodules {
+            update_submodules_to_depth(&repo, auth, None)?;
+        }
+    }
+
+    let commit_sha = repo.head()?.peel_to_commit().ok().map(|commit| commit.id().to_string());
+    Ok(CloneResult {
+        path: target_path.to_string_lossy().to_string(),
+        default_branch: branch,
+        commit_sha,
+    })
+}
+
+/// One git2 clone of `url`, with its submodules when `options` asks for them.
+fn clone_git2_once(
+    url: &str,
+    target_path: &Path,
+    auth: &GitAuth,
+    options: &CloneOptions,
+) -> Result<Repository, InfraError> {
     let mut builder = git2::build::RepoBuilder::new();
 
-    if let Some(b) = branch {
+    if let Some(b) = &options.branch {
         builder.branch(b);
     }
 
     let callbacks = make_callbacks(auth)?;
     let mut fetch_opts = FetchOptions::new();
     fetch_opts.remote_callbacks(callbacks);
+    if options.shallow {
+        fetch_opts.depth(1);
+    }
     builder.fetch_options(fetch_opts);
 
     let repo = builder.clone(url, target_path)?;
 
-    if enable_submodules {
-        update_submodules(&repo, auth)?;
+    if options.enable_submodules {
+        update_submodules_to_depth(&repo, auth, options.shallow.then_some(1))?;
     }
 
-    let head = repo.head()?;
-    let default_branch = head.shorthand().unwrap_or("unknown").to_owned();
-    let commit_sha = head.peel_to_commit().ok().map(|commit| commit.id().to_string());
+    Ok(repo)
+}
 
-    Ok(CloneResult { path: target_path.to_string_lossy().to_string(), default_branch, commit_sha })
+/// The branch a fresh clone has checked out.
+fn checked_out_branch(repo: &Repository) -> String {
+    repo.head()
+        .ok()
+        .and_then(|head| head.shorthand().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// What checking out a pinned commit came to.
+enum Checkout {
+    Done,
+    /// The repository does not hold the commit.
+    NotFound,
+    Failed(Box<InfraError>),
+}
+
+/// Check out `sha` in `repo`, detached from any branch.
+fn checkout_commit(repo: &Repository, sha: &str) -> Checkout {
+    let Ok(object) = repo.revparse_single(sha) else {
+        return Checkout::NotFound;
+    };
+    let commit = match object.peel_to_commit() {
+        Ok(commit) => commit,
+        Err(error) => return Checkout::Failed(Box::new(error.into())),
+    };
+    if let Err(error) = repo.set_head_detached(commit.id()) {
+        return Checkout::Failed(Box::new(error.into()));
+    }
+    match repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force())) {
+        Ok(()) => Checkout::Done,
+        Err(error) => Checkout::Failed(Box::new(error.into())),
+    }
+}
+
+/// The clone does not hold the pinned commit. The repository URL is left
+/// out: it may carry a token.
+fn commit_not_found(sha: &str) -> InfraError {
+    InfraError::OperationFailed(format!("commit {sha} is not in the repository"))
 }
 
 /// Initialize and update all git submodules using the repository's
@@ -97,9 +247,22 @@ pub fn clone_repo_with_options(
 /// fetch callbacks (defer #8) — private submodule repositories need the
 /// same credentials as the superproject.
 pub fn update_submodules(repo: &Repository, auth: &GitAuth) -> Result<(), InfraError> {
+    update_submodules_to_depth(repo, auth, None)
+}
+
+/// [`update_submodules`], fetching `depth` commits of each submodule when
+/// given.
+fn update_submodules_to_depth(
+    repo: &Repository,
+    auth: &GitAuth,
+    depth: Option<i32>,
+) -> Result<(), InfraError> {
     let mut update_opts = git2::SubmoduleUpdateOptions::new();
     let mut fetch_opts = git2::FetchOptions::new();
     fetch_opts.remote_callbacks(make_callbacks(auth)?);
+    if let Some(depth) = depth {
+        fetch_opts.depth(depth);
+    }
     update_opts.fetch(fetch_opts);
 
     for mut submodule in repo.submodules().map_err(InfraError::Git)? {

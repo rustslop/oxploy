@@ -178,6 +178,10 @@ pub struct Model {
     pub include_source_commit_in_build: bool,
     pub inject_build_args_to_dockerfile: bool,
     pub is_debug_enabled: bool,
+    /// Git clone options (P05.S05: SRC-008, SRC-009, SRC-010).
+    pub git_lfs_enabled: bool,
+    pub git_shallow_clone_enabled: bool,
+    pub git_commit_sha: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

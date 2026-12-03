@@ -486,6 +486,10 @@ pub async fn create_application(
         include_source_commit_in_build: NotSet,
         inject_build_args_to_dockerfile: NotSet,
         is_debug_enabled: NotSet,
+        // Git clone options (P05.S05): both booleans take the column's default.
+        git_lfs_enabled: NotSet,
+        git_shallow_clone_enabled: NotSet,
+        git_commit_sha: Set(None),
     };
 
     model.insert(db).await

@@ -58,15 +58,15 @@
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
 | SRC-001 | Public Git URL | DC | ✅ | Live on Linux in scripts/smoke.sh: builds from a local smart-HTTP repository written by the test, set through `custom_git_url`. No third-party repository was used | — |
-| SRC-002 | Private Git with deploy key | DC | 🟡 | The URL bug is fixed, and the key is resolved in `core/crates/oxploy-jobs/src/deploy.rs`. Not run live with a real private repository | P05.S05 |
+| SRC-002 | Private Git with deploy key | DC | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: the key is resolved in `core/crates/oxploy-jobs/src/deploy.rs` and reaches both clone paths, git2 and the `git` CLI, which takes it through `GIT_SSH_COMMAND` for a Git LFS repository. Not yet verified: that is the final pass (D-21). | P05.S05 |
 | SRC-003 | GitHub, GitLab, Gitea, Bitbucket | DC | ✅ | Clone with provider token; `save-*-provider` routes | — |
 | SRC-004 | Docker image | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1918`; live | — |
 | SRC-005 | Inline Dockerfile | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `SourceType::Dockerfile`, `dockerfile_content` column and API fields (plus `POST /applications/{id}/save-dockerfile-provider`), and `prepare_inline_dockerfile` (`core/crates/oxploy-jobs/src/deploy.rs`) writes the Dockerfile to a deployment temp dir and builds with no Git clone. Not yet verified: that is the final pass (D-21). | P05.S03 |
 | SRC-006 | Zip upload ("drop") | D | 🟡 | Implemented in the commit of P05.S04 on 2026-12-03: `POST /applications/{id}/upload` (`core/crates/oxploy-api/src/routers/application.rs`, `upload`) takes a multipart zip, cuts it off at the `max_upload_size_mb` setting (default 500, forward migration `m20261203_000010`) and refuses an archive whose entries escape, are symlinks or other special files, hold a null byte, are encrypted or use a method this build cannot decode (`core/crates/oxploy-infra/src/upload.rs`, carrying the 33 traversal, zip-slip, symlink and null-byte cases taken from `implementation`), then stores it under `data_dir/uploads/{id}.zip`, makes the application a `drop` source and queues the normal deploy, whose job extracts the archive into `oxploy-build-{deployment}` and builds it; the old `drop-deployment` route is gone. Not yet verified: that is the final pass (D-21). | P05.S04 |
 | SRC-007 | Git submodules | DC | ✅ | `core/crates/oxploy-infra/src/git/mod.rs:8` | — |
-| SRC-008 | Git LFS | C | ❌ | No LFS handling in the clone path | P05.S05 |
-| SRC-009 | Shallow clone | C | ❌ | No depth option | P05.S05 |
-| SRC-010 | Clone a specific commit | C | ❌ | Coolify `git_commit_sha` | P05.S05 |
+| SRC-008 | Git LFS | C | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: the `git_lfs_enabled` application option (forward migration `m20261203_000011`) sends the clone through the `git` CLI (`core/crates/oxploy-infra/src/git/cli.rs`), which sets the LFS filter on its command line and fails the deploy when a tracked file is still a pointer. Not yet verified: that is the final pass (D-21). | P05.S05 |
+| SRC-009 | Shallow clone | C | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: `git_shallow_clone_enabled` is on by default and gives a git2 clone a depth of one (`CloneOptions::shallow` in `core/crates/oxploy-infra/src/git/operations.rs`) and a CLI clone `--depth=1 --shallow-submodules`. Not yet verified: that is the final pass (D-21). | P05.S05 |
+| SRC-010 | Clone a specific commit | C | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: `git_commit_sha` (4 to 64 hex digits, else 422) is checked out detached after the clone, and when a shallow clone does not hold it the whole history is fetched; a manual preview deploy pins the `commit_sha` of its request the same way. Not yet verified: that is the final pass (D-21). | P05.S05 |
 
 ### Builders
 
@@ -150,6 +150,7 @@
 - **Acceptance:** A private repo clones with a deploy key. An LFS repo materializes real files. A shallow clone has one commit. A pinned commit deploys that commit.
 - **Verify:** `just e2e git_options`
 - **Size:** S
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first that `git-lfs` is installed on the host the scenarios run on (it is not on the development machine today) and that the `git_options` scenario exists, then that an LFS clone materializes real files and a shallow clone has one commit.
 
 ### P05.S06 — Finish preview deployments
 - **Features:** PRV-004, PRV-005, PRV-006, PRV-007, PRV-008, PRV-009, PRV-010

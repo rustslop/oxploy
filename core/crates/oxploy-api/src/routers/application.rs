@@ -117,6 +117,10 @@ pub struct ApplicationResponse {
     pub include_source_commit_in_build: bool,
     pub inject_build_args_to_dockerfile: bool,
     pub is_debug_enabled: bool,
+    /// Git clone options (P05.S05: SRC-008, SRC-009, SRC-010).
+    pub git_lfs_enabled: bool,
+    pub git_shallow_clone_enabled: bool,
+    pub git_commit_sha: Option<String>,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -211,6 +215,9 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             include_source_commit_in_build: m.include_source_commit_in_build,
             inject_build_args_to_dockerfile: m.inject_build_args_to_dockerfile,
             is_debug_enabled: m.is_debug_enabled,
+            git_lfs_enabled: m.git_lfs_enabled,
+            git_shallow_clone_enabled: m.git_shallow_clone_enabled,
+            git_commit_sha: m.git_commit_sha,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -527,6 +534,13 @@ pub struct CreateApplicationRequest {
     pub inject_build_args_to_dockerfile: Option<bool>,
     #[garde(skip)]
     pub is_debug_enabled: Option<bool>,
+    /// Git clone options (P05.S05: SRC-008, SRC-009, SRC-010).
+    #[garde(skip)]
+    pub git_lfs_enabled: Option<bool>,
+    #[garde(skip)]
+    pub git_shallow_clone_enabled: Option<bool>,
+    #[garde(skip)]
+    pub git_commit_sha: Option<String>,
 }
 
 /// Validate that a registry is configured whenever `build_server_id` and
@@ -747,6 +761,49 @@ fn apply_build_options_patch(
     if let Some(v) = validated.is_debug_enabled {
         active.is_debug_enabled = Set(v);
     }
+}
+
+/// `raw` as a pinned commit is stored: `None` for an empty string, which
+/// clears the pin, else the SHA in lower case. Anything but 4 to 64 hex
+/// digits is a 422 on `git_commit_sha` (P05.S05).
+pub(crate) fn validated_commit_sha(raw: &str) -> Result<Option<String>, ApiError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    oxploy_domain::git_branch::validate_commit_sha(raw)
+        .map(Some)
+        .map_err(|message| super::field_validation_error("git_commit_sha", message))
+}
+
+/// A nullable `git_commit_sha` of an update as [`validated_commit_sha`] takes
+/// it: absent leaves the pin alone, `null` clears it.
+fn nullable_commit_sha(value: Option<&Option<String>>) -> Option<&str> {
+    match value {
+        Some(Some(raw)) => Some(raw.as_str()),
+        Some(None) => Some(""),
+        None => None,
+    }
+}
+
+/// Write the Git clone options a request carries into `active`. What the
+/// request leaves out stays as it is.
+fn apply_git_options(
+    active: &mut oxploy_infra::db::entities::application::ActiveModel,
+    git_lfs_enabled: Option<bool>,
+    git_shallow_clone_enabled: Option<bool>,
+    git_commit_sha: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(v) = git_lfs_enabled {
+        active.git_lfs_enabled = Set(v);
+    }
+    if let Some(v) = git_shallow_clone_enabled {
+        active.git_shallow_clone_enabled = Set(v);
+    }
+    if let Some(raw) = git_commit_sha {
+        active.git_commit_sha = Set(validated_commit_sha(raw)?);
+    }
+    Ok(())
 }
 
 fn validate_health_check_update(
@@ -1434,6 +1491,8 @@ pub async fn create_application(
         },
     )
     .await?;
+    // Checked before the row is inserted, like every other option (J-31).
+    validated_commit_sha(body.git_commit_sha.as_deref().unwrap_or(""))?;
     let validated_build_options = validate_build_options_patch(
         BuildOptionsBase { static_image: None, custom_nginx_configuration: None },
         BuildOptionsPatch {
@@ -1568,6 +1627,12 @@ pub async fn create_application(
     apply_health_check_update(&mut active, validated_health_check);
     apply_container_options_patch(&mut active, validated_container_options);
     apply_build_options_patch(&mut active, validated_build_options);
+    apply_git_options(
+        &mut active,
+        body.git_lfs_enabled,
+        body.git_shallow_clone_enabled,
+        body.git_commit_sha.as_deref(),
+    )?;
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(application_with_servers(&state.db, updated).await?))
@@ -1772,6 +1837,15 @@ pub struct UpdateApplicationRequest {
     pub inject_build_args_to_dockerfile: Option<bool>,
     #[garde(skip)]
     pub is_debug_enabled: Option<bool>,
+    /// Git clone options (P05.S05: SRC-008, SRC-009, SRC-010). A `git_commit_sha`
+    /// of `null` or `""` clears the pin.
+    #[garde(skip)]
+    pub git_lfs_enabled: Option<bool>,
+    #[garde(skip)]
+    pub git_shallow_clone_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub git_commit_sha: Option<Option<String>>,
     /// Which older deployments a new one cancels: `never`, `queued_only` or
     /// `queued_and_running` (JOB-008). Unknown values are rejected with 422.
     #[garde(skip)]
@@ -2193,6 +2267,12 @@ pub async fn update_application(
     apply_health_check_update(&mut active, validated_health_check);
     apply_container_options_patch(&mut active, validated_container_options);
     apply_build_options_patch(&mut active, validated_build_options);
+    apply_git_options(
+        &mut active,
+        body.git_lfs_enabled,
+        body.git_shallow_clone_enabled,
+        nullable_commit_sha(body.git_commit_sha.as_ref()),
+    )?;
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(application_with_servers(&state.db, updated).await?))
@@ -2968,6 +3048,9 @@ pub(crate) async fn enqueue_application_deploy_titled(
         replicas: app.replicas,
         enable_submodules: app.enable_submodules,
         clean_cache: app.clean_cache,
+        git_lfs_enabled: app.git_lfs_enabled,
+        git_shallow_clone_enabled: app.git_shallow_clone_enabled,
+        git_commit_sha: app.git_commit_sha.clone(),
         app_name: app.app_name.clone(),
         server_id: app.server_id.clone(),
         network_id: None, // a deploy to several servers sets it per server below
@@ -3638,6 +3721,10 @@ pub struct SaveGithubProviderRequest {
     pub watch_paths: Option<serde_json::Value>,
     pub trigger_type: Option<String>,
     pub enable_submodules: Option<bool>,
+    /// Git clone options (P05.S05). An empty `git_commit_sha` clears the pin.
+    pub git_lfs_enabled: Option<bool>,
+    pub git_shallow_clone_enabled: Option<bool>,
+    pub git_commit_sha: Option<String>,
 }
 
 /// Save GitHub provider configuration for an application.
@@ -3666,6 +3753,12 @@ pub async fn save_github_provider(
     if let Some(v) = body.enable_submodules {
         active.enable_submodules = Set(v);
     }
+    apply_git_options(
+        &mut active,
+        body.git_lfs_enabled,
+        body.git_shallow_clone_enabled,
+        body.git_commit_sha.as_deref(),
+    )?;
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -3685,6 +3778,10 @@ pub struct SaveGitlabProviderRequest {
     pub gitlab_path_namespace: Option<String>,
     pub watch_paths: Option<serde_json::Value>,
     pub enable_submodules: Option<bool>,
+    /// Git clone options (P05.S05). An empty `git_commit_sha` clears the pin.
+    pub git_lfs_enabled: Option<bool>,
+    pub git_shallow_clone_enabled: Option<bool>,
+    pub git_commit_sha: Option<String>,
 }
 
 /// Save GitLab provider configuration for an application.
@@ -3715,6 +3812,12 @@ pub async fn save_gitlab_provider(
     if let Some(v) = body.enable_submodules {
         active.enable_submodules = Set(v);
     }
+    apply_git_options(
+        &mut active,
+        body.git_lfs_enabled,
+        body.git_shallow_clone_enabled,
+        body.git_commit_sha.as_deref(),
+    )?;
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -3733,6 +3836,10 @@ pub struct SaveBitbucketProviderRequest {
     pub bitbucket_id: Option<String>,
     pub watch_paths: Option<serde_json::Value>,
     pub enable_submodules: Option<bool>,
+    /// Git clone options (P05.S05). An empty `git_commit_sha` clears the pin.
+    pub git_lfs_enabled: Option<bool>,
+    pub git_shallow_clone_enabled: Option<bool>,
+    pub git_commit_sha: Option<String>,
 }
 
 /// Save Bitbucket provider configuration for an application.
@@ -3762,6 +3869,12 @@ pub async fn save_bitbucket_provider(
     if let Some(v) = body.enable_submodules {
         active.enable_submodules = Set(v);
     }
+    apply_git_options(
+        &mut active,
+        body.git_lfs_enabled,
+        body.git_shallow_clone_enabled,
+        body.git_commit_sha.as_deref(),
+    )?;
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -3779,6 +3892,10 @@ pub struct SaveGiteaProviderRequest {
     pub gitea_id: Option<String>,
     pub watch_paths: Option<serde_json::Value>,
     pub enable_submodules: Option<bool>,
+    /// Git clone options (P05.S05). An empty `git_commit_sha` clears the pin.
+    pub git_lfs_enabled: Option<bool>,
+    pub git_shallow_clone_enabled: Option<bool>,
+    pub git_commit_sha: Option<String>,
 }
 
 /// Save Gitea provider configuration for an application.
@@ -3807,6 +3924,12 @@ pub async fn save_gitea_provider(
     if let Some(v) = body.enable_submodules {
         active.enable_submodules = Set(v);
     }
+    apply_git_options(
+        &mut active,
+        body.git_lfs_enabled,
+        body.git_shallow_clone_enabled,
+        body.git_commit_sha.as_deref(),
+    )?;
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -3858,6 +3981,10 @@ pub struct SaveGitProviderRequest {
     pub custom_git_ssh_key_id: Option<String>,
     pub watch_paths: Option<serde_json::Value>,
     pub enable_submodules: Option<bool>,
+    /// Git clone options (P05.S05). An empty `git_commit_sha` clears the pin.
+    pub git_lfs_enabled: Option<bool>,
+    pub git_shallow_clone_enabled: Option<bool>,
+    pub git_commit_sha: Option<String>,
 }
 
 /// Save raw Git provider configuration for an application.
@@ -3885,6 +4012,12 @@ pub async fn save_git_provider(
     if let Some(v) = body.enable_submodules {
         active.enable_submodules = Set(v);
     }
+    apply_git_options(
+        &mut active,
+        body.git_lfs_enabled,
+        body.git_shallow_clone_enabled,
+        body.git_commit_sha.as_deref(),
+    )?;
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
@@ -4994,6 +5127,9 @@ mod tests {
             include_source_commit_in_build: false,
             inject_build_args_to_dockerfile: true,
             is_debug_enabled: false,
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -5091,6 +5227,9 @@ mod tests {
             include_source_commit_in_build: false,
             inject_build_args_to_dockerfile: true,
             is_debug_enabled: false,
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -5179,6 +5318,9 @@ mod tests {
             include_source_commit_in_build: false,
             inject_build_args_to_dockerfile: true,
             is_debug_enabled: false,
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -5275,6 +5417,9 @@ mod tests {
             include_source_commit_in_build: false,
             inject_build_args_to_dockerfile: true,
             is_debug_enabled: false,
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -5998,6 +6143,9 @@ mod tests {
             include_source_commit_in_build: false,
             inject_build_args_to_dockerfile: true,
             is_debug_enabled: false,
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
         };
@@ -6091,6 +6239,9 @@ mod tests {
             include_source_commit_in_build: false,
             inject_build_args_to_dockerfile: true,
             is_debug_enabled: false,
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };

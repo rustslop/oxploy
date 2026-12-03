@@ -70,6 +70,16 @@ pub struct DeployJob {
     pub enable_submodules: bool,
     /// Whether to clean build cache before building.
     pub clean_cache: Option<bool>,
+    /// Replace Git LFS pointers with their files during the clone (SRC-008).
+    #[serde(default)]
+    pub git_lfs_enabled: bool,
+    /// Clone only the newest commit of the branch (SRC-009).
+    #[serde(default)]
+    pub git_shallow_clone_enabled: bool,
+    /// The commit the deploy is pinned to, instead of the branch tip
+    /// (SRC-010).
+    #[serde(default)]
+    pub git_commit_sha: Option<String>,
     /// Application name (used for Swarm service name + Traefik config).
     pub app_name: String,
     /// Server ID to deploy to.
@@ -473,6 +483,9 @@ mod tests {
             replicas: 1,
             enable_submodules: false,
             clean_cache: None,
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
             app_name: "my-app".to_string(),
             server_id: None,
             network_id: None,
@@ -678,6 +691,9 @@ mod tests {
             replicas: 1,
             enable_submodules: false,
             clean_cache: Some(true),
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
             app_name: "pr-42-preview".to_string(),
             server_id: Some("srv_remote".to_string()),
             network_id: None,

@@ -196,6 +196,9 @@ pub async fn preview_deploy(
 
     body.validate()?;
 
+    // The request names the commit to build: the clone is pinned to it.
+    let pinned_commit_sha = crate::routers::application::validated_commit_sha(&body.commit_sha)?;
+
     // Verify the parent application exists.
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
         .await?
@@ -277,6 +280,9 @@ pub async fn preview_deploy(
         replicas: 1,
         enable_submodules: app.enable_submodules,
         clean_cache: app.clean_cache,
+        git_lfs_enabled: app.git_lfs_enabled,
+        git_shallow_clone_enabled: app.git_shallow_clone_enabled,
+        git_commit_sha: pinned_commit_sha.clone(),
         // The preview subdomain is the service app_name.
         app_name: subdomain.clone(),
         server_id: app.server_id.clone(),

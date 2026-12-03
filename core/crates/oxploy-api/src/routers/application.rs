@@ -61,6 +61,8 @@ pub struct ApplicationResponse {
     pub registry_url: Option<String>,
     pub registry_id: Option<String>,
     pub build_registry_id: Option<String>,
+    pub rollback_active: bool,
+    pub rollback_registry_id: Option<String>,
     pub command: Option<String>,
     pub args: Option<serde_json::Value>,
     pub replicas: i32,
@@ -159,6 +161,8 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             registry_url: m.registry_url,
             registry_id: m.registry_id,
             build_registry_id: m.build_registry_id,
+            rollback_active: m.rollback_active.unwrap_or(false),
+            rollback_registry_id: m.rollback_registry_id,
             command: m.command,
             args: m.args,
             replicas: m.replicas,
@@ -443,6 +447,10 @@ pub struct CreateApplicationRequest {
     #[garde(skip)]
     pub build_registry_id: Option<String>,
     #[garde(skip)]
+    pub rollback_active: Option<bool>,
+    #[garde(skip)]
+    pub rollback_registry_id: Option<String>,
+    #[garde(skip)]
     pub build_secrets: Option<String>,
     #[garde(skip)]
     pub owner: Option<String>,
@@ -541,6 +549,25 @@ pub struct CreateApplicationRequest {
     pub git_shallow_clone_enabled: Option<bool>,
     #[garde(skip)]
     pub git_commit_sha: Option<String>,
+}
+
+/// Validate that `rollback_registry_id`, when provided and non-empty, names an
+/// existing registry.
+async fn validate_rollback_registry_id(
+    db: &sea_orm::DatabaseConnection,
+    rollback_registry_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(reg_id) = rollback_registry_id.map(str::trim).filter(|s| !s.is_empty())
+        && oxploy_infra::db::services::infra::find_registry_by_id(db, reg_id).await?.is_none()
+    {
+        return Err(ApiError::Validation {
+            fields: std::collections::HashMap::from([(
+                "rollback_registry_id".to_owned(),
+                vec![format!("registry {reg_id} not found")],
+            )]),
+        });
+    }
+    Ok(())
 }
 
 /// Validate that a registry is configured whenever `build_server_id` and
@@ -1603,6 +1630,14 @@ pub async fn create_application(
     if let Some(build_registry_id) = body.build_registry_id {
         active.build_registry_id = Set(crate::routers::proxy_sync::non_empty(build_registry_id));
     }
+    if let Some(rollback_active) = body.rollback_active {
+        active.rollback_active = Set(Some(rollback_active));
+    }
+    if let Some(rollback_registry_id) = body.rollback_registry_id {
+        let normalized = crate::routers::proxy_sync::non_empty(rollback_registry_id);
+        validate_rollback_registry_id(&state.db, normalized.as_deref()).await?;
+        active.rollback_registry_id = Set(normalized);
+    }
     if let Some(build_secrets) = body.build_secrets {
         active.build_secrets = Set(Some(build_secrets));
     }
@@ -1699,6 +1734,11 @@ pub struct UpdateApplicationRequest {
     pub custom_git_url: Option<String>,
     #[garde(skip)]
     pub custom_git_branch: Option<String>,
+    #[garde(skip)]
+    pub rollback_active: Option<bool>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub rollback_registry_id: Option<Option<String>>,
     /// Container command (entrypoint override, parsed with shell-word rules).
     #[garde(skip)]
     pub command: Option<String>,
@@ -2141,6 +2181,14 @@ pub async fn update_application(
     }
     if let Some(build_registry_id) = body.build_registry_id {
         active.build_registry_id = Set(crate::routers::proxy_sync::non_empty(build_registry_id));
+    }
+    if let Some(rollback_active) = body.rollback_active {
+        active.rollback_active = Set(Some(rollback_active));
+    }
+    if let Some(rollback_registry_id) = body.rollback_registry_id {
+        let normalized = rollback_registry_id.and_then(crate::routers::proxy_sync::non_empty);
+        validate_rollback_registry_id(&state.db, normalized.as_deref()).await?;
+        active.rollback_registry_id = Set(normalized);
     }
     if let Some(build_secrets) = body.build_secrets {
         active.build_secrets = Set(Some(build_secrets));
@@ -2920,6 +2968,8 @@ pub(crate) struct DeployStart {
     pub actor: oxploy_jobs::queue::Actor,
     /// Whether the application is marked `running` as the deploy is queued.
     pub mark_running: bool,
+    /// When set, restores this rollback snapshot with no rebuild (APP-009).
+    pub rollback_id: Option<String>,
 }
 
 /// The deploy an authenticated user or a schedule starts from the API.
@@ -2938,6 +2988,7 @@ impl DeployStart {
             ),
             actor,
             mark_running: true,
+            rollback_id: None,
         }
     }
 }
@@ -3063,6 +3114,7 @@ pub(crate) async fn enqueue_application_deploy_titled(
         git_token: None,    // ditto (provider tokens land with notifications-git)
         gitea_url: None,    // resolved below
         data_dir: state.config.data_dir.clone(),
+        rollback_id: start.rollback_id,
     };
 
     // Resolve Gitea URL from the linked Gitea provider if applicable.
@@ -5070,6 +5122,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            rollback_active: false,
+            rollback_registry_id: None,
             command: None,
             args: None,
             replicas: 1,
@@ -5170,6 +5224,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            rollback_active: false,
+            rollback_registry_id: None,
             command: None,
             args: None,
             replicas: 1,
@@ -5261,6 +5317,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            rollback_active: false,
+            rollback_registry_id: None,
             command: None,
             args: None,
             replicas: 1,
@@ -5360,6 +5418,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            rollback_active: false,
+            rollback_registry_id: None,
             command: None,
             args: None,
             replicas: 1,
@@ -6086,6 +6146,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            rollback_active: false,
+            rollback_registry_id: None,
             command: None,
             args: None,
             replicas: 1,
@@ -6182,6 +6244,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            rollback_active: false,
+            rollback_registry_id: None,
             command: None,
             args: None,
             replicas: 1,

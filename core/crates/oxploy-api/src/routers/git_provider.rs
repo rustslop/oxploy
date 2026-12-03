@@ -306,6 +306,7 @@ async fn spawn_deploys_for_apps(
                 log_path: format!("{}/logs/{}/deploy.log", state.config.data_dir, app_name),
                 actor: oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),
                 mark_running: false,
+                rollback_id: None,
             },
         )
         .await?;
@@ -427,6 +428,7 @@ pub(crate) async fn spawn_matching_previews(
             git_token: None,
             gitea_url: None,
             data_dir: state.config.data_dir.clone(),
+            rollback_id: None,
         };
 
         let mut job = job;

@@ -44,6 +44,8 @@ pub struct DeploymentResponse {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub error_message: Option<String>,
+    /// Rollback snapshot recorded for this deployment when `rollback_active` is enabled (APP-008).
+    pub rollback_id: Option<String>,
     /// The deployment this one is one server's part of (RUN-025), for a part.
     pub parent_deployment_id: Option<String>,
     /// The parts, one per server, of a deployment to several servers (RUN-025).
@@ -67,6 +69,7 @@ impl From<oxploy_infra::db::entities::deployment::Model> for DeploymentResponse 
             started_at: m.started_at,
             finished_at: m.finished_at,
             error_message: m.error_message,
+            rollback_id: m.rollback_id,
             parent_deployment_id: m.parent_deployment_id,
             servers: Vec::new(),
         }

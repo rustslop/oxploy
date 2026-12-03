@@ -52,6 +52,8 @@ pub struct Model {
     pub max_restart_count: i32,
     /// Largest archive an application upload accepts, in MiB (SRC-006, P05.S04).
     pub max_upload_size_mb: i32,
+    /// Number of rollback snapshots retained per application (APP-008, P05.S07).
+    pub rollback_retention_count: i32,
 }
 
 /// This table relates to no other entity.

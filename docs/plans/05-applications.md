@@ -19,8 +19,8 @@
 | APP-005 | Move to another server, with data | DC | ❌ | Dokploy `transfer.start`, Coolify `MigrateResourceToDestination`; nothing here | P05.S09 |
 | APP-006 | Clone an application | C | ❌ | Coolify `/applications/{uuid}/clone`; no route | P05.S09 |
 | APP-007 | Runtime logs | DC | ✅ | `GET /applications/{id}/logs`; WS stream | — |
-| APP-008 | Automatic rollback snapshot on every deploy | DC | 🟡 | Rollback rows are only created by `core/crates/oxploy-api/src/routers/rollbacks.rs:70`; the deploy never creates one | P05.S07 |
-| APP-009 | Roll back to a previous version | DC | 🟡 | `core/crates/oxploy-api/src/routers/rollbacks.rs:124` works only on manually created rows | P05.S07 |
+| APP-008 | Automatic rollback snapshot on every deploy | DC | 🟡 | Implemented in the commit of P05.S07 on 2026-12-03: exposed `rollback_active` and `rollback_registry_id` on applications and `rollback_retention_count` (default 10, forward migration `m20261203_000012`) on platform settings; successful deploys with `rollback_active` enabled now record the image, full app config (`RollbackContext`) and deployment ID via `record_rollback_snapshot` (`core/crates/oxploy-jobs/src/rollback.rs`), tag and push to `rollback_registry_id` when set, prune snapshots beyond N, and keep retained images during cleanup and Docker image pruning (`core/crates/oxploy-jobs/src/cleanup.rs`). Not yet verified: that is the final pass (D-21). | P05.S07 |
+| APP-009 | Roll back to a previous version | DC | 🟡 | Implemented in the commit of P05.S07 on 2026-12-03: `POST /rollbacks/{id}/restore` (`core/crates/oxploy-api/src/routers/rollbacks.rs`) resolves the owning application and enqueues a rollback `DeployJob` returning `202` with `job_id`, and `run_application_deploy` (`core/crates/oxploy-jobs/src/deploy.rs`) restores the recorded image and snapshotted config (env, mounts, ports, resources, Swarm/health/container options) with no rebuild, pulling only when the image is absent locally. Not yet verified: that is the final pass (D-21). | P05.S07 |
 | APP-010 | Pre-deploy and post-deploy commands | C | ❌ | No columns; Coolify `pre_deployment_command` | P05.S08 |
 | APP-011 | Deploy by token | DC | ✅ | `POST /deploy/{refresh_token}`, rate limited | — |
 | APP-012 | Watch paths | DC | ✅ | `core/crates/oxploy-api/src/routers/git_provider.rs:199` | — |
@@ -169,6 +169,7 @@
 - **Acceptance:** Deploy v1, then v2, then roll back: v1 serves without a build. A pruning run keeps retained images.
 - **Verify:** `just e2e app_rollback`
 - **Size:** M
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first that the `app_rollback` E2E scenario exists (it is not written yet), that rolling back deploys the recorded image and config without rebuilding, and that a pruning run keeps retained rollback images up to `rollback_retention_count`.
 
 ### P05.S08 — Pre and post deploy commands
 - **Features:** APP-010

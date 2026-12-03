@@ -1027,10 +1027,7 @@ async fn build_with_pack(
     for (name, value) in &env {
         command.env(name, value);
     }
-    command
-        .args(pack_build_args(ctx, builder, &env))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.args(pack_build_args(ctx, builder, &env)).stdout(Stdio::piped()).stderr(Stdio::piped());
     let output = cancel.run(&mut command).await?;
     log_command_output(ctx, &output).await;
     if !output.status.success() {
@@ -1089,10 +1086,10 @@ fn pack_build_env(ctx: &BuildContext) -> Vec<(String, String)> {
 /// version, as given, after `heroku/builder:`; [`DEFAULT_HEROKU_BUILDER`]
 /// when the application names none or only whitespace.
 fn heroku_builder(version: Option<&str>) -> String {
-    match version.map(str::trim).filter(|version| !version.is_empty()) {
-        Some(version) => format!("heroku/builder:{version}"),
-        None => DEFAULT_HEROKU_BUILDER.to_owned(),
-    }
+    version.map(str::trim).filter(|version| !version.is_empty()).map_or_else(
+        || DEFAULT_HEROKU_BUILDER.to_owned(),
+        |version| format!("heroku/builder:{version}"),
+    )
 }
 
 // ---------------------------------------------------------------------------

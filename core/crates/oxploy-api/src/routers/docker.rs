@@ -153,6 +153,71 @@ pub async fn restart_container(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// Pause a running container: freeze its processes where they are (RUN-036).
+///
+/// A Swarm server answers `422`, because a Swarm service has no paused state.
+#[instrument(skip_all)]
+pub async fn pause_container(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(server): Query<ServerQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+
+    switch_container(&state, server.server_id.as_deref(), &id, false).await?;
+    tracing::info!(container_id = %id, "container paused");
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Unpause a container: let its paused processes go on (RUN-036).
+///
+/// A Swarm server answers `422`, as it does to a pause.
+#[instrument(skip_all)]
+pub async fn unpause_container(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(server): Query<ServerQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+
+    switch_container(&state, server.server_id.as_deref(), &id, true).await?;
+    tracing::info!(container_id = %id, "container unpaused");
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// What [`pause_container`] and [`unpause_container`] do on the container's
+/// server: pause it, or let it go on when `unpause`. A Swarm server cannot:
+/// it answers `422`, because a Swarm service has no paused state (RUN-036).
+async fn switch_container(
+    state: &AppState,
+    server_id: Option<&str>,
+    id: &str,
+    unpause: bool,
+) -> Result<(), ApiError> {
+    let ctx = ServerContext::resolve(&state.db, server_id).await?;
+    let verb = if unpause { "unpause" } else { "pause" };
+    let done = match ctx.runtime_target() {
+        oxploy_domain::RuntimeTarget::Standalone => {
+            let docker = ctx.docker();
+            Some(if unpause {
+                docker.unpause_container(id).await
+            } else {
+                docker.pause_container(id).await
+            })
+        }
+        oxploy_domain::RuntimeTarget::Swarm => None,
+    };
+    ctx.close().await;
+    match done {
+        Some(result) => {
+            result.map_err(|e| ApiError::Upstream(format!("Failed to {verb} container {id}: {e}")))
+        }
+        None => Err(super::pause_not_on_swarm(verb)),
+    }
+}
+
 /// List all Docker images.
 #[instrument(skip_all)]
 pub async fn list_images(

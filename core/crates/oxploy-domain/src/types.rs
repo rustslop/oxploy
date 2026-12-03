@@ -35,6 +35,9 @@ pub enum ApplicationStatus {
     Exited,
     /// A container is being restarted after a crash (RUN-032).
     Restarting,
+    /// Paused by the user on the standalone runtime; nothing serves until it
+    /// is unpaused (RUN-036).
+    Paused,
 }
 
 /// Type of compose file orchestration.

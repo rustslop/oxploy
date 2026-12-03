@@ -40,6 +40,10 @@ pub enum ApplicationStatus {
     /// A container is being restarted after a crash (RUN-032).
     #[sea_orm(string_value = "restarting")]
     Restarting,
+    /// Paused by the user on the standalone runtime: nothing serves until it
+    /// is unpaused (RUN-036).
+    #[sea_orm(string_value = "paused")]
+    Paused,
 }
 
 /// Certificate type enum.

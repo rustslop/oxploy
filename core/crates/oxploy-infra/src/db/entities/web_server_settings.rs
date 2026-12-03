@@ -50,6 +50,8 @@ pub struct Model {
     /// Restarts a resource may make on its own before the status poller stops
     /// it and tells the channels. `0` never stops it (RUN-033, P04.S08).
     pub max_restart_count: i32,
+    /// Largest archive an application upload accepts, in MiB (SRC-006, P05.S04).
+    pub max_upload_size_mb: i32,
 }
 
 /// This table relates to no other entity.

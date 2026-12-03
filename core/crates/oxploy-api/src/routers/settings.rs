@@ -35,6 +35,8 @@ pub struct SettingsResponse {
     /// Restarts a resource may make on its own before the status poller stops
     /// it and tells the channels. `0` never stops it (RUN-033).
     pub max_restart_count: i32,
+    /// Largest archive an application upload accepts, in MiB (SRC-006).
+    pub max_upload_size_mb: i32,
 }
 
 /// Request body for updating platform settings.
@@ -72,6 +74,10 @@ pub struct UpdateSettingsRequest {
     /// (RUN-033). Negative is a 422; `0` turns the limit off.
     #[garde(skip)]
     pub max_restart_count: Option<i32>,
+    /// Largest archive an application upload accepts, in MiB; `1` to
+    /// `oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP` (SRC-006).
+    #[garde(skip)]
+    pub max_upload_size_mb: Option<i32>,
 }
 
 /// Get platform settings.
@@ -97,6 +103,7 @@ pub async fn get_settings(
             instance_timezone: effective_instance_timezone(m.instance_timezone.as_deref()),
             allow_privileged_container_options: m.allow_privileged_container_options,
             max_restart_count: m.max_restart_count,
+            max_upload_size_mb: m.max_upload_size_mb,
         })),
         None => Ok(Json(SettingsResponse {
             server_ip: None,
@@ -108,6 +115,7 @@ pub async fn get_settings(
             instance_timezone: oxploy_jobs::timezone::DEFAULT_INSTANCE_TIMEZONE.to_owned(),
             allow_privileged_container_options: false,
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
+            max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
         })),
     }
 }
@@ -161,6 +169,22 @@ pub async fn update_settings(
         });
     }
 
+    if body
+        .max_upload_size_mb
+        .is_some_and(|size| !(1..=oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP).contains(&size))
+    {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "max_upload_size_mb".to_owned(),
+                vec![format!(
+                    "must be between 1 and {} MiB",
+                    oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP
+                )],
+            ))
+            .collect(),
+        });
+    }
+
     // Upsert: a fresh instance has no settings row yet, but an admin must be
     // able to save settings without waiting for another flow to create it
     // (same singleton handling as toggle_dashboard).
@@ -203,6 +227,9 @@ pub async fn update_settings(
     if let Some(max_restart_count) = body.max_restart_count {
         active.max_restart_count = Set(max_restart_count);
     }
+    if let Some(max_upload_size_mb) = body.max_upload_size_mb {
+        active.max_upload_size_mb = Set(max_upload_size_mb);
+    }
 
     let updated = if creating {
         use sea_orm::ActiveModelTrait;
@@ -232,6 +259,7 @@ pub async fn update_settings(
         instance_timezone: effective_instance_timezone(updated.instance_timezone.as_deref()),
         allow_privileged_container_options: updated.allow_privileged_container_options,
         max_restart_count: updated.max_restart_count,
+        max_upload_size_mb: updated.max_upload_size_mb,
     }))
 }
 
@@ -2015,6 +2043,7 @@ mod tests {
             instance_timezone: "Asia/Tokyo".to_string(),
             allow_privileged_container_options: false,
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
+            max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["server_ip"], "192.168.1.1");
@@ -2037,6 +2066,7 @@ mod tests {
             instance_timezone: "UTC".to_string(),
             allow_privileged_container_options: false,
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
+            max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert!(json["server_ip"].is_null());

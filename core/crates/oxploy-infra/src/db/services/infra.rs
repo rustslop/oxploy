@@ -1190,6 +1190,7 @@ pub async fn create_web_server_settings(
         deployment_queue_limit: Set(25),
         allow_privileged_container_options: Set(false),
         max_restart_count: Set(oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT),
+        max_upload_size_mb: Set(crate::upload::DEFAULT_MAX_UPLOAD_SIZE_MB),
     };
     model.insert(db).await
 }

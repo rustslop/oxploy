@@ -8,7 +8,7 @@ use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Multipart, Path, Query, State},
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
@@ -17,6 +17,7 @@ use oxploy_infra::db::entities::enums::{
 };
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::error::InfraError;
+use oxploy_infra::upload;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -1813,11 +1814,12 @@ fn parse_source_type(source_type: &str) -> Result<SourceType, ApiError> {
         "docker" => Ok(SourceType::Docker),
         "git" => Ok(SourceType::Git),
         "dockerfile" => Ok(SourceType::Dockerfile),
+        "drop" => Ok(SourceType::Drop),
         other => Err(ApiError::Validation {
                 fields: std::iter::once((
                 "source_type".to_owned(),
                 vec![format!(
-                    "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, docker, dockerfile)"
+                    "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, docker, dockerfile, drop)"
                 )],
             )).into_iter()
             .collect(),
@@ -2268,6 +2270,7 @@ fn detail_of(error: &ApiError) -> String {
         | ApiError::Upstream(d)
         | ApiError::Unavailable(d)
         | ApiError::NotImplemented(d)
+        | ApiError::PayloadTooLarge(d)
         | ApiError::TooManyRequests(d) => d.clone(),
         ApiError::Unauthorized => "unauthorized".to_owned(),
         ApiError::RateLimited => "too many requests".to_owned(),
@@ -2761,6 +2764,19 @@ pub async fn delete_application(
     remove_proxy_configs(&state, &app.app_name, &scoped.targets).await;
 
     oxploy_infra::db::services::core::delete_application(&state.db, &id).await?;
+
+    // The archive uploaded for the application (SRC-006) has no owner now.
+    // Removing it is best-effort: a file left behind costs disk, not a stale row.
+    if let Ok(stored) = upload::stored_upload_path(&state.config.data_dir, &app.application_id)
+        && let Err(e) = tokio::fs::remove_file(stored).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(
+            application_id = %app.application_id,
+            error = %e,
+            "failed to remove the uploaded archive of a deleted application"
+        );
+    }
     Ok(Json(serde_json::json!({
         "ok": true,
         "servers": outcomes
@@ -4230,25 +4246,197 @@ pub async fn read_app_monitoring(
     Ok(Json(serde_json::to_value(&samples).unwrap_or(serde_json::json!([]))))
 }
 
-/// Drop-deployment: deploy a pre-built Docker image without source code.
+/// `POST /applications/{id}/upload` — deploy an application from an uploaded
+/// zip (SRC-006, upstream "drop deployment").
 ///
-/// Intended contract (upstream "drop deployment"): the client uploads a
-/// build artifact and it is deployed. What exists instead took a server-side
-/// build path, stored it on the application and never used it, then ran an
-/// ordinary Docker-image deploy — an honest endpoint cannot accept that
-/// input, so this answers `501` until the real upload-based flow is built
-/// (P02). Deploying an application whose source is already a Docker image
-/// works through the normal deploy endpoint.
-#[instrument(skip_all)]
-pub async fn drop_deployment(
+/// The multipart body carries the archive in one file field, and the root of
+/// the archive is the build context. Every entry is checked before the
+/// archive is stored: one that would be extracted outside its directory, a
+/// symlink or other special file, an encrypted entry or a compression method
+/// this build cannot decode refuses the upload. From then on the application
+/// builds from that archive, and a deploy is queued as [`deploy`] queues one;
+/// its job extracts the archive into a directory of its own and builds it.
+#[instrument(skip_all, fields(application_id = %id))]
+pub async fn upload(
     auth: AuthUser,
-    State(_state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    multipart: Option<Multipart>,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
 
-    Err(ApiError::NotImplemented(
-        "drop-deployment is not implemented: it must accept an uploaded build artifact, not a server-side path (P02)".into(),
+    let Some(mut multipart) = multipart else {
+        return Err(ApiError::BadRequest(
+            "expected a multipart/form-data body with the zip archive in a file field".to_owned(),
+        ));
+    };
+
+    let mut app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    // From this upload on, the application builds from the archive and no
+    // longer from what its source said, so it changes the application too.
+    if app.source_type != SourceType::Drop {
+        auth.require_permission(Action::Update, ResourceType::Application)?;
+    }
+
+    let limit = upload_limit(&state).await?;
+    let dir = std::path::Path::new(&state.config.data_dir).join(upload::UPLOADS_DIR);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to create the uploads dir: {e}")))?;
+    // Spooled beside where it is stored, so that storing it is a rename.
+    let spool = dir.join(format!(".{}.part", ulid::Ulid::new()));
+    let stored = upload::stored_upload_path(&state.config.data_dir, &app.application_id)
+        .map_err(|e| ApiError::Internal(format!("upload path rejected: {e}")))?;
+
+    let outcome = async {
+        let size_bytes = spool_upload(&mut multipart, &spool, limit).await?;
+        let path = spool.clone();
+        let checked = tokio::task::spawn_blocking(
+            move || -> Result<upload::UploadSummary, upload::UploadError> {
+                upload::validate_archive(std::fs::File::open(path)?)
+            },
+        )
+        .await
+        .map_err(|e| ApiError::Internal(format!("upload check task failed: {e}")))?;
+        let summary = checked.map_err(archive_rejection)?;
+        tokio::fs::rename(&spool, &stored)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to store the upload: {e}")))?;
+        Ok::<_, ApiError>((size_bytes, summary))
+    }
+    .await;
+    let (size_bytes, summary) = match outcome {
+        Ok(checked) => checked,
+        Err(error) => {
+            // Nothing refers to the spooled bytes any more.
+            drop(multipart);
+            let _ = tokio::fs::remove_file(&spool).await;
+            return Err(error);
+        }
+    };
+
+    if app.source_type != SourceType::Drop {
+        let mut active: oxploy_infra::db::entities::application::ActiveModel = app.clone().into();
+        active.source_type = Set(SourceType::Drop);
+        app = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    }
+
+    let enqueued =
+        enqueue_application_deploy(&state, &app, crate::routers::actor_of(&auth)).await?;
+
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": enqueued.first_job_id(),
+            "job_ids": enqueued.job_ids,
+            "deploymentId": enqueued.deployment_id,
+            "status": "queued",
+            "size_bytes": size_bytes,
+            "files": summary.files,
+            "directories": summary.directories,
+        })),
     ))
+}
+
+/// The largest archive one upload accepts, in bytes: the `max_upload_size_mb`
+/// setting, or 500 MiB where no settings row exists.
+async fn upload_limit(state: &AppState) -> Result<u64, ApiError> {
+    let megabytes =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?
+            .map_or(upload::DEFAULT_MAX_UPLOAD_SIZE_MB, |settings| settings.max_upload_size_mb)
+            .max(1);
+    u64::try_from(megabytes)
+        .map(|megabytes| megabytes * 1024 * 1024)
+        .map_err(|_| ApiError::Internal("the upload size setting is out of range".to_owned()))
+}
+
+/// Stream the archive's file field to `spool`, refusing more than `limit`
+/// bytes so that an oversized body is cut off as it arrives, not after it.
+async fn spool_upload(
+    multipart: &mut Multipart,
+    spool: &std::path::Path,
+    limit: u64,
+) -> Result<u64, ApiError> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut field = multipart.next_field().await.map_err(multipart_error)?.ok_or_else(|| {
+        ApiError::BadRequest(
+            "the multipart body carries no file field with the zip archive".to_owned(),
+        )
+    })?;
+    if field.file_name().is_none() {
+        return Err(ApiError::BadRequest(
+            "the multipart body carries no file field: send the archive as a file".to_owned(),
+        ));
+    }
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(spool)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to spool the upload: {e}")))?;
+
+    let mut written: u64 = 0;
+    let mut outcome = Ok(());
+    while let Some(chunk) = match field.chunk().await {
+        Ok(chunk) => chunk,
+        Err(error) => {
+            outcome = Err(multipart_error(error));
+            None
+        }
+    } {
+        written += chunk.len() as u64;
+        if written > limit {
+            outcome = Err(ApiError::PayloadTooLarge(format!(
+                "the archive is larger than the upload limit of {limit} bytes"
+            )));
+            break;
+        }
+        if let Err(e) = file.write_all(&chunk).await {
+            outcome = Err(ApiError::Internal(format!("failed to spool the upload: {e}")));
+            break;
+        }
+    }
+    drop(field);
+    outcome?;
+    file.flush()
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to spool the upload: {e}")))?;
+    Ok(written)
+}
+
+/// An error of the multipart reader: the route's body limit was hit, which is
+/// a 413, or the body is not a multipart form it can read, a 400.
+fn multipart_error(error: axum::extract::multipart::MultipartError) -> ApiError {
+    let mut cause = std::error::Error::source(&error);
+    while let Some(current) = cause {
+        if current.to_string().contains("limit") {
+            return ApiError::PayloadTooLarge(
+                "the request body is larger than this route accepts".to_owned(),
+            );
+        }
+        cause = current.source();
+    }
+    ApiError::BadRequest(format!("invalid multipart body: {error}"))
+}
+
+/// An archive that failed its checks: the client's doing, so a 400 that says
+/// which entry was refused. A read of the spooled bytes that failed is not.
+fn archive_rejection(error: upload::UploadError) -> ApiError {
+    match error {
+        upload::UploadError::Io(e) => {
+            ApiError::Internal(format!("failed to read the spooled upload: {e}"))
+        }
+        upload::UploadError::UnsafeApplicationId => {
+            ApiError::Internal("upload path rejected".to_owned())
+        }
+        other => ApiError::BadRequest(format!("archive rejected: {other}")),
+    }
 }
 
 // ---------------------------------------------------------------------------

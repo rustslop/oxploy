@@ -57,6 +57,7 @@ pub mod redis;
 pub mod registry;
 pub mod resend;
 pub mod resource_status;
+pub mod resource_transfer;
 pub mod rollback;
 pub mod schedule;
 pub mod scim_provider;

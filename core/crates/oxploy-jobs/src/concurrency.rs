@@ -140,7 +140,8 @@ pub async fn stamp_deployment_server(
 ) {
     use sea_orm::ActiveModelTrait;
 
-    let Some(sid) = server_id.filter(|sid| !sid.is_empty()) else {
+    let Some(sid) = server_id.filter(|sid| !oxploy_infra::server::is_local_server_id(Some(sid)))
+    else {
         return;
     };
 

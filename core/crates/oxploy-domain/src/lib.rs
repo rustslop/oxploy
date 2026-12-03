@@ -60,6 +60,7 @@ pub mod sso;
 pub mod status;
 pub mod swarm;
 pub mod traefik;
+pub mod transfer;
 pub mod types;
 pub mod validate;
 pub mod watch_paths;

@@ -393,6 +393,45 @@ pub struct CleanupJob {
 }
 
 // ---------------------------------------------------------------------------
+// Resource transfer job (P05.S09)
+// ---------------------------------------------------------------------------
+
+/// Job payload for a clone of a resource, or a move of one to another server.
+///
+/// The payload carries only the id of the transfer: everything else, the phase
+/// to resume from included, is read from the `resource_transfer` row when the
+/// job runs, so a job that runs again after a worker died picks up where the
+/// last one stopped.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceTransferJob {
+    /// The `resource_transfer` row this job runs.
+    pub transfer_id: String,
+    /// `clone` or `move`.
+    pub operation: String,
+    /// `application`, `compose`, or a database engine.
+    pub resource_type: String,
+    /// The `app_name` of the resource, for the task history.
+    pub app_name: String,
+    /// Canonical data directory, which roots the deploy and transfer logs.
+    pub data_dir: String,
+}
+
+/// What a finished transfer reports.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceTransferResult {
+    /// The `resource_transfer` row.
+    pub transfer_id: String,
+    /// `clone` or `move`.
+    pub operation: String,
+    /// The id of the resource a clone made; `None` for a move.
+    pub target_id: Option<String>,
+    /// The volumes and bind mounts that were copied.
+    pub copied_volumes: Vec<oxploy_domain::transfer::CopiedVolumeRecord>,
+    /// Human-readable summary.
+    pub message: String,
+}
+
+// ---------------------------------------------------------------------------
 // Deploy result
 // ---------------------------------------------------------------------------
 

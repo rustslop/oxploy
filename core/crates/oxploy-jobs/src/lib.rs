@@ -23,6 +23,7 @@ pub mod scheduler;
 pub mod secrets;
 pub mod tasks;
 pub mod timezone;
+pub mod transfer;
 pub mod worker;
 
 /// Fire-and-forget notification fan-out for job completion events

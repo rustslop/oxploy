@@ -207,6 +207,10 @@ fn target_of(kind: JobKind, payload: &serde_json::Value) -> Option<String> {
         JobKind::VolumeRestore => named("volume", text(payload, "volume_name").or(app_name)),
         JobKind::WebServerRestore => named("web-server", app_name),
         JobKind::Cleanup => named("server", text(payload, "server_id")),
+        JobKind::ResourceTransfer => {
+            let head = text(payload, "operation").unwrap_or("transfer");
+            named(head, app_name.or_else(|| text(payload, "transfer_id")))
+        }
     }
 }
 

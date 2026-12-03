@@ -400,6 +400,10 @@ pub enum JobKind {
     /// Docker resource cleanup on a server: `oxploy_jobs::job::CleanupJob`.
     #[sea_orm(string_value = "cleanup")]
     Cleanup,
+    /// A clone of a resource, or a move of one to another server:
+    /// `oxploy_jobs::job::ResourceTransferJob`.
+    #[sea_orm(string_value = "resource_transfer")]
+    ResourceTransfer,
 }
 
 impl JobKind {
@@ -415,6 +419,7 @@ impl JobKind {
             Self::VolumeRestore => "volume_restore",
             Self::WebServerRestore => "web_server_restore",
             Self::Cleanup => "cleanup",
+            Self::ResourceTransfer => "resource_transfer",
         }
     }
 }

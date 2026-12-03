@@ -57,6 +57,7 @@ pub mod swarm;
 pub mod tag;
 pub mod task;
 pub mod templates;
+pub mod transfer;
 pub mod user;
 pub mod vault_provider;
 pub mod volume_backups;
@@ -331,6 +332,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/monitoring", get(application::read_app_monitoring))
         .route("/applications/{id}/logs", get(application::read_logs))
         .route("/applications/{id}/move", post(application::move_application))
+        .route("/applications/{id}/clone", post(transfer::clone_application))
+        .route("/applications/{id}/move-server", post(transfer::move_application_server))
         // One-click nginx demo (apps-builds task 12)
         .route("/applications/nginx-quickstart", post(application::deploy_nginx_quickstart))
         .route("/applications/{id}/preview-deploy", post(preview_deployment::preview_deploy))
@@ -361,6 +364,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/disconnect-git-provider", post(compose::disconnect_git_provider))
         .route("/compose/{id}/logs", get(compose::read_logs))
         .route("/compose/{id}/move", post(compose::move_compose))
+        .route("/compose/{id}/clone", post(transfer::clone_compose))
+        .route("/compose/{id}/move-server", post(transfer::move_compose_server))
         .route("/compose/{id}/load-services", get(compose::load_services))
         .route("/compose/{id}/load-mounts", get(compose::load_mounts_by_service))
         .route("/compose/{id}/fetch-source-type", get(compose::fetch_source_type))
@@ -816,6 +821,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/postgres/{id}/stats", get(postgres::stats_postgres))
         .route("/postgres/{id}/logs", get(postgres::read_logs))
         .route("/postgres/{id}/move", post(postgres::move_database))
+        .route("/postgres/{id}/clone", post(transfer::clone_postgres))
+        .route("/postgres/{id}/move-server", post(transfer::move_postgres_server))
         .route("/postgres/{id}/update", post(postgres::update_postgres))
         // MySQL
         .route("/mysql", get(mysql::list_mysql).post(mysql::create_mysql))
@@ -834,6 +841,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/mysql/{id}/stats", get(mysql::stats_mysql))
         .route("/mysql/{id}/logs", get(mysql::read_logs))
         .route("/mysql/{id}/move", post(mysql::move_database))
+        .route("/mysql/{id}/clone", post(transfer::clone_mysql))
+        .route("/mysql/{id}/move-server", post(transfer::move_mysql_server))
         .route("/mysql/{id}/update", post(mysql::update_mysql))
         // MariaDB
         .route("/mariadb", get(mariadb::list_mariadb).post(mariadb::create_mariadb))
@@ -852,6 +861,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/mariadb/{id}/stats", get(mariadb::stats_mariadb))
         .route("/mariadb/{id}/logs", get(mariadb::read_logs))
         .route("/mariadb/{id}/move", post(mariadb::move_database))
+        .route("/mariadb/{id}/clone", post(transfer::clone_mariadb))
+        .route("/mariadb/{id}/move-server", post(transfer::move_mariadb_server))
         .route("/mariadb/{id}/update", post(mariadb::update_mariadb))
         // MongoDB
         .route("/mongo", get(mongo::list_mongo).post(mongo::create_mongo))
@@ -870,6 +881,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/mongo/{id}/stats", get(mongo::stats_mongo))
         .route("/mongo/{id}/logs", get(mongo::read_logs))
         .route("/mongo/{id}/move", post(mongo::move_database))
+        .route("/mongo/{id}/clone", post(transfer::clone_mongo))
+        .route("/mongo/{id}/move-server", post(transfer::move_mongo_server))
         .route("/mongo/{id}/update", post(mongo::update_mongo))
         // Redis
         .route("/redis", get(redis::list_redis).post(redis::create_redis))
@@ -888,6 +901,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/redis/{id}/stats", get(redis::stats_redis))
         .route("/redis/{id}/logs", get(redis::read_logs))
         .route("/redis/{id}/move", post(redis::move_database))
+        .route("/redis/{id}/clone", post(transfer::clone_redis))
+        .route("/redis/{id}/move-server", post(transfer::move_redis_server))
         .route("/redis/{id}/update", post(redis::update_redis))
         // LibSQL
         .route("/libsql", get(libsql::list_libsql).post(libsql::create_libsql))
@@ -906,7 +921,17 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/libsql/{id}/stats", get(libsql::stats_libsql))
         .route("/libsql/{id}/logs", get(libsql::read_logs))
         .route("/libsql/{id}/move", post(libsql::move_database))
+        .route("/libsql/{id}/clone", post(transfer::clone_libsql))
+        .route("/libsql/{id}/move-server", post(transfer::move_libsql_server))
         .route("/libsql/{id}/update", post(libsql::update_libsql))
+        // Resource transfers (clone and move between servers — P05.S09)
+        .route("/transfers", get(transfer::list_transfers))
+        .route("/transfers/clone", post(transfer::clone_resource))
+        .route("/transfers/move", post(transfer::move_resource))
+        .route("/transfers/{id}", get(transfer::get_transfer))
+        .route("/transfers/{id}/logs", get(transfer::read_transfer_logs))
+        .route("/transfers/{id}/resume", post(transfer::resume_transfer))
+        .route("/transfers/{id}/cancel", post(transfer::cancel_transfer))
         // Mounts
         .route("/mounts", get(mount::list_mounts).post(mount::create_mount))
         .route("/mounts/bulk", post(mount::bulk_create_mounts))

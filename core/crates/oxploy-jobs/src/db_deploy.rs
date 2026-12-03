@@ -247,8 +247,13 @@ async fn deploy_postgres(
             }
         };
 
-    let target_network =
-        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+    let target_network = match crate::deploy::resolve_target_network_for_server(
+        db,
+        item.network_id.as_deref(),
+        server_ctx.server_id(),
+    )
+    .await
+    {
             Ok(net) => net,
             Err(e) => {
                 let _ = update_postgres_status(db, id, ApplicationStatus::Error).await;
@@ -327,8 +332,13 @@ async fn deploy_mysql(
             }
         };
 
-    let target_network =
-        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+    let target_network = match crate::deploy::resolve_target_network_for_server(
+        db,
+        item.network_id.as_deref(),
+        server_ctx.server_id(),
+    )
+    .await
+    {
             Ok(net) => net,
             Err(e) => {
                 let _ = update_mysql_status(db, id, ApplicationStatus::Error).await;
@@ -407,8 +417,13 @@ async fn deploy_mariadb(
             }
         };
 
-    let target_network =
-        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+    let target_network = match crate::deploy::resolve_target_network_for_server(
+        db,
+        item.network_id.as_deref(),
+        server_ctx.server_id(),
+    )
+    .await
+    {
             Ok(net) => net,
             Err(e) => {
                 let _ = update_mariadb_status(db, id, ApplicationStatus::Error).await;
@@ -485,8 +500,13 @@ async fn deploy_mongo(
             }
         };
 
-    let target_network =
-        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+    let target_network = match crate::deploy::resolve_target_network_for_server(
+        db,
+        item.network_id.as_deref(),
+        server_ctx.server_id(),
+    )
+    .await
+    {
             Ok(net) => net,
             Err(e) => {
                 let _ = update_mongo_status(db, id, ApplicationStatus::Error).await;
@@ -575,8 +595,13 @@ async fn deploy_redis(
         .map_or_default(|p| vec![(p, 6379, "tcp")]);
     let binds = vec![format!("{}-data:/data", item.app_name)];
 
-    let target_network =
-        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+    let target_network = match crate::deploy::resolve_target_network_for_server(
+        db,
+        item.network_id.as_deref(),
+        server_ctx.server_id(),
+    )
+    .await
+    {
             Ok(net) => net,
             Err(e) => {
                 let _ = update_redis_status(db, id, ApplicationStatus::Error).await;
@@ -665,8 +690,13 @@ async fn deploy_libsql(
         }
     };
 
-    let target_network =
-        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+    let target_network = match crate::deploy::resolve_target_network_for_server(
+        db,
+        item.network_id.as_deref(),
+        server_ctx.server_id(),
+    )
+    .await
+    {
             Ok(net) => net,
             Err(e) => {
                 let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;

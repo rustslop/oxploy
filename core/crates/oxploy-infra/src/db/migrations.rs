@@ -49,6 +49,7 @@ mod m20261203_000009_add_application_build_options;
 mod m20261203_000010_add_max_upload_size;
 mod m20261203_000011_add_application_git_options;
 mod m20261203_000012_add_rollback_retention;
+mod m20261203_000013_add_application_deploy_hooks;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -99,6 +100,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261203_000010_add_max_upload_size::Migration),
             Box::new(m20261203_000011_add_application_git_options::Migration),
             Box::new(m20261203_000012_add_rollback_retention::Migration),
+            Box::new(m20261203_000013_add_application_deploy_hooks::Migration),
         ]
     }
 }

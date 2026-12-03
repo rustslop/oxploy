@@ -123,6 +123,12 @@ pub struct ApplicationResponse {
     pub git_lfs_enabled: bool,
     pub git_shallow_clone_enabled: bool,
     pub git_commit_sha: Option<String>,
+    /// Pre-deploy and post-deploy command hooks (APP-010): each a shell
+    /// command and the container it runs in.
+    pub pre_deploy_command: Option<String>,
+    pub pre_deploy_container: Option<String>,
+    pub post_deploy_command: Option<String>,
+    pub post_deploy_container: Option<String>,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -222,6 +228,10 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             git_lfs_enabled: m.git_lfs_enabled,
             git_shallow_clone_enabled: m.git_shallow_clone_enabled,
             git_commit_sha: m.git_commit_sha,
+            pre_deploy_command: m.pre_deploy_command,
+            pre_deploy_container: m.pre_deploy_container,
+            post_deploy_command: m.post_deploy_command,
+            post_deploy_container: m.post_deploy_container,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -549,6 +559,16 @@ pub struct CreateApplicationRequest {
     pub git_shallow_clone_enabled: Option<bool>,
     #[garde(skip)]
     pub git_commit_sha: Option<String>,
+    /// Pre-deploy and post-deploy command hooks (APP-010): each a shell
+    /// command and the container it runs in.
+    #[garde(skip)]
+    pub pre_deploy_command: Option<String>,
+    #[garde(skip)]
+    pub pre_deploy_container: Option<String>,
+    #[garde(skip)]
+    pub post_deploy_command: Option<String>,
+    #[garde(skip)]
+    pub post_deploy_container: Option<String>,
 }
 
 /// Validate that `rollback_registry_id`, when provided and non-empty, names an
@@ -831,6 +851,104 @@ fn apply_git_options(
         active.git_commit_sha = Set(validated_commit_sha(raw)?);
     }
     Ok(())
+}
+
+struct DeployHooksPatch {
+    pre_deploy_command: NullablePatch<String>,
+    pre_deploy_container: NullablePatch<String>,
+    post_deploy_command: NullablePatch<String>,
+    post_deploy_container: NullablePatch<String>,
+}
+
+fn hook_err(e: oxploy_domain::deploy_hooks::DeployHookValidationError) -> ApiError {
+    super::field_validation_error(e.field, e.message)
+}
+
+fn validated_hook_option(
+    field: oxploy_domain::deploy_hooks::HookField,
+    patch: NullablePatch<String>,
+) -> Result<NullablePatch<String>, ApiError> {
+    match patch {
+        NullablePatch::Unchanged => Ok(NullablePatch::Unchanged),
+        NullablePatch::Set(None) => Ok(NullablePatch::Set(None)),
+        NullablePatch::Set(Some(raw)) => Ok(NullablePatch::Set(
+            oxploy_domain::deploy_hooks::validate_hook_value(field, &raw).map_err(hook_err)?,
+        )),
+    }
+}
+
+fn effective_hook_option<'a>(
+    patched: &'a NullablePatch<String>,
+    stored: Option<&'a str>,
+) -> Option<&'a str> {
+    match patched {
+        NullablePatch::Unchanged => stored,
+        NullablePatch::Set(value) => value.as_deref(),
+    }
+}
+
+fn validate_deploy_hooks_patch(
+    stored: Option<&oxploy_infra::db::entities::application::Model>,
+    patch: DeployHooksPatch,
+) -> Result<DeployHooksPatch, ApiError> {
+    use oxploy_domain::deploy_hooks as dh;
+
+    let validated = DeployHooksPatch {
+        pre_deploy_command: validated_hook_option(
+            dh::HookField::PreCommand,
+            patch.pre_deploy_command,
+        )?,
+        pre_deploy_container: validated_hook_option(
+            dh::HookField::PreContainer,
+            patch.pre_deploy_container,
+        )?,
+        post_deploy_command: validated_hook_option(
+            dh::HookField::PostCommand,
+            patch.post_deploy_command,
+        )?,
+        post_deploy_container: validated_hook_option(
+            dh::HookField::PostContainer,
+            patch.post_deploy_container,
+        )?,
+    };
+    for (kind, command, container) in [
+        (dh::HookKind::Pre, &validated.pre_deploy_command, &validated.pre_deploy_container),
+        (dh::HookKind::Post, &validated.post_deploy_command, &validated.post_deploy_container),
+    ] {
+        let (stored_command, stored_container) = stored.map_or((None, None), |app| match kind {
+            dh::HookKind::Pre => {
+                (app.pre_deploy_command.as_deref(), app.pre_deploy_container.as_deref())
+            }
+            dh::HookKind::Post => {
+                (app.post_deploy_command.as_deref(), app.post_deploy_container.as_deref())
+            }
+        });
+        dh::validate_hook_pair(
+            kind,
+            effective_hook_option(command, stored_command),
+            effective_hook_option(container, stored_container),
+        )
+        .map_err(hook_err)?;
+    }
+    Ok(validated)
+}
+
+fn apply_deploy_hooks_patch(
+    active: &mut oxploy_infra::db::entities::application::ActiveModel,
+    validated: DeployHooksPatch,
+) {
+    if let NullablePatch::Set(v) = validated.pre_deploy_command {
+        active.pre_deploy_command = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.pre_deploy_container {
+        active.pre_deploy_container = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.post_deploy_command {
+        active.post_deploy_command = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.post_deploy_container {
+        active.post_deploy_container = Set(v);
+    }
 }
 
 fn validate_health_check_update(
@@ -1546,6 +1664,23 @@ pub async fn create_application(
             is_debug_enabled: body.is_debug_enabled,
         },
     )?;
+    let validated_deploy_hooks = validate_deploy_hooks_patch(
+        None,
+        DeployHooksPatch {
+            pre_deploy_command: body
+                .pre_deploy_command
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            pre_deploy_container: body
+                .pre_deploy_container
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            post_deploy_command: body
+                .post_deploy_command
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            post_deploy_container: body
+                .post_deploy_container
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+        },
+    )?;
     let has_inline_dockerfile =
         matches!(&validated_build_options.dockerfile_content, NullablePatch::Set(Some(_)));
     // Find the default environment for the project.
@@ -1662,6 +1797,7 @@ pub async fn create_application(
     apply_health_check_update(&mut active, validated_health_check);
     apply_container_options_patch(&mut active, validated_container_options);
     apply_build_options_patch(&mut active, validated_build_options);
+    apply_deploy_hooks_patch(&mut active, validated_deploy_hooks);
     apply_git_options(
         &mut active,
         body.git_lfs_enabled,
@@ -1886,6 +2022,20 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
     #[garde(skip)]
     pub git_commit_sha: Option<Option<String>>,
+    /// Pre-deploy and post-deploy command hooks (APP-010): each a shell
+    /// command and the container it runs in. `null` or `""` clears a column.
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub pre_deploy_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub pre_deploy_container: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub post_deploy_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub post_deploy_container: Option<Option<String>>,
     /// Which older deployments a new one cancels: `never`, `queued_only` or
     /// `queued_and_running` (JOB-008). Unknown values are rejected with 422.
     #[garde(skip)]
@@ -2117,6 +2267,23 @@ pub async fn update_application(
             is_debug_enabled: body.is_debug_enabled,
         },
     )?;
+    let validated_deploy_hooks = validate_deploy_hooks_patch(
+        Some(&existing),
+        DeployHooksPatch {
+            pre_deploy_command: body
+                .pre_deploy_command
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            pre_deploy_container: body
+                .pre_deploy_container
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            post_deploy_command: body
+                .post_deploy_command
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            post_deploy_container: body
+                .post_deploy_container
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+        },
+    )?;
 
     // The primary server cannot be one the application already deploys to as
     // an additional server (RUN-025): that would deploy to it twice.
@@ -2315,6 +2482,7 @@ pub async fn update_application(
     apply_health_check_update(&mut active, validated_health_check);
     apply_container_options_patch(&mut active, validated_container_options);
     apply_build_options_patch(&mut active, validated_build_options);
+    apply_deploy_hooks_patch(&mut active, validated_deploy_hooks);
     apply_git_options(
         &mut active,
         body.git_lfs_enabled,
@@ -5184,6 +5352,10 @@ mod tests {
             git_lfs_enabled: false,
             git_shallow_clone_enabled: false,
             git_commit_sha: None,
+            pre_deploy_command: None,
+            pre_deploy_container: None,
+            post_deploy_command: None,
+            post_deploy_container: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -5286,6 +5458,10 @@ mod tests {
             git_lfs_enabled: false,
             git_shallow_clone_enabled: false,
             git_commit_sha: None,
+            pre_deploy_command: None,
+            pre_deploy_container: None,
+            post_deploy_command: None,
+            post_deploy_container: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -5379,6 +5555,10 @@ mod tests {
             git_lfs_enabled: false,
             git_shallow_clone_enabled: false,
             git_commit_sha: None,
+            pre_deploy_command: None,
+            pre_deploy_container: None,
+            post_deploy_command: None,
+            post_deploy_container: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -5480,6 +5660,10 @@ mod tests {
             git_lfs_enabled: false,
             git_shallow_clone_enabled: false,
             git_commit_sha: None,
+            pre_deploy_command: None,
+            pre_deploy_container: None,
+            post_deploy_command: None,
+            post_deploy_container: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -6208,6 +6392,10 @@ mod tests {
             git_lfs_enabled: false,
             git_shallow_clone_enabled: false,
             git_commit_sha: None,
+            pre_deploy_command: None,
+            pre_deploy_container: None,
+            post_deploy_command: None,
+            post_deploy_container: None,
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
         };
@@ -6306,6 +6494,10 @@ mod tests {
             git_lfs_enabled: false,
             git_shallow_clone_enabled: false,
             git_commit_sha: None,
+            pre_deploy_command: None,
+            pre_deploy_container: None,
+            post_deploy_command: None,
+            post_deploy_container: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };

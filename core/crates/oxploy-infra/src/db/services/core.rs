@@ -490,6 +490,10 @@ pub async fn create_application(
         git_lfs_enabled: NotSet,
         git_shallow_clone_enabled: NotSet,
         git_commit_sha: Set(None),
+        pre_deploy_command: Set(None),
+        pre_deploy_container: Set(None),
+        post_deploy_command: Set(None),
+        post_deploy_container: Set(None),
     };
 
     model.insert(db).await

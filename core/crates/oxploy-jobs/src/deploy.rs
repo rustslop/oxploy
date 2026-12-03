@@ -41,6 +41,7 @@ use oxploy_domain::compose::{
     ComposeSpecification, apply_suffix, parse_compose, randomize::generate_random_suffix,
     serialize_compose,
 };
+use oxploy_domain::deploy_hooks::{DeployHook, HookKind};
 use oxploy_domain::env::EnvResolver;
 use oxploy_domain::traefik::{
     TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikRouter, TraefikServer,
@@ -69,6 +70,7 @@ use oxploy_infra::process::ProcessExecutor;
 use oxploy_infra::server::{FileApi, ServerContext, build_and_target_servers_differ};
 
 use crate::build::{self, generate_image_tag_with_prefix};
+use crate::deploy_hooks::{run_post_deploy_hook, run_pre_deploy_hook};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
 use crate::{JobError, JobResult};
 
@@ -622,6 +624,23 @@ async fn run_application_deploy_with_contexts(
     let effective_build_ctx = build_server_ctx.unwrap_or(server_ctx);
     let source_type = job.source_type.as_str();
 
+    if let Some(hook) = DeployHook::new(
+        HookKind::Pre,
+        app.pre_deploy_command.as_deref(),
+        app.pre_deploy_container.as_deref(),
+    ) {
+        run_pre_deploy_hook(
+            docker,
+            server_ctx.runtime_target(),
+            &job.app_name,
+            &job.deployment_id,
+            &hook,
+            &Some(job.log_path.clone()),
+            cancel,
+        )
+        .await?;
+    }
+
     let (build_output, snapshot_mounts, snapshot_ports) = if let Some(restore) = rollback_restore {
         cancel.check()?;
         let version_label = restore.version.map_or_else(|| "?".to_owned(), |v| format!("v{v}"));
@@ -956,6 +975,22 @@ async fn run_application_deploy_with_contexts(
             ))
             .await?;
         }
+    }
+
+    if let Some(hook) = DeployHook::new(
+        HookKind::Post,
+        app.post_deploy_command.as_deref(),
+        app.post_deploy_container.as_deref(),
+    ) {
+        run_post_deploy_hook(
+            docker,
+            server_ctx.runtime_target(),
+            &job.app_name,
+            &job.deployment_id,
+            &hook,
+            &Some(job.log_path.clone()),
+        )
+        .await?;
     }
 
     info!(
@@ -3783,7 +3818,7 @@ const FAILURE_LOG_TAIL_LINES: u64 = 50;
 /// Maximum bytes of container log tail embedded into `deployment.error_message`.
 const ERROR_MESSAGE_LOG_LIMIT: usize = 2048;
 
-fn task_belongs_to_deployment(task: &Task, deployment_id: &str) -> bool {
+pub(crate) fn task_belongs_to_deployment(task: &Task, deployment_id: &str) -> bool {
     task.spec
         .as_ref()
         .and_then(|s| s.container_spec.as_ref())

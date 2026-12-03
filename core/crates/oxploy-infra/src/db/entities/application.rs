@@ -182,6 +182,10 @@ pub struct Model {
     pub git_lfs_enabled: bool,
     pub git_shallow_clone_enabled: bool,
     pub git_commit_sha: Option<String>,
+    pub pre_deploy_command: Option<String>,
+    pub pre_deploy_container: Option<String>,
+    pub post_deploy_command: Option<String>,
+    pub post_deploy_container: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

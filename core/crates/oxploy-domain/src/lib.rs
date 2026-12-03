@@ -29,6 +29,7 @@
 //! - [`swarm`] - Docker Swarm service specification types
 //! - [`constants`] - Global platform constants
 //! - [`container_options`] - Container runtime options, allow-listed Docker run flag parsing, and runtime validation
+//! - [`deploy_hooks`] - Pre-deploy and post-deploy command validation and target container choice
 //! - [`git_branch`] - Git branch name validation
 //! - [`health_check`] - Container HTTP and command health check validation and generation
 //! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
@@ -42,6 +43,7 @@ pub mod command;
 pub mod compose;
 pub mod constants;
 pub mod container_options;
+pub mod deploy_hooks;
 pub mod entity;
 pub mod env;
 pub mod error;

@@ -936,6 +936,21 @@ impl DockerClient {
         Ok(containers.into_iter().next().and_then(|c| c.id))
     }
 
+    /// Every running container carrying the label `label_key=label_value`, as
+    /// this daemon holds them: a Swarm task on another node is not among them.
+    #[instrument(skip(self))]
+    pub async fn list_running_containers_by_label(
+        &self,
+        label_key: &str,
+        label_value: &str,
+    ) -> Result<Vec<bollard::models::ContainerSummary>, InfraError> {
+        let mut filters = HashMap::new();
+        filters.insert("status".to_string(), vec!["running".to_string()]);
+        filters.insert("label".to_string(), vec![format!("{label_key}={label_value}")]);
+        let options = ListContainersOptionsBuilder::default().filters(&filters).build();
+        self.docker.list_containers(Some(options)).await.map_err(InfraError::Docker)
+    }
+
     /// List container IDs (running or stopped) that currently mount `volume_name`.
     #[instrument(skip(self))]
     pub async fn list_containers_using_volume(

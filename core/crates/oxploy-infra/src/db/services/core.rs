@@ -870,6 +870,7 @@ pub async fn create_server(
         builds_concurrency: Set(1),
         deployment_queue_limit: Set(25),
         jump_server_id: Set(None),
+        runtime_target: Set(oxploy_domain::RuntimeTarget::Swarm.as_str().to_owned()),
     };
 
     model.insert(db).await

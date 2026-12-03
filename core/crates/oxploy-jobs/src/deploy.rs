@@ -46,7 +46,7 @@ use oxploy_domain::traefik::{
     TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikRouter, TraefikServer,
     TraefikService, TraefikTlsConfig, host_path_rule, host_rule,
 };
-use oxploy_domain::types::BuildType;
+use oxploy_domain::types::{BuildType, RuntimeTarget};
 use oxploy_infra::db::entities::enums::{CertificateType, DeploymentStatus};
 use oxploy_infra::db::entities::environment::Entity as EnvironmentEntity;
 use oxploy_infra::db::entities::project::Entity as ProjectEntity;
@@ -583,71 +583,92 @@ async fn run_application_deploy_with_contexts(
     // running version, and runs to the end once begun.
     cancel.check()?;
 
-    // 5. Create or update Swarm service — with mounts and published ports
-    // from the mount/port tables (apps-builds task 1).
+    // 5. Deploy to the server's configured runtime target (D-07: Swarm vs Standalone).
     let service_name = swarm_service_name(&job.app_name);
     let mounts = resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?;
     let published_ports = resolve_endpoint_ports(db, &job.application_id).await?;
-    let swarm_registry_auth =
-        registry_auth.filter(|ra| ra.is_valid()).map(RegistryAuth::to_auth_config);
-    let deploy_outcome = Box::pin(create_or_update_swarm_service(
-        docker,
-        app,
-        &service_name,
-        &build_output.image_tag,
-        env_vars,
-        &job.app_name,
-        job.replicas,
-        internal_port,
-        &job,
-        resolve_network_attachments(&app.network_ids, &job.app_name),
-        mounts,
-        published_ports,
-        swarm_registry_auth,
-    ))
-    .await?;
-
-    // 5b. Wait for Swarm service tasks to reach running (and healthy when
-    // configured) and stay stable before reporting `done` (RUN-021, RUN-035).
-    wait_for_swarm_service_ready(
-        docker,
-        &service_name,
-        &job.deployment_id,
-        &deploy_outcome,
-        &job.log_path,
-    )
-    .await?;
-
-    // 6. Generate Traefik config: previews get a dedicated subdomain router;
-    // regular deploys route from the domains table.
     let dynamic_dir = std::path::Path::new(&job.data_dir).join("traefik").join("dynamic");
     let dynamic_dir = dynamic_dir.to_string_lossy().into_owned();
-    if job.is_preview {
-        let wildcard = app
-            .preview_wildcard
-            .clone()
-            .filter(|w| !w.is_empty())
-            .unwrap_or_else(|| "traefik.me".to_owned());
-        generate_preview_traefik_config(
-            server_ctx,
-            &job.app_name,
-            &service_name,
-            internal_port,
-            &wildcard,
-            &dynamic_dir,
-        )
-        .await;
-    } else {
-        generate_traefik_config(
-            db,
-            server_ctx,
-            &job.application_id,
-            &job.app_name,
-            &service_name,
-            internal_port,
-            &dynamic_dir,
-        )
-        .await;
+
+    match server_ctx.runtime_target() {
+        RuntimeTarget::Swarm => {
+            let swarm_registry_auth =
+                registry_auth.filter(|ra| ra.is_valid()).map(RegistryAuth::to_auth_config);
+            let deploy_outcome = Box::pin(create_or_update_swarm_service(
+                docker,
+                app,
+                &service_name,
+                &build_output.image_tag,
+                env_vars,
+                &job.app_name,
+                job.replicas,
+                internal_port,
+                &job,
+                resolve_network_attachments(&app.network_ids, &job.app_name),
+                mounts,
+                published_ports,
+                swarm_registry_auth,
+            ))
+            .await?;
+
+            // 5b. Wait for Swarm service tasks to reach running (and healthy when
+            // configured) and stay stable before reporting `done` (RUN-021, RUN-035).
+            wait_for_swarm_service_ready(
+                docker,
+                &service_name,
+                &job.deployment_id,
+                &deploy_outcome,
+                &job.log_path,
+            )
+            .await?;
+
+            // 6. Generate Traefik config: previews get a dedicated subdomain router;
+            // regular deploys route from the domains table.
+            if job.is_preview {
+                let wildcard = app
+                    .preview_wildcard
+                    .clone()
+                    .filter(|w| !w.is_empty())
+                    .unwrap_or_else(|| "traefik.me".to_owned());
+                generate_preview_traefik_config(
+                    server_ctx,
+                    &job.app_name,
+                    &service_name,
+                    internal_port,
+                    &wildcard,
+                    &dynamic_dir,
+                )
+                .await;
+            } else {
+                generate_traefik_config(
+                    db,
+                    server_ctx,
+                    &job.application_id,
+                    &job.app_name,
+                    &service_name,
+                    internal_port,
+                    &dynamic_dir,
+                )
+                .await;
+            }
+        }
+        RuntimeTarget::Standalone => {
+            Box::pin(deploy_standalone_container(
+                db,
+                server_ctx,
+                app,
+                &service_name,
+                &build_output.image_tag,
+                env_vars,
+                internal_port,
+                &job,
+                resolve_network_attachments(&app.network_ids, &job.app_name),
+                mounts,
+                published_ports,
+                &dynamic_dir,
+            ))
+            .await?;
+        }
     }
 
     info!(
@@ -3406,6 +3427,611 @@ async fn wait_for_swarm_service_ready(
 
         tokio::time::sleep(SWARM_POLL_INTERVAL).await;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Standalone Docker runtime deployment (D-07, RUN-022, RUN-023)
+// ---------------------------------------------------------------------------
+
+/// Fixed start period (seconds) to wait for a standalone container when no
+/// health check is configured before cutting over from the old container.
+const STANDALONE_NO_HEALTHCHECK_WAIT_SECS: u64 = 5;
+
+/// Poll interval while waiting for a standalone container to become ready.
+const STANDALONE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Sanitize a string for use in a Traefik router/middleware name.
+fn sanitize_traefik_key(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .collect()
+}
+
+/// Build Traefik Docker-provider labels for a standalone application container.
+///
+/// Mirrors `generate_traefik_config` / `generate_preview_traefik_config` so
+/// proxy routing behaves identically on Standalone Docker and Swarm.
+fn build_standalone_traefik_labels(
+    app_name: &str,
+    internal_port: Option<i32>,
+    domains: &[oxploy_infra::db::entities::domain::Model],
+    is_preview: bool,
+    preview_wildcard: Option<&str>,
+) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
+    let port = internal_port.unwrap_or(80);
+    let base_service = format!("oxploy-{app_name}-service");
+
+    labels.insert("traefik.enable".to_owned(), "true".to_owned());
+    labels.insert(
+        "traefik.docker.network".to_owned(),
+        oxploy_domain::compose::OXPLOY_NETWORK.to_owned(),
+    );
+
+    if is_preview {
+        let wildcard = preview_wildcard.filter(|w| !w.is_empty()).unwrap_or("traefik.me");
+        let host = format!("{app_name}.{wildcard}");
+        let router = format!("oxploy-{app_name}-preview");
+        labels.insert(format!("traefik.http.routers.{router}.rule"), host_rule(&host));
+        labels.insert(format!("traefik.http.routers.{router}.entrypoints"), "web".to_owned());
+        labels.insert(format!("traefik.http.routers.{router}.service"), base_service.clone());
+        labels.insert(
+            format!("traefik.http.services.{base_service}.loadbalancer.server.port"),
+            port.to_string(),
+        );
+        return labels;
+    }
+
+    if domains.is_empty() {
+        let router = format!("oxploy-{app_name}-router");
+        labels.insert(format!("traefik.http.routers.{router}.rule"), host_rule(app_name));
+        labels.insert(format!("traefik.http.routers.{router}.entrypoints"), "web".to_owned());
+        labels.insert(format!("traefik.http.routers.{router}.service"), base_service.clone());
+        labels.insert(
+            format!("traefik.http.services.{base_service}.loadbalancer.server.port"),
+            port.to_string(),
+        );
+        return labels;
+    }
+
+    for (i, domain) in domains.iter().enumerate() {
+        let router = format!("oxploy-{app_name}-router-{i}-{}", sanitize_traefik_key(&domain.host));
+        let effective_port = domain.port.unwrap_or(port);
+        let router_service = if effective_port == port {
+            base_service.clone()
+        } else {
+            format!("oxploy-{app_name}-service-{effective_port}")
+        };
+
+        let rule = match &domain.path {
+            Some(path) if !path.is_empty() => host_path_rule(&domain.host, path),
+            _ => host_rule(&domain.host),
+        };
+        let entrypoint = domain
+            .custom_entrypoint
+            .clone()
+            .unwrap_or_else(|| oxploy_domain::traefik::entrypoint(domain.https).to_owned());
+
+        labels.insert(format!("traefik.http.routers.{router}.rule"), rule);
+        labels.insert(format!("traefik.http.routers.{router}.entrypoints"), entrypoint);
+        labels.insert(format!("traefik.http.routers.{router}.service"), router_service.clone());
+        labels.insert(
+            format!("traefik.http.services.{router_service}.loadbalancer.server.port"),
+            effective_port.to_string(),
+        );
+
+        if domain.https {
+            labels.insert(format!("traefik.http.routers.{router}.tls"), "true".to_owned());
+            match domain.certificate_type {
+                CertificateType::Letsencrypt => {
+                    labels.insert(
+                        format!("traefik.http.routers.{router}.tls.certresolver"),
+                        "letsencrypt".to_owned(),
+                    );
+                }
+                CertificateType::Custom => {
+                    if let Some(resolver) =
+                        domain.custom_cert_resolver.as_deref().filter(|r| !r.is_empty())
+                    {
+                        labels.insert(
+                            format!("traefik.http.routers.{router}.tls.certresolver"),
+                            resolver.to_owned(),
+                        );
+                    }
+                }
+                CertificateType::None => {}
+            }
+        }
+
+        if domain.strip_path {
+            if let Some(path) = domain.path.as_deref().filter(|p| !p.is_empty()) {
+                let mw_name = format!("{router}-stripprefix");
+                labels.insert(
+                    format!("traefik.http.middlewares.{mw_name}.stripprefix.prefixes"),
+                    path.to_owned(),
+                );
+                labels.insert(format!("traefik.http.routers.{router}.middlewares"), mw_name);
+            }
+        }
+    }
+
+    labels
+}
+
+/// Ensure `oxploy-network` exists as a local bridge network on a standalone Docker host.
+async fn ensure_standalone_network(docker: &DockerClient, network: &str) {
+    if docker.inspect_network(network).await.is_ok() {
+        return;
+    }
+    if let Err(e) = docker.create_network(network, "bridge").await {
+        debug!(network = %network, error = %e, "standalone network create returned error (may already exist)");
+    }
+}
+
+/// Build the [`bollard::models::ContainerCreateBody`] for a standalone application container.
+#[allow(clippy::too_many_arguments)]
+fn build_standalone_container_body(
+    app: &oxploy_infra::db::entities::application::Model,
+    service_name: &str,
+    image_tag: &str,
+    env_vars: &HashMap<String, String>,
+    internal_port: Option<i32>,
+    job: &DeployJob,
+    mounts: Vec<Mount>,
+    ports: &[EndpointPortConfig],
+    traefik_labels: HashMap<String, String>,
+) -> bollard::models::ContainerCreateBody {
+    let mut env_pairs: Vec<(&String, &String)> = env_vars.iter().collect();
+    env_pairs.sort_by_key(|(a, _)| *a);
+    let env_list: Vec<String> = env_pairs.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+
+    let mut labels = app
+        .labels_swarm
+        .as_ref()
+        .and_then(|v| oxploy_domain::swarm::parse_labels_swarm(v).ok())
+        .unwrap_or_default();
+    labels.extend(traefik_labels);
+    labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
+    labels.insert("com.oxploy.app-name".to_owned(), job.app_name.clone());
+    labels.insert("com.oxploy.application-id".to_owned(), job.application_id.clone());
+    labels.insert("com.oxploy.deployment-id".to_owned(), job.deployment_id.clone());
+    labels.insert("com.oxploy.runtime".to_owned(), RuntimeTarget::Standalone.as_str().to_owned());
+
+    let parsed_command = job
+        .command
+        .as_deref()
+        .or(app.command.as_deref())
+        .and_then(|c| oxploy_domain::command::parse_command(c).ok())
+        .filter(|v| !v.is_empty());
+    let parsed_args = job.args.as_deref().map_or_else(
+        || {
+            app.args
+                .as_ref()
+                .and_then(|v| oxploy_domain::command::parse_args_json(v).ok())
+                .filter(|v| !v.is_empty())
+        },
+        |raw| oxploy_domain::command::parse_args_str(raw).ok().filter(|v| !v.is_empty()),
+    );
+
+    let hc_fallback_port = internal_port
+        .or_else(|| ports.first().and_then(|p| p.target_port).and_then(|p| i32::try_from(p).ok()));
+    let healthcheck = build_effective_health_check(app, hc_fallback_port);
+
+    let mut port_bindings: HashMap<String, Option<Vec<bollard::service::PortBinding>>> =
+        HashMap::new();
+    let mut exposed_ports: Vec<String> = Vec::new();
+    for p in ports {
+        if let Some(target_port) = p.target_port {
+            let proto = match p.protocol {
+                Some(EndpointPortConfigProtocolEnum::UDP) => "udp",
+                Some(EndpointPortConfigProtocolEnum::SCTP) => "sctp",
+                _ => "tcp",
+            };
+            let key = format!("{target_port}/{proto}");
+            exposed_ports.push(key.clone());
+            if let Some(published_port) = p.published_port {
+                port_bindings.insert(
+                    key,
+                    Some(vec![bollard::service::PortBinding {
+                        host_ip: Some("0.0.0.0".to_owned()),
+                        host_port: Some(published_port.to_string()),
+                    }]),
+                );
+            }
+        }
+    }
+
+    let nano_cpus =
+        app.cpu_limit.as_deref().and_then(|s| oxploy_domain::swarm::parse_cpu_nano_cpus(s).ok());
+    let memory =
+        app.memory_limit.as_deref().and_then(|s| oxploy_domain::swarm::parse_memory_bytes(s).ok());
+    let memory_reservation = app
+        .memory_reservation
+        .as_deref()
+        .and_then(|s| oxploy_domain::swarm::parse_memory_bytes(s).ok());
+
+    let ulimits = build_ulimits(app.ulimits_swarm.as_ref());
+    let restart_policy = bollard::service::RestartPolicy {
+        name: Some(bollard::service::RestartPolicyNameEnum::UNLESS_STOPPED),
+        maximum_retry_count: Some(0),
+    };
+
+    let host_config = bollard::service::HostConfig {
+        mounts: (!mounts.is_empty()).then_some(mounts),
+        port_bindings: (!port_bindings.is_empty()).then_some(port_bindings),
+        nano_cpus,
+        memory,
+        memory_reservation,
+        ulimits,
+        restart_policy: Some(restart_policy),
+        ..Default::default()
+    };
+
+    let mut endpoints_config = HashMap::new();
+    endpoints_config.insert(
+        oxploy_domain::compose::OXPLOY_NETWORK.to_owned(),
+        bollard::models::EndpointSettings {
+            aliases: Some(vec![job.app_name.clone(), service_name.to_owned()]),
+            ..Default::default()
+        },
+    );
+    let networking_config =
+        bollard::models::NetworkingConfig { endpoints_config: Some(endpoints_config) };
+
+    let stop_timeout = app
+        .stop_grace_period_swarm
+        .filter(|&ns| ns >= 0)
+        .map(|ns| i64::try_from(ns / 1_000_000_000).unwrap_or(10));
+
+    bollard::models::ContainerCreateBody {
+        image: Some(image_tag.to_owned()),
+        env: Some(env_list),
+        labels: Some(labels),
+        entrypoint: parsed_command,
+        cmd: parsed_args,
+        exposed_ports: (!exposed_ports.is_empty()).then_some(exposed_ports),
+        healthcheck,
+        stop_timeout,
+        host_config: Some(host_config),
+        networking_config: Some(networking_config),
+        ..Default::default()
+    }
+}
+
+/// Collect failure diagnostics for a standalone container (exit code, health
+/// check output, and container log tail).
+async fn collect_standalone_failure_diagnostics(
+    docker: &DockerClient,
+    container_id: &str,
+    container_name: &str,
+    reason: &str,
+    log_path: &Option<String>,
+) -> String {
+    let mut diag = format!("standalone deploy failed for {container_name}: {reason}");
+    if let Ok(info) = docker.inspect_container(container_id).await {
+        if let Some(state) = info.state {
+            if let Some(exit_code) = state.exit_code {
+                let _ = write!(diag, " | exit_code={exit_code}");
+            }
+            if let Some(err) = state.error.filter(|e| !e.is_empty()) {
+                let _ = write!(diag, " | error={err}");
+            }
+            if let Some(health) = state.health {
+                if let Some(status) = health.status {
+                    let _ = write!(diag, " | health={status:?}");
+                }
+                if let Some(last) = health.log.and_then(|mut l| l.pop()) {
+                    if let Some(output) = last.output {
+                        let trimmed = output.trim();
+                        if !trimmed.is_empty() {
+                            let _ = write!(
+                                diag,
+                                " | health_output={}",
+                                tail_bytes(trimmed, 512)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    {
+        use futures::StreamExt;
+        let mut stream = docker.container_logs(container_id, 50, None);
+        let mut logs = String::new();
+        while let Some(Ok(chunk)) = stream.next().await {
+            logs.push_str(&chunk.to_string());
+            if logs.len() >= 4096 {
+                break;
+            }
+        }
+        let trimmed = logs.trim();
+        if !trimmed.is_empty() {
+            let _ = write!(diag, "\n--- container logs ---\n{}", tail_bytes(trimmed, 2048));
+        }
+    }
+    append_log(log_path, &format!("[standalone] ERROR: {diag}")).await;
+    diag
+}
+
+/// Wait for a newly started standalone container to become healthy (when a
+/// health check is configured) or stay running for a fixed start period (when
+/// no health check is configured).
+async fn wait_for_standalone_container_ready(
+    docker: &DockerClient,
+    container_id: &str,
+    container_name: &str,
+    has_healthcheck: bool,
+    readiness_timeout_secs: u64,
+    log_path: &Option<String>,
+) -> JobResult<()> {
+    use std::time::{Duration, Instant};
+
+    if !has_healthcheck {
+        append_log(
+            log_path,
+            &format!(
+                "[standalone] WARN: no health check configured for {container_name}; \
+                 waiting {STANDALONE_NO_HEALTHCHECK_WAIT_SECS}s start period before cutting over"
+            ),
+        )
+        .await;
+    }
+
+    let timeout_secs = if has_healthcheck {
+        readiness_timeout_secs
+    } else {
+        STANDALONE_NO_HEALTHCHECK_WAIT_SECS
+    };
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+
+    loop {
+        let info = docker.inspect_container(container_id).await.map_err(JobError::Infra)?;
+        let state = info.state.as_ref();
+        let running = state.and_then(|s| s.running).unwrap_or(false);
+
+        if !running {
+            let diag = collect_standalone_failure_diagnostics(
+                docker,
+                container_id,
+                container_name,
+                "container exited before becoming ready",
+                log_path,
+            )
+            .await;
+            return Err(JobError::DeployFailed(diag));
+        }
+
+        if has_healthcheck {
+            if let Some(health_status) = state.and_then(|s| s.health.as_ref()).and_then(|h| h.status)
+            {
+                match health_status {
+                    HealthStatusEnum::HEALTHY => {
+                        append_log(
+                            log_path,
+                            &format!("[standalone] container {container_name} is healthy"),
+                        )
+                        .await;
+                        return Ok(());
+                    }
+                    HealthStatusEnum::UNHEALTHY => {
+                        let diag = collect_standalone_failure_diagnostics(
+                            docker,
+                            container_id,
+                            container_name,
+                            "container health check reported unhealthy",
+                            log_path,
+                        )
+                        .await;
+                        return Err(JobError::DeployFailed(diag));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if Instant::now() >= deadline {
+            if !has_healthcheck {
+                append_log(
+                    log_path,
+                    &format!(
+                        "[standalone] container {container_name} stayed running for \
+                         {STANDALONE_NO_HEALTHCHECK_WAIT_SECS}s"
+                    ),
+                )
+                .await;
+                return Ok(());
+            }
+            let reason = format!(
+                "timed out after {timeout_secs}s waiting for standalone container {container_name} to become healthy"
+            );
+            let diag = collect_standalone_failure_diagnostics(
+                docker,
+                container_id,
+                container_name,
+                &reason,
+                log_path,
+            )
+            .await;
+            return Err(JobError::DeployFailed(diag));
+        }
+
+        tokio::time::sleep(STANDALONE_POLL_INTERVAL).await;
+    }
+}
+
+/// Stop and remove all previous standalone containers for `app_name` except
+/// `keep_container_id`.
+async fn remove_old_standalone_containers(
+    docker: &DockerClient,
+    app_name: &str,
+    keep_container_id: &str,
+    log_path: &Option<String>,
+) {
+    let Ok(containers) = docker.list_containers().await else {
+        return;
+    };
+    for c in containers {
+        let Some(id) = c.id.as_deref() else {
+            continue;
+        };
+        if id == keep_container_id {
+            continue;
+        }
+        let labels = c.labels.as_ref();
+        let matches_app = labels
+            .and_then(|l| l.get("com.oxploy.app-name"))
+            .is_some_and(|v| v == app_name);
+        let is_standalone = labels
+            .and_then(|l| l.get("com.oxploy.runtime"))
+            .is_some_and(|v| v == RuntimeTarget::Standalone.as_str());
+        if matches_app && is_standalone {
+            append_log(
+                log_path,
+                &format!("[standalone] stopping and removing previous container {id}"),
+            )
+            .await;
+            let _ = docker.stop_container(id, Some(10)).await;
+            let _ = docker.remove_container(id, true).await;
+        }
+    }
+}
+
+/// Deploy an application on a Standalone Docker server with zero-downtime
+/// rolling cutover (D-07, RUN-022, RUN-023):
+///
+/// 1. Start the new container with Traefik Docker-provider labels on `oxploy-network`.
+/// 2. Wait for healthy (or fixed start period + warning when no health check is configured).
+/// 3. On failure, stop and remove the new container, leaving the old container serving.
+/// 4. On success, stop and remove old standalone containers for the app.
+#[allow(clippy::too_many_arguments)]
+async fn deploy_standalone_container(
+    db: &DatabaseConnection,
+    server_ctx: &ServerContext,
+    app: &oxploy_infra::db::entities::application::Model,
+    service_name: &str,
+    image_tag: &str,
+    env_vars: &HashMap<String, String>,
+    internal_port: Option<i32>,
+    job: &DeployJob,
+    networks: Vec<NetworkAttachmentConfig>,
+    mounts: Vec<Mount>,
+    published_ports: Vec<EndpointPortConfig>,
+    dynamic_dir: &str,
+) -> JobResult<()> {
+    let docker = server_ctx.docker();
+    ensure_standalone_network(docker, oxploy_domain::compose::OXPLOY_NETWORK).await;
+
+    let domains = if job.is_preview {
+        Vec::new()
+    } else {
+        match find_domains_by_application(db, &job.application_id).await {
+            Ok(d) => d,
+            Err(e) => {
+                warn!(error = %e, "failed to load domains for standalone app, using fallback router");
+                Vec::new()
+            }
+        }
+    };
+
+    let traefik_labels = build_standalone_traefik_labels(
+        &job.app_name,
+        internal_port,
+        &domains,
+        job.is_preview,
+        app.preview_wildcard.as_deref(),
+    );
+
+    let body = build_standalone_container_body(
+        app,
+        service_name,
+        image_tag,
+        env_vars,
+        internal_port,
+        job,
+        mounts,
+        &published_ports,
+        traefik_labels,
+    );
+    let has_healthcheck = body.healthcheck.is_some();
+    let readiness_timeout_secs = body.healthcheck.as_ref().map_or(
+        oxploy_domain::health_check::MIN_DEPLOY_READINESS_TIMEOUT_SECS,
+        |hc| {
+            oxploy_domain::health_check::deploy_readiness_timeout_secs(
+                hc.interval,
+                hc.timeout,
+                hc.retries,
+                hc.start_period,
+            )
+        },
+    );
+    let log_path = Some(job.log_path.clone());
+
+    let short_deploy: String = job
+        .deployment_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(12)
+        .collect();
+    let container_name = format!("{service_name}-{short_deploy}");
+
+    append_log(
+        &log_path,
+        &format!("[standalone] starting new container {container_name} from image {image_tag}"),
+    )
+    .await;
+
+    // Remove any stale container with the exact same deployment name before creating.
+    let _ = docker.remove_container(&container_name, true).await;
+
+    let new_container_id = docker
+        .create_and_start_container_body(&container_name, body)
+        .await
+        .map_err(JobError::Infra)?;
+
+    // Attach any extra networks beyond OXPLOY_NETWORK.
+    for net in &networks {
+        if let Some(target) = net.target.as_deref() {
+            if target != oxploy_domain::compose::OXPLOY_NETWORK {
+                ensure_standalone_network(docker, target).await;
+                let aliases = net.aliases.clone().unwrap_or_default();
+                if let Err(e) =
+                    docker.connect_container_to_network(target, &new_container_id, aliases).await
+                {
+                    warn!(network = %target, error = %e, "failed to connect standalone container to extra network");
+                }
+            }
+        }
+    }
+
+    if let Err(err) = wait_for_standalone_container_ready(
+        docker,
+        &new_container_id,
+        &container_name,
+        has_healthcheck,
+        readiness_timeout_secs,
+        &log_path,
+    )
+    .await
+    {
+        append_log(
+            &log_path,
+            &format!("[standalone] rolling back failed container {container_name}"),
+        )
+        .await;
+        let _ = docker.stop_container(&new_container_id, Some(5)).await;
+        let _ = docker.remove_container(&new_container_id, true).await;
+        return Err(err);
+    }
+
+    // Cutover: stop and remove previous standalone containers for this app.
+    remove_old_standalone_containers(docker, &job.app_name, &new_container_id, &log_path).await;
+
+    // Remove any stale file-provider dynamic config so Traefik routes via Docker labels only.
+    let stale_file = std::path::PathBuf::from(dynamic_dir).join(format!("{}.yml", job.app_name));
+    let _ = server_ctx.files().remove(&stale_file).await;
+
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

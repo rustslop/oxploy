@@ -29,6 +29,7 @@ pub struct ServerResponse {
     pub server_type: String,
     pub organization_id: String,
     pub jump_server_id: Option<String>,
+    pub runtime_target: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -51,6 +52,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
                 .unwrap_or_default(),
             organization_id: m.organization_id,
             jump_server_id: m.jump_server_id,
+            runtime_target: m.runtime_target,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -160,6 +162,24 @@ pub struct CreateServerRequest {
     pub organization_id: String,
     #[garde(skip)]
     pub jump_server_id: Option<String>,
+    #[garde(skip)]
+    pub runtime_target: Option<String>,
+}
+
+fn validate_runtime_target(
+    raw: Option<&str>,
+) -> Result<Option<oxploy_domain::RuntimeTarget>, ApiError> {
+    let Some(value) = raw.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    oxploy_domain::RuntimeTarget::parse(value).map(Some).ok_or_else(|| {
+        let mut fields = std::collections::HashMap::new();
+        fields.insert(
+            "runtime_target".to_owned(),
+            vec![format!("invalid runtime_target '{value}': expected 'swarm' or 'standalone'")],
+        );
+        ApiError::Validation { fields }
+    })
 }
 
 /// Create a new server.
@@ -172,6 +192,7 @@ pub async fn create_server(
     auth.require_permission(Action::Create, ResourceType::Server)?;
     body.validate()?;
     validate_jump_server_id(&state.db, None, body.jump_server_id.as_deref()).await?;
+    let runtime_target = validate_runtime_target(body.runtime_target.as_deref())?;
 
     let server = oxploy_infra::db::services::core::create_server(
         &state.db,
@@ -186,14 +207,17 @@ pub async fn create_server(
 
     let jump_server_id = body.jump_server_id.and_then(crate::routers::proxy_sync::non_empty);
 
-    // Apply optional SSH key and jump server if provided.
-    if body.ssh_key_id.is_some() || jump_server_id.is_some() {
+    // Apply optional SSH key, jump server, and runtime target if provided.
+    if body.ssh_key_id.is_some() || jump_server_id.is_some() || runtime_target.is_some() {
         let mut active: oxploy_infra::db::entities::server::ActiveModel = server.clone().into();
         if body.ssh_key_id.is_some() {
             active.ssh_key_id = Set(body.ssh_key_id);
         }
         if jump_server_id.is_some() {
             active.jump_server_id = Set(jump_server_id);
+        }
+        if let Some(target) = runtime_target {
+            active.runtime_target = Set(target.as_str().to_owned());
         }
         let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
         return Ok(Json(ServerResponse::from(updated)));
@@ -226,6 +250,7 @@ pub struct UpdateServerRequest {
     pub username: Option<String>,
     pub ssh_key_id: Option<String>,
     pub jump_server_id: Option<String>,
+    pub runtime_target: Option<String>,
 }
 
 /// Update a server by ID.
@@ -242,6 +267,7 @@ pub async fn update_server(
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
     validate_jump_server_id(&state.db, Some(&id), body.jump_server_id.as_deref()).await?;
+    let runtime_target = validate_runtime_target(body.runtime_target.as_deref())?;
 
     let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -261,6 +287,9 @@ pub async fn update_server(
     }
     if let Some(jump_server_id) = body.jump_server_id {
         active.jump_server_id = Set(crate::routers::proxy_sync::non_empty(jump_server_id));
+    }
+    if let Some(target) = runtime_target {
+        active.runtime_target = Set(target.as_str().to_owned());
     }
 
     let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
@@ -1001,6 +1030,7 @@ mod tests {
             builds_concurrency: 1,
             deployment_queue_limit: oxploy_jobs::concurrency::DEFAULT_DEPLOYMENT_QUEUE_LIMIT,
             jump_server_id: None,
+            runtime_target: "swarm".to_string(),
         }
     }
 
@@ -1384,6 +1414,7 @@ mod tests {
             server_type: "remote".to_string(),
             organization_id: "org_prod".to_string(),
             jump_server_id: None,
+            runtime_target: "swarm".to_string(),
             created_at: "2025-06-15T10:30:00Z".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -1412,6 +1443,7 @@ mod tests {
             server_type: String::new(),
             organization_id: String::new(),
             jump_server_id: None,
+            runtime_target: "swarm".to_string(),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1440,6 +1472,7 @@ mod tests {
             server_type: "local".to_string(),
             organization_id: "org_rt".to_string(),
             jump_server_id: None,
+            runtime_target: "swarm".to_string(),
             created_at: "2024-01-01".to_string(),
             updated_at: "2024-12-31".to_string(),
         };
@@ -1462,6 +1495,7 @@ mod tests {
             server_type: String::new(),
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: "swarm".to_string(),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1493,6 +1527,7 @@ mod tests {
             server_type: "remoto".to_string(),
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: "swarm".to_string(),
             created_at: "2025-01-01".to_string(),
             updated_at: "2025-01-01".to_string(),
         };
@@ -1514,6 +1549,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1529,6 +1565,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1544,6 +1581,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1559,6 +1597,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1574,6 +1613,7 @@ mod tests {
             server_type: None,
             organization_id: String::new(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1589,6 +1629,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1604,6 +1645,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1619,6 +1661,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1634,6 +1677,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1649,6 +1693,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1664,6 +1709,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1679,6 +1725,7 @@ mod tests {
             server_type: None,
             organization_id: "org_1".to_string(),
             jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_ok());
     }

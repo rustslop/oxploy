@@ -628,6 +628,46 @@ impl DockerClient {
         Ok(result.id)
     }
 
+    /// Create and start a container from a fully constructed [`ContainerCreateBody`].
+    #[instrument(skip(self, body))]
+    pub async fn create_and_start_container_body(
+        &self,
+        name: &str,
+        body: ContainerCreateBody,
+    ) -> Result<String, InfraError> {
+        let options = CreateContainerOptionsBuilder::default().name(name).build();
+        let result =
+            self.docker.create_container(Some(options), body).await.map_err(InfraError::Docker)?;
+        if let Err(err) = self.docker.start_container(&result.id, None).await {
+            let _ = self.remove_container(&result.id, true).await;
+            return Err(InfraError::Docker(err));
+        }
+        Ok(result.id)
+    }
+
+    /// Attach a container to a Docker network with optional DNS aliases.
+    #[instrument(skip(self))]
+    pub async fn connect_container_to_network(
+        &self,
+        network: &str,
+        container_id: &str,
+        aliases: Vec<String>,
+    ) -> Result<(), InfraError> {
+        let endpoint_config = if aliases.is_empty() {
+            None
+        } else {
+            Some(bollard::models::EndpointSettings {
+                aliases: Some(aliases),
+                ..Default::default()
+            })
+        };
+        let req = bollard::models::NetworkConnectRequest {
+            container: container_id.to_owned(),
+            endpoint_config,
+        };
+        self.docker.connect_network(network, req).await.map_err(InfraError::Docker)
+    }
+
     /// Stop a container.
     #[instrument(skip(self))]
     pub async fn stop_container(&self, id: &str, timeout: Option<i64>) -> Result<(), InfraError> {

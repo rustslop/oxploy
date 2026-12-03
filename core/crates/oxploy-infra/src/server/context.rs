@@ -4,8 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sea_orm::DatabaseConnection;
+use oxploy_domain::RuntimeTarget;
+use sea_orm::{DatabaseConnection, EntityTrait};
 use tracing::instrument;
+
+use crate::db::entities::server as server_entity;
 
 use crate::docker::DockerClient;
 use crate::docker::registry_auth::normalize_registry_address;
@@ -251,6 +254,7 @@ impl DockerAuthSession {
 #[derive(Clone)]
 pub struct ServerContext {
     server_id: Option<String>,
+    runtime_target: RuntimeTarget,
     docker: DockerClient,
     executor: ServerExecutor,
     files: ServerFiles,
@@ -262,6 +266,7 @@ impl std::fmt::Debug for ServerContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ServerContext")
             .field("server_id", &self.server_id)
+            .field("runtime_target", &self.runtime_target)
             .field("executor", &self.executor)
             .finish_non_exhaustive()
     }
@@ -271,14 +276,26 @@ impl ServerContext {
     /// Build a local `ServerContext` around an existing `DockerClient`.
     #[must_use]
     pub fn local(docker: DockerClient) -> Self {
+        let runtime_target = std::env::var("OXPLOY_RUNTIME_TARGET")
+            .ok()
+            .and_then(|v| RuntimeTarget::parse(&v))
+            .unwrap_or(RuntimeTarget::Swarm);
         Self {
             server_id: None,
+            runtime_target,
             docker,
             executor: ServerExecutor::Local(LocalExecutor::new()),
             files: ServerFiles::Local(LocalFileApi),
             ssh: None,
             pooled_ssh: false,
         }
+    }
+
+    /// Override the runtime target on this context (useful for tests).
+    #[must_use]
+    pub fn with_runtime_target(mut self, runtime_target: RuntimeTarget) -> Self {
+        self.runtime_target = runtime_target;
+        self
     }
 
     /// Resolve a `ServerContext` for `server_id`.
@@ -299,6 +316,14 @@ impl ServerContext {
         }
 
         let id = server_id.unwrap_or_default();
+        let runtime_target = server_entity::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| RuntimeTarget::parse(&s.runtime_target))
+            .unwrap_or(RuntimeTarget::Swarm);
+
         let data_dir =
             std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_owned());
         let known_hosts_path = SshClient::default_known_hosts_path(&data_dir);
@@ -311,12 +336,19 @@ impl ServerContext {
 
         Ok(Self {
             server_id: Some(id.to_owned()),
+            runtime_target,
             docker,
             executor: ServerExecutor::Remote(Arc::clone(&ssh)),
             files: ServerFiles::Remote(RemoteFileApi::new(Arc::clone(&ssh))),
             ssh: Some(ssh),
             pooled_ssh: true,
         })
+    }
+
+    /// Container runtime target configured for this server (D-07).
+    #[must_use]
+    pub fn runtime_target(&self) -> RuntimeTarget {
+        self.runtime_target
     }
 
     /// Returns `true` when this context targets the local host.
@@ -698,7 +730,7 @@ impl ServerContext {
     /// disconnected immediately.
     #[instrument(skip(self))]
     pub async fn close(self) {
-        let Self { server_id, docker, executor, files, ssh, pooled_ssh } = self;
+        let Self { server_id, runtime_target: _, docker, executor, files, ssh, pooled_ssh } = self;
         drop(docker);
         drop(executor);
         drop(files);

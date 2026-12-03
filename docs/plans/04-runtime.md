@@ -33,8 +33,8 @@
 | RUN-019 | Endpoint spec override | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `endpoint_spec_swarm` is validated with 422 on save and overrides `ServiceSpec.endpoint_spec` in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
 | RUN-020 | Custom command and args | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S02: POSIX shell-word parser (`oxploy_domain::command::parse_command`, `parse_args_json`, `parse_args_str`) validates application and database `command`/`args` with 422 on unbalanced quotes at save time and splits them for Swarm `build_service_spec` and all six database container deploys (`db_deploy.rs`). Not yet verified: that is the final pass (D-21). | P04.S02 |
 | RUN-021 | HTTP health checks: path, port, method, code, timing | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S03: added 14 `health_check_*` columns (`m20261203_000002_add_application_health_check.rs`), 422 validation and API exposure in `application.rs`, POSIX `CMD-SHELL` HTTP/command probe generation in `oxploy-domain::health_check`, and Swarm `HealthConfig` plus `ROLLBACK`/`START_FIRST` update monitor wiring in `deploy.rs`. Not yet verified: that is the final pass (D-21). | P04.S03 |
-| RUN-022 | Standalone Docker runtime, no Swarm | C | ❌ | Deploys always call `create_service` | P04.S04 |
-| RUN-023 | Zero-downtime updates on plain Docker | C | ❌ | Needs health checks and label-based routing | P04.S04 |
+| RUN-022 | Standalone Docker runtime, no Swarm | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S04: added `RuntimeTarget::{Swarm, Standalone}` (`core/crates/oxploy-domain/src/types.rs`), `server.runtime_target` migration (`m20261203_000003_add_server_runtime_target.rs`), `ServerContext::runtime_target` and 422-validated server API fields, plus `match` dispatch in `deploy.rs` and application lifecycle endpoints (`delete`/`stop`/`start`/`reload`). Not yet verified: that is the final pass (D-21). | P04.S04 |
+| RUN-023 | Zero-downtime updates on plain Docker | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S04: `deploy_standalone_container` (`core/crates/oxploy-jobs/src/deploy.rs`) starts the new container with Traefik Docker-provider labels on `oxploy-network`, waits for healthy (or a 5 s start period with a deploy-log warning when no health check is set), rolls back by removing the new container on failure, and stops/removes old containers only after readiness. Not yet verified: that is the final pass (D-21). | P04.S04 |
 | RUN-024 | Named Docker networks per server (Coolify "destinations") | C | 🟡 | `network` table exists: `core/crates/oxploy-api/src/routers/network.rs:85`; not selectable as a deploy target | P04.S05 |
 | RUN-025 | Deploy one app to several servers | C | ❌ | Coolify `additional_destinations`; apps have a single `server_id` | P04.S07 |
 | RUN-026 | Custom Docker run options | C | ❌ | Coolify `custom_docker_run_options` | P04.S06 |
@@ -90,6 +90,7 @@
 - **Acceptance:** Every scenario in P01.S03 passes on a server with Swarm disabled, including `app_redeploy_zero_downtime`.
 - **Verify:** `OXPLOY_E2E_RUNTIME=standalone just e2e`
 - **Size:** XL
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first with `OXPLOY_E2E_RUNTIME=standalone just e2e` (including `app_redeploy_zero_downtime`, bad-healthcheck rollback leaving the old container serving, no-healthcheck warning + 5 s wait, and proxy routing on both Swarm and Standalone).
 
 ### P04.S05 — Networks as deploy targets
 - **Features:** RUN-024

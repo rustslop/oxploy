@@ -1,20 +1,26 @@
-//! Live status reconciliation (RUN-032, RUN-033, P04.S08).
+//! Live status reconciliation (RUN-032, RUN-033, RUN-038, P04.S08, P04.S10).
 //!
 //! Maps to: coolify/app/Actions/Docker/GetContainersStatus.php,
 //!           coolify/app/Services/RestartCountTracker.php
 //!
 //! Every [`POLL_INTERVAL`] the scheduler runs [`Reconciler::run_pass`]. The
-//! pass reads every application, compose and database once, groups them by
-//! the server they run on, and polls only the servers that have something.
-//! On a server it asks Docker what became of each resource's containers or
-//! Swarm tasks and, when that means something else than the status the row
-//! stores ([`is_status_change`]), writes the new status and tells the
-//! channels.
+//! pass reads every application, compose, database and preview deployment
+//! once, groups them by the server they run on, and polls only the servers
+//! that have something. On a server it asks Docker what became of each
+//! resource's containers or Swarm tasks and, when that means something else
+//! than the status the row stores ([`is_status_change`]), writes the new
+//! status and tells the channels.
 //!
 //! A resource with a deployment in progress is left alone: its status is the
 //! deployment's to write. One whose containers are paused keeps `paused`
 //! (RUN-036): a paused container neither runs nor exits, so the poll leaves
 //! its status alone until something unpauses or replaces it.
+//!
+//! A preview deployment is polled like an application (RUN-038): by the
+//! `com.oxploy.app-name` label of its containers, which carries the preview's
+//! `app_name`, or by the Swarm service named after it, on the server of the
+//! application it belongs to. Its deployment is in progress while a deploy
+//! job names it, since its deployment row names the application only.
 //!
 //! Restart limit: each resource's restarts are counted in `resource_status`.
 //! Once they reach `max_restart_count`, the poller stops the resource for
@@ -39,11 +45,12 @@ use oxploy_domain::status::{
     ContainerObservation, LiveStatus, aggregate_containers, aggregate_service, is_status_change,
 };
 use oxploy_infra::db::entities::enums::{
-    ApplicationStatus, ComposeType, DeploymentStatus, ServerStatus,
+    ApplicationStatus, ComposeType, DeploymentStatus, JobKind, ServerStatus,
 };
 use oxploy_infra::db::entities::resource_status;
 use oxploy_infra::db::entities::{
-    application, compose, deployment, libsql, mariadb, mongo, mysql, postgres, redis, server,
+    application, compose, deployment, libsql, mariadb, mongo, mysql, postgres, preview_deployment,
+    redis, server,
 };
 use oxploy_infra::db::services::core::find_application_servers;
 use oxploy_infra::docker::{DockerClient, swarm_service_name};
@@ -53,12 +60,13 @@ use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
 use sea_orm::entity::prelude::TimeDateTimeWithTimeZone;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, QueryFilter,
-    QuerySelect, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, JoinType,
+    QueryFilter, QuerySelect, RelationTrait, TransactionTrait,
 };
 use tokio::sync::Mutex;
 use tracing::{debug, info, instrument, warn};
 
+use crate::queue::{self, IN_QUEUE, JobFilter, PreviewScope};
 use crate::{JobResult, notify_event};
 
 /// How often the servers are polled.
@@ -87,6 +95,8 @@ pub enum ResourceKind {
     Redis,
     /// A managed LibSQL.
     Libsql,
+    /// A preview deployment (RUN-038).
+    PreviewDeployment,
 }
 
 impl ResourceKind {
@@ -102,6 +112,7 @@ impl ResourceKind {
             Self::Mongo => "mongo",
             Self::Redis => "redis",
             Self::Libsql => "libsql",
+            Self::PreviewDeployment => "preview_deployment",
         }
     }
 
@@ -116,7 +127,14 @@ impl ResourceKind {
             Self::Mongo => "MongoDB",
             Self::Redis => "Redis",
             Self::Libsql => "LibSQL",
+            Self::PreviewDeployment => "Preview deployment",
         }
+    }
+
+    /// Whether the resource is polled as one Swarm service, or as the
+    /// containers that carry its `app_name` label.
+    const fn is_polled_like_an_application(self) -> bool {
+        matches!(self, Self::Application | Self::PreviewDeployment)
     }
 }
 
@@ -328,15 +346,16 @@ impl Drop for ReleaseOnDrop<'_> {
 struct Busy {
     applications: HashSet<String>,
     composes: HashSet<String>,
+    previews: HashSet<String>,
     /// The remote servers that are not active or no longer exist.
     servers: HashSet<String>,
 }
 
 impl Busy {
-    /// Applications and composes with a deployment in progress, and the
-    /// remote servers that are not active. A read that fails counts nothing
-    /// as busy: a status written a moment early is better than a poll that
-    /// updates nothing.
+    /// Applications and composes with a deployment in progress, the previews
+    /// whose deploy job is in the queue, and the remote servers that are not
+    /// active. A read that fails counts nothing as busy: a status written a
+    /// moment early is better than a poll that updates nothing.
     async fn load(db: &DatabaseConnection) -> Self {
         let running = deployment::Column::Status.eq(DeploymentStatus::Running);
         let applications = deployment::Entity::find()
@@ -363,6 +382,30 @@ impl Busy {
             .into_iter()
             .filter_map(|row| row.id)
             .collect();
+        // The deployment row of a preview names the application only, so the
+        // jobs say which previews are being deployed: a deploy job in the
+        // queue whose payload names one, scoped as `cancel::supersede` scopes
+        // a preview's deployments.
+        let previews = queue::list_jobs(
+            db,
+            JobFilter {
+                kinds: &[JobKind::Deploy],
+                statuses: &IN_QUEUE,
+                preview: PreviewScope::Any,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|job| {
+            job.payload
+                .get("preview_deployment_id")?
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+        .collect();
         let servers = server::Entity::find()
             .select_only()
             .column_as(server::Column::ServerId, "id")
@@ -375,13 +418,14 @@ impl Busy {
             .filter(|row| !row.active)
             .map(|row| row.id)
             .collect();
-        Self { applications, composes, servers }
+        Self { applications, composes, previews, servers }
     }
 
     fn resource(&self, resource: &Resource) -> bool {
         match resource.kind {
             ResourceKind::Application => self.applications.contains(&resource.id),
             ResourceKind::Compose => self.composes.contains(&resource.id),
+            ResourceKind::PreviewDeployment => self.previews.contains(&resource.id),
             // A database is `running` from the moment its deploy starts until
             // it ends, and nothing else writes that status.
             _ => resource.status == ApplicationStatus::Running,
@@ -395,12 +439,30 @@ impl Busy {
     }
 }
 
-/// Every application, compose and database, by the server it runs on
-/// (`None` is the server Oxploy itself runs on).
+/// Every application, compose, database and preview deployment, by the server
+/// it runs on (`None` is the server Oxploy itself runs on).
 async fn load_resources(
     db: &DatabaseConnection,
 ) -> JobResult<HashMap<Option<String>, Vec<Resource>>> {
     let mut by_server: HashMap<Option<String>, Vec<Resource>> = HashMap::new();
+
+    // A preview has no server of its own: it runs where the application it
+    // belongs to does, and is found by its `app_name`, which is its name to
+    // a notification.
+    let previews: Vec<Row> = preview_deployment::Entity::find()
+        .select_only()
+        .column_as(preview_deployment::Column::PreviewDeploymentId, "id")
+        .column_as(preview_deployment::Column::AppName, "name")
+        .column_as(preview_deployment::Column::AppName, "app_name")
+        .column_as(preview_deployment::Column::PreviewStatus, "status")
+        .column_as(application::Column::ServerId, "server_id")
+        .join(JoinType::LeftJoin, preview_deployment::Relation::Application.def())
+        .into_model::<Row>()
+        .all(db)
+        .await?;
+    for row in previews {
+        push(&mut by_server, row, ResourceKind::PreviewDeployment);
+    }
 
     // Compose rows carry their type, which says whether a stack is polled
     // as services or as containers.
@@ -484,7 +546,7 @@ async fn reconcile_server(
     let mut changed = 0usize;
     for resource in &resources {
         if busy.resource(resource) {
-            if resource.kind == ResourceKind::Application {
+            if resource.kind.is_polled_like_an_application() {
                 poller.forget_service(&swarm_service_name(&resource.app_name)).await;
             }
             continue;
@@ -687,7 +749,10 @@ fn status_change(resource: &Resource, observed: LiveStatus) -> Option<Applicatio
         // A database is `running` while it deploys; `done` is what its start
         // writes, and what keeps it polled.
         LiveStatus::Running
-            if !matches!(resource.kind, ResourceKind::Application | ResourceKind::Compose) =>
+            if !matches!(
+                resource.kind,
+                ResourceKind::Application | ResourceKind::Compose | ResourceKind::PreviewDeployment
+            ) =>
         {
             ApplicationStatus::Done
         }
@@ -768,6 +833,9 @@ async fn write_status(
         ResourceKind::Libsql => {
             set!(libsql, LibsqlId, ApplicationStatus);
         }
+        ResourceKind::PreviewDeployment => {
+            set!(preview_deployment, PreviewDeploymentId, PreviewStatus);
+        }
     }
     Ok(())
 }
@@ -778,7 +846,9 @@ async fn observe_on(ctx: &ServerContext, resource: &Resource, seen: &mut Seen) -
     let server_id = ctx.server_id().map(str::to_owned);
     let stack = resource.compose_type == Some(ComposeType::Stack);
     match (resource.kind, ctx.runtime_target()) {
-        (ResourceKind::Application, RuntimeTarget::Swarm) => {
+        // A preview's service is named after its `app_name`, as an
+        // application's is (RUN-038).
+        (kind, RuntimeTarget::Swarm) if kind.is_polled_like_an_application() => {
             let name = swarm_service_name(&resource.app_name);
             if let Some(service) = observe_service(docker, &name).await? {
                 seen.services.push(SeenService {
@@ -830,7 +900,9 @@ async fn observe_on(ctx: &ServerContext, resource: &Resource, seen: &mut Seen) -
 /// The label filter that finds a resource's plain containers.
 fn container_label(resource: &Resource) -> String {
     match resource.kind {
-        ResourceKind::Application => format!("com.oxploy.app-name={}", resource.app_name),
+        kind if kind.is_polled_like_an_application() => {
+            format!("com.oxploy.app-name={}", resource.app_name)
+        }
         ResourceKind::Compose => format!("com.docker.compose.project={}", resource.app_name),
         _ => format!("com.oxploy.serviceId={}", resource.id),
     }

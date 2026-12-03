@@ -235,6 +235,23 @@ pub struct BuildContext {
     pub inject_build_args_to_dockerfile: bool,
     /// Whether to emit verbose debug build output (BLD-017).
     pub is_debug_enabled: bool,
+    /// Every tag the image is pushed under, the one in `image_tag` first.
+    /// A build for several platforms names them all on one `buildx build
+    /// --push`; any other build uses `image_tag` alone.
+    pub image_tags: Vec<String>,
+    /// The platforms of a multi-platform build (BLD-019), as `linux/amd64`.
+    /// Two or more make the builders that run `docker build` go through
+    /// Buildx and push as they build; empty is the daemon's own platform.
+    pub platforms: Vec<String>,
+}
+
+impl BuildContext {
+    /// Whether the build is for several platforms and so is pushed as it is
+    /// built.
+    #[must_use]
+    pub fn is_multi_platform(&self) -> bool {
+        self.platforms.len() > 1
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -441,7 +458,28 @@ async fn run_application_deploy_inner(
             (None, None, None)
         };
 
-    // 2a. Resolve the target server context (never falls back to local on error).
+    // A preview deploys what the pull request would build. A build has one
+    // source, so an application that follows one has nothing of a pull
+    // request to deploy: the preview fails saying so, rather than putting the
+    // build's newest version, which is production's, under the preview.
+    if job.is_preview && app.build_id.as_deref().is_some_and(|id| !id.is_empty()) {
+        return Err(JobError::DeployFailed(
+            "a preview of an application that follows a build is not built yet: clear its \
+             buildId to preview the pull request"
+                .to_owned(),
+        ));
+    }
+
+    // 2a. An application that follows a build (BLD-021) deploys that build's
+    // newest version and builds nothing. The version is read as the deploy
+    // starts, so each deploy takes the newest there is. A rollback restore
+    // names its own image and follows nothing.
+    let followed = match (&rollback_restore, app.build_id.as_deref().filter(|id| !id.is_empty())) {
+        (None, Some(build_id)) => Some(crate::build_resource::newest_version(db, build_id).await?),
+        _ => None,
+    };
+
+    // 2b. Resolve the target server context (never falls back to local on error).
     let target_server_id = job.server_id.clone().or_else(|| app.server_id.clone());
     let server_ctx =
         ServerContext::resolve(db, target_server_id.as_deref()).await.map_err(JobError::Infra)?;
@@ -510,6 +548,7 @@ async fn run_application_deploy_inner(
     // 4. Determine source type, registry, build server, and build strategy.
     let source_type = job.source_type.as_str();
     let servers_differ = rollback_restore.is_none()
+        && followed.is_none()
         && source_type != "docker"
         && build_and_target_servers_differ(
             app.build_server_id.as_deref(),
@@ -533,7 +572,13 @@ async fn run_application_deploy_inner(
 
     let mut registry_auth =
         resolve_registry_auth(db, effective_registry_id, servers_differ).await?;
-    if (source_type == "docker" || rollback_restore.is_some()) && registry_auth.is_none() {
+    // The image of a followed build comes from the build's registry.
+    if let Some(followed) = &followed {
+        registry_auth = resolve_registry_auth(db, followed.registry_id.as_deref(), false).await?;
+    }
+    if (source_type == "docker" || rollback_restore.is_some() || followed.is_some())
+        && registry_auth.is_none()
+    {
         registry_auth = resolve_inline_docker_registry_auth(&app)?;
     }
 
@@ -593,6 +638,7 @@ async fn run_application_deploy_inner(
         internal_port,
         ssh_key_path.as_deref(),
         rollback_restore,
+        followed.as_ref(),
     ))
     .await;
 
@@ -619,6 +665,7 @@ async fn run_application_deploy_with_contexts(
     internal_port: Option<i32>,
     ssh_key_path: Option<&str>,
     rollback_restore: Option<RollbackRestorePlan>,
+    followed: Option<&crate::build_resource::FollowedVersion>,
 ) -> JobResult<DeployResult> {
     let docker = server_ctx.docker();
     let effective_build_ctx = build_server_ctx.unwrap_or(server_ctx);
@@ -676,6 +723,23 @@ async fn run_application_deploy_with_contexts(
             crate::build::BuildOutput { image_tag: restore.image, size_bytes: None },
             restore.snapshot_mounts,
             restore.snapshot_ports,
+        )
+    } else if let Some(followed) = followed {
+        // The build's newest version, pulled onto the target server.
+        cancel.check()?;
+        append_log(
+            &Some(job.log_path.clone()),
+            &format!(
+                "Deploying {}, the newest version of build {}",
+                followed.image, followed.build_name
+            ),
+        )
+        .await;
+        (
+            deploy_docker_image(server_ctx, registry_auth, &job.log_path, &followed.image, cancel)
+                .await?,
+            None,
+            None,
         )
     } else {
         let output = match source_type {
@@ -809,6 +873,8 @@ async fn run_application_deploy_with_contexts(
                     source_commit,
                     inject_build_args_to_dockerfile: app.inject_build_args_to_dockerfile,
                     is_debug_enabled: app.is_debug_enabled,
+                    image_tags: vec![image_tag.to_owned()],
+                    platforms: Vec::new(),
                 };
                 let output =
                     build::dispatch_build(effective_build_ctx.docker(), &build_ctx, cancel).await?;
@@ -2027,7 +2093,7 @@ async fn resolve_internal_port(
 /// deploy ends however it ends, and also when it lets the deploy go during
 /// the clone, which never reaches the removal after the clone (JOB-029).
 #[instrument(skip(db, cancel), fields(ssh_key_id = ?ssh_key_id))]
-async fn resolve_git_ssh_key(
+pub(crate) async fn resolve_git_ssh_key(
     db: &DatabaseConnection,
     ssh_key_id: Option<&str>,
     deployment_id: &str,
@@ -2573,14 +2639,14 @@ pub(crate) fn dockerfile_dir_for(deployment_id: &str) -> PathBuf {
 }
 
 /// Output of cloning a repository before building.
-struct PreparedSource {
-    build_dir: PathBuf,
-    commit_sha: Option<String>,
+pub(crate) struct PreparedSource {
+    pub(crate) build_dir: PathBuf,
+    pub(crate) commit_sha: Option<String>,
 }
 
 /// Write an inline Dockerfile into a fresh deployment-scoped temp directory so
 /// it builds with no Git clone (SRC-005).
-async fn prepare_inline_dockerfile(
+pub(crate) async fn prepare_inline_dockerfile(
     deployment_id: &str,
     content: Option<&str>,
     cancel: &crate::cancel::CancelScope,
@@ -2640,9 +2706,10 @@ async fn prepare_uploaded_source(
 }
 
 /// Clone the application's git repository and return the build directory path
-/// and checked-out commit SHA.
+/// and checked-out commit SHA. A run of a build resource clones through it
+/// too.
 #[instrument(skip(job, ssh_key_path, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
-async fn clone_and_prepare(
+pub(crate) async fn clone_and_prepare(
     job: &DeployJob,
     ssh_key_path: Option<&str>,
     cancel: &crate::cancel::CancelScope,

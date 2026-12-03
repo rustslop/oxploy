@@ -10,6 +10,7 @@ pub mod application_server;
 pub mod audit_log;
 pub mod backup;
 pub mod bitbucket;
+pub mod build;
 pub mod certificate;
 pub mod compose;
 pub mod cron_entry;

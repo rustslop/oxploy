@@ -1,7 +1,8 @@
 //! Per-server build concurrency and deployment queue limits (JOB-004, JOB-005).
 //!
-//! Two limits govern build jobs (`deploy` and `compose_deploy`) on each server,
-//! with the per-server value overriding the global default in
+//! Two limits govern build jobs (`deploy`, `compose_deploy` and the `build`
+//! of a build resource, which is a build on a server like the others) on each
+//! server, with the per-server value overriding the global default in
 //! `web_server_settings`:
 //!
 //! 1. `builds_concurrency` (default [`DEFAULT_BUILDS_CONCURRENCY`]): enforced
@@ -34,12 +35,12 @@ pub const DEFAULT_DEPLOYMENT_QUEUE_LIMIT: i32 = 25;
 /// (falling back to `web_server_settings`, then `1`).
 pub(crate) const BUILD_CONCURRENCY_CLAIM_FILTER_SQL: &str = r#"
 (
-    "job"."kind" NOT IN ('deploy'::"job_kind", 'compose_deploy'::"job_kind")
+    "job"."kind" NOT IN ('deploy'::"job_kind", 'compose_deploy'::"job_kind", 'build'::"job_kind")
     OR (
         SELECT COUNT(*)
         FROM "job" AS "active"
         WHERE "active"."status" IN ('running'::"job_status", 'cancel_requested'::"job_status")
-          AND "active"."kind" IN ('deploy'::"job_kind", 'compose_deploy'::"job_kind")
+          AND "active"."kind" IN ('deploy'::"job_kind", 'compose_deploy'::"job_kind", 'build'::"job_kind")
           AND "active"."server_id" IS NOT DISTINCT FROM "job"."server_id"
     ) < COALESCE(
         (
@@ -62,7 +63,7 @@ pub(crate) const BUILD_CONCURRENCY_CLAIM_FILTER_SQL: &str = r#"
 /// `deployment_queue_limit`.
 #[must_use]
 pub const fn is_build_kind(kind: JobKind) -> bool {
-    matches!(kind, JobKind::Deploy | JobKind::ComposeDeploy)
+    matches!(kind, JobKind::Deploy | JobKind::ComposeDeploy | JobKind::Build)
 }
 
 async fn load_global_settings<C: ConnectionTrait>(

@@ -13,6 +13,7 @@ pub mod backup;
 #[cfg(feature = "billing")]
 pub mod billing;
 pub mod bitbucket;
+pub mod build;
 pub mod certificate;
 pub mod cluster;
 pub mod compose;
@@ -435,6 +436,16 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/task-templates", get(task::list_templates).post(task::create_template))
         .route("/task-templates/{id}", get(task::get_template).delete(task::delete_template))
         .route("/task-templates/{id}/run", post(task::run_template))
+        // Builds as a resource (BLD-019, BLD-020, BLD-021, BLD-023)
+        .route("/builds", get(build::list_builds).post(build::create_build))
+        .route(
+            "/builds/{id}",
+            get(build::get_build).patch(build::update_build).delete(build::delete_build),
+        )
+        .route("/builds/{id}/deploy", post(build::deploy_build))
+        .route("/builds/{id}/versions", get(build::list_versions))
+        .route("/builds/{id}/stats", get(build::monthly_stats))
+        .route("/builds/{id}/runs/{job_id}/logs", get(build::read_run_logs))
         .route("/deployments/type/{type}", get(deployment::list_by_type))
         .route("/deployments/centralized", get(deployment::list_centralized))
         .route("/deployments/application/{id}", get(deployment::list_by_application))

@@ -191,6 +191,10 @@ pub struct Model {
     pub image_update_mode: String,
     /// The digest of the image tag as the last check saw it (APP-020).
     pub image_digest: Option<String>,
+    /// The build this application follows (BLD-021): its deploys take the
+    /// build's newest version and build nothing.
+    #[sea_orm(column_name = "buildId")]
+    pub build_id: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

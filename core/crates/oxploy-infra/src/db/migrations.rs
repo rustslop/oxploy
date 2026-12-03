@@ -53,6 +53,8 @@ mod m20261203_000013_add_application_deploy_hooks;
 mod m20261203_000014_create_resource_transfer;
 mod m20261203_000015_add_image_update;
 mod m20261203_000016_create_service_dependency;
+mod m20261204_000001_add_build_job_kind;
+mod m20261204_000002_create_build;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -107,6 +109,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261203_000014_create_resource_transfer::Migration),
             Box::new(m20261203_000015_add_image_update::Migration),
             Box::new(m20261203_000016_create_service_dependency::Migration),
+            Box::new(m20261204_000001_add_build_job_kind::Migration),
+            Box::new(m20261204_000002_create_build::Migration),
         ]
     }
 }

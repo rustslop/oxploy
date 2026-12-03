@@ -432,6 +432,42 @@ pub struct ResourceTransferResult {
 }
 
 // ---------------------------------------------------------------------------
+// Build job (P05.S13)
+// ---------------------------------------------------------------------------
+
+/// Job payload for a run of a `build` resource (BLD-021).
+///
+/// It names the build and says where its logs go. The source, the builder
+/// and the registry are read from the `build` row when the job runs, so
+/// nothing that can hold a secret is on the queue. The job's own id is the
+/// run's id: the clone, the git key, the registry login and the log of the
+/// run are named after it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildJob {
+    /// The `build` row this job runs.
+    pub build_id: String,
+    /// The build's name, for the task history and the log's directory.
+    pub build_name: String,
+    /// Canonical data directory, which roots the run's log.
+    pub data_dir: String,
+}
+
+/// What a finished build run reports.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildRunResult {
+    /// The build that ran.
+    pub build_id: String,
+    /// The version built, as `1.2.3`.
+    pub version: String,
+    /// The image of that version: the repository and its full version tag.
+    pub image: String,
+    /// Every reference the version was tagged and pushed under.
+    pub tags: Vec<String>,
+    /// The commit built, when the source is a Git repository.
+    pub commit: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
 // Deploy result
 // ---------------------------------------------------------------------------
 

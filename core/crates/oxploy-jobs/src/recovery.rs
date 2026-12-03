@@ -72,7 +72,11 @@ const NEVER_RESUMED: &str =
 pub const fn runs_again(kind: JobKind) -> bool {
     matches!(
         kind,
-        JobKind::Deploy | JobKind::ComposeDeploy | JobKind::DatabaseDeploy | JobKind::Cleanup
+        JobKind::Deploy
+            | JobKind::ComposeDeploy
+            | JobKind::DatabaseDeploy
+            | JobKind::Cleanup
+            | JobKind::Build
     )
 }
 
@@ -271,11 +275,17 @@ pub async fn remove_unheld_clones(db: &DatabaseConnection) -> Result<(), QueueEr
     for (deployment_id, left) in leftovers().await {
         let tx = db.begin().await?;
         // Every state, under the lock: a claim in flight is waited for here.
+        // The run of a build resource names nothing after its own id, so the
+        // job of that id is read too.
         let jobs = job::Entity::find()
             .filter(
-                Expr::col(job::Column::Payload)
-                    .cast_json_field("deployment_id")
-                    .eq(deployment_id.as_str()),
+                Condition::any()
+                    .add(
+                        Expr::col(job::Column::Payload)
+                            .cast_json_field("deployment_id")
+                            .eq(deployment_id.as_str()),
+                    )
+                    .add(Expr::col(job::Column::Id).eq(deployment_id.as_str())),
             )
             .order_by_asc(job::Column::Id)
             .lock(LockType::Update)
@@ -454,7 +464,8 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
         | JobKind::ComposeDeploy
         | JobKind::DatabaseDeploy
         | JobKind::Cleanup
-        | JobKind::ResourceTransfer => {
+        | JobKind::ResourceTransfer
+        | JobKind::Build => {
             return None;
         }
     };

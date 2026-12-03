@@ -98,7 +98,7 @@ Found by reading the code, and not exercised live:
 | Stripe routes answered fake success; every one now answers 501 | `core/crates/oxploy-api/src/routers/billing.rs:22` |
 | Heroku and Paketo were error stubs; both are built through `pack` since P05.S02 and not yet verified | `core/crates/oxploy-jobs/src/build.rs:965` |
 | Caddy is only used during setup | `core/crates/oxploy-cli/src/setup.rs:23` |
-| Rollback rows are never created by deploys | `core/crates/oxploy-api/src/routers/rollbacks.rs:70` |
+| Rollback rows are never created by deploys. A deploy with `rollback_active` on records one since P05.S07 (APP-008), not yet verified | `core/crates/oxploy-jobs/src/rollback.rs` |
 | Vault providers can be stored, but nothing reads secrets at deploy | `core/crates/oxploy-domain/src/env.rs:44` |
 | `remote_servers_only` is stored and never enforced | `core/crates/oxploy-infra/src/db/services/infra.rs:1093` |
 | CI was disabled (the workflow file sat renamed with a `.bak` suffix) | Restored as `.github/workflows/ci.yml` in P00.S01; see REP-001 for what is and is not yet proven |

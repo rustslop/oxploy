@@ -170,7 +170,39 @@ impl JobScheduler {
             warn!(error = %e, "failed to register monitoring sampler cron");
         }
 
+        // Live status poller (RUN-032): every 30 seconds, on the servers that
+        // have resources. Not tracked in `job_ids` either, so no sweep or
+        // remove path touches it.
+        if let Err(e) = self.register_status_reconcile_cron().await {
+            warn!(error = %e, "failed to register status poller cron");
+        }
+
         Ok(count)
+    }
+
+    /// Register the live status poller, every [`crate::reconcile::POLL_INTERVAL`].
+    ///
+    /// Brings each application's, compose's and database's status up to date
+    /// from what runs, tells the channels of each change, and stops what
+    /// reached the restart limit (RUN-032, RUN-033).
+    #[instrument(skip(self))]
+    pub async fn register_status_reconcile_cron(&self) -> Result<(), JobError> {
+        let poller = Arc::new(crate::reconcile::Reconciler::new());
+        let db = self.db.clone();
+
+        let job = Job::new_async("*/30 * * * * *", move |_uuid, _l| {
+            let poller = Arc::clone(&poller);
+            let db = db.clone();
+            Box::pin(async move { poller.run_pass(&db).await })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build status poller cron: {e}")))?;
+
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add status poller cron: {e}")))?;
+        info!("registered status poller cron (*/30 * * * * *)");
+        Ok(())
     }
 
     /// Register the periodic monitoring sampler (every 5 minutes).

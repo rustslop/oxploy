@@ -21,6 +21,11 @@ pub struct Model {
     pub server_backup: bool,
     pub docker_cleanup: bool,
     pub server_threshold: bool,
+    /// A resource's live status changed (RUN-032, NTF-009).
+    pub container_status_changed: bool,
+    /// A resource was stopped because it reached the restart limit (RUN-033,
+    /// NTF-010).
+    pub restart_limit_reached: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

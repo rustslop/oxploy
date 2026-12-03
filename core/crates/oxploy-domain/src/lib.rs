@@ -53,6 +53,7 @@ pub mod permissions;
 pub mod preview;
 pub mod scim;
 pub mod sso;
+pub mod status;
 pub mod swarm;
 pub mod traefik;
 pub mod types;

@@ -81,6 +81,11 @@ pub enum NotificationEvent {
     DockerCleanup,
     /// Server resource threshold exceeded.
     ServerThreshold,
+    /// A resource's live status changed (NTF-009, emitted by P04.S08).
+    ContainerStatusChanged,
+    /// A resource was stopped because it reached the restart limit (NTF-010,
+    /// emitted by P04.S08).
+    RestartLimitReached,
 }
 
 impl NotificationEvent {
@@ -96,6 +101,8 @@ impl NotificationEvent {
             Self::ServerRestart => "Server Restart",
             Self::DockerCleanup => "Docker Cleanup",
             Self::ServerThreshold => "Server Threshold",
+            Self::ContainerStatusChanged => "Status Changed",
+            Self::RestartLimitReached => "Restart Limit",
         }
     }
 
@@ -111,6 +118,8 @@ impl NotificationEvent {
             Self::ServerRestart => "server_restart",
             Self::DockerCleanup => "docker_cleanup",
             Self::ServerThreshold => "server_threshold",
+            Self::ContainerStatusChanged => "container_status_changed",
+            Self::RestartLimitReached => "restart_limit_reached",
         }
     }
 }

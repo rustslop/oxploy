@@ -42,6 +42,8 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::ServerRestart => n.server_restart,
         NotificationEvent::DockerCleanup => n.docker_cleanup,
         NotificationEvent::ServerThreshold => n.server_threshold,
+        NotificationEvent::ContainerStatusChanged => n.container_status_changed,
+        NotificationEvent::RestartLimitReached => n.restart_limit_reached,
     }
 }
 
@@ -443,6 +445,8 @@ mod tests {
             server_backup: false,
             docker_cleanup: false,
             server_threshold: false,
+            container_status_changed: false,
+            restart_limit_reached: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

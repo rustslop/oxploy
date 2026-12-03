@@ -30,6 +30,16 @@ pub enum ApplicationStatus {
     Done,
     #[sea_orm(string_value = "error")]
     Error,
+    /// Some containers run and others do not, or a running one is unhealthy;
+    /// written by the status poller (RUN-032).
+    #[sea_orm(string_value = "degraded")]
+    Degraded,
+    /// Nothing runs and the user did not stop it (RUN-032).
+    #[sea_orm(string_value = "exited")]
+    Exited,
+    /// A container is being restarted after a crash (RUN-032).
+    #[sea_orm(string_value = "restarting")]
+    Restarting,
 }
 
 /// Certificate type enum.

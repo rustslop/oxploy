@@ -47,6 +47,9 @@ pub struct Model {
     /// as `--privileged`, `--device`, host namespaces, or dangerous capabilities
     /// (RUN-026, P04.S06).
     pub allow_privileged_container_options: bool,
+    /// Restarts a resource may make on its own before the status poller stops
+    /// it and tells the channels. `0` never stops it (RUN-033, P04.S08).
+    pub max_restart_count: i32,
 }
 
 /// This table relates to no other entity.

@@ -40,10 +40,20 @@ pub struct Model {
     pub volume_backup_id: Option<String>,
     #[sea_orm(column_name = "buildServerId")]
     pub build_server_id: Option<String>,
+    /// The deployment this one is one server's part of (RUN-025). A deploy to
+    /// several servers makes one row per server under one row that has none.
+    #[sea_orm(column_name = "parentDeploymentId")]
+    pub parent_deployment_id: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
+    #[sea_orm(
+        belongs_to = "super::deployment::Entity",
+        from = "Column::ParentDeploymentId",
+        to = "super::deployment::Column::DeploymentId"
+    )]
+    Parent,
     #[sea_orm(
         belongs_to = "super::application::Entity",
         from = "Column::ApplicationId",

@@ -317,7 +317,9 @@ pub async fn run_template(
                     .ok_or_else(|| {
                         ApiError::NotFound(format!("application {target_id} not found"))
                     })?;
-            crate::routers::application::enqueue_application_deploy(&state, &app, actor).await?.1
+            crate::routers::application::enqueue_application_deploy(&state, &app, actor)
+                .await?
+                .first_job_id()
         }
         JobKind::ComposeDeploy => {
             auth.require_permission(Action::Execute, ResourceType::Compose)?;

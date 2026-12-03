@@ -278,8 +278,6 @@ async fn spawn_deploys_for_apps(
     matching: Vec<oxploy_infra::db::entities::application::Model>,
     changed_files: &[String],
 ) -> Result<Vec<String>, ApiError> {
-    use sea_orm::TransactionTrait;
-
     let mut triggered = Vec::new();
     for app in matching {
         // Watch-path gating: a push that touches no watched path is skipped.
@@ -293,72 +291,24 @@ async fn spawn_deploys_for_apps(
 
         let app_name = app.app_name.clone();
         // One transaction per application: its deployment record, the
-        // deployments this one supersedes and its job are written together, so
-        // a job the queue refuses leaves no record behind (JOB-022).
-        let tx = state.db.begin().await?;
-        let deployment = oxploy_infra::db::services::core::create_deployment(
-            &tx,
-            format!("{provider_label} push to {}", app.branch.as_deref().unwrap_or("default")),
-            format!("{}/logs/{}/deploy.log", state.config.data_dir, app_name),
-            Some(app.application_id.clone()),
-            None,
+        // deployments this one supersedes and its jobs are written together, so
+        // a job the queue refuses leaves no record behind (JOB-022). An
+        // application that deploys to several servers gets one job for each
+        // of them, under the one deployment (RUN-025).
+        crate::routers::application::enqueue_application_deploy_titled(
+            state,
+            &app,
+            crate::routers::application::DeployStart {
+                title: format!(
+                    "{provider_label} push to {}",
+                    app.branch.as_deref().unwrap_or("default")
+                ),
+                log_path: format!("{}/logs/{}/deploy.log", state.config.data_dir, app_name),
+                actor: oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),
+                mark_running: false,
+            },
         )
         .await?;
-
-        let build_type: oxploy_domain::types::BuildType = app.build_type.into();
-        let job = oxploy_jobs::job::DeployJob {
-            deployment_id: deployment.deployment_id.clone(),
-            application_id: app.application_id.clone(),
-            environment_id: app.environment_id.clone(),
-            build_type,
-            source_type: format!("{:?}", app.source_type).to_lowercase(),
-            docker_image: app.docker_image.clone(),
-            registry_url: app.registry_url.clone(),
-            registry_id: app
-                .build_registry_id
-                .clone()
-                .filter(|id| !id.is_empty())
-                .or_else(|| app.registry_id.clone()),
-            repository: app.repository.clone(),
-            owner: app.owner.clone(),
-            branch: app.branch.clone(),
-            build_path: app.build_path.clone(),
-            dockerfile: app.dockerfile.clone(),
-            docker_build_stage: app.docker_build_stage.clone(),
-            build_args: app.build_args.clone(),
-            build_secrets: app.build_secrets.clone(),
-            command: app.command.clone(),
-            args: app.args.as_ref().map(|v| v.to_string()),
-            replicas: app.replicas,
-            enable_submodules: app.enable_submodules,
-            clean_cache: app.clean_cache,
-            app_name: app.app_name.clone(),
-            server_id: app.server_id.clone(),
-            internal_port: None, // re-resolved from the ports table by the job
-            is_preview: false,
-            preview_deployment_id: None,
-            log_path: deployment.log_path.clone(),
-            ssh_key_path: None,
-            git_token: None,
-            gitea_url: None,
-            data_dir: state.config.data_dir.clone(),
-        };
-
-        let mut job = job;
-        job.build_secrets = None;
-        // Before the new job is queued, so it is never among those it
-        // cancels (JOB-008).
-        oxploy_jobs::cancel::supersede(&tx, &app.application_id, None, app.cancel_superseded)
-            .await?;
-        let new_job = oxploy_jobs::queue::NewJob::new(
-            oxploy_infra::db::entities::enums::JobKind::Deploy,
-            &job,
-            job.server_id.as_deref(),
-            oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),
-        )
-        .map_err(ApiError::from)?;
-        oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
-        tx.commit().await?;
 
         triggered.push(app_name);
     }
@@ -462,6 +412,8 @@ pub(crate) async fn spawn_matching_previews(
             clean_cache: app.clean_cache,
             app_name: subdomain.clone(),
             server_id: app.server_id.clone(),
+            network_id: None,
+            group_log_path: None,
             internal_port: app.preview_port,
             is_preview: true,
             preview_deployment_id: Some(preview.preview_deployment_id.clone()),

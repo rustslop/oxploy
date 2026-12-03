@@ -280,6 +280,8 @@ pub async fn preview_deploy(
         // The preview subdomain is the service app_name.
         app_name: subdomain.clone(),
         server_id: app.server_id.clone(),
+        network_id: None,
+        group_log_path: None,
         internal_port: app.preview_port,
         is_preview: true,
         preview_deployment_id: Some(preview.preview_deployment_id.clone()),

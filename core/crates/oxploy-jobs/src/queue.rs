@@ -916,6 +916,10 @@ async fn sync_deployment_status<C: ConnectionTrait>(
     }
 
     update.exec(db).await?;
+    // A job that is one server's part of a deployment to several servers
+    // (RUN-025) moves its parent with it: the parent's status is read from
+    // every part, so one server failing leaves the others' success in view.
+    oxploy_infra::db::services::core::refresh_group_deployment(db, deployment_id).await?;
     Ok(())
 }
 

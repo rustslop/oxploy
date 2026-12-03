@@ -1158,11 +1158,18 @@ pub async fn read_logs(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let containers = state
-        .docker
-        .list_containers()
+    let ctx = state
+        .resolve_server(compose.server_id.as_deref())
         .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+
+    let containers = match ctx.docker().list_containers().await {
+        Ok(containers) => containers,
+        Err(e) => {
+            ctx.close().await;
+            return Err(ApiError::Internal(format!("failed to list containers: {e}")));
+        }
+    };
 
     let matching: Vec<_> = containers
         .into_iter()
@@ -1172,23 +1179,26 @@ pub async fn read_logs(
         .collect();
 
     if matching.is_empty() {
+        ctx.close().await;
         return Ok(Json(serde_json::json!({"logs": "", "containerId": null})));
     }
 
     let container_id = matching[0].id.clone().unwrap_or_default();
-    let log_stream = state.docker.container_logs_once(&container_id, 100, None);
-
-    use futures::StreamExt;
-    let logs: Vec<String> = log_stream
-        .filter_map(|item| async move {
-            match item {
-                Ok(log_output) => Some(log_output.to_string()),
-                Err(_) => None,
-            }
-        })
-        .take(500)
-        .collect()
-        .await;
+    let logs: Vec<String> = {
+        use futures::StreamExt;
+        ctx.docker()
+            .container_logs_once(&container_id, 100, None)
+            .filter_map(|item| async move {
+                match item {
+                    Ok(log_output) => Some(log_output.to_string()),
+                    Err(_) => None,
+                }
+            })
+            .take(500)
+            .collect()
+            .await
+    };
+    ctx.close().await;
 
     Ok(Json(serde_json::json!({
         "logs": logs.join(""),

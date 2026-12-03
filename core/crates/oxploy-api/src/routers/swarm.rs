@@ -4,12 +4,33 @@
 use crate::error::{ApiError, swarm_required_error};
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::routers::docker::ServerQuery;
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Query, State};
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::Serialize;
 use tracing::instrument;
+
+/// Paginated query parameters with an optional target `server_id`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct SwarmListQuery {
+    #[serde(default)]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub page: Option<usize>,
+    #[serde(default)]
+    pub per_page: Option<usize>,
+}
+
+impl SwarmListQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
 
 /// Swarm service summary.
 #[derive(Debug, Serialize)]
@@ -36,11 +57,14 @@ pub struct SwarmNodeSummary {
 #[instrument(skip_all)]
 pub async fn list_swarm_services(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<SwarmListQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SwarmServiceSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let services = state.docker.list_services(None).await.map_err(swarm_required_error)?;
+    let ctx = state.resolve_server(query.server_id.as_deref()).await?;
+    let services_res = ctx.docker().list_services(None).await;
+    ctx.close().await;
+    let services = services_res.map_err(swarm_required_error)?;
 
     let summaries: Vec<SwarmServiceSummary> = services
         .into_iter()
@@ -83,6 +107,7 @@ pub async fn list_swarm_services(
         })
         .collect();
 
+    let params = query.pagination();
     let total = summaries.len();
     Ok(Json(PaginatedResponse::from_slice(summaries, &params, total)))
 }
@@ -91,11 +116,14 @@ pub async fn list_swarm_services(
 #[instrument(skip_all)]
 pub async fn list_swarm_nodes(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(query): Query<SwarmListQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SwarmNodeSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let nodes = state.docker.list_nodes().await.map_err(swarm_required_error)?;
+    let ctx = state.resolve_server(query.server_id.as_deref()).await?;
+    let nodes_res = ctx.docker().list_nodes().await;
+    ctx.close().await;
+    let nodes = nodes_res.map_err(swarm_required_error)?;
 
     let summaries: Vec<SwarmNodeSummary> = nodes
         .into_iter()
@@ -125,6 +153,7 @@ pub async fn list_swarm_nodes(
         })
         .collect();
 
+    let params = query.pagination();
     let total = summaries.len();
     Ok(Json(PaginatedResponse::from_slice(summaries, &params, total)))
 }
@@ -141,6 +170,7 @@ pub struct DeploySwarmRequest {
 #[instrument(skip_all)]
 pub async fn deploy_swarm_service(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
     Json(body): Json<DeploySwarmRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -165,7 +195,10 @@ pub async fn deploy_swarm_service(
         ..Default::default()
     };
 
-    let response = state.docker.create_service(service_spec).await.map_err(swarm_required_error)?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let create_res = ctx.docker().create_service(service_spec).await;
+    ctx.close().await;
+    let response = create_res.map_err(swarm_required_error)?;
 
     tracing::info!(
         service_id = ?response.id,
@@ -189,11 +222,15 @@ pub async fn deploy_swarm_service(
 #[instrument(skip_all)]
 pub async fn get_node_info(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
     axum::extract::Path(node_id): axum::extract::Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let node = state.docker.inspect_node(&node_id).await?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let node_res = ctx.docker().inspect_node(&node_id).await;
+    ctx.close().await;
+    let node = node_res?;
     Ok(Json(serde_json::to_value(&node).unwrap_or_default()))
 }
 
@@ -201,14 +238,22 @@ pub async fn get_node_info(
 #[instrument(skip_all)]
 pub async fn get_node_apps(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
     axum::extract::Path(node_id): axum::extract::Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut filters = std::collections::HashMap::new();
     filters.insert("node".to_string(), vec![node_id.clone()]);
-    let tasks = state.docker.list_tasks(Some(filters)).await?;
+    let tasks = match ctx.docker().list_tasks(Some(filters)).await {
+        Ok(tasks) => tasks,
+        Err(e) => {
+            ctx.close().await;
+            return Err(e.into());
+        }
+    };
 
     // Distinct services with running/recent tasks on this node.
     let mut apps: Vec<serde_json::Value> = Vec::new();
@@ -218,8 +263,8 @@ pub async fn get_node_apps(
         if !seen.insert(service_id.clone()) {
             continue;
         }
-        let service_name = state
-            .docker
+        let service_name = ctx
+            .docker()
             .inspect_service(service_id)
             .await
             .ok()
@@ -236,6 +281,7 @@ pub async fn get_node_apps(
             "taskState": state_str,
         }));
     }
+    ctx.close().await;
 
     Ok(Json(serde_json::json!({ "nodeId": node_id, "apps": apps })))
 }
@@ -244,15 +290,30 @@ pub async fn get_node_apps(
 #[instrument(skip_all)]
 pub async fn get_app_info(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
     axum::extract::Path(service_id): axum::extract::Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let service = state.docker.inspect_service(&service_id).await?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let service = match ctx.docker().inspect_service(&service_id).await {
+        Ok(service) => service,
+        Err(e) => {
+            ctx.close().await;
+            return Err(e.into());
+        }
+    };
     let mut filters = std::collections::HashMap::new();
     filters.insert("service".to_string(), vec![service_id.clone()]);
-    let tasks = state.docker.list_tasks(Some(filters)).await?;
+    let tasks = match ctx.docker().list_tasks(Some(filters)).await {
+        Ok(tasks) => tasks,
+        Err(e) => {
+            ctx.close().await;
+            return Err(e.into());
+        }
+    };
+    ctx.close().await;
 
     let task_summaries: Vec<serde_json::Value> = tasks
         .iter()
@@ -279,14 +340,22 @@ pub async fn get_app_info(
 #[instrument(skip_all)]
 pub async fn get_app_stats(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
     axum::extract::Path(service_id): axum::extract::Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut filters = std::collections::HashMap::new();
     filters.insert("service".to_string(), vec![service_id.clone()]);
-    let tasks = state.docker.list_tasks(Some(filters)).await?;
+    let tasks = match ctx.docker().list_tasks(Some(filters)).await {
+        Ok(tasks) => tasks,
+        Err(e) => {
+            ctx.close().await;
+            return Err(e.into());
+        }
+    };
 
     let mut stats = Vec::new();
     for task in &tasks {
@@ -299,7 +368,7 @@ pub async fn get_app_stats(
             continue;
         };
         if let Some(m) =
-            oxploy_monitoring::metrics::collect_one(state.docker.bollard(), &container_id).await
+            oxploy_monitoring::metrics::collect_one(ctx.docker().bollard(), &container_id).await
         {
             stats.push(serde_json::json!({
                 "containerId": m.container_id,
@@ -312,6 +381,7 @@ pub async fn get_app_stats(
             }));
         }
     }
+    ctx.close().await;
 
     Ok(Json(serde_json::json!({ "serviceId": service_id, "stats": stats })))
 }

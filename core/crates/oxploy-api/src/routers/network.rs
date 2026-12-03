@@ -11,27 +11,32 @@
 //! resync recreates missing Docker networks from the stored rows; remove
 //! deletes from both Docker and the database.
 //!
-//! Per-server note: the table carries an optional `serverId`, but the
-//! daemon-side operations in this router target the local Docker daemon —
-//! remote-server network management needs a per-server DockerClient and is
-//! punted (see STATE.md servers-monitoring notes).
+//! Daemon-side operations route through [`oxploy_infra::server::ServerContext`]
+//! for the network's owning `server_id` (or the optional `?server_id=` query
+//! selector on list/import/sync endpoints).
 
 #![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::docker::ServerQuery;
 use crate::state::AppState;
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::NetworkDriver;
+use oxploy_infra::server::is_local_server_id;
 use sea_orm::prelude::Uuid;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
+
+fn canonical_server_id(server_id: Option<&str>) -> Option<String> {
+    if is_local_server_id(server_id) { None } else { server_id.map(str::to_owned) }
+}
 
 /// Docker's built-in system networks. They are created by the daemon itself,
 /// cannot be meaningfully managed (deleted/recreated) by oxploy, and must not
@@ -86,14 +91,16 @@ impl From<oxploy_infra::db::entities::network::Model> for NetworkResponse {
 #[instrument(skip_all)]
 pub async fn list_networks(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<NetworkResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    let docker_networks = state
-        .docker
-        .list_networks()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to list docker networks: {e}")))?;
+    let target_server_id = canonical_server_id(server.server_id.as_deref());
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let list_res = ctx.docker().list_networks().await;
+    ctx.close().await;
+    let docker_networks =
+        list_res.map_err(|e| ApiError::Upstream(format!("failed to list docker networks: {e}")))?;
 
     let mut responses = Vec::with_capacity(docker_networks.len());
     for net in docker_networks {
@@ -110,6 +117,7 @@ pub async fn list_networks(
             net.internal.unwrap_or(false),
             net.attachable.unwrap_or(false),
             net.enable_ipv6.unwrap_or(false),
+            target_server_id.as_deref(),
         )
         .await?;
         responses.push(NetworkResponse {
@@ -157,6 +165,7 @@ async fn resolve_organization_id(
 
 /// Find the managed row for `name`, importing or refreshing it so the
 /// daemon-side state and the table agree.
+#[allow(clippy::too_many_arguments)]
 async fn upsert_network_row(
     state: &AppState,
     name: &str,
@@ -165,9 +174,15 @@ async fn upsert_network_row(
     internal: bool,
     attachable: bool,
     enable_ipv6: bool,
+    server_id: Option<&str>,
 ) -> Result<oxploy_infra::db::entities::network::Model, ApiError> {
-    let existing = oxploy_infra::db::entities::network::Entity::find()
-        .filter(oxploy_infra::db::entities::network::Column::Name.eq(name))
+    let query = oxploy_infra::db::entities::network::Entity::find()
+        .filter(oxploy_infra::db::entities::network::Column::Name.eq(name));
+    let query = match server_id {
+        Some(sid) => query.filter(oxploy_infra::db::entities::network::Column::ServerId.eq(sid)),
+        None => query.filter(oxploy_infra::db::entities::network::Column::ServerId.is_null()),
+    };
+    let existing = query
         .one(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to load network row: {e}")))?;
@@ -206,7 +221,7 @@ async fn upsert_network_row(
             ipam: Set(None),
             created_at: Set(now),
             organization_id: Set(resolve_organization_id(state, None).await?),
-            server_id: Set(None),
+            server_id: Set(server_id.map(str::to_owned)),
         };
         active
             .insert(&state.db)
@@ -256,17 +271,20 @@ pub async fn create_network(
         }
     };
 
-    // 1. Create in Docker first (idempotence: reuse existing network).
-    let docker_id = if let Ok(inspect) = state.docker.inspect_network(&body.name).await {
-        inspect.id
+    // 1. Create in Docker first on the target server (idempotence: reuse existing network).
+    let target_server_id = canonical_server_id(body.server_id.as_deref());
+    let ctx = state.resolve_server(body.server_id.as_deref()).await?;
+    let docker_id_res = if let Ok(inspect) = ctx.docker().inspect_network(&body.name).await {
+        Ok(inspect.id)
     } else {
-        let response = state
-            .docker
+        ctx.docker()
             .create_network(&body.name, &body.driver)
             .await
-            .map_err(|e| ApiError::Upstream(format!("failed to create network: {e}")))?;
-        Some(response.id)
+            .map(|response| Some(response.id))
+            .map_err(|e| ApiError::Upstream(format!("failed to create network: {e}")))
     };
+    ctx.close().await;
+    let docker_id = docker_id_res?;
 
     // 2. Persist the row (falls back to the default org when the request
     // does not carry a valid organization_id).
@@ -285,7 +303,7 @@ pub async fn create_network(
         ipam: Set(None),
         created_at: Set(now),
         organization_id: Set(organization_id),
-        server_id: Set(body.server_id.clone()),
+        server_id: Set(target_server_id),
     };
     let model = active
         .insert(&state.db)
@@ -299,15 +317,17 @@ pub async fn create_network(
 #[instrument(skip_all)]
 pub async fn import_network(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<Json<NetworkResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Docker)?;
 
-    let inspect = state
-        .docker
-        .inspect_network(&name)
-        .await
+    let target_server_id = canonical_server_id(server.server_id.as_deref());
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let inspect_res = ctx.docker().inspect_network(&name).await;
+    ctx.close().await;
+    let inspect = inspect_res
         .map_err(|e| ApiError::NotFound(format!("docker network {name} not found: {e}")))?;
 
     let driver = inspect.driver.as_deref().unwrap_or("bridge");
@@ -330,7 +350,7 @@ pub async fn import_network(
         ipam: Set(inspect.ipam.as_ref().and_then(|ipam| serde_json::to_value(ipam).ok())),
         created_at: Set(now),
         organization_id: Set(resolve_organization_id(&state, None).await?),
-        server_id: Set(None),
+        server_id: Set(target_server_id),
     };
     let model = active
         .insert(&state.db)
@@ -345,10 +365,11 @@ pub async fn import_network(
 #[instrument(skip_all)]
 pub async fn sync_networks(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    sync_networks_inner(&state, true).await
+    sync_networks_inner(&state, server.server_id.as_deref(), true).await
 }
 
 /// Resync all managed networks: refresh `dockerId`, recreate missing Docker
@@ -356,10 +377,11 @@ pub async fn sync_networks(
 #[instrument(skip_all)]
 pub async fn resync_networks(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    sync_networks_inner(&state, false).await
+    sync_networks_inner(&state, server.server_id.as_deref(), false).await
 }
 
 /// Shared sync logic. First, daemon networks missing from the table are
@@ -368,10 +390,25 @@ pub async fn resync_networks(
 /// from the table; otherwise the Docker network is recreated from the row.
 async fn sync_networks_inner(
     state: &AppState,
+    server_id: Option<&str>,
     prune_missing: bool,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let docker_networks = state
-        .docker
+    let target_server_id = canonical_server_id(server_id);
+    let ctx = state.resolve_server(server_id).await?;
+    let outcome =
+        sync_networks_with_context(state, &ctx, target_server_id.as_deref(), prune_missing).await;
+    ctx.close().await;
+    outcome
+}
+
+async fn sync_networks_with_context(
+    state: &AppState,
+    ctx: &oxploy_infra::server::ServerContext,
+    target_server_id: Option<&str>,
+    prune_missing: bool,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let docker_networks = ctx
+        .docker()
         .list_networks()
         .await
         .map_err(|e| ApiError::Upstream(format!("failed to list docker networks: {e}")))?;
@@ -389,8 +426,15 @@ async fn sync_networks_inner(
             continue;
         }
         managed_names.push(name.clone());
-        let known = oxploy_infra::db::entities::network::Entity::find()
-            .filter(oxploy_infra::db::entities::network::Column::Name.eq(&name))
+        let query = oxploy_infra::db::entities::network::Entity::find()
+            .filter(oxploy_infra::db::entities::network::Column::Name.eq(&name));
+        let query = match target_server_id {
+            Some(sid) => {
+                query.filter(oxploy_infra::db::entities::network::Column::ServerId.eq(sid))
+            }
+            None => query.filter(oxploy_infra::db::entities::network::Column::ServerId.is_null()),
+        };
+        let known = query
             .one(&state.db)
             .await
             .map_err(|e| ApiError::Internal(format!("failed to load network row: {e}")))?;
@@ -403,20 +447,28 @@ async fn sync_networks_inner(
                 net.internal.unwrap_or(false),
                 net.attachable.unwrap_or(false),
                 net.enable_ipv6.unwrap_or(false),
+                target_server_id,
             )
             .await?;
             synced += 1;
         }
     }
 
-    // 2. Reconcile stored rows against the daemon.
-    let rows = oxploy_infra::db::entities::network::Entity::find()
+    // 2. Reconcile stored rows for this server against the daemon.
+    let rows_query = oxploy_infra::db::entities::network::Entity::find();
+    let rows_query = match target_server_id {
+        Some(sid) => {
+            rows_query.filter(oxploy_infra::db::entities::network::Column::ServerId.eq(sid))
+        }
+        None => rows_query.filter(oxploy_infra::db::entities::network::Column::ServerId.is_null()),
+    };
+    let rows = rows_query
         .all(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to list networks: {e}")))?;
 
     for row in rows {
-        let docker_network = state.docker.inspect_network(&row.name).await;
+        let docker_network = ctx.docker().inspect_network(&row.name).await;
         match docker_network {
             Ok(inspect) => {
                 if row.docker_id.as_deref() != inspect.id.as_deref() {
@@ -447,8 +499,7 @@ async fn sync_networks_inner(
                     NetworkDriver::Overlay => "overlay",
                     NetworkDriver::Bridge => "bridge",
                 };
-                state
-                    .docker
+                ctx.docker()
                     .create_network(&row.name, driver)
                     .await
                     .map_err(|e| ApiError::Upstream(format!("failed to recreate network: {e}")))?;
@@ -488,14 +539,18 @@ pub async fn remove_network(
         )));
     }
 
-    // Docker first; a missing daemon-side network is not an error.
-    if state.docker.inspect_network(&row.name).await.is_ok() {
-        state
-            .docker
+    // Docker first on the owning server; a missing daemon-side network is not an error.
+    let ctx = state.resolve_server(row.server_id.as_deref()).await?;
+    let remove_res = if ctx.docker().inspect_network(&row.name).await.is_ok() {
+        ctx.docker()
             .remove_network(&row.name)
             .await
-            .map_err(|e| ApiError::Upstream(format!("failed to remove docker network: {e}")))?;
-    }
+            .map_err(|e| ApiError::Upstream(format!("failed to remove docker network: {e}")))
+    } else {
+        Ok(())
+    };
+    ctx.close().await;
+    remove_res?;
 
     oxploy_infra::db::entities::network::Entity::delete_by_id(row.network_id.clone())
         .exec(&state.db)
@@ -520,11 +575,11 @@ pub async fn inspect_network(
         .map_err(|e| ApiError::Internal(format!("failed to load network: {e}")))?
         .ok_or_else(|| ApiError::NotFound(format!("network {id} not found")))?;
 
-    let inspect = state
-        .docker
-        .inspect_network(&row.name)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to inspect network: {e}")))?;
+    let ctx = state.resolve_server(row.server_id.as_deref()).await?;
+    let inspect_res = ctx.docker().inspect_network(&row.name).await;
+    ctx.close().await;
+    let inspect =
+        inspect_res.map_err(|e| ApiError::Upstream(format!("failed to inspect network: {e}")))?;
     Ok(Json(serde_json::to_value(&inspect).unwrap_or_default()))
 }
 

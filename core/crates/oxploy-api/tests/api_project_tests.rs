@@ -754,7 +754,9 @@ async fn test_application_stop_and_start() {
     // construction alone proves nothing — a host whose socket exists while
     // its daemon is dead used to be mistaken for CI, reddening this test
     // against the handlers' honest 500.
-    let daemon_present = daemon_reachable(&state.docker).await;
+    let local_ctx = state.resolve_server(None).await.expect("local server context");
+    let daemon_present = daemon_reachable(local_ctx.docker()).await;
+    local_ctx.close().await;
     let expected = if daemon_present { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR };
     let expected_status = if daemon_present { "running" } else { "idle" };
 
@@ -789,11 +791,12 @@ async fn stop_start_expectations_cannot_diverge_when_the_daemon_is_dead() {
         return;
     }
     let mut state = make_state().await;
-    state.docker = oxploy_infra::docker::DockerClient::connect_without_daemon()
+    let dead_docker = oxploy_infra::docker::DockerClient::connect_without_daemon()
         .expect("the discard-port client always constructs");
+    state.set_local_docker(dead_docker.clone());
 
     assert!(
-        !daemon_reachable(&state.docker).await,
+        !daemon_reachable(&dead_docker).await,
         "a constructed client is not proof of a reachable daemon"
     );
 
@@ -990,7 +993,7 @@ async fn stop_and_start_ask_again_when_the_daemon_fails_on_the_service_once() {
         &[Reply::Updated],
     ))
     .await;
-    state.docker = docker;
+    state.set_local_docker(docker);
     let (app_id, app_name) = application(state.clone(), "flaky").await;
     let service = format!("oxploy-{app_name}");
 
@@ -1027,7 +1030,7 @@ async fn a_stale_update_is_read_again_and_sent_with_the_new_version() {
         &[Reply::Fails(500, OUT_OF_SEQUENCE), Reply::Updated],
     ))
     .await;
-    state.docker = docker;
+    state.set_local_docker(docker);
     let (app_id, app_name) = application(state.clone(), "stale").await;
     let service = format!("oxploy-{app_name}");
 
@@ -1059,7 +1062,7 @@ async fn stop_gives_up_after_three_tries() {
     let mut state = make_state().await;
     let (docker, daemon) =
         stand_in(Daemon::new(&[Reply::Fails(500, DAEMON_FAILED)], &[Reply::Updated])).await;
-    state.docker = docker;
+    state.set_local_docker(docker);
     let (app_id, app_name) = application(state.clone(), "givesup").await;
     let service = format!("oxploy-{app_name}");
     let before = status_of(state.clone(), &app_id).await;
@@ -1090,7 +1093,7 @@ async fn a_daemon_that_says_there_is_no_service_is_asked_once() {
     let (docker, daemon) =
         stand_in(Daemon::new(&[Reply::Fails(404, "Error: No such service")], &[Reply::Updated]))
             .await;
-    state.docker = docker;
+    state.set_local_docker(docker);
     let (app_id, app_name) = application(state.clone(), "absent").await;
     let service = format!("oxploy-{app_name}");
 

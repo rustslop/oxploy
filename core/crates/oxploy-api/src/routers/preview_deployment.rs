@@ -352,20 +352,32 @@ pub async fn destroy_preview_deploy(
     }
 
     // Teardown: remove the preview Swarm service (real preview deploys),
-    // plus any legacy preview container, and the preview Traefik config.
+    // plus any legacy preview container, and the preview Traefik config on the
+    // owning server.
     let service_name = oxploy_infra::docker::swarm_service_name(&preview.app_name);
-    let _ = state.docker.remove_service(&service_name).await;
     let container_name =
         format!("{}-preview-{}", app.app_name, &preview_id[..8.min(preview_id.len())]);
-    let _ = state.docker.stop_container(&container_name, Some(5)).await;
-    let _ = state.docker.remove_container(&container_name, true).await;
-    let _ = tokio::fs::remove_file(
-        std::path::Path::new(&state.config.data_dir)
-            .join("traefik")
-            .join("dynamic")
-            .join(format!("{}.yml", preview.app_name)),
-    )
-    .await;
+    let preview_config = std::path::Path::new(&state.config.data_dir)
+        .join("traefik")
+        .join("dynamic")
+        .join(format!("{}.yml", preview.app_name));
+    match state.resolve_server(app.server_id.as_deref()).await {
+        Ok(ctx) => {
+            let _ = ctx.docker().remove_service(&service_name).await;
+            let _ = ctx.docker().stop_container(&container_name, Some(5)).await;
+            let _ = ctx.docker().remove_container(&container_name, true).await;
+            let _ = ctx.remove_file_if_exists(&preview_config).await;
+            ctx.close().await;
+        }
+        Err(e) => {
+            tracing::warn!(
+                preview_id = %preview_id,
+                server_id = ?app.server_id,
+                error = %e,
+                "failed to resolve server during preview deployment teardown (continuing)"
+            );
+        }
+    }
 
     // Delete the preview deployment record.
     oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &preview_id).await?;

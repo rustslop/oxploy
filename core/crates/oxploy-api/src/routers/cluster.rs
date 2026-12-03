@@ -3,6 +3,7 @@
 #![allow(missing_docs)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::docker::ServerQuery;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -33,10 +34,14 @@ pub struct ClusterStatusResponse {
 #[instrument(skip_all)]
 pub async fn cluster_status(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<ClusterStatusResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
-    let info = state.docker.inspect_system().await?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let info_res = ctx.docker().inspect_system().await;
+    ctx.close().await;
+    let info = info_res?;
 
     let Some(ref swarm) = info.swarm else {
         return Ok(Json(ClusterStatusResponse {
@@ -78,6 +83,7 @@ pub struct JoinClusterRequest {
 #[instrument(skip_all)]
 pub async fn join_cluster(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
     Json(body): Json<JoinClusterRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -86,7 +92,10 @@ pub async fn join_cluster(
     let remote = body
         .remote_port
         .map_or_else(|| body.remote_address.clone(), |p| format!("{}:{p}", body.remote_address));
-    state.docker.join_swarm(&remote, &body.join_token).await?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let join_res = ctx.docker().join_swarm(&remote, &body.join_token).await;
+    ctx.close().await;
+    join_res?;
 
     Ok(Json(serde_json::json!({
         "status": "ok",
@@ -98,10 +107,14 @@ pub async fn join_cluster(
 #[instrument(skip_all)]
 pub async fn leave_cluster(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
-    state.docker.leave_swarm(false).await?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let leave_res = ctx.docker().leave_swarm(false).await;
+    ctx.close().await;
+    leave_res?;
 
     Ok(Json(serde_json::json!({
         "status": "ok",
@@ -128,12 +141,16 @@ pub struct UpdateNodeRequest {
 #[instrument(skip_all)]
 pub async fn update_node(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
     Json(body): Json<UpdateNodeRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     body.validate()?;
-    state.docker.update_node_availability(&body.node_id, &body.availability).await?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let update_res = ctx.docker().update_node_availability(&body.node_id, &body.availability).await;
+    ctx.close().await;
+    update_res?;
     Ok(Json(serde_json::json!({
         "status": "ok",
         "nodeId": body.node_id,
@@ -146,6 +163,8 @@ pub async fn update_node(
 pub struct RemoveNodeParams {
     #[serde(default)]
     pub force: bool,
+    #[serde(default)]
+    pub server_id: Option<String>,
 }
 
 /// Remove a drained worker node from the Swarm.
@@ -157,7 +176,10 @@ pub async fn remove_node(
     Query(params): Query<RemoveNodeParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
-    state.docker.remove_node(&node_id, params.force).await?;
+    let ctx = state.resolve_server(params.server_id.as_deref()).await?;
+    let remove_res = ctx.docker().remove_node(&node_id, params.force).await;
+    ctx.close().await;
+    remove_res?;
     Ok(Json(serde_json::json!({"status": "ok", "nodeId": node_id})))
 }
 
@@ -169,10 +191,14 @@ pub async fn remove_node(
 #[instrument(skip_all)]
 pub async fn join_tokens(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let (worker, manager) = state.docker.swarm_join_tokens().await?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let tokens_res = ctx.docker().swarm_join_tokens().await;
+    ctx.close().await;
+    let (worker, manager) = tokens_res?;
     Ok(Json(serde_json::json!({"worker": worker, "manager": manager})))
 }
 
@@ -203,13 +229,18 @@ pub async fn add_node(
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     body.validate()?;
 
-    let token = match body.role.as_str() {
-        "manager" => state.docker.swarm_join_tokens().await?.1,
-        "worker" => state.docker.swarm_join_tokens().await?.0,
+    let is_manager = match body.role.as_str() {
+        "manager" => true,
+        "worker" => false,
         other => {
             return Err(ApiError::BadRequest(format!("unknown role '{other}' (worker|manager)")));
         }
     };
+    let local_ctx = state.resolve_server(None).await?;
+    let tokens_res = local_ctx.docker().swarm_join_tokens().await;
+    local_ctx.close().await;
+    let (worker_token, manager_token) = tokens_res?;
+    let token = if is_manager { manager_token } else { worker_token };
 
     let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &body.server_id)
         .await?

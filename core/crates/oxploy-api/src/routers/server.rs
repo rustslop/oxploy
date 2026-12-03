@@ -485,11 +485,14 @@ pub async fn get_server_metrics(
         std::path::PathBuf::from(&state.config.data_dir).join("monitoring"),
     );
     // Load metrics for all containers on this server
-    let all_containers = state
-        .docker
-        .list_containers()
+    let ctx = state
+        .resolve_server(Some(&server.server_id))
         .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+    let list_res = ctx.docker().list_containers().await;
+    ctx.close().await;
+    let all_containers =
+        list_res.map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
 
     let mut metrics = Vec::new();
     for c in &all_containers {

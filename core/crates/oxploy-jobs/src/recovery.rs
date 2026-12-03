@@ -48,7 +48,8 @@ use time::OffsetDateTime;
 use tracing::{error, info, instrument, warn};
 
 use crate::deploy::{
-    BUILD_DIR_PREFIX, GIT_KEY_FILE_PREFIX, RAILPACK_DIR_PREFIX, REGISTRY_DIR_PREFIX,
+    BUILD_DIR_PREFIX, DOCKERFILE_DIR_PREFIX, GIT_KEY_FILE_PREFIX, RAILPACK_DIR_PREFIX,
+    REGISTRY_DIR_PREFIX,
 };
 use crate::queue::{self, Holder, QueueError};
 
@@ -303,15 +304,17 @@ enum Leftover {
     RegistryLogin,
     /// The directory the plan `railpack prepare` writes is kept in.
     RailpackPlan,
+    InjectedDockerfile,
 }
 
 impl Leftover {
     /// Each kind, with the start of the name it has under the temp dir.
-    const NAMED: [(Self, &str); 4] = [
+    const NAMED: [(Self, &str); 5] = [
         (Self::Clone, BUILD_DIR_PREFIX),
         (Self::GitKey, GIT_KEY_FILE_PREFIX),
         (Self::RegistryLogin, REGISTRY_DIR_PREFIX),
         (Self::RailpackPlan, RAILPACK_DIR_PREFIX),
+        (Self::InjectedDockerfile, DOCKERFILE_DIR_PREFIX),
     ];
 
     /// The kind of what a deploy left under the name `name`, and the
@@ -335,6 +338,7 @@ impl Leftover {
             Self::GitKey => "git key",
             Self::RegistryLogin => "registry login",
             Self::RailpackPlan => "railpack plan",
+            Self::InjectedDockerfile => "injected dockerfile",
         }
     }
 

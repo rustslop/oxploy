@@ -311,6 +311,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/save-docker-provider", post(application::save_docker_provider))
         .route("/applications/{id}/save-git-provider", post(application::save_git_provider))
         .route(
+            "/applications/{id}/save-dockerfile-provider",
+            post(application::save_dockerfile_provider),
+        )
+        .route(
             "/applications/{id}/disconnect-git-provider",
             post(application::disconnect_git_provider),
         )

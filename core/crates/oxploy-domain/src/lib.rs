@@ -35,6 +35,7 @@
 
 #![warn(missing_docs)]
 
+pub mod build_options;
 pub mod build_type;
 pub mod cdn;
 pub mod command;

@@ -214,6 +214,24 @@ pub struct BuildContext {
     /// The application's `herokuVersion`: which Heroku builder a Heroku
     /// buildpack build uses. `None` is `heroku/builder:24`.
     pub heroku_version: Option<String>,
+    /// Optional install command override for Nixpacks / Railpack builds (BLD-011).
+    pub install_command: Option<String>,
+    /// Optional build command override for Nixpacks / Railpack builds (BLD-011).
+    pub build_command: Option<String>,
+    /// Optional start command override for Nixpacks / Railpack builds (BLD-011).
+    pub start_command: Option<String>,
+    /// Static web server image for static builds (BLD-013, default `nginx:alpine`).
+    pub static_image: Option<String>,
+    /// Custom nginx configuration for static nginx builds (BLD-014).
+    pub custom_nginx_configuration: Option<String>,
+    /// Checked-out Git commit SHA exposed as `SOURCE_COMMIT` during the build
+    /// when `include_source_commit_in_build` is enabled (BLD-015).
+    pub source_commit: Option<String>,
+    /// Whether to inject `ARG <key>` declarations after each `FROM` in a
+    /// Dockerfile build (BLD-016).
+    pub inject_build_args_to_dockerfile: bool,
+    /// Whether to emit verbose debug build output (BLD-017).
+    pub is_debug_enabled: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -539,43 +557,75 @@ async fn run_application_deploy_with_contexts(
             deploy_docker_image(server_ctx, registry_auth, &job.log_path, &image, cancel).await?
         }
         _ => {
-            // For git/github/gitlab/bitbucket/gitea sources: clone + build
             cancel.check()?;
-            let build_dir = clone_and_prepare(&job, ssh_key_path, cancel).await?;
-            // A clone in a blocking thread cannot be interrupted; it is
-            // waited for, so the directory it writes is complete when it is
-            // removed.
-            cancel.check()?;
-            append_log(
-                &Some(job.log_path.clone()),
-                &format!("Cloned repository to {}", build_dir.display()),
-            )
-            .await;
+            let (
+                build_dir,
+                effective_build_type,
+                effective_dockerfile,
+                effective_context_path,
+                source_commit,
+            ) = if source_type == "dockerfile" {
+                let build_dir = prepare_inline_dockerfile(
+                    &job.deployment_id,
+                    app.dockerfile_content.as_deref(),
+                    cancel,
+                )
+                .await?;
+                cancel.check()?;
+                append_log(
+                    &Some(job.log_path.clone()),
+                    &format!("Prepared inline Dockerfile in {}", build_dir.display()),
+                )
+                .await;
+                (build_dir, BuildType::Dockerfile, Some("Dockerfile".to_owned()), None, None)
+            } else {
+                // For git/github/gitlab/bitbucket/gitea sources: clone + build
+                let prepared = clone_and_prepare(&job, ssh_key_path, cancel).await?;
+                // A clone in a blocking thread cannot be interrupted; it is
+                // waited for, so the directory it writes is complete when it is
+                // removed.
+                cancel.check()?;
+                append_log(
+                    &Some(job.log_path.clone()),
+                    &format!("Cloned repository to {}", prepared.build_dir.display()),
+                )
+                .await;
 
-            // Apply enabled patches (file create/update/delete) to the cloned repo
-            // before building, so patched files are picked up during the build.
-            match apply_patches(&build_dir, db, &job.application_id).await {
-                Ok(applied) if applied > 0 => {
-                    append_log(
-                        &Some(job.log_path.clone()),
-                        &format!("Applied {applied} patch(es) to build directory"),
-                    )
-                    .await;
+                // Apply enabled patches (file create/update/delete) to the cloned repo
+                // before building, so patched files are picked up during the build.
+                match apply_patches(&prepared.build_dir, db, &job.application_id).await {
+                    Ok(applied) if applied > 0 => {
+                        append_log(
+                            &Some(job.log_path.clone()),
+                            &format!("Applied {applied} patch(es) to build directory"),
+                        )
+                        .await;
+                    }
+                    Ok(_) => {} // no patches to apply
+                    Err(e) => {
+                        warn!(error = %e, "failed to apply patches, aborting deployment");
+                        return Err(JobError::Infra(e));
+                    }
                 }
-                Ok(_) => {} // no patches to apply
-                Err(e) => {
-                    warn!(error = %e, "failed to apply patches, aborting deployment");
-                    return Err(JobError::Infra(e));
-                }
-            }
+
+                let source_commit =
+                    app.include_source_commit_in_build.then_some(prepared.commit_sha).flatten();
+                (
+                    prepared.build_dir,
+                    job.build_type,
+                    job.dockerfile.clone(),
+                    app.docker_context_path.clone(),
+                    source_commit,
+                )
+            };
 
             let build_ctx = BuildContext {
-                build_type: job.build_type,
+                build_type: effective_build_type,
                 app_name: job.app_name.clone(),
                 deployment_id: job.deployment_id.clone(),
                 image_tag: image_tag.to_owned(),
-                build_dir: build_dir.clone(),
-                dockerfile: job.dockerfile.clone(),
+                build_dir,
+                dockerfile: effective_dockerfile,
                 docker_build_stage: job.docker_build_stage.clone(),
                 build_args: job.build_args.clone(),
                 build_secrets: job.build_secrets.clone(),
@@ -583,12 +633,20 @@ async fn run_application_deploy_with_contexts(
                 publish_directory: app.publish_directory.clone(),
                 log_path: Some(job.log_path.clone()),
                 registry_auth: registry_auth.cloned(),
-                docker_context_path: app.docker_context_path.clone(),
+                docker_context_path: effective_context_path,
                 is_static_spa: app.is_static_spa.unwrap_or(false),
                 clean_cache: app.clean_cache.unwrap_or(false) || job.clean_cache.unwrap_or(false),
                 create_env_file: app.create_env_file,
                 railpack_version: app.railpack_version.clone(),
                 heroku_version: app.heroku_version.clone(),
+                install_command: app.install_command.clone(),
+                build_command: app.build_command.clone(),
+                start_command: app.start_command.clone(),
+                static_image: app.static_image.clone(),
+                custom_nginx_configuration: app.custom_nginx_configuration.clone(),
+                source_commit,
+                inject_build_args_to_dockerfile: app.inject_build_args_to_dockerfile,
+                is_debug_enabled: app.is_debug_enabled,
             };
             let output =
                 build::dispatch_build(effective_build_ctx.docker(), &build_ctx, cancel).await?;
@@ -2254,13 +2312,57 @@ pub(crate) fn railpack_dir_for(deployment_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{RAILPACK_DIR_PREFIX}{deployment_id}"))
 }
 
-/// Clone the application's git repository and return the build directory path.
+/// The start of the name of the directory a deploy keeps an ARG-injected copy
+/// of its Dockerfile in, under the temp dir.
+/// [`recovery::remove_unheld_clones`](crate::recovery::remove_unheld_clones)
+/// finds by it what deploys no worker runs left behind.
+pub(crate) const DOCKERFILE_DIR_PREFIX: &str = "oxploy-dockerfile-";
+
+/// Where an ARG-injected Dockerfile of the deploy `deployment_id` is kept: a
+/// directory of its own under the temp dir, outside the build context.
+pub(crate) fn dockerfile_dir_for(deployment_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("{DOCKERFILE_DIR_PREFIX}{deployment_id}"))
+}
+
+/// Output of cloning a repository before building.
+struct PreparedSource {
+    build_dir: PathBuf,
+    commit_sha: Option<String>,
+}
+
+/// Write an inline Dockerfile into a fresh deployment-scoped temp directory so
+/// it builds with no Git clone (SRC-005).
+async fn prepare_inline_dockerfile(
+    deployment_id: &str,
+    content: Option<&str>,
+    cancel: &crate::cancel::CancelScope,
+) -> JobResult<PathBuf> {
+    let content = content.filter(|c| !c.trim().is_empty()).ok_or_else(|| {
+        JobError::BuildFailed(
+            "application uses inline Dockerfile source but has no dockerfile_content configured"
+                .to_owned(),
+        )
+    })?;
+
+    let build_dir = build_dir_for(deployment_id);
+    if build_dir.exists() {
+        tokio::fs::remove_dir_all(&build_dir).await.map_err(JobError::Io)?;
+    }
+    tokio::fs::create_dir_all(&build_dir).await.map_err(JobError::Io)?;
+    cancel.temp_dir(build_dir.clone());
+
+    tokio::fs::write(build_dir.join("Dockerfile"), content).await.map_err(JobError::Io)?;
+    Ok(build_dir)
+}
+
+/// Clone the application's git repository and return the build directory path
+/// and checked-out commit SHA.
 #[instrument(skip(job, ssh_key_path, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
 async fn clone_and_prepare(
     job: &DeployJob,
     ssh_key_path: Option<&str>,
     cancel: &crate::cancel::CancelScope,
-) -> JobResult<PathBuf> {
+) -> JobResult<PreparedSource> {
     let repo_url = build_git_url(job)?;
 
     // Create a build directory under /tmp
@@ -2312,11 +2414,13 @@ async fn clone_and_prepare(
     info!(
         path = %clone_result.path,
         branch = %clone_result.default_branch,
+        commit = ?clone_result.commit_sha,
         "cloned repository"
     );
 
     // If a build path is specified, use that subdirectory
-    resolve_build_dir(&build_dir, job.build_path.as_deref())
+    let resolved_dir = resolve_build_dir(&build_dir, job.build_path.as_deref())?;
+    Ok(PreparedSource { build_dir: resolved_dir, commit_sha: clone_result.commit_sha })
 }
 
 /// Build a git URL from the job's repository, owner, and source type.

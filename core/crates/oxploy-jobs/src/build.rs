@@ -8,10 +8,13 @@
 
 use std::collections::HashMap;
 
-use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tracing::{info, instrument, warn};
 
+use oxploy_domain::build_options::{
+    DEFAULT_STATIC_IMAGE, StaticServerKind, classify_static_image,
+    inject_build_args_into_dockerfile, validate_static_config_compatibility, validate_static_image,
+};
 use oxploy_domain::types::BuildType;
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::docker::registry_auth::normalize_registry_address;
@@ -112,23 +115,53 @@ async fn build_dockerfile(
         write_context_env_file(ctx).await?;
     }
 
-    let build_args = resolve_build_args(&ctx.build_args, &ctx.env_vars);
+    let build_args = resolve_effective_build_args(ctx);
     let secrets = parse_build_secrets(&ctx.build_secrets);
 
-    let args =
-        dockerfile_build_args(ctx, &build_args, &secrets, build_dir.to_string_lossy().as_ref());
+    let context_path = resolve_docker_context_path(ctx, build_dir.to_string_lossy().as_ref());
+    let dockerfile_rel = ctx.dockerfile.as_deref().unwrap_or("Dockerfile");
+    let source_dockerfile = Path::new(&context_path).join(dockerfile_rel);
+
+    let injected_dir = if ctx.inject_build_args_to_dockerfile && !build_args.is_empty() {
+        prepare_injected_dockerfile(ctx, &source_dockerfile, &build_args, cancel).await?
+    } else {
+        if !ctx.inject_build_args_to_dockerfile {
+            debug_log(ctx, "skipping Dockerfile ARG injection (inject_build_args_to_dockerfile=false)")
+                .await;
+        }
+        None
+    };
+    let injected_file = injected_dir.as_ref().map(|dir| dir.join("Dockerfile"));
+
+    let args = dockerfile_build_args_with_file(
+        ctx,
+        &build_args,
+        &secrets,
+        build_dir.to_string_lossy().as_ref(),
+        injected_file.as_deref(),
+    );
+    debug_log(ctx, &format!("docker {}", redact_cli_args(&args))).await;
 
     // Registry auth (judge round 8, finding 2): `docker login` into a
     // temporary CLI config dir so base images can be pulled from private
     // registries. The login targets the same daemon (DOCKER_HOST) as the
     // client. `None` when no registry auth is configured.
-    let auth_session = cli_registry_login(
+    let auth_session = match cli_registry_login(
         docker,
         ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()),
         &ctx.deployment_id,
         cancel,
     )
-    .await?;
+    .await
+    {
+        Ok(session) => session,
+        Err(e) => {
+            if let Some(dir) = &injected_dir {
+                let _ = tokio::fs::remove_dir_all(dir).await;
+            }
+            return Err(e);
+        }
+    };
 
     // Secrets are exposed to BuildKit as environment variables referenced
     // by `--secret id=...,env=...` (same mechanism as upstream docker-file.ts).
@@ -146,6 +179,9 @@ async fn build_dockerfile(
 
     if let Some((dir, host)) = &auth_session {
         cli_registry_logout(docker, dir, host).await;
+    }
+    if let Some(dir) = &injected_dir {
+        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     let output = spawn_result?;
@@ -168,21 +204,86 @@ async fn build_dockerfile(
     Ok(BuildOutput { image_tag: tag.clone(), size_bytes: None })
 }
 
+/// Resolve the Docker build context path relative to `build_dir`.
+fn resolve_docker_context_path(ctx: &BuildContext, build_dir: &str) -> String {
+    ctx.docker_context_path.clone().filter(|p| !p.is_empty()).map_or_else(
+        || build_dir.to_owned(),
+        |p| std::path::Path::new(build_dir).join(p).to_string_lossy().into_owned(),
+    )
+}
+
+/// Write a copy of `source_dockerfile` with `ARG <key>` declarations injected
+/// after every `FROM` instruction into a deployment-scoped temp directory
+/// outside the build context (BLD-016).
+///
+/// Returns `Ok(None)` if `source_dockerfile` does not exist on disk so `docker
+/// build` surfaces its own missing-Dockerfile error.
+async fn prepare_injected_dockerfile(
+    ctx: &BuildContext,
+    source_dockerfile: &Path,
+    build_args: &HashMap<String, String>,
+    cancel: &CancelScope,
+) -> Result<Option<PathBuf>, JobError> {
+    let original = match tokio::fs::read_to_string(source_dockerfile).await {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(JobError::Io(e)),
+    };
+
+    let mut keys: Vec<String> = build_args.keys().cloned().collect();
+    keys.sort();
+    let injected = inject_build_args_into_dockerfile(&original, &keys);
+    if injected == original {
+        return Ok(None);
+    }
+
+    let dir = crate::deploy::dockerfile_dir_for(&ctx.deployment_id);
+    cancel.temp_dir(dir.clone());
+    if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
+        match e.kind() {
+            std::io::ErrorKind::NotFound => {}
+            std::io::ErrorKind::NotADirectory => {
+                tokio::fs::remove_file(&dir).await.map_err(JobError::Io)?;
+            }
+            _ => return Err(JobError::Io(e)),
+        }
+    }
+    tokio::fs::DirBuilder::new().mode(0o700).create(&dir).await.map_err(JobError::Io)?;
+    tokio::fs::write(dir.join("Dockerfile"), injected).await.map_err(JobError::Io)?;
+
+    debug_log(ctx, &format!("injected Dockerfile ARG keys: {}", keys.join(", "))).await;
+    Ok(Some(dir))
+}
+
 /// Build the `docker build` argument vector for a Dockerfile build
 /// (pure — unit tested case-for-case per apps-builds task 5).
+#[cfg_attr(not(test), allow(dead_code))]
 fn dockerfile_build_args(
     ctx: &BuildContext,
     build_args: &HashMap<String, String>,
     secrets: &[(String, String)],
     build_dir: &str,
 ) -> Vec<String> {
+    dockerfile_build_args_with_file(ctx, build_args, secrets, build_dir, None)
+}
+
+/// Build the `docker build` argument vector, optionally overriding the `-f`
+/// Dockerfile path (for example with an ARG-injected temporary copy).
+fn dockerfile_build_args_with_file(
+    ctx: &BuildContext,
+    build_args: &HashMap<String, String>,
+    secrets: &[(String, String)],
+    build_dir: &str,
+    dockerfile_override: Option<&Path>,
+) -> Vec<String> {
     let dockerfile = ctx.dockerfile.clone().unwrap_or_else(|| "Dockerfile".to_owned());
     // The build context honors dockerContextPath when set (relative to the
     // repo/build dir); the Dockerfile path itself stays relative to the
-    // context root.
-    let context_path = ctx.docker_context_path.clone().filter(|p| !p.is_empty()).map_or_else(
-        || build_dir.to_owned(),
-        |p| std::path::Path::new(build_dir).join(p).to_string_lossy().into_owned(),
+    // context root unless overridden by an injected temp file.
+    let context_path = resolve_docker_context_path(ctx, build_dir);
+    let dockerfile_path = dockerfile_override.map_or_else(
+        || std::path::Path::new(&context_path).join(&dockerfile).to_string_lossy().into_owned(),
+        |path| path.to_string_lossy().into_owned(),
     );
 
     let mut args = vec![
@@ -190,8 +291,12 @@ fn dockerfile_build_args(
         "-t".to_owned(),
         ctx.image_tag.clone(),
         "-f".to_owned(),
-        std::path::Path::new(&context_path).join(&dockerfile).to_string_lossy().into_owned(),
+        dockerfile_path,
     ];
+
+    if ctx.is_debug_enabled {
+        args.push("--progress=plain".to_owned());
+    }
 
     if let Some(target) = ctx.docker_build_stage.as_deref().filter(|t| !t.is_empty()) {
         args.push("--target".to_owned());
@@ -207,9 +312,11 @@ fn dockerfile_build_args(
         args.push(format!("id={name},env={name}"));
     }
 
-    for (key, value) in build_args {
+    let mut arg_keys: Vec<_> = build_args.keys().cloned().collect();
+    arg_keys.sort();
+    for key in arg_keys {
         args.push("--build-arg".to_owned());
-        args.push(format!("{key}={value}"));
+        args.push(format!("{key}={}", build_args[&key]));
     }
 
     args.push(context_path);
@@ -446,7 +553,9 @@ async fn build_nixpacks(
         write_context_env_file(ctx).await?;
     }
 
-    let args = nixpacks_build_args(ctx, &ctx.env_vars);
+    let effective_env = nixpacks_effective_env(ctx);
+    let args = nixpacks_build_args(ctx, &effective_env);
+    debug_log(ctx, &format!("nixpacks {}", redact_cli_args(&args))).await;
 
     let auth_session = cli_registry_login(
         docker,
@@ -465,6 +574,9 @@ async fn build_nixpacks(
     }
     if let Some((dir, _)) = &auth_session {
         command.env("DOCKER_CONFIG", dir);
+    }
+    if ctx.is_debug_enabled {
+        command.env("BUILDKIT_PROGRESS", "plain");
     }
     command.args(&args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     // Nixpacks runs `docker build` itself. Its process group is killed as a
@@ -504,13 +616,21 @@ async fn build_nixpacks(
                 env_vars: HashMap::new(),
                 publish_directory: None,
                 log_path: ctx.log_path.clone(),
-                registry_auth: None,
+                registry_auth: ctx.registry_auth.clone(),
                 docker_context_path: None,
                 is_static_spa: ctx.is_static_spa,
-                clean_cache: false,
+                clean_cache: ctx.clean_cache,
                 create_env_file: false,
                 railpack_version: None,
                 heroku_version: None,
+                install_command: None,
+                build_command: None,
+                start_command: None,
+                static_image: ctx.static_image.clone(),
+                custom_nginx_configuration: ctx.custom_nginx_configuration.clone(),
+                source_commit: None,
+                inject_build_args_to_dockerfile: false,
+                is_debug_enabled: ctx.is_debug_enabled,
             };
             // Static phase uses the SAME docker client (and therefore the
             // same daemon / build server) as the nixpacks phase — errors
@@ -525,6 +645,25 @@ async fn build_nixpacks(
     info!(tag = %ctx.image_tag, "Nixpacks build completed");
 
     Ok(BuildOutput { image_tag: ctx.image_tag.clone(), size_bytes: None })
+}
+
+/// Effective Nixpacks build environment: app env vars plus optional
+/// `SOURCE_COMMIT` (BLD-015) and `NIXPACKS_*_CMD` command overrides (BLD-011).
+fn nixpacks_effective_env(ctx: &BuildContext) -> HashMap<String, String> {
+    let mut env = ctx.env_vars.clone();
+    if let Some(commit) = non_empty_trimmed(ctx.source_commit.as_deref()) {
+        env.entry("SOURCE_COMMIT".to_owned()).or_insert_with(|| commit.to_owned());
+    }
+    if let Some(cmd) = non_empty_trimmed(ctx.install_command.as_deref()) {
+        env.insert("NIXPACKS_INSTALL_CMD".to_owned(), cmd.to_owned());
+    }
+    if let Some(cmd) = non_empty_trimmed(ctx.build_command.as_deref()) {
+        env.insert("NIXPACKS_BUILD_CMD".to_owned(), cmd.to_owned());
+    }
+    if let Some(cmd) = non_empty_trimmed(ctx.start_command.as_deref()) {
+        env.insert("NIXPACKS_START_CMD".to_owned(), cmd.to_owned());
+    }
+    env
 }
 
 /// Build the `nixpacks build` argument vector (pure — unit tested).
@@ -556,12 +695,42 @@ fn nixpacks_build_args(ctx: &BuildContext, env_vars: &HashMap<String, String>) -
 // Static builder
 // ---------------------------------------------------------------------------
 
+/// Temporary filenames written into the build directory during a static build
+/// and removed afterwards (and excluded from the served document root).
+const STATIC_DOCKERFILE_NAME: &str = ".oxploy-Dockerfile.static";
+const STATIC_NGINX_CONF_NAME: &str = ".oxploy-nginx.conf";
+const STATIC_CADDYFILE_NAME: &str = ".oxploy-Caddyfile";
+
+/// Default SPA nginx server block when `is_static_spa` is enabled and no
+/// `custom_nginx_configuration` is supplied.
+const DEFAULT_SPA_NGINX_CONF: &str = "\
+server {
+    listen 80;
+    root /usr/share/nginx/html;
+    index index.html;
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+";
+
+/// Default SPA Caddyfile when `is_static_spa` is enabled with a Caddy static
+/// image.
+const DEFAULT_SPA_CADDYFILE: &str = "\
+:80 {
+    root * /usr/share/caddy
+    try_files {path} /index.html
+    file_server
+}
+";
+
 /// Build a static site by serving files from a directory.
 ///
-/// Creates a minimal Docker image with nginx that serves the static files
-/// from the publish directory. For SPAs (`isStaticSpa`) the nginx config
-/// falls back to `index.html` so client-side routes work on hard refresh
-/// (apps-builds task 6, upstream utils/builders/static.ts).
+/// Honors `static_image` (BLD-013, default `nginx:alpine`), `is_static_spa`,
+/// and `custom_nginx_configuration` (BLD-014). For nginx builds with a
+/// generated or custom config, runs `RUN nginx -t` inside the Docker build
+/// step so syntax errors abort the build with nginx's parser output before the
+/// running service is touched.
 #[instrument(skip(docker, ctx, cancel), fields(app_name = %ctx.app_name))]
 async fn build_static(
     docker: &DockerClient,
@@ -574,70 +743,170 @@ async fn build_static(
         "starting static build"
     );
 
-    // Create a temporary Dockerfile for nginx static serving
-    let publish_dir = ctx.publish_directory.as_deref().unwrap_or(".");
-    let dockerfile_content = static_dockerfile_content(publish_dir, ctx.is_static_spa);
+    let raw_image = non_empty_trimmed(ctx.static_image.as_deref()).unwrap_or(DEFAULT_STATIC_IMAGE);
+    let static_image = validate_static_image(raw_image)
+        .map_err(|e| JobError::BuildFailed(e.message))?
+        .unwrap_or_else(|| DEFAULT_STATIC_IMAGE.to_owned());
+    let custom_nginx = ctx.custom_nginx_configuration.as_deref().filter(|c| !c.trim().is_empty());
+    validate_static_config_compatibility(Some(&static_image), custom_nginx)
+        .map_err(|e| JobError::BuildFailed(e.message))?;
+
+    let server_kind = classify_static_image(&static_image);
+    let publish_dir = ctx.publish_directory.as_deref().filter(|p| !p.trim().is_empty()).unwrap_or(".");
+    let (dockerfile_content, extra_config) =
+        static_build_files(publish_dir, &static_image, server_kind, ctx.is_static_spa, custom_nginx);
 
     let build_dir = &ctx.build_dir;
-    let dockerfile_path = build_dir.join("Dockerfile.static");
+    let dockerfile_path = build_dir.join(STATIC_DOCKERFILE_NAME);
     tokio::fs::write(&dockerfile_path, &dockerfile_content).await.map_err(JobError::Io)?;
 
-    let dockerfile_path_str = dockerfile_path.to_string_lossy().to_string();
-    let mut stream = docker.build_image_with_auth(
-        &dockerfile_path_str,
-        &ctx.image_tag,
-        HashMap::new(),
-        ctx.registry_auth.as_ref().map(|ra| ra.to_auth_config()),
-    );
+    let extra_config_path = if let Some((name, content)) = extra_config {
+        let path = build_dir.join(name);
+        if let Err(e) = tokio::fs::write(&path, content).await {
+            let _ = tokio::fs::remove_file(&dockerfile_path).await;
+            return Err(JobError::Io(e));
+        }
+        Some(path)
+    } else {
+        None
+    };
 
-    // The stream is the daemon's API response. Dropped, it closes the
-    // request, and the daemon ends the build it was answering for.
-    cancel
-        .until_stopped(async {
-            while let Some(result) = stream.next().await {
-                match result {
-                    Ok(info) => {
-                        if let Some(error_detail) = &info.error_detail {
-                            let message = error_detail.message.as_deref().unwrap_or("build error");
-                            return Err(JobError::BuildFailed(message.to_owned()));
-                        }
-                    }
-                    Err(e) => return Err(JobError::Docker(e)),
-                }
+    let mut args = vec![
+        "build".to_owned(),
+        "-t".to_owned(),
+        ctx.image_tag.clone(),
+        "-f".to_owned(),
+        dockerfile_path.to_string_lossy().into_owned(),
+    ];
+    if ctx.clean_cache {
+        args.push("--no-cache".to_owned());
+    }
+    if ctx.is_debug_enabled || custom_nginx.is_some() {
+        args.push("--progress=plain".to_owned());
+    }
+    args.push(build_dir.to_string_lossy().into_owned());
+
+    debug_log(ctx, &format!("static image: {static_image} ({server_kind:?})")).await;
+    debug_log(ctx, &format!("generated static Dockerfile:\n{dockerfile_content}")).await;
+    debug_log(ctx, &format!("docker {}", redact_cli_args(&args))).await;
+
+    let auth_session = match cli_registry_login(
+        docker,
+        ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()),
+        &ctx.deployment_id,
+        cancel,
+    )
+    .await
+    {
+        Ok(session) => session,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&dockerfile_path).await;
+            if let Some(ref cfg_path) = extra_config_path {
+                let _ = tokio::fs::remove_file(cfg_path).await;
             }
-            Ok(())
-        })
-        .await?;
+            return Err(e);
+        }
+    };
 
-    // Clean up the temporary Dockerfile
+    let spawn_result = run_docker_build_command(
+        docker,
+        auth_session.as_ref().map(|(dir, _)| dir.as_path()),
+        &args,
+        &[],
+        cancel,
+    )
+    .await;
+
+    if let Some((dir, host)) = &auth_session {
+        cli_registry_logout(docker, dir, host).await;
+    }
     let _ = tokio::fs::remove_file(&dockerfile_path).await;
+    if let Some(ref cfg_path) = extra_config_path {
+        let _ = tokio::fs::remove_file(cfg_path).await;
+    }
 
-    info!(tag = %ctx.image_tag, "static build completed");
+    let output = spawn_result?;
+    log_command_output(ctx, &output).await;
+
+    if !output.status.success() {
+        return Err(JobError::BuildFailed(format!(
+            "static build failed: {}",
+            failure_detail(&output)
+        )));
+    }
+
+    info!(tag = %ctx.image_tag, static_image = %static_image, "static build completed");
 
     Ok(BuildOutput { image_tag: ctx.image_tag.clone(), size_bytes: None })
 }
 
-/// Generate the static-nginx Dockerfile content (pure — unit tested).
-fn static_dockerfile_content(publish_dir: &str, is_static_spa: bool) -> String {
-    if is_static_spa {
-        // SPA: serve index.html for unknown paths so client-side routing
-        // works (upstream isStaticSpa handling).
-        format!(
-            r#"FROM nginx:alpine
-COPY {publish_dir} /usr/share/nginx/html
-RUN printf 'server {{\n  listen 80;\n  root /usr/share/nginx/html;\n  index index.html;\n  location / {{\n    try_files $uri $uri/ /index.html;\n  }}\n}}\n' > /etc/nginx/conf.d/default.conf
-EXPOSE 80
-CMD ["nginx", "-g", "daemon off;"]
-"#
-        )
-    } else {
-        format!(
-            r#"FROM nginx:alpine
-COPY {publish_dir} /usr/share/nginx/html
-EXPOSE 80
-CMD ["nginx", "-g", "daemon off;"]
-"#
-        )
+/// Generate the static-site Dockerfile and optional web-server config file
+/// (`(filename, content)`) for the chosen `static_image` and server family.
+fn static_build_files<'a>(
+    publish_dir: &str,
+    static_image: &str,
+    server_kind: StaticServerKind,
+    is_static_spa: bool,
+    custom_nginx_configuration: Option<&'a str>,
+) -> (String, Option<(&'static str, &'a str)>) {
+    match server_kind {
+        StaticServerKind::Nginx => {
+            let nginx_conf = custom_nginx_configuration
+                .filter(|c| !c.trim().is_empty())
+                .or_else(|| is_static_spa.then_some(DEFAULT_SPA_NGINX_CONF));
+
+            if let Some(conf) = nginx_conf {
+                let dockerfile = format!(
+                    "FROM {static_image}\n\
+                     COPY {publish_dir} /usr/share/nginx/html\n\
+                     RUN rm -f /usr/share/nginx/html/{STATIC_DOCKERFILE_NAME} /usr/share/nginx/html/{STATIC_NGINX_CONF_NAME}\n\
+                     COPY {STATIC_NGINX_CONF_NAME} /etc/nginx/conf.d/default.conf\n\
+                     RUN nginx -t\n\
+                     EXPOSE 80\n\
+                     CMD [\"nginx\", \"-g\", \"daemon off;\"]\n"
+                );
+                (dockerfile, Some((STATIC_NGINX_CONF_NAME, conf)))
+            } else {
+                let dockerfile = format!(
+                    "FROM {static_image}\n\
+                     COPY {publish_dir} /usr/share/nginx/html\n\
+                     RUN rm -f /usr/share/nginx/html/{STATIC_DOCKERFILE_NAME} /usr/share/nginx/html/{STATIC_NGINX_CONF_NAME}\n\
+                     EXPOSE 80\n\
+                     CMD [\"nginx\", \"-g\", \"daemon off;\"]\n"
+                );
+                (dockerfile, None)
+            }
+        }
+        StaticServerKind::Caddy => {
+            if is_static_spa {
+                let dockerfile = format!(
+                    "FROM {static_image}\n\
+                     COPY {publish_dir} /usr/share/caddy\n\
+                     RUN rm -f /usr/share/caddy/{STATIC_DOCKERFILE_NAME} /usr/share/caddy/{STATIC_CADDYFILE_NAME}\n\
+                     COPY {STATIC_CADDYFILE_NAME} /etc/caddy/Caddyfile\n\
+                     RUN caddy validate --config /etc/caddy/Caddyfile\n\
+                     EXPOSE 80\n"
+                );
+                (dockerfile, Some((STATIC_CADDYFILE_NAME, DEFAULT_SPA_CADDYFILE)))
+            } else {
+                let dockerfile = format!(
+                    "FROM {static_image}\n\
+                     COPY {publish_dir} /usr/share/caddy\n\
+                     RUN rm -f /usr/share/caddy/{STATIC_DOCKERFILE_NAME} /usr/share/caddy/{STATIC_CADDYFILE_NAME}\n\
+                     EXPOSE 80\n"
+                );
+                (dockerfile, None)
+            }
+        }
+        StaticServerKind::Httpd => {
+            let dockerfile = format!(
+                "FROM {static_image}\n\
+                 COPY {publish_dir} /usr/local/apache2/htdocs\n\
+                 RUN rm -f /usr/local/apache2/htdocs/{STATIC_DOCKERFILE_NAME}\n\
+                 EXPOSE 80\n"
+            );
+            (dockerfile, None)
+        }
     }
 }
 
@@ -704,9 +973,13 @@ async fn build_railpack(
     let plan_path = plan_dir.join(RAILPACK_PLAN_FILE);
     let info_path = plan_dir.join(RAILPACK_INFO_FILE);
 
+    let effective_env = railpack_effective_env(ctx);
+    let prepare_args = railpack_prepare_args(ctx, &plan_path, &info_path, &effective_env);
+    debug_log(ctx, &format!("railpack {}", redact_cli_args(&prepare_args))).await;
+
     let mut command = tokio::process::Command::new("railpack");
     command
-        .args(railpack_prepare_args(ctx, &plan_path, &info_path))
+        .args(&prepare_args)
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -724,8 +997,17 @@ async fn build_railpack(
     // A cache key never used before leaves the mount caches (package
     // managers, apt) alone for a build that is to use no cache.
     let cache_key = ctx.clean_cache.then(|| uuid::Uuid::new_v4().to_string());
-    let secrets = build_secrets(&ctx.env_vars);
-    let args = railpack_build_args(ctx, &plan_path, &frontend, cache_key.as_deref(), &secrets);
+    let secrets = build_secrets(&effective_env);
+    let args = railpack_build_args(
+        ctx,
+        &plan_path,
+        &frontend,
+        cache_key.as_deref(),
+        &effective_env,
+        &secrets,
+    );
+    debug_log(ctx, &format!("railpack frontend: {frontend}")).await;
+    debug_log(ctx, &format!("docker {}", redact_cli_args(&args))).await;
 
     info!(tag = %ctx.image_tag, %frontend, "building the Railpack plan");
     let output = run_docker_build_command(docker, None, &args, &secrets, cancel).await?;
@@ -740,13 +1022,37 @@ async fn build_railpack(
     Ok(BuildOutput { image_tag: ctx.image_tag.clone(), size_bytes: None })
 }
 
+/// Effective Railpack build environment: app env vars plus optional
+/// `SOURCE_COMMIT` (BLD-015) and `RAILPACK_*_CMD` command overrides (BLD-011).
+fn railpack_effective_env(ctx: &BuildContext) -> HashMap<String, String> {
+    let mut env = ctx.env_vars.clone();
+    if let Some(commit) = non_empty_trimmed(ctx.source_commit.as_deref()) {
+        env.entry("SOURCE_COMMIT".to_owned()).or_insert_with(|| commit.to_owned());
+    }
+    if let Some(cmd) = non_empty_trimmed(ctx.install_command.as_deref()) {
+        env.insert("RAILPACK_INSTALL_CMD".to_owned(), cmd.to_owned());
+    }
+    if let Some(cmd) = non_empty_trimmed(ctx.build_command.as_deref()) {
+        env.insert("RAILPACK_BUILD_CMD".to_owned(), cmd.to_owned());
+    }
+    if let Some(cmd) = non_empty_trimmed(ctx.start_command.as_deref()) {
+        env.insert("RAILPACK_START_CMD".to_owned(), cmd.to_owned());
+    }
+    env
+}
+
 /// Build the `railpack prepare` argument vector (pure).
 ///
 /// The environment goes in sorted, so the same environment reads the same
 /// way each time, and every variable goes in as `NAME=value`: the CLI reads a
 /// bare `NAME` as a request for its own process environment, which is the
 /// server's and not the application's.
-fn railpack_prepare_args(ctx: &BuildContext, plan_path: &Path, info_path: &Path) -> Vec<String> {
+fn railpack_prepare_args(
+    ctx: &BuildContext,
+    plan_path: &Path,
+    info_path: &Path,
+    env_vars: &HashMap<String, String>,
+) -> Vec<String> {
     let mut args = vec![
         "prepare".to_owned(),
         ctx.build_dir.to_string_lossy().into_owned(),
@@ -755,7 +1061,7 @@ fn railpack_prepare_args(ctx: &BuildContext, plan_path: &Path, info_path: &Path)
         "--info-out".to_owned(),
         info_path.to_string_lossy().into_owned(),
     ];
-    for (name, value) in sorted_env(&ctx.env_vars) {
+    for (name, value) in sorted_env(env_vars) {
         args.push("--env".to_owned());
         args.push(format!("{name}={value}"));
     }
@@ -774,6 +1080,7 @@ fn railpack_build_args(
     plan_path: &Path,
     frontend: &str,
     cache_key: Option<&str>,
+    env_vars: &HashMap<String, String>,
     secrets: &[(String, String)],
 ) -> Vec<String> {
     let mut args = vec![
@@ -787,8 +1094,12 @@ fn railpack_build_args(
         "-f".to_owned(),
         plan_path.to_string_lossy().into_owned(),
         "--build-arg".to_owned(),
-        format!("secrets-hash={}", secrets_hash(&ctx.env_vars)),
+        format!("secrets-hash={}", secrets_hash(env_vars)),
     ];
+
+    if ctx.is_debug_enabled {
+        args.push("--progress=plain".to_owned());
+    }
 
     if let Some(cache_key) = cache_key {
         args.push("--build-arg".to_owned());
@@ -1017,6 +1328,9 @@ async fn build_with_pack(
     );
 
     let env = pack_build_env(ctx);
+    let args = pack_build_args(ctx, builder, &env);
+    debug_log(ctx, &format!("pack {}", redact_cli_args(&args))).await;
+
     let mut command = tokio::process::Command::new("pack");
     // pack talks to the Docker daemon itself — export the client's
     // DOCKER_HOST so the build runs against the same daemon (build server
@@ -1027,7 +1341,7 @@ async fn build_with_pack(
     for (name, value) in &env {
         command.env(name, value);
     }
-    command.args(pack_build_args(ctx, builder, &env)).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
     let output = cancel.run(&mut command).await?;
     log_command_output(ctx, &output).await;
     if !output.status.success() {
@@ -1062,6 +1376,10 @@ fn pack_build_args(ctx: &BuildContext, builder: &str, env: &[(String, String)]) 
         args.push("--clear-cache".to_owned());
     }
 
+    if ctx.is_debug_enabled {
+        args.push("--verbose".to_owned());
+    }
+
     for (name, _) in env {
         args.push("--env".to_owned());
         args.push(name.clone());
@@ -1071,7 +1389,8 @@ fn pack_build_args(ctx: &BuildContext, builder: &str, env: &[(String, String)]) 
 }
 
 /// What the buildpacks see as their environment, by name: every environment
-/// variable, and every build argument over one of the same name.
+/// variable, every build argument over one of the same name, and
+/// `SOURCE_COMMIT` when enabled (BLD-015).
 ///
 /// A build argument is given for the build, so where both name one variable
 /// the build takes the argument's value.
@@ -1079,6 +1398,9 @@ fn pack_build_env(ctx: &BuildContext) -> Vec<(String, String)> {
     let mut env: HashMap<String, String> =
         ctx.env_vars.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
     env.extend(resolve_build_args(&ctx.build_args, &ctx.env_vars));
+    if let Some(commit) = non_empty_trimmed(ctx.source_commit.as_deref()) {
+        env.entry("SOURCE_COMMIT".to_owned()).or_insert_with(|| commit.to_owned());
+    }
     sorted_env(&env)
 }
 
@@ -1125,6 +1447,51 @@ pub fn supported_build_types() -> Vec<BuildType> {
         BuildType::HerokuBuildpacks,
         BuildType::PaketoBuildpacks,
     ]
+}
+
+/// Return `Some(trimmed)` when `value` is present and non-empty after trimming.
+fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Append a `[debug]` line to the deployment log when `is_debug_enabled` is on.
+async fn debug_log(ctx: &BuildContext, message: &str) {
+    if ctx.is_debug_enabled {
+        append_log(&ctx.log_path, &format!("[debug] {message}")).await;
+    }
+}
+
+/// Format CLI arguments for debug logging while redacting values passed to
+/// `--build-arg` and `--env` flags so secrets and env values are never logged.
+fn redact_cli_args(args: &[String]) -> String {
+    let mut out = Vec::with_capacity(args.len());
+    let mut redact_next = false;
+    for arg in args {
+        if redact_next {
+            redact_next = false;
+            if let Some((key, _)) = arg.split_once('=') {
+                out.push(format!("{key}=<redacted>"));
+            } else {
+                out.push(arg.clone());
+            }
+            continue;
+        }
+        if arg == "--build-arg" || arg == "--env" {
+            redact_next = true;
+        }
+        out.push(arg.clone());
+    }
+    out.join(" ")
+}
+
+/// Resolve build arguments for a Dockerfile build, adding `SOURCE_COMMIT` when
+/// `include_source_commit_in_build` populated `ctx.source_commit` (BLD-015).
+fn resolve_effective_build_args(ctx: &BuildContext) -> HashMap<String, String> {
+    let mut args = resolve_build_args(&ctx.build_args, &ctx.env_vars);
+    if let Some(commit) = non_empty_trimmed(ctx.source_commit.as_deref()) {
+        args.entry("SOURCE_COMMIT".to_owned()).or_insert_with(|| commit.to_owned());
+    }
+    args
 }
 
 /// Resolve build arguments by merging explicit build_args with environment
@@ -1326,6 +1693,14 @@ mod tests {
             create_env_file: false,
             railpack_version: None,
             heroku_version: None,
+            install_command: None,
+            build_command: None,
+            start_command: None,
+            static_image: None,
+            custom_nginx_configuration: None,
+            source_commit: None,
+            inject_build_args_to_dockerfile: true,
+            is_debug_enabled: false,
         }
     }
 
@@ -1392,12 +1767,17 @@ mod tests {
 
     #[test]
     fn test_static_dockerfile_content_spa_has_try_files() {
-        let plain = static_dockerfile_content("./dist", false);
-        assert!(!plain.contains("try_files"), "plain static should not add fallback: {plain}");
-        let spa = static_dockerfile_content("./dist", true);
+        let (plain_df, plain_cfg) =
+            static_build_files("./dist", DEFAULT_STATIC_IMAGE, StaticServerKind::Nginx, false, None);
+        assert!(!plain_df.contains("try_files"), "plain static should not add fallback: {plain_df}");
+        assert!(plain_cfg.is_none());
+        let (spa_df, spa_cfg) =
+            static_build_files("./dist", DEFAULT_STATIC_IMAGE, StaticServerKind::Nginx, true, None);
+        assert!(spa_df.contains("RUN nginx -t"), "spa build should run nginx -t: {spa_df}");
+        let (_, conf) = spa_cfg.unwrap();
         assert!(
-            spa.contains("try_files $uri $uri/ /index.html;"),
-            "spa config missing fallback: {spa}"
+            conf.contains("try_files $uri $uri/ /index.html;"),
+            "spa config missing fallback: {conf}"
         );
     }
 

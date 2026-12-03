@@ -45,6 +45,7 @@ mod m20261203_000005_add_application_container_options;
 mod m20261203_000006_add_application_server;
 mod m20261203_000007_add_reconcile_status;
 mod m20261203_000008_add_paused_status;
+mod m20261203_000009_add_application_build_options;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -91,6 +92,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261203_000006_add_application_server::Migration),
             Box::new(m20261203_000007_add_reconcile_status::Migration),
             Box::new(m20261203_000008_add_paused_status::Migration),
+            Box::new(m20261203_000009_add_application_build_options::Migration),
         ]
     }
 }

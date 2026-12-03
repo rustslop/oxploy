@@ -47,6 +47,8 @@ pub struct Model {
     pub builds_concurrency: i32,
     /// Maximum number of queued deployments allowed on this server (JOB-005).
     pub deployment_queue_limit: i32,
+    /// Optional SSH jump/bastion server ID through which connections to this server are tunneled (EXE-014).
+    pub jump_server_id: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

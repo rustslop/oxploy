@@ -449,43 +449,18 @@ async fn handle_terminal(
         }
     };
 
-    // Connect via SSH using the server's credentials
-    // Server has ip_address, port, username, and an optional ssh_key_id reference
-    // Range-checked instead of a truncating cast; invalid stored ports fall back to SSH default.
-    let server_port = u16::try_from(server.port).unwrap_or(22);
-    let ssh_result = if let Some(ssh_key_id) = &server.ssh_key_id {
-        // Look up the SSH key to get the private key content
-        match oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await {
-            Ok(Some(key)) => {
-                // The private_key field stores the key content
-                oxploy_infra::ssh::SshClient::connect_with_key_memory(
-                    &server.ip_address,
-                    server_port,
-                    &server.username,
-                    &key.private_key,
-                    None,
-                    &oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir),
-                )
-                .await
-            }
-            Ok(None) => {
-                let _ = socket.send(Message::Text("SSH key not found".into())).await;
-                return;
-            }
-            Err(e) => {
-                let _ = socket
-                    .send(Message::Text(format!("DB error loading SSH key: {e}").into()))
-                    .await;
-                return;
-            }
-        }
-    } else {
-        // No SSH key configured — try the command field which may contain connection info
+    // Acquire a pooled SSH connection (honoring any configured jump_server_id).
+    if server.ssh_key_id.is_none() {
         let _ = socket.send(Message::Text("No SSH key configured for this server".into())).await;
         return;
-    };
+    }
 
-    let ssh_client = match ssh_result {
+    let known_hosts_path =
+        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
+    let ssh_client = match oxploy_infra::ssh::SshPool::global()
+        .acquire_for_server(&state.db, &server.server_id, &known_hosts_path)
+        .await
+    {
         Ok(c) => c,
         Err(e) => {
             let _ = socket.send(Message::Text(format!("SSH connection failed: {e}").into())).await;
@@ -560,7 +535,8 @@ async fn handle_terminal(
     }
 
     drop(pty);
-    ssh_client.disconnect().await;
+    drop(ssh_client);
+    oxploy_infra::ssh::SshPool::global().touch(&server.server_id).await;
 }
 
 /// Relay an attached Docker exec TTY stream over a WebSocket until either

@@ -268,6 +268,11 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         .await;
     });
 
+    // Periodically reap idle or dead pooled SSH connections and disconnect all
+    // pooled sessions on graceful shutdown (EXE-013, P03.S07).
+    let (ssh_shutdown_tx, ssh_shutdown_rx) = tokio::sync::watch::channel(false);
+    let ssh_reaper = oxploy_infra::ssh::SshPool::global().spawn_reaper(ssh_shutdown_rx);
+
     // Graceful shutdown (P02.S06). The signal stops the HTTP server and, at
     // the same moment, the queue workers stop claiming. What they are running
     // gets SHUTDOWN_GRACE to finish; after that the pool lets it go, back on
@@ -280,6 +285,8 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
 
     let outcome = workers.finish(oxploy_jobs::worker::SHUTDOWN_GRACE).await;
+    let _ = ssh_shutdown_tx.send(true);
+    let _ = ssh_reaper.await;
     tracing::info!(
         finished = outcome.finished,
         released = outcome.released,

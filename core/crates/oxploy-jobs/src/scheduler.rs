@@ -1146,40 +1146,14 @@ async fn dispatch_server_schedule(
 
     match server_id.filter(|sid| !sid.is_empty()) {
         Some(server_id) => {
-            use oxploy_infra::db::services::infra::find_ssh_key_by_id;
             use oxploy_infra::process::ProcessExecutor;
             use oxploy_infra::process::RemoteExecutor;
-            use sea_orm::EntityTrait;
-
-            let server = oxploy_infra::db::entities::server::Entity::find_by_id(server_id)
-                .one(db)
-                .await
-                .map_err(JobError::Database)?
-                .ok_or_else(|| JobError::NotFound {
-                    resource_type: "server".to_owned(),
-                    id: server_id.to_owned(),
-                })?;
-
-            let ssh_key_id = server.ssh_key_id.clone().ok_or_else(|| {
-                JobError::Other(format!("server {server_id} has no SSH key configured"))
-            })?;
-
-            let ssh_key =
-                find_ssh_key_by_id(db, &ssh_key_id).await.map_err(JobError::Database)?.ok_or_else(
-                    || JobError::NotFound { resource_type: "ssh_key".to_owned(), id: ssh_key_id },
-                )?;
 
             let known_hosts_path = oxploy_infra::ssh::SshClient::default_known_hosts_path(data_dir);
-            let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
-                &server.ip_address,
-                u16::try_from(server.port).unwrap_or(22),
-                &server.username,
-                &ssh_key.private_key,
-                None,
-                &known_hosts_path,
-            )
-            .await
-            .map_err(JobError::Infra)?;
+            let client = oxploy_infra::ssh::SshPool::global()
+                .acquire_for_server(db, server_id, &known_hosts_path)
+                .await
+                .map_err(JobError::Infra)?;
 
             let executor = RemoteExecutor::new(&client);
             info!(schedule_id, server_id, "executing scheduled command on remote server");

@@ -30,11 +30,11 @@ ulid = { workspace = true }
 chrono = { workspace = true }
 futures-core = "0.3"
 futures-util = { workspace = true }
+sha2 = { workspace = true }
 tar = "0.4"
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }
-sha2 = "0.10"
 
 [lints]
 workspace = true

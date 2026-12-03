@@ -910,13 +910,9 @@ pub async fn find_rollbacks_by_application<C: ConnectionTrait>(
 
 /// Return every non-empty image reference currently retained by a rollback row.
 #[instrument(skip(db))]
-pub async fn find_all_rollback_images<C: ConnectionTrait>(
-    db: &C,
-) -> Result<Vec<String>, DbErr> {
-    let rows = rollback::Entity::find()
-        .filter(rollback::Column::Image.is_not_null())
-        .all(db)
-        .await?;
+pub async fn find_all_rollback_images<C: ConnectionTrait>(db: &C) -> Result<Vec<String>, DbErr> {
+    let rows =
+        rollback::Entity::find().filter(rollback::Column::Image.is_not_null()).all(db).await?;
     Ok(rows
         .into_iter()
         .filter_map(|row| row.image)

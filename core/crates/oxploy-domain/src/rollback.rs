@@ -18,8 +18,9 @@ pub const ROLLBACK_LOCAL_REPO_PREFIX: &str = "oxploy-rollback/";
 /// application build.
 pub const ROLLBACK_IMAGE_LABEL: &str = "com.oxploy.rollback";
 
-/// Split a Docker image reference into `(repository, Option<tag>)`, keeping
-/// registry host ports (e.g. `localhost:5000/app:v1`) attached to the
+/// Split a Docker image reference into `(repository, Option<tag>)`.
+///
+/// A registry host port (e.g. `localhost:5000/app:v1`) stays attached to the
 /// repository component. Digest references (`repo@sha256:...`) return `None`
 /// for the tag.
 #[must_use]
@@ -28,13 +29,10 @@ pub fn split_image_repo_tag(image: &str) -> (&str, Option<&str>) {
         return (image, None);
     }
     let last_slash = image.rfind('/').map_or(0, |idx| idx + 1);
-    match image[last_slash..].find(':') {
-        Some(rel_colon) => {
-            let idx = last_slash + rel_colon;
-            (&image[..idx], Some(&image[idx + 1..]))
-        }
-        None => (image, None),
-    }
+    image[last_slash..].find(':').map_or((image, None), |rel_colon| {
+        let idx = last_slash + rel_colon;
+        (&image[..idx], Some(&image[idx + 1..]))
+    })
 }
 
 /// Snapshot of a single published port configuration stored inside

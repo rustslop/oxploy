@@ -1715,10 +1715,7 @@ pub async fn clean_all(
         .await
     {
         Ok(r) => {
-            results.insert(
-                "images_reclaimed".into(),
-                serde_json::json!(r.space_reclaimed_bytes),
-            );
+            results.insert("images_reclaimed".into(), serde_json::json!(r.space_reclaimed_bytes));
         }
         Err(e) => {
             results.insert("images_error".into(), serde_json::json!(e.to_string()));
